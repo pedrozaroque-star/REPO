@@ -24,12 +24,17 @@
  *   entre `loadDayData`, `syncLocalPollingSnapshot` y el ciclo de 45s, eliminando ~1,920 recargas completas/día por tableta.
  *   [2026-12-01] Fullscreen Nativo Confiable: usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) con `data-no-touch-booster="true"`,
  *   `document.documentElement.requestFullscreen({ navigationUI: 'hide' })`, autorreparación en el siguiente toque y pill de recuperación.
+ *   [2026-12-14] REDISEÑO BRAND TACOS GAVILAN (OPCIÓN B — PANTALLA COMPLETA + LETRAS GRANDES):
+ *   Paleta oficial (#DA291C Rojo Gavilán, #FFC72C Oro Sombrero, #FE5000 Naranja, #FFFAF5 Crema Cálida, #171614 Carbón) + logo oficial `/logo.png`,
+ *   tira superior de 3 tarjetas Radar de Rush (Cuenta Regresiva al Pico, En Descanso Ahora, Próximos y Cobertura Rush),
+ *   Timeline 100% ancho completo con gráfica de Presión de Ventas, Zona Rush protegida, bloques grandes legibles a distancia,
+ *   botón `A+` de texto extra grande, ajuste táctil `-10m/+10m` en modal y cambio automático a Turno PM a las 5:00 PM (y AM a las 6:00 AM) hora California.
  */
 
 'use client'
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { Calendar, Loader2, Zap, ArrowLeft, History, RefreshCw, Maximize, Minimize, ChevronLeft, ChevronRight, Plus, Trash2, Sun, MoonStar, CheckCircle2, Clock, EyeOff, RotateCcw } from 'lucide-react'
+import { Calendar, Loader2, Zap, ArrowLeft, History, RefreshCw, Maximize, Minimize, ChevronLeft, ChevronRight, Plus, Trash2, Sun, MoonStar, CheckCircle2, Clock, EyeOff, RotateCcw, Flame, Coffee, Utensils, ShieldCheck, AlertTriangle, Users } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { useWakeLock } from '@/lib/use-wake-lock'
 import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
@@ -68,6 +73,24 @@ import {
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { sortStoresAlphabetically } from '@/lib/store-display'
+import {
+    ShiftViewMode,
+    UiRoleGroup,
+    ShiftViewWindow,
+    getDefaultShiftViewMode,
+    shiftBelongsToViewMode,
+    computeShiftViewWindow,
+    getPositionInWindow,
+    getRawPositionInWindow,
+    getClippedSegmentInWindow,
+    classifyEmployeeUiGroup,
+    computeHourlyRushProfile,
+    computeLiveRushRadar,
+    formatAxisHour,
+    formatTimeLA,
+    formatDurationHuman,
+    toBusinessDecimalHour,
+} from '@/lib/descansos-rush-ui'
 
 const START_HOUR = 6 // 6 AM
 const END_HOUR = 30  // 6 AM Next Day (cubre turnos hasta 5:59 AM, fin de día laboral)
@@ -137,6 +160,25 @@ export default function DescansosPage() {
     const autoSyncedDaysRef = useRef<Set<string>>(new Set())
     const activeDayContextRef = useRef<string>('')
     const absentEmpIdsRef = useRef<Set<string>>(new Set())
+    const [viewMode, setViewMode] = useState<ShiftViewMode>(() => getDefaultShiftViewMode())
+    const lastAutoShiftModeRef = useRef<'am' | 'pm'>(getDefaultShiftViewMode())
+    const [largeText, setLargeText] = useState<boolean>(false)
+    const activeViewWindowRef = useRef<ShiftViewWindow>({ startHour: 8, endHour: 17, totalHours: 9 })
+
+    useEffect(() => {
+        try {
+            const saved = localStorage.getItem('descansos_large_text')
+            if (saved === 'true') setLargeText(true)
+        } catch {}
+    }, [])
+
+    const toggleLargeText = () => {
+        setLargeText(prev => {
+            const next = !prev
+            try { localStorage.setItem('descansos_large_text', String(next)) } catch {}
+            return next
+        })
+    }
 
     const resolveActiveStoreGuid = (): string => {
         return (
@@ -197,18 +239,25 @@ export default function DescansosPage() {
         return computeCohortIndexForShift(targetShift, activeList)
     }
 
-    const handleBreakDragEnd = async (e: any, info: any, shift: Shift, breakIdx: number) => {
-        const b = shift.breaks_schedule[breakIdx];
-        if (!b) return;
+    const handleBreakDragEnd = async (_e: any, info: any, shift: Shift, breakIdx: number) => {
         const timelineEl = document.getElementById('timeline-header');
         if (!timelineEl) return;
         const totalPx = timelineEl.getBoundingClientRect().width;
-        const pxPerMinute = totalPx / (TOTAL_HOURS * 60);
-        
+        const winTotalHours = activeViewWindowRef.current.totalHours || TOTAL_HOURS;
+        const pxPerMinute = totalPx / (winTotalHours * 60);
+        if (!Number.isFinite(pxPerMinute) || pxPerMinute <= 0) return;
+
         const rawOffset = Math.round(info.offset.x / pxPerMinute);
         const offsetMins = Math.round(rawOffset / 10) * 10; // Snap a intervalos de 10 min
         if (Math.abs(offsetMins) < 10) return;
-        
+
+        await applyManualBreakOffset(shift, breakIdx, offsetMins);
+    };
+
+    const applyManualBreakOffset = async (shift: Shift, breakIdx: number, offsetMins: number) => {
+        const b = shift.breaks_schedule[breakIdx];
+        if (!b || Math.abs(offsetMins) < 5) return;
+
         const origStart = new Date(b.start_time).getTime();
         const durMs = new Date(b.end_time).getTime() - origStart;
         const newStartMs = origStart + (offsetMins * 60000);
@@ -1268,25 +1317,47 @@ export default function DescansosPage() {
             const currentBDateStr = getCurrentCaliforniaBusinessDateStr(now)
             const idleMs = Date.now() - lastInteractionAtRef.current
 
-            // Caso 1: El reloj cruzó las 6:00 AM en California (Nuevo Día Laboral)
+            const liveAutoShiftMode = getDefaultShiftViewMode(now.getTime())
+
+            // Caso 1: El reloj cruzó las 6:00 AM en California (Nuevo Día Laboral -> Turno AM)
             if (lastBusinessDateRef.current && lastBusinessDateRef.current !== currentBDateStr) {
                 console.log(`[Descansos 24/7] 🌅 Cambio de día laboral detectado: ${lastBusinessDateRef.current} -> ${currentBDateStr}`)
                 lastBusinessDateRef.current = currentBDateStr
+                lastAutoShiftModeRef.current = 'am'
+                setViewMode('am')
                 lastPolledDbRef.current = ''
                 setAbsentModalEmp(null)
                 setShowHiddenShiftsModal(false)
                 setCalendarOpen(false)
                 setCurrentDate(new Date(currentBDateStr + 'T12:00:00'))
+                setAiStatus({ message: t('descansos.auto_am_switch_notice'), type: 'info' })
+                setTimeout(() => setAiStatus(null), 5000)
                 void purgeTabletStaleCaches({ force: true })
             } else {
                 lastBusinessDateRef.current = currentBDateStr
-                // Caso 2: Si alguien dejó la tableta viendo otro día pasado/futuro, regresar a Hoy tras 2 min sin tocarla
+
+                // Caso 1B: Cambio automático de turno a las 5:00 PM (AM -> PM) o 6:00 AM (PM -> AM) hora California
+                if (lastAutoShiftModeRef.current !== liveAutoShiftMode) {
+                    console.log(`[Descansos 24/7] 🕒 Cambio automático de turno: ${lastAutoShiftModeRef.current.toUpperCase()} -> ${liveAutoShiftMode.toUpperCase()}`)
+                    lastAutoShiftModeRef.current = liveAutoShiftMode
+                    setViewMode(liveAutoShiftMode)
+                    setAiStatus({
+                        message: liveAutoShiftMode === 'pm'
+                            ? t('descansos.auto_pm_switch_notice')
+                            : t('descansos.auto_am_switch_notice'),
+                        type: 'info'
+                    })
+                    setTimeout(() => setAiStatus(null), 5000)
+                }
+
+                // Caso 2: Si alguien dejó la tableta viendo otro día pasado/futuro, regresar a Hoy tras inactividad
                 const viewedDateStr = formatDateISO(currentDate)
                 if (viewedDateStr !== currentBDateStr && idleMs >= IDLE_RETURN_TODAY_MS) {
-                    console.log(`[Descansos 24/7] 🔄 Retornando automáticamente al día actual (${currentBDateStr}) tras 2 min de inactividad`)
+                    console.log(`[Descansos 24/7] 🔄 Retornando automáticamente al día actual (${currentBDateStr}) tras inactividad`)
                     lastPolledDbRef.current = ''
                     setCalendarOpen(false)
                     setCurrentDate(new Date(currentBDateStr + 'T12:00:00'))
+                    setViewMode(liveAutoShiftMode)
                 }
             }
 
@@ -1730,6 +1801,9 @@ export default function DescansosPage() {
 
             const todayBDate = new Date(currentBDateStr + 'T12:00:00')
             setCurrentDate(todayBDate)
+            const wokeShiftMode = getDefaultShiftViewMode(now.getTime())
+            lastAutoShiftModeRef.current = wokeShiftMode
+            setViewMode(wokeShiftMode)
 
             await Promise.all([
                 loadDayData(false),
@@ -1794,8 +1868,150 @@ export default function DescansosPage() {
         return Boolean(shiftBase || shiftAi)
     });
 
+    // Turnos presentes (sin ausentes) para calcular contadores AM/PM y ventana de zoom
+    const presentSmartShifts = useMemo(
+        () => smartShifts.filter(s => !(s as any)._isAbsent),
+        [smartShifts]
+    );
+
+    const amShiftCount = useMemo(
+        () => presentSmartShifts.filter(s => shiftBelongsToViewMode(s, 'am')).length,
+        [presentSmartShifts]
+    );
+
+    const pmShiftCount = useMemo(
+        () => presentSmartShifts.filter(s => shiftBelongsToViewMode(s, 'pm')).length,
+        [presentSmartShifts]
+    );
+
+    // Ventana horaria dinámica (AM ~9-10h, PM ~10h, 24h = 24h) para maximizar tamaño de bloques y letras
+    const activeViewWindow = useMemo(
+        () => computeShiftViewWindow(viewMode, presentSmartShifts),
+        [viewMode, presentSmartShifts]
+    );
+    activeViewWindowRef.current = activeViewWindow;
+
+    // Empleados visibles dentro del turno seleccionado (AM / PM / 24h)
+    const visibleEmployees = useMemo(() => {
+        if (viewMode === '24h') return activeEmployees;
+        return activeEmployees.filter(emp => {
+            const shift =
+                smartShifts.find(s => String(s.employee_id) === String(emp.id) && !(s as any)._isAbsent) ||
+                todayShifts.find(s => String(s.employee_id) === String(emp.id));
+            if (!shift) {
+                const empPunch = punches.find(p => p.employee_toast_guid === emp.toast_guid && p.clock_in);
+                if (!empPunch) return false;
+                return shiftBelongsToViewMode({ start_time: empPunch.clock_in, end_time: empPunch.clock_out || empPunch.clock_in }, viewMode);
+            }
+            return shiftBelongsToViewMode(shift, viewMode);
+        });
+    }, [activeEmployees, viewMode, smartShifts, todayShifts, punches]);
+
+    const visibleSmartShifts = useMemo(
+        () => presentSmartShifts.filter(s => shiftBelongsToViewMode(s, viewMode)),
+        [presentSmartShifts, viewMode]
+    );
+
+    // Perfil de Presión de Ventas + Zona Rush para la ventana activa
+    const rushProfile = useMemo(
+        () => computeHourlyRushProfile(operatingHours, activeViewWindow, viewMode),
+        [operatingHours, activeViewWindow, viewMode]
+    );
+
+    // Métricas reales en vivo para las 3 tarjetas superiores del Radar de Rush (Candidata B)
+    const liveRadar = useMemo(
+        () =>
+            computeLiveRushRadar(
+                visibleSmartShifts,
+                rosterEmployees,
+                allJobs,
+                rushProfile,
+                currentTime.getTime(),
+                isTodayLineVisible
+            ),
+        [visibleSmartShifts, rosterEmployees, allJobs, rushProfile, currentTime, isTodayLineVisible]
+    );
+
+    // Agrupar empleados visibles en LÍDERES / CAJEROS / COCINA preservando orden cronológico interno
+    const groupedVisibleEmployees = useMemo(() => {
+        const groups: Record<UiRoleGroup, Array<{ emp: Employee; shift: Shift | undefined; roleTitle: string }>> = {
+            leaders: [],
+            cashiers: [],
+            kitchen: [],
+        };
+        for (const emp of visibleEmployees) {
+            const shift = smartShifts.find(s => String(s.employee_id) === String(emp.id) && !(s as any)._isAbsent);
+            const roleTitle = resolveShiftRoleTitle(shift || {}, emp, allJobs) || (shift as any)?.job_title || '';
+            const grp = classifyEmployeeUiGroup(roleTitle);
+            groups[grp].push({ emp, shift, roleTitle });
+        }
+        return [
+            { key: 'leaders' as UiRoleGroup, label: t('descansos.group_leaders'), items: groups.leaders },
+            { key: 'cashiers' as UiRoleGroup, label: t('descansos.group_cashiers'), items: groups.cashiers },
+            { key: 'kitchen' as UiRoleGroup, label: t('descansos.group_kitchen'), items: groups.kitchen },
+        ].filter(g => g.items.length > 0);
+    }, [visibleEmployees, smartShifts, allJobs, t]);
+
+    // Posición de la línea roja de hora actual dentro de la ventana activa
+    const currentTimeWindowLeft = useMemo(() => {
+        const decH = toBusinessDecimalHour(currentTime.getTime());
+        const pct = ((decH - activeViewWindow.startHour) / activeViewWindow.totalHours) * 100;
+        return pct;
+    }, [currentTime, activeViewWindow]);
+
+    const showCurrentTimeInWindow =
+        isTodayLineVisible && currentTimeWindowLeft >= 0 && currentTimeWindowLeft <= 100;
+
+    // Coordenadas horizontales de la Zona Rush (en %) dentro de la ventana activa
+    const rushZoneBounds = useMemo(() => {
+        if (rushProfile.rushStartHour === null || rushProfile.rushEndHour === null) return null;
+        const leftPct = Math.max(
+            0,
+            Math.min(100, ((rushProfile.rushStartHour - activeViewWindow.startHour) / activeViewWindow.totalHours) * 100)
+        );
+        const rightPct = Math.max(
+            leftPct,
+            Math.min(100, ((rushProfile.rushEndHour - activeViewWindow.startHour) / activeViewWindow.totalHours) * 100)
+        );
+        const widthPct = rightPct - leftPct;
+        if (widthPct <= 0) return null;
+        return { leftPct, widthPct, rightPct };
+    }, [rushProfile, activeViewWindow]);
+
+    const selectedStoreObj = stores.find((s: any) => String(s.id) === String(selectedStoreId));
+    const isBoostedText = largeText || isFullscreen;
+    const empColWidthClass = isBoostedText ? 'w-52 sm:w-60 xl:w-64' : 'w-44 sm:w-56 xl:w-60';
+
+    const rushHeadlineText = (() => {
+        if (liveRadar.rushState === 'upcoming' && liveRadar.minutesUntilRush !== null) {
+            return t('descansos.starts_in').replace('{time}', formatDurationHuman(liveRadar.minutesUntilRush));
+        }
+        if (liveRadar.rushState === 'active' && liveRadar.minutesLeftInRush !== null) {
+            return t('descansos.rush_active_left').replace('{time}', formatDurationHuman(liveRadar.minutesLeftInRush));
+        }
+        if (liveRadar.rushState === 'done') {
+            return liveRadar.rushRangeLabel;
+        }
+        return liveRadar.rushRangeLabel;
+    })();
+
+    const rushCardBadge = (() => {
+        if (liveRadar.rushState === 'active') return t('descansos.rush_in_progress');
+        if (liveRadar.rushState === 'done') return t('descansos.rush_completed');
+        if (liveRadar.rushState === 'scheduled') return t('descansos.rush_scheduled');
+        const isPmRush = liveRadar.rushStartHour !== null && liveRadar.rushStartHour >= 17;
+        return isPmRush ? t('descansos.next_rush_pm') : t('descansos.next_rush_am');
+    })();
+
+    const nextUpFirstTime = liveRadar.upcomingBreaks[0]
+        ? formatTimeLA(liveRadar.upcomingBreaks[0].startIso)
+        : '';
+
     return (
-        <div ref={containerRef} className={`font-sans selection:bg-indigo-500/30 transition-all ${isFullscreen ? 'fixed inset-0 z-[9999] bg-slate-50 h-[100dvh] w-[100vw] overflow-y-auto' : 'min-h-screen bg-slate-50 text-slate-800'}`}>
+        <div
+            ref={containerRef}
+            className={`font-sans selection:bg-[#FFC72C]/40 transition-all ${isFullscreen ? 'fixed inset-0 z-[9999] bg-[#FFFAF5] h-[100dvh] w-[100vw] overflow-y-auto text-[#171614]' : 'min-h-screen bg-[#FFFAF5] text-[#171614]'}`}
+        >
             {/* FULL SCREEN PROCESSING MODAL */}
             {(loading || calculating) && (
                 <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm">
@@ -1814,581 +2030,851 @@ export default function DescansosPage() {
                 </div>
             )}
 
-            <header className={`bg-white border-b border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between shadow-sm sticky ${isFullscreen ? 'top-0 z-[100]' : 'top-16 z-50'} gap-4 transition-all duration-300`}>
-                <div className="flex items-center gap-6">
-                    <h1 className={`font-black text-slate-800 flex items-center gap-2 ${isFullscreen ? 'text-xl' : 'text-xl md:ml-12'} transition-all`}>
-                        <Zap className="text-amber-500" />
-                        AI Breaks & Lunches
-                    </h1>
-                    <select
-                        value={selectedStoreId}
-                        onChange={(e) => {
-                            setSelectedStoreId(e.target.value)
-                            try { localStorage.setItem('planner_store', e.target.value) } catch {}
-                        }}
-                        className="bg-slate-100 border border-slate-200 rounded-lg px-4 py-2 text-sm font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 cursor-pointer min-w-[180px]"
-                    >
-                        {stores.map((s: any) => (
-                            <option key={s.id} value={s.id}>{formatStoreName(s.name)}</option>
-                        ))}
-                    </select>
-
-                    <div className="flex items-center bg-slate-100 border border-slate-200 rounded-lg p-0.5 shadow-inner">
-                        <button
-                            onClick={() => {
-                                const nd = new Date(currentDate)
-                                nd.setDate(nd.getDate() - 1)
-                                setCurrentDate(nd)
-                            }}
-                            className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-200 rounded-md transition-colors"
-                        >
-                            <ChevronLeft size={18} />
-                        </button>
-
-                        <div className="relative">
-                            <div 
-                                className={`flex items-center justify-center px-4 min-w-[140px] group cursor-pointer hover:bg-slate-200/50 rounded-md transition-colors py-1.5 ${calendarOpen ? 'bg-slate-200/50' : ''}`}
-                                onClick={() => {
-                                    setCalendarViewDate(currentDate)
-                                    setCalendarOpen(!calendarOpen)
-                                }}
-                            >
-                                <Calendar size={14} className={`mr-2 transition-colors ${calendarOpen ? 'text-amber-600' : 'text-slate-400 group-hover:text-amber-500'}`} />
-                                <span className={`text-sm font-black uppercase tracking-tight ${calendarOpen ? 'text-amber-700' : 'text-slate-800'}`}>
-                                    {format(currentDate, "EEE, d MMM", { locale: es }).replace('.', '')}
-                                </span>
-                            </div>
-
-                            {/* CUSTOM PREMIUM CALENDAR DROPDOWN */}
-                            <AnimatePresence>
-                                {calendarOpen && (
-                                    <>
-                                        <div className="fixed inset-0 z-40" onClick={() => setCalendarOpen(false)}></div>
-                                        <motion.div 
-                                            initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                                            exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                                            transition={{ duration: 0.15 }}
-                                            className="absolute top-full mt-2 left-1/2 -translate-x-1/2 w-[280px] bg-white border border-slate-200 rounded-2xl shadow-xl z-50 p-4 font-sans select-none"
-                                        >
-                                            <div className="flex items-center justify-between mb-4">
-                                                <button onClick={() => setCalendarViewDate(subMonths(calendarViewDate, 1))} className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500 transition-colors">
-                                                    <ChevronLeft size={16} />
-                                                </button>
-                                                <span className="text-sm font-black text-slate-800 capitalize">
-                                                    {format(calendarViewDate, 'MMMM yyyy', { locale: es })}
-                                                </span>
-                                                <button onClick={() => setCalendarViewDate(addMonths(calendarViewDate, 1))} className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500 transition-colors">
-                                                    <ChevronRight size={16} />
-                                                </button>
-                                            </div>
-                                            
-                                            <div className="grid grid-cols-7 gap-1 mb-2">
-                                                {['L','M','X','J','V','S','D'].map(day => (
-                                                    <div key={day} className="text-center text-[10px] font-black text-slate-400">{day}</div>
-                                                ))}
-                                            </div>
-
-                                            <div className="grid grid-cols-7 gap-1">
-                                                {(() => {
-                                                    const monthStart = startOfMonth(calendarViewDate)
-                                                    const monthEnd = endOfMonth(monthStart)
-                                                    const startDate = startOfWeek(monthStart, { weekStartsOn: 1 })
-                                                    const endDate = endOfWeek(monthEnd, { weekStartsOn: 1 })
-                                                    
-                                                    const days = []
-                                                    let day = startDate
-                                                    
-                                                    while (day <= endDate) {
-                                                        const isSelected = isSameDay(day, currentDate)
-                                                        const isCurrentMonth = isSameMonth(day, monthStart)
-                                                        const isToday = isSameDay(day, new Date())
-                                                        const cloneDay = day
-
-                                                        days.push(
-                                                            <button
-                                                                key={day.toString()}
-                                                                onClick={() => {
-                                                                    const nd = new Date(cloneDay)
-                                                                    nd.setHours(12,0,0,0)
-                                                                    setCurrentDate(nd)
-                                                                    setCalendarOpen(false)
-                                                                }}
-                                                                className={`h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold transition-all mx-auto
-                                                                    ${!isCurrentMonth ? 'text-slate-300 pointer-events-none opacity-40' : ''}
-                                                                    ${isSelected ? 'bg-amber-500 text-white shadow-md shadow-amber-500/30' : ''}
-                                                                    ${!isSelected && isToday ? 'text-amber-600 bg-amber-50' : ''}
-                                                                    ${!isSelected && !isToday && isCurrentMonth ? 'text-slate-700 hover:bg-slate-100' : ''}
-                                                                `}
-                                                            >
-                                                                {format(day, 'd')}
-                                                            </button>
-                                                        )
-                                                        day = addDays(day, 1)
-                                                    }
-                                                    return days
-                                                })()}
-                                            </div>
-                                            
-                                            <div className="pt-3 mt-3 border-t border-slate-100 flex justify-center">
-                                                <button 
-                                                    onClick={() => {
-                                                        setCurrentDate(new Date(getCurrentCaliforniaBusinessDateStr() + 'T12:00:00'))
-                                                        setCalendarOpen(false)
-                                                    }}
-                                                    className="text-xs font-bold text-amber-600 hover:text-amber-700 hover:bg-amber-50 px-3 py-1.5 rounded-full transition-colors"
-                                                >
-                                                    Ir a Hoy
-                                                </button>
-                                            </div>
-                                        </motion.div>
-                                    </>
-                                )}
-                            </AnimatePresence>
-                        </div>
-
-                        <button
-                            onClick={() => {
-                                const nd = new Date(currentDate)
-                                nd.setDate(nd.getDate() + 1)
-                                setCurrentDate(nd)
-                            }}
-                            className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-200 rounded-md transition-colors"
-                        >
-                            <ChevronRight size={18} />
-                        </button>
-                    </div>
+            {/* ═══ CABECERA BRAND TACOS GAVILAN (CINTA DUAL ROJO #DA291C + ORO #FFC72C) ═══ */}
+            <header className={`bg-white border-b border-[#E8DFD3] shadow-2xs sticky ${isFullscreen ? 'top-0 z-[100]' : 'top-14 lg:top-0 z-50'} transition-all duration-300`}>
+                {/* Cinta superior oficial Tacos Gavilan */}
+                <div className="h-1 w-full flex">
+                    <div className="w-1/2 bg-[#DA291C]" />
+                    <div className="w-1/2 bg-[#FFC72C]" />
                 </div>
 
-                <div className="flex items-center gap-2 md:gap-3">
-                    {!isFullscreen && hiddenAbsentEmployees.length > 0 && (
+                <div className="px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                    {/* Izquierda: Logo oficial + Título + Sucursal + Fecha + Selector AM/PM/24H */}
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                        <div className="flex items-center gap-2.5 pr-1">
+                            <img
+                                src="/logo.png"
+                                alt="Tacos Gavilan"
+                                className="w-9 h-9 object-contain shrink-0 select-none"
+                            />
+                            <div className="leading-tight">
+                                <h1 className="text-lg sm:text-xl font-black text-[#171614] tracking-tight flex items-center gap-1.5">
+                                    <span>{t('descansos.page_title')}</span>
+                                    {selectedStoreObj && isFullscreen && (
+                                        <span className="text-[#DA291C] font-black">· {formatStoreName(selectedStoreObj.name)}</span>
+                                    )}
+                                </h1>
+                            </div>
+                        </div>
+
+                        {!isFullscreen && (
+                            <select
+                                value={selectedStoreId}
+                                onChange={(e) => {
+                                    setSelectedStoreId(e.target.value)
+                                    try { localStorage.setItem('planner_store', e.target.value) } catch {}
+                                }}
+                                className="bg-white border border-[#D8D0C2] hover:border-[#DA291C]/50 rounded-xl px-3 py-1.5 text-sm font-black text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#DA291C]/30 cursor-pointer min-w-[145px]"
+                            >
+                                {stores.map((s: any) => (
+                                    <option key={s.id} value={s.id}>{formatStoreName(s.name)}</option>
+                                ))}
+                            </select>
+                        )}
+
+                        {/* Selector de Fecha con Calendario */}
+                        <div className="flex items-center bg-[#FFFAF5] border border-[#E5DDD0] rounded-xl p-0.5">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const nd = new Date(currentDate)
+                                    nd.setDate(nd.getDate() - 1)
+                                    setCurrentDate(nd)
+                                }}
+                                className="p-1.5 text-[#57534E] hover:text-[#171614] hover:bg-[#F3ECE0] rounded-lg transition-colors"
+                            >
+                                <ChevronLeft size={17} />
+                            </button>
+
+                            <div className="relative">
+                                <button
+                                    type="button"
+                                    className={`flex items-center justify-center px-2.5 sm:px-3 min-w-[116px] cursor-pointer hover:bg-[#F3ECE0] rounded-lg transition-colors py-1 ${calendarOpen ? 'bg-[#FFF7D6]' : ''}`}
+                                    onClick={() => {
+                                        setCalendarViewDate(currentDate)
+                                        setCalendarOpen(!calendarOpen)
+                                    }}
+                                >
+                                    <Calendar size={14} className={`mr-1.5 transition-colors ${calendarOpen ? 'text-[#DA291C]' : 'text-[#78716C]'}`} />
+                                    <span className={`text-sm font-black capitalize tracking-tight ${calendarOpen ? 'text-[#DA291C]' : 'text-[#171614]'}`}>
+                                        {format(currentDate, "EEE, d MMM", { locale: language === 'es' ? es : undefined }).replace('.', '')}
+                                    </span>
+                                </button>
+
+                                <AnimatePresence>
+                                    {calendarOpen && (
+                                        <>
+                                            <div className="fixed inset-0 z-40" onClick={() => setCalendarOpen(false)}></div>
+                                            <motion.div
+                                                initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                                exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                                                transition={{ duration: 0.15 }}
+                                                className="absolute top-full mt-2 left-1/2 -translate-x-1/2 w-[280px] bg-white border border-[#E5DDD0] rounded-2xl shadow-xl z-[120] p-4 font-sans select-none"
+                                            >
+                                                <div className="flex items-center justify-between mb-3">
+                                                    <button type="button" onClick={() => setCalendarViewDate(subMonths(calendarViewDate, 1))} className="p-1.5 hover:bg-[#F6F1E9] rounded-lg text-[#57534E]">
+                                                        <ChevronLeft size={16} />
+                                                    </button>
+                                                    <span className="text-sm font-black text-[#171614] capitalize">
+                                                        {format(calendarViewDate, 'MMMM yyyy', { locale: language === 'es' ? es : undefined })}
+                                                    </span>
+                                                    <button type="button" onClick={() => setCalendarViewDate(addMonths(calendarViewDate, 1))} className="p-1.5 hover:bg-[#F6F1E9] rounded-lg text-[#57534E]">
+                                                        <ChevronRight size={16} />
+                                                    </button>
+                                                </div>
+
+                                                <div className="grid grid-cols-7 gap-1 mb-2">
+                                                    {(language === 'es' ? ['L', 'M', 'X', 'J', 'V', 'S', 'D'] : ['M', 'T', 'W', 'T', 'F', 'S', 'S']).map((day, dIdx) => (
+                                                        <div key={dIdx} className="text-center text-[10px] font-black text-[#78716C]">{day}</div>
+                                                    ))}
+                                                </div>
+
+                                                <div className="grid grid-cols-7 gap-1">
+                                                    {(() => {
+                                                        const monthStart = startOfMonth(calendarViewDate)
+                                                        const monthEnd = endOfMonth(monthStart)
+                                                        const startDate = startOfWeek(monthStart, { weekStartsOn: 1 })
+                                                        const endDate = endOfWeek(monthEnd, { weekStartsOn: 1 })
+                                                        const days = []
+                                                        let day = startDate
+                                                        while (day <= endDate) {
+                                                            const isSelected = isSameDay(day, currentDate)
+                                                            const isCurrentMonth = isSameMonth(day, monthStart)
+                                                            const isToday = isSameDay(day, new Date())
+                                                            const cloneDay = day
+                                                            days.push(
+                                                                <button
+                                                                    type="button"
+                                                                    key={day.toString()}
+                                                                    onClick={() => {
+                                                                        const nd = new Date(cloneDay)
+                                                                        nd.setHours(12, 0, 0, 0)
+                                                                        setCurrentDate(nd)
+                                                                        setCalendarOpen(false)
+                                                                    }}
+                                                                    className={`h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold transition-all mx-auto
+                                                                        ${!isCurrentMonth ? 'text-slate-300 pointer-events-none opacity-40' : ''}
+                                                                        ${isSelected ? 'bg-[#DA291C] text-white shadow-sm' : ''}
+                                                                        ${!isSelected && isToday ? 'text-[#B01F15] bg-[#FFF7D6] font-black' : ''}
+                                                                        ${!isSelected && !isToday && isCurrentMonth ? 'text-[#171614] hover:bg-[#F6F1E9]' : ''}
+                                                                    `}
+                                                                >
+                                                                    {format(day, 'd')}
+                                                                </button>
+                                                            )
+                                                            day = addDays(day, 1)
+                                                        }
+                                                        return days
+                                                    })()}
+                                                </div>
+
+                                                <div className="pt-3 mt-3 border-t border-[#EFE8DC] flex justify-center">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const now = new Date()
+                                                            setCurrentDate(new Date(getCurrentCaliforniaBusinessDateStr(now) + 'T12:00:00'))
+                                                            setViewMode(getDefaultShiftViewMode(now.getTime()))
+                                                            setCalendarOpen(false)
+                                                        }}
+                                                        className="text-xs font-black text-[#DA291C] hover:bg-[#FEF2F2] px-3 py-1.5 rounded-full transition-colors"
+                                                    >
+                                                        {t('descansos.go_today')}
+                                                    </button>
+                                                </div>
+                                            </motion.div>
+                                        </>
+                                    )}
+                                </AnimatePresence>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const nd = new Date(currentDate)
+                                    nd.setDate(nd.getDate() + 1)
+                                    setCurrentDate(nd)
+                                }}
+                                className="p-1.5 text-[#57534E] hover:text-[#171614] hover:bg-[#F3ECE0] rounded-lg transition-colors"
+                            >
+                                <ChevronRight size={17} />
+                            </button>
+                        </div>
+
+                        {/* Selector de Turno AM / PM / 24H (cambio automático 5:00 PM / 6:00 AM) */}
+                        <div className="inline-flex items-center bg-[#F3ECE0] border border-[#E5DDD0] rounded-full p-1 gap-0.5">
+                            <button
+                                type="button"
+                                onClick={() => setViewMode('am')}
+                                className={`px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-black tracking-wide transition-all cursor-pointer ${viewMode === 'am'
+                                    ? 'bg-[#DA291C] text-white shadow-xs'
+                                    : 'text-[#57534E] hover:text-[#171614]'
+                                }`}
+                            >
+                                {t('descansos.shift_am')} <span className={`ml-0.5 ${viewMode === 'am' ? 'text-[#FFC72C]' : 'text-[#78716C]'}`}>({amShiftCount})</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setViewMode('pm')}
+                                className={`px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-black tracking-wide transition-all cursor-pointer ${viewMode === 'pm'
+                                    ? 'bg-[#DA291C] text-white shadow-xs'
+                                    : 'text-[#57534E] hover:text-[#171614]'
+                                }`}
+                            >
+                                {t('descansos.shift_pm')} <span className={`ml-0.5 ${viewMode === 'pm' ? 'text-[#FFC72C]' : 'text-[#78716C]'}`}>({pmShiftCount})</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setViewMode('24h')}
+                                className={`px-2.5 py-1.5 rounded-full text-xs font-black tracking-wide transition-all cursor-pointer ${viewMode === '24h'
+                                    ? 'bg-[#171614] text-[#FFC72C] shadow-xs'
+                                    : 'text-[#78716C] hover:text-[#171614]'
+                                }`}
+                            >
+                                {t('descansos.shift_24h')}
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Derecha: Ocultos, Auditar Toast, Botón A+, Modo Tableta, Wake Lock y Reloj en Vivo */}
+                    <div className="flex flex-wrap items-center gap-2">
+                        {!isFullscreen && hiddenAbsentEmployees.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => setShowHiddenShiftsModal(true)}
+                                title={t('descansos.hidden_shifts_tip')}
+                                className="flex items-center gap-1.5 bg-white hover:bg-[#FFF7D6]/60 text-[#171614] px-3 py-1.5 rounded-xl font-bold text-xs sm:text-sm transition-colors border border-[#D8D0C2]"
+                            >
+                                <EyeOff size={15} className="text-[#78716C]" />
+                                <span>{t('descansos.hidden_shifts')} ({hiddenAbsentEmployees.length})</span>
+                            </button>
+                        )}
+
+                        {showRealPunches && (
+                            <button
+                                type="button"
+                                onClick={() => pullToastPunches(true)}
+                                disabled={isRefreshingToast}
+                                className="bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-300 px-2.5 py-1.5 rounded-xl text-sm font-black transition-all flex items-center justify-center disabled:opacity-50"
+                                title="Recargar datos de Toast manualmente"
+                            >
+                                <RefreshCw size={16} className={isRefreshingToast ? 'animate-spin' : ''} />
+                            </button>
+                        )}
+
                         <button
                             type="button"
-                            onClick={() => setShowHiddenShiftsModal(true)}
-                            title={t('descansos.hidden_shifts_tip')}
-                            className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-2 rounded-lg font-bold text-sm transition-colors border border-slate-200"
+                            onClick={() => setShowRealPunches(!showRealPunches)}
+                            className={`px-3 py-1.5 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center gap-1.5 border cursor-pointer ${showRealPunches
+                                ? 'bg-cyan-700 text-white border-cyan-800 shadow-xs'
+                                : 'bg-white text-[#171614] hover:bg-[#F6F1E9] border-[#D8D0C2]'
+                            }`}
+                            title="Comparar vs el histórico real de Toast"
                         >
-                            <EyeOff size={16} />
-                            <span>{t('descansos.hidden_shifts')} ({hiddenAbsentEmployees.length})</span>
+                            <History size={15} />
+                            <span>{showRealPunches ? t('descansos.audit_active') : t('descansos.audit_btn')}</span>
                         </button>
-                    )}
 
-                    {needsFullscreenRetry && !isNativeUnsupported && (
+                        {/* Botón A+ para agrandar todavía más letras de comida/break en pantalla chica */}
+                        <button
+                            type="button"
+                            onClick={toggleLargeText}
+                            title={t('descansos.text_size_boost_tip')}
+                            className={`px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-black border transition-colors cursor-pointer ${largeText
+                                ? 'bg-[#FFC72C] text-[#171614] border-[#D99B00] shadow-xs'
+                                : 'bg-white text-[#57534E] hover:bg-[#F6F1E9] border-[#D8D0C2]'
+                            }`}
+                        >
+                            A+
+                        </button>
+
+                        {needsFullscreenRetry && !isNativeUnsupported && (
+                            <button
+                                type="button"
+                                data-no-touch-booster="true"
+                                data-fullscreen-retry="true"
+                                onClick={retryNativeFullscreen}
+                                onContextMenu={(e) => e.preventDefault()}
+                                className="flex items-center gap-1.5 bg-[#FFF7D6] hover:bg-[#FDE68A] text-[#92400E] px-3 py-1.5 rounded-xl font-black text-xs sm:text-sm border border-[#FFC72C] cursor-pointer touch-manipulation select-none"
+                                title={t('prep.retryFullscreenTooltip')}
+                            >
+                                <Maximize size={14} />
+                                <span>{t('prep.retryFullscreenBtn')}</span>
+                            </button>
+                        )}
+
                         <button
                             type="button"
                             data-no-touch-booster="true"
-                            data-fullscreen-retry="true"
-                            onClick={retryNativeFullscreen}
+                            data-fullscreen-exit={isFullscreen ? 'true' : undefined}
+                            onClick={toggleFullscreen}
                             onContextMenu={(e) => e.preventDefault()}
-                            className="flex items-center gap-1.5 bg-amber-100 hover:bg-amber-200 text-amber-800 px-3 py-2 rounded-lg font-bold text-sm transition-colors border border-amber-300 cursor-pointer touch-manipulation select-none"
-                            title={t('prep.retryFullscreenTooltip')}
+                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black text-xs sm:text-sm transition-colors border cursor-pointer touch-manipulation select-none ${isFullscreen
+                                ? 'bg-[#171614] text-white border-[#171614] hover:bg-[#2E2C28]'
+                                : 'bg-white hover:bg-[#F6F1E9] text-[#171614] border-[#D8D0C2]'
+                            }`}
+                            title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
                         >
-                            <Maximize size={15} />
-                            <span>{t('prep.retryFullscreenBtn')}</span>
+                            {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
+                            <span>{isFullscreen ? t('descansos.exit_fullscreen') : t('prep.tablet')}</span>
                         </button>
-                    )}
 
-                    <button
-                        type="button"
-                        data-no-touch-booster="true"
-                        data-fullscreen-exit={isFullscreen ? 'true' : undefined}
-                        onClick={toggleFullscreen}
-                        onContextMenu={(e) => e.preventDefault()}
-                        className="flex items-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-2 rounded-lg font-bold text-sm transition-colors border border-slate-200 cursor-pointer touch-manipulation select-none"
-                        title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
-                    >
-                        {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
-                        <span className="hidden lg:inline">{isFullscreen ? t('prep.shortExitBtn') : t('prep.tablet')}</span>
-                    </button>
+                        {isFullscreen && (
+                            <button
+                                type="button"
+                                onClick={() => { wakeLock.requestNow() }}
+                                title={wakeLock.isActive ? t('descansos.wake_on_tip') : t('descansos.wake_off_tip')}
+                                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-xs border transition-colors ${wakeLock.isActive
+                                    ? 'bg-[#ECFDF5] text-[#15803D] border-[#BBF7D0] cursor-default'
+                                    : 'bg-[#FFF7D6] text-[#92400E] border-[#FFC72C] animate-pulse'}`}
+                            >
+                                {wakeLock.isActive ? <Sun size={14} /> : <MoonStar size={14} />}
+                            </button>
+                        )}
 
-                    {/* 🔆 Indicador de pantalla siempre encendida (Screen Wake Lock) — solo en Modo Tableta */}
-                    {isFullscreen && (
-                        <button
-                            type="button"
-                            onClick={() => { wakeLock.requestNow() }}
-                            title={wakeLock.isActive ? t('descansos.wake_on_tip') : t('descansos.wake_off_tip')}
-                            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-bold text-xs border transition-colors ${wakeLock.isActive
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 cursor-default'
-                                : 'bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100 animate-pulse'}`}
-                        >
-                            {wakeLock.isActive ? <Sun size={14} /> : <MoonStar size={14} />}
-                            <span className="hidden md:inline">{wakeLock.isActive ? t('descansos.wake_on') : t('descansos.wake_off')}</span>
-                        </button>
-                    )}
-
-                    {showRealPunches && (
-                        <button
-                            onClick={() => pullToastPunches(true)}
-                            disabled={isRefreshingToast}
-                            className="bg-cyan-50 hover:bg-cyan-100 text-cyan-700 border border-cyan-200 px-4 py-2.5 rounded-xl text-base font-black shadow-sm transition-all flex items-center justify-center disabled:opacity-50 min-w-[52px]"
-                            title="Recargar datos de Toast manualmente"
-                        >
-                            <RefreshCw size={20} className={isRefreshingToast ? 'animate-spin' : ''} />
-                        </button>
-                    )}
-
-                    <button
-                        onClick={() => setShowRealPunches(!showRealPunches)}
-                        className={`px-6 py-2.5 rounded-xl text-base tracking-wider font-black shadow-md transition-all flex items-center gap-2 border ${showRealPunches ? 'bg-cyan-600 text-white border-cyan-700 hover:bg-cyan-700 ring-2 ring-cyan-600/30 ring-offset-1' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 border-slate-200'}`}
-                        title="Comparar vs el histórico real de Toast"
-                    >
-                        <History size={20} /> AUDITAR
-                    </button>
+                        {/* Reloj digital en vivo California */}
+                        <div className="flex items-center gap-1.5 bg-[#FFFAF5] border border-[#E5DDD0] px-3 py-1.5 rounded-xl tabular-nums">
+                            <span className="w-2.5 h-2.5 rounded-full bg-[#15803D] shrink-0" />
+                            <span className={`font-black text-[#171614] tracking-tight ${isBoostedText ? 'text-base sm:text-lg' : 'text-sm sm:text-base'}`}>
+                                {mounted ? formatTimeLA(currentTime.getTime()) : '--:--'}
+                            </span>
+                        </div>
+                    </div>
                 </div>
             </header>
 
-            <main className={`p-4 md:p-6 mx-auto transition-all ${isFullscreen ? 'w-full max-w-full' : 'max-w-screen-2xl'}`}>
-                {!isFullscreen && (
-                    <div className="mb-6">
-                        <h2 className="text-2xl font-black text-slate-900">
-                            {showRealPunches ? "Plan vs Realidad (Toast Punches)" : "Smart Timeline"}
-                        </h2>
-                        <p className="text-slate-500 text-sm mt-1">
-                            {showRealPunches
-                                ? "Compara las horas donde la IA programó descansos (línea gruesa) versus a qué hora realmente oprimieron <Break> en el sistema (Líneas Cyan abajo)."
-                                : "Asignación automática basada en volumen de ventas respetando las leyes laborales de CA. (Fondo Brillante = Pico, Gris = Valle)."
-                            }
-                        </p>
-                    </div>
-                )}
-
-                <div className="bg-white border border-slate-200 rounded-xl shadow-xl relative">
-
-                    {/* Operating Hours Background Chart (HEATMAP) */}
-                    {(
-                        <div className="absolute top-10 bottom-0 left-64 right-0 z-[5] pointer-events-none overflow-hidden rounded-br-xl">
-                            {Array.from({ length: TOTAL_HOURS }).map((_, i) => {
-                                const h = START_HOUR + i;
-                                const safeOperatingHours = Array.isArray(operatingHours) ? operatingHours : [];
-                                const hData = safeOperatingHours.find(o => o.hour === h || o.hour === (h >= 24 ? h - 24 : -1));
-                                let sales = hData?.projected_sales || 0;
-
-                                // ── NORMALIZACIÓN PER-TURNO ──
-                                // Cada hora se normaliza contra el MAX de su PROPIA ventana (AM o PM),
-                                // NO contra el max global del día. Así el rush AM (ej: 12pm=$600)
-                                // se ve tan intenso como el rush PM (ej: 7pm=$900) visualmente.
-                                // AM window: 6-16, PM window: 17-28
-                                const isAmHour = h >= 6 && h < 17;
-                                let maxSales = 0;
-
-                                if (safeOperatingHours.length > 0) {
-                                    const windowStart = isAmHour ? 6 : 17;
-                                    const windowEnd = isAmHour ? 17 : 29;
-                                    for (const o of safeOperatingHours) {
-                                        const oH = Number(o.hour);
-                                        if (oH >= windowStart && oH < windowEnd && (o.projected_sales || 0) > maxSales) {
-                                            maxSales = o.projected_sales || 0;
-                                        }
-                                    }
-                                    // Fallback: si la ventana no tiene datos, usar max global
-                                    if (maxSales < 10) {
-                                        maxSales = Math.max(...safeOperatingHours.map(o => o.projected_sales || 0));
-                                    }
-                                }
-
-                                // Fallback dinámico si no hay histórico: curva típica de afluencia (Rush de Mediodía y Tarde)
-                                if (maxSales < 10) {
-                                    const baseMockCurve: Record<number, number> = {
-                                        6: 10, 7: 30, 8: 80, 9: 150,
-                                        10: 300, 11: 600, 12: 950, 13: 850, 14: 400, 15: 250, 16: 300,
-                                        17: 500, 18: 800, 19: 900, 20: 750, 21: 500, 22: 300, 23: 150,
-                                        24: 50, 25: 20, 26: 10, 27: 5
-                                    };
-                                    sales = baseMockCurve[h] || 0;
-                                    maxSales = 950;
-                                }
-                                const intensity = maxSales > 0 ? sales / maxSales : 0;
-                                let bgColor = '';
-                                let peakLabel = '';
-                                let labelColor = '';
-
-                                // Colores alineados con el engine:
-                                // Engine: MEAL block >= 0.80, REST block >= 0.65
-                                // Visual: solo las horas que el engine BLOQUEA se ven calientes
-                                if (intensity >= 0.95) {
-                                    bgColor = `rgba(185, 28, 28, 0.40)`;
-                                    peakLabel = 'MAX';
-                                    labelColor = 'text-red-800';
-                                } else if (intensity >= 0.85) {
-                                    bgColor = `rgba(220, 38, 38, 0.30)`;
-                                } else if (intensity >= 0.80) {
-                                    bgColor = `rgba(239, 68, 68, 0.22)`;
-                                } else if (intensity >= 0.70) {
-                                    bgColor = `rgba(249, 115, 22, 0.16)`;
-                                } else if (intensity >= 0.60) {
-                                    bgColor = `rgba(251, 146, 60, 0.10)`;
-                                } else if (intensity >= 0.45) {
-                                    bgColor = `rgba(253, 230, 138, 0.07)`;
-                                } else if (intensity > 0.25) {
-                                    bgColor = `rgba(254, 243, 199, 0.05)`;
-                                }
-
-                                return (
-                                    <div
-                                        key={i}
-                                        className="absolute top-0 bottom-0 border-l border-slate-200/60 transition-colors duration-700"
-                                        style={{
-                                            left: `${(i / TOTAL_HOURS) * 100}%`,
-                                            width: `${(1 / TOTAL_HOURS) * 100}%`,
-                                            backgroundColor: bgColor
-                                        }}
-                                    >
-                                        {peakLabel && (
-                                            <div className={`absolute top-0 w-full text-center font-extrabold text-[10px] uppercase tracking-widest pt-2.5 drop-shadow-sm/50 ${labelColor}`}>
-                                                {peakLabel}
-                                            </div>
-                                        )}
-                                    </div>
-                                )
-                            })}
+            <main className="w-full max-w-full px-2.5 sm:px-4 py-3 space-y-3">
+                {/* ═══ BANDA SUPERIOR DE 3 TARJETAS — RADAR DE RUSH EN VIVO (OPCIÓN B) ═══ */}
+                <section className="grid grid-cols-1 md:grid-cols-3 gap-2.5 sm:gap-3">
+                    {/* Tarjeta 1: Cuenta Regresiva / Estado del Rush */}
+                    <div className="bg-white rounded-2xl border border-[#E8DFD3] border-l-4 border-l-[#DA291C] px-4 py-3 shadow-2xs flex flex-col justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-[#DA291C]">
+                                <Flame size={15} className="shrink-0" />
+                                <span>
+                                    {rushCardBadge}
+                                    {liveRadar.rushStartHour !== null ? ` · ${formatAxisHour(liveRadar.rushStartHour)}` : ''}
+                                </span>
+                            </div>
+                            {liveRadar.rushAvgSales > 0 && (
+                                <span className="text-xs font-black text-[#57534E] tabular-nums bg-[#FFF7D6] border border-[#F5D26B] px-2 py-0.5 rounded-full">
+                                    ${liveRadar.rushAvgSales.toLocaleString('en-US')}/h
+                                </span>
+                            )}
                         </div>
-                    )}
 
-                    {/* Timeline Headers */}
-                    <div className={`flex border-b border-slate-200 bg-slate-50 relative sticky ${isFullscreen ? 'top-[210px] md:top-[80px]' : 'top-[270px] md:top-[144px]'} z-40 shadow-sm rounded-t-xl transition-all duration-300`}>
-                        <div className="w-64 shrink-0 border-r border-slate-200 p-3 text-sm font-black text-slate-500 uppercase tracking-wider flex items-center bg-slate-50 rounded-tl-xl">
-                            Employee
-                        </div>
-                        <div id="timeline-header" className="flex-1 relative h-10 bg-slate-50 rounded-tr-xl">
-                            {Array.from({ length: TOTAL_HOURS }).map((_, i) => (
-                                <div
-                                    key={i}
-                                    className="absolute top-0 bottom-0 border-l border-slate-200 flex items-center px-1"
-                                    style={{ left: `${(i / TOTAL_HOURS) * 100}%` }}
-                                >
-                                    <span className="text-[13px] text-slate-500 font-bold whitespace-nowrap drop-shadow-sm">
-                                        {formatHour(START_HOUR + i)}
-                                    </span>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-
-                    {/* Employees Rows */}
-                    <div className="divide-y divide-slate-100 relative">
-                        {activeEmployees.length === 0 ? (
-                            <div className="p-8 text-center text-slate-500">No scheduled shifts or Toast records for this day.</div>
-                        ) : activeEmployees.map((emp) => {
-                            // Link con los turnos inteligentes activos (excluye turnos ocultos/ausentes)
-                            const shift = smartShifts.find(s => String(s.employee_id) === String(emp.id) && !(s as any)._isAbsent)
-                            const isOff = !shift
-
-                            const empPunch = punches.find(p => p.employee_toast_guid === emp.toast_guid)
-
-                            return (
-                                <div key={emp.id} className="flex hover:bg-slate-50 transition-colors group relative z-10 focus-within:z-50 hover:z-50">
-                                    <div
-                                        data-touch-tap="true"
-                                        onClick={() => setAbsentModalEmp(emp)}
-                                        title="Click para editar turno o descansos"
-                                        className="w-64 shrink-0 border-r border-slate-100 p-3 flex flex-col justify-center bg-white backdrop-blur cursor-pointer active:bg-indigo-50/70 transition-colors select-none touch-manipulation"
-                                    >
-                                        <div
-                                            className="text-lg leading-tight font-black truncate transition-colors text-slate-800 group-hover:text-indigo-600"
-                                        >
-                                            {emp.first_name} {emp.last_name}
-                                        </div>
-                                        {(() => {
-                                            // Resolver el título real del puesto asignado al turno de hoy (apoyo temporal o Toast)
-                                            const jobTitle = resolveShiftRoleTitle(shift || {}, emp, allJobs) || (shift as any)?.job_title || '';
-                                            const activeTempRole = shift ? extractTempFloorRole(shift.notes) : null;
-                                            return jobTitle ? (
-                                                <div className="text-xs font-bold text-blue-500 truncate mt-0.5 uppercase tracking-wide flex items-center flex-wrap gap-1">
-                                                    <span className="truncate">{jobTitle}</span>
-                                                    {activeTempRole && (
-                                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-black normal-case tracking-normal">
-                                                            {t('descansos.temp_role_badge')}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                            ) : null;
-                                        })()}
-                                        {isOff ? (
-                                            <div className="text-sm text-slate-400 font-bold mt-0.5">OFF</div>
-                                        ) : (
-                                            <div className="text-sm text-slate-600 font-bold mt-1">
-                                                {new Date(shift.start_time).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit' })} - {new Date(shift.end_time).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit' })}
-                                            </div>
-                                        )}
-                                        {showRealPunches && empPunch && (
-                                            <div className="text-xs text-cyan-600 mt-1 uppercase font-bold">
-                                                Toast: {new Date(empPunch.clock_in).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit' })}
-                                            </div>
-                                        )}
-                                    </div>
-
-                                    <div className={`flex-1 relative py-2 ${showRealPunches ? 'min-h-[80px]' : 'min-h-[60px]'}`}>
-
-                                        {!isOff && (
-                                            <motion.div
-                                                initial={{ opacity: 0, scaleX: 0 }}
-                                                animate={{ opacity: 1, scaleX: 1 }}
-                                                style={{
-                                                    left: `${getTimelinePosition(shift.start_time)}%`,
-                                                    width: `${getTimelineWidth(shift.start_time, shift.end_time)}%`,
-                                                    transformOrigin: 'left'
-                                                }}
-                                                className={`absolute ${showRealPunches ? 'top-3' : 'top-1/2 -translate-y-1/2'} h-9 bg-indigo-100 border border-indigo-200 rounded-md flex items-center overflow-visible z-[70] shadow-sm`}
-                                            >
-                                                {/* Scheduled Breaks */}
-                                                {shift.breaks_schedule?.map((b: any, idx: number) => {
-                                                    const subLeft = getTimelinePosition(b.start_time)
-                                                    const posLeft = getTimelinePosition(shift.start_time)
-                                                    const wPct = getTimelineWidth(shift.start_time, shift.end_time)
-                                                    let relativeLeft = ((subLeft - posLeft) / wPct) * 100
-                                                    if (relativeLeft < 0) relativeLeft = 0;
-                                                    const bWidth = getTimelineWidth(b.start_time, b.end_time)
-                                                    let relativeWidth = (bWidth / wPct) * 100
-
-                                                    const isMeal = b.type === 'meal_30'
-
-                                                    return (
-                                                        <DraggableBreakBlock
-                                                            key={`plan-${idx}-${b.start_time}`}
-                                                            b={b}
-                                                            idx={idx}
-                                                            shift={shift}
-                                                            isMeal={isMeal}
-                                                            relativeLeft={relativeLeft}
-                                                            relativeWidth={relativeWidth}
-                                                            handleBreakDragEnd={handleBreakDragEnd}
-                                                            handleResetBreakToAI={handleResetBreakToAI}
-                                                            allShifts={smartShifts}
-                                                            isTabletMode={isFullscreen}
-                                                        />
-                                                    )
-                                                })}
-                                            </motion.div>
-                                        )}
-
-                                        {showRealPunches && empPunch && (
-                                            <motion.div
-                                                initial={{ opacity: 0 }}
-                                                animate={{ opacity: 1 }}
-                                                style={{
-                                                    left: `${getTimelinePosition(empPunch.clock_in)}%`,
-                                                    width: `${getTimelineWidth(empPunch.clock_in, empPunch.clock_out)}%`,
-                                                }}
-                                                className="absolute bottom-3 h-4 bg-cyan-900/50 border-b-2 border-cyan-500/50 rounded-sm flex items-center overflow-visible z-10 hover:z-[80] focus-within:z-[80]"
-                                            >
-                                                {empPunch.breaks && Array.isArray(empPunch.breaks) && empPunch.breaks.map((rb: any, idx: number) => {
-                                                    if (!rb.inDate) return null;
-                                                    const rLeft = getTimelinePosition(rb.inDate)
-                                                    const pLeft = getTimelinePosition(empPunch.clock_in)
-                                                    const pWidth = getTimelineWidth(empPunch.clock_in, empPunch.clock_out)
-
-                                                    const relativeLeft = ((rLeft - pLeft) / pWidth) * 100
-                                                    const currentOutDate = rb.outDate || new Date().toISOString()
-                                                    const rWidth = getTimelineWidth(rb.inDate, currentOutDate)
-                                                    const relativeWidth = (rWidth / pWidth) * 100
-
-                                                    const durationMins = (new Date(currentOutDate).getTime() - new Date(rb.inDate).getTime()) / 60000;
-                                                    const isRealMeal = durationMins > 20;
-
-                                                    return (
-                                                        <div
-                                                            key={`real-${idx}`}
-                                                            tabIndex={0}
-                                                            className={`absolute top-0 bottom-0 rounded border border-cyan-400 group/rbreak cursor-help focus:outline-none ${isRealMeal ? 'bg-cyan-500' : 'bg-teal-400'}`}
-                                                            style={{
-                                                                left: `${relativeLeft}%`,
-                                                                width: `${relativeWidth}%`,
-                                                            }}
-                                                        >
-                                                            <div className="opacity-0 group-hover/rbreak:opacity-100 group-focus/rbreak:opacity-100 group-active/rbreak:opacity-100 absolute -top-12 left-1/2 -translate-x-1/2 bg-slate-800 text-cyan-300 text-[14px] font-bold px-3 py-1.5 rounded whitespace-nowrap shadow-lg pointer-events-none z-50 transition-opacity">
-                                                                {isRealMeal ? 'Lunch Real' : 'Break Real'}: {durationMins.toFixed(0)} min<br />
-                                                                {new Date(rb.inDate).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
-                                                            </div>
-                                                        </div>
-                                                    )
-                                                })}
-                                            </motion.div>
-                                        )}
-                                    </div>
-                                </div>
-                            )
-                        })}
-                    </div>
-
-                    {/* LINEA MORADA HORA ACTUAL */}
-                    {isTodayLineVisible && (
-                        <div className="absolute top-0 bottom-0 left-64 right-0 pointer-events-none z-[60] rounded-r-xl overflow-hidden">
-                            <div
-                                className="absolute top-0 bottom-0 w-[10px] -translate-x-[5px] pointer-events-auto cursor-help group/timeline z-50 flex flex-col items-center"
-                                style={{ left: `${currentTimeLeft}%` }}
-                            >
-                                {/* Línea visible central */}
-                                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[3px] h-full bg-fuchsia-600 shadow-[0_0_12px_rgba(192,38,211,0.8)] group-hover/timeline:w-[5px] transition-all duration-200"></div>
-
-                                {/* Contenedor pegajoso para que el Tooltip baje junto con el scroll del usuario */}
-                                <div className="sticky top-[220px] md:top-[160px] self-center flex flex-col items-center mt-20 pointer-events-none">
-                                    {/* Punto focal brillante */}
-                                    <div className="w-3 h-3 rounded-full bg-fuchsia-400 border-[2px] border-white shadow-[0_0_10px_rgba(192,38,211,1)] opacity-0 group-hover/timeline:opacity-100 transition-opacity mb-2"></div>
-
-                                    {/* Tooltip Globo */}
-                                    <div className="opacity-0 group-hover/timeline:opacity-100 bg-slate-900 border border-fuchsia-500/50 text-white text-[13px] font-bold px-4 py-2 rounded-lg shadow-2xl transition-all duration-300 whitespace-nowrap z-[60] translate-y-2 group-hover/timeline:translate-y-0 text-center">
-                                        <div className="text-slate-400 text-[10px] uppercase tracking-widest mb-0.5">Real Time</div>
-                                        <div className="text-fuchsia-400 text-lg tabular-nums tracking-tight">
-                                            {currentTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
-                                        </div>
-                                    </div>
-                                </div>
+                        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                            <div className={`font-black text-[#171614] tabular-nums leading-none ${isBoostedText ? 'text-2xl sm:text-3xl' : 'text-xl sm:text-2xl'}`}>
+                                {rushHeadlineText}
+                            </div>
+                            <div className={`text-xs sm:text-sm font-bold flex items-center gap-1 ${liveRadar.mealsCrossingRush > 0 ? 'text-[#DA291C]' : 'text-[#15803D]'}`}>
+                                {liveRadar.mealsCrossingRush > 0 ? (
+                                    <>
+                                        <AlertTriangle size={14} className="shrink-0" />
+                                        <span>{t('descansos.meals_crossing_rush_warn').replace('{crossing}', String(liveRadar.mealsCrossingRush))}</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <CheckCircle2 size={14} className="shrink-0" />
+                                        <span>
+                                            {liveRadar.mealsTotal > 0
+                                                ? t('descansos.meals_before_rush_ok')
+                                                      .replace('{done}', String(liveRadar.mealsBeforeRush))
+                                                      .replace('{total}', String(liveRadar.mealsTotal))
+                                                : t('descansos.no_meals_in_rush')}
+                                        </span>
+                                    </>
+                                )}
                             </div>
                         </div>
-                    )}
-                </div>
 
-                <div className="mt-6 flex items-center justify-between">
-                    <div className="bg-white border border-slate-200 p-4 rounded-xl flex items-center gap-6 shadow-sm">
-                        <div className="flex items-center gap-2">
-                            <div className="w-4 h-4 bg-amber-500 rounded"></div>
-                            <span className="text-xs font-bold text-slate-700">Meal (30 min)</span>
+                        {/* Barra de progreso Oro -> Naranja -> Rojo Gavilán */}
+                        <div className="w-full h-2.5 bg-[#F3ECE0] rounded-full overflow-hidden">
+                            <div
+                                className="h-full rounded-full transition-all duration-500"
+                                style={{
+                                    width: `${Math.max(8, liveRadar.rushProgressPct)}%`,
+                                    background: 'linear-gradient(90deg, #FFC72C 0%, #FE5000 60%, #DA291C 100%)'
+                                }}
+                            />
                         </div>
-                        <div className="flex items-center gap-2">
-                            <div className="w-4 h-4 bg-emerald-500 rounded"></div>
-                            <span className="text-xs font-bold text-slate-700">Rest (10 min)</span>
+                    </div>
+
+                    {/* Tarjeta 2: En Descanso Ahora (con cuenta regresiva real) */}
+                    <div className="bg-white rounded-2xl border border-[#E8DFD3] border-l-4 border-l-[#15803D] px-4 py-3 shadow-2xs flex flex-col justify-between gap-2">
+                        <div className="flex items-center justify-between">
+                            <span className="text-xs font-black uppercase tracking-wider text-[#15803D] flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-[#15803D]" />
+                                {t('descansos.on_break_now').replace('{count}', String(liveRadar.activeBreaksNow.length))}
+                            </span>
                         </div>
-                        {showRealPunches && (
-                            <div className="flex items-center gap-2 ml-4 pl-4 border-l border-slate-300">
-                                <div className="w-4 h-4 bg-cyan-500 rounded"></div>
-                                <span className="text-xs font-bold text-cyan-700">Break Real Toast</span>
+
+                        {liveRadar.activeBreaksNow.length === 0 ? (
+                            <div className="flex-1 flex items-center text-sm font-bold text-[#57534E] bg-[#F8FAF7] border border-[#E2EDE0] rounded-xl px-3 py-2">
+                                <CheckCircle2 size={16} className="text-[#15803D] mr-2 shrink-0" />
+                                <span>{t('descansos.all_on_floor')}</span>
+                            </div>
+                        ) : (
+                            <div className="space-y-1.5">
+                                {liveRadar.activeBreaksNow.slice(0, 2).map((ab, idx) => (
+                                    <div key={`${ab.shiftId}-${idx}`} className="bg-[#F4FAF5] border border-[#CFEAD4] rounded-xl px-3 py-1.5">
+                                        <div className="flex items-center justify-between gap-2 text-xs sm:text-sm font-black text-[#171614]">
+                                            <span className="truncate flex items-center gap-1.5">
+                                                <span className={`w-2 h-2 rounded-full shrink-0 ${ab.type === 'meal_30' ? 'bg-[#FFC72C]' : 'bg-[#15803D]'}`} />
+                                                {ab.shortName}
+                                            </span>
+                                            <span className="shrink-0 text-[#15803D] tabular-nums font-black">
+                                                {ab.type === 'meal_30' ? t('descansos.meal_full_label') : t('descansos.break_full_label')} · {t('descansos.remaining_short').replace('{time}', `${ab.remainingMin}m`)}
+                                            </span>
+                                        </div>
+                                        <div className="w-full h-1.5 bg-[#DCEFE0] rounded-full overflow-hidden mt-1">
+                                            <div
+                                                className={`h-full rounded-full ${ab.remainingMin <= 5 ? 'bg-[#FE5000]' : 'bg-[#15803D]'}`}
+                                                style={{ width: `${ab.elapsedPct}%` }}
+                                            />
+                                        </div>
+                                    </div>
+                                ))}
                             </div>
                         )}
                     </div>
-                </div>
+
+                    {/* Tarjeta 3: Próximos en Salir + Cobertura en Rush y 5ª Hora CA */}
+                    <div className="bg-white rounded-2xl border border-[#E8DFD3] border-l-4 border-l-[#FFC72C] px-4 py-3 shadow-2xs flex flex-col justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-black uppercase tracking-wider text-[#B45309]">
+                                {nextUpFirstTime
+                                    ? t('descansos.up_next_at').replace('{time}', nextUpFirstTime)
+                                    : t('descansos.up_next_title')}
+                            </span>
+                        </div>
+
+                        {liveRadar.upcomingBreaks.length === 0 ? (
+                            <div className="text-xs sm:text-sm font-bold text-[#78716C] py-1">
+                                {t('descansos.no_upcoming_breaks')}
+                            </div>
+                        ) : (
+                            <div className="space-y-1">
+                                {liveRadar.upcomingBreaks.slice(0, 2).map((up, idx) => (
+                                    <div key={`${up.shiftId}-${idx}`} className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+                                        <span className="font-black text-[#171614] truncate">
+                                            {up.employeeName} <span className="font-bold text-[#78716C]">({up.roleLabel})</span>
+                                        </span>
+                                        <span className={`shrink-0 px-2 py-0.5 rounded-md font-black text-xs tabular-nums ${up.type === 'meal_30'
+                                            ? 'bg-[#FFF7D6] text-[#171614] border border-[#FFC72C]'
+                                            : 'bg-[#ECFDF5] text-[#15803D] border border-[#BBF7D0]'
+                                        }`}>
+                                            {formatTimeLA(up.startIso)} · {up.type === 'meal_30' ? t('descansos.meal_pill_label') : t('descansos.break_pill_label')}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        {/* Badges de Cobertura Rush + 5ª Hora CA */}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#F3ECE0]">
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] sm:text-xs font-black border ${liveRadar.cashiersFreeInRush >= liveRadar.cashiersTotal
+                                ? 'bg-[#ECFDF5] text-[#15803D] border-[#BBF7D0]'
+                                : 'bg-[#FFF7D6] text-[#92400E] border-[#FFC72C]'
+                            }`}>
+                                {t('descansos.cov_cashiers')} {liveRadar.cashiersFreeInRush}/{liveRadar.cashiersTotal}{liveRadar.cashiersFreeInRush >= liveRadar.cashiersTotal ? ' ✓' : ''}
+                            </span>
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] sm:text-xs font-black border ${liveRadar.cooksFreeInRush >= liveRadar.cooksTotal
+                                ? 'bg-[#ECFDF5] text-[#15803D] border-[#BBF7D0]'
+                                : 'bg-[#FFF7D6] text-[#92400E] border-[#FFC72C]'
+                            }`}>
+                                {t('descansos.cov_kitchen')} {liveRadar.cooksFreeInRush}/{liveRadar.cooksTotal}{liveRadar.cooksFreeInRush >= liveRadar.cooksTotal ? ' ✓' : ''}
+                            </span>
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] sm:text-xs font-black border ${liveRadar.ca5thPct === 100
+                                ? 'bg-[#ECFDF5] text-[#15803D] border-[#BBF7D0]'
+                                : 'bg-[#FEF2F2] text-[#DA291C] border-[#FECACA]'
+                            }`}>
+                                <ShieldCheck size={12} />
+                                {t('descansos.cov_ca5')} {liveRadar.ca5thPct}%
+                            </span>
+                        </div>
+                    </div>
+                </section>
+
+                {/* ═══ TIMELINE 100% ANCHO COMPLETO — PRESIÓN DE VENTAS + ZONA RUSH + BLOQUES GIGANTES ═══ */}
+                <section className="bg-white border border-[#E8DFD3] rounded-2xl shadow-sm relative overflow-visible">
+                    {/* Banda de Presión de Ventas + Eje de Horas (Sticky) */}
+                    <div className={`sticky ${isFullscreen ? 'top-[62px]' : 'top-[116px] lg:top-[62px]'} z-40 bg-white border-b border-[#E5DDD0] rounded-t-2xl shadow-2xs`}>
+                        {/* Fila 1: Gráfica de Barras de Presión de Ventas + Pill RUSH */}
+                        <div className="flex items-end border-b border-[#F3ECE0] pt-7 pb-1.5">
+                            <div className={`${empColWidthClass} shrink-0 border-r border-[#EFE8DC] px-3 sm:px-4 pb-1 flex items-center justify-between`}>
+                                <span className="text-xs sm:text-sm font-black text-[#171614] tracking-tight">
+                                    {t('descansos.sales_pressure')}
+                                </span>
+                            </div>
+
+                            <div className="flex-1 relative h-12 sm:h-14">
+                                {/* Pill sólido rojo RUSH centrado sobre las columnas de pico */}
+                                {rushZoneBounds && (
+                                    <div
+                                        className="absolute -top-6 z-20 flex justify-center pointer-events-none"
+                                        style={{ left: `${rushZoneBounds.leftPct}%`, width: `${rushZoneBounds.widthPct}%` }}
+                                    >
+                                        <span className="inline-flex items-center gap-1 bg-[#DA291C] text-white text-[11px] sm:text-xs font-black px-2.5 py-0.5 rounded-full shadow-xs whitespace-nowrap tracking-wide">
+                                            <Flame size={12} className="text-[#FFC72C] shrink-0" />
+                                            {viewMode === '24h'
+                                                ? t('descansos.rush_zone_short').replace('{range}', liveRadar.rushRangeLabel)
+                                                : t('descansos.rush_zone_no_meals').replace('{range}', liveRadar.rushRangeLabel)}
+                                        </span>
+                                    </div>
+                                )}
+
+                                {/* Pill rojo de Hora Actual arriba del marcador */}
+                                {showCurrentTimeInWindow && (
+                                    <div
+                                        className="absolute -top-6 -translate-x-1/2 z-30 pointer-events-none"
+                                        style={{ left: `${currentTimeWindowLeft}%` }}
+                                    >
+                                        <span className="inline-block bg-[#171614] text-[#FFC72C] border border-[#DA291C] text-[11px] font-black px-2 py-0.5 rounded-md shadow-sm whitespace-nowrap tabular-nums">
+                                            {formatTimeLA(currentTime.getTime())}
+                                        </span>
+                                    </div>
+                                )}
+
+                                {/* Barras de Presión de Ventas alineadas por hora */}
+                                <div className="absolute inset-0 flex items-end">
+                                    {rushProfile.bars.map((bar) => {
+                                        const barHeightPct = Math.max(12, Math.round(bar.intensity * 100));
+                                        const barColor =
+                                            bar.tier === 'rush'
+                                                ? 'bg-[#DA291C]'
+                                                : bar.tier === 'warm'
+                                                  ? 'bg-[#FE5000]'
+                                                  : bar.tier === 'mid'
+                                                    ? 'bg-[#FFC72C]'
+                                                    : 'bg-[#FDE68A]';
+                                        return (
+                                            <div
+                                                key={bar.hour}
+                                                className="flex-1 h-full flex items-end px-1 sm:px-1.5 border-l border-[#F3ECE0] first:border-l-0"
+                                                title={`${formatAxisHour(bar.hour)}: $${Math.round(bar.sales).toLocaleString('en-US')}`}
+                                            >
+                                                <div
+                                                    className={`w-full rounded-t-md transition-all duration-500 ${barColor}`}
+                                                    style={{ height: `${barHeightPct}%` }}
+                                                />
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Fila 2: Eje de Horas limpio (también es el anchor #timeline-header para cálculo exacto de arrastre) */}
+                        <div className="flex bg-[#FFFAF5] h-9 items-center">
+                            <div className={`${empColWidthClass} shrink-0 border-r border-[#E5DDD0] px-3 sm:px-4 h-full flex items-center text-[11px] font-black uppercase tracking-wider text-[#78716C]`}>
+                                <Users size={13} className="mr-1.5 text-[#DA291C]" />
+                                {visibleEmployees.length} {t('descansos.in_shift') || (language === 'es' ? 'en turno' : 'on shift')}
+                            </div>
+                            <div id="timeline-header" className="flex-1 relative h-full">
+                                {rushProfile.bars.map((bar, i) => (
+                                    <div
+                                        key={bar.hour}
+                                        className={`absolute top-0 bottom-0 border-l border-[#E8DFD3] flex items-center px-1.5 ${bar.isRush ? 'bg-[#DA291C]/[0.06]' : ''}`}
+                                        style={{
+                                            left: `${(i / activeViewWindow.totalHours) * 100}%`,
+                                            width: `${(1 / activeViewWindow.totalHours) * 100}%`,
+                                        }}
+                                    >
+                                        <span className={`whitespace-nowrap tabular-nums font-black ${bar.isRush ? 'text-[#DA291C]' : 'text-[#57534E]'} ${viewMode === '24h' ? 'text-[11px]' : 'text-xs sm:text-[13px]'}`}>
+                                            {formatAxisHour(bar.hour)}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Cuerpo de Filas Agrupadas + Carril Zona Rush + Línea Actual */}
+                    <div className="relative">
+                        {/* Fondo de columnas de horas + Carril punteado rojo de Zona Rush */}
+                        <div className={`absolute top-0 bottom-0 right-0 pointer-events-none z-[1] ${isBoostedText ? 'left-52 sm:left-60 xl:left-64' : 'left-44 sm:left-56 xl:left-60'}`}>
+                            {rushProfile.bars.map((bar, i) => (
+                                <div
+                                    key={bar.hour}
+                                    className="absolute top-0 bottom-0 border-l border-[#F1EAE0]"
+                                    style={{
+                                        left: `${(i / activeViewWindow.totalHours) * 100}%`,
+                                        width: `${(1 / activeViewWindow.totalHours) * 100}%`,
+                                    }}
+                                />
+                            ))}
+                            {rushZoneBounds && (
+                                <div
+                                    className="absolute top-0 bottom-0 bg-[#DA291C]/[0.05] border-x-2 border-dashed border-[#DA291C]/55"
+                                    style={{
+                                        left: `${rushZoneBounds.leftPct}%`,
+                                        width: `${rushZoneBounds.widthPct}%`,
+                                    }}
+                                />
+                            )}
+                        </div>
+
+                        {/* Línea vertical roja de Hora Actual */}
+                        {showCurrentTimeInWindow && (
+                            <div className={`absolute top-0 bottom-0 right-0 pointer-events-none z-[35] ${isBoostedText ? 'left-52 sm:left-60 xl:left-64' : 'left-44 sm:left-56 xl:left-60'}`}>
+                                <div
+                                    className="absolute top-0 bottom-0 w-[2.5px] -translate-x-1/2 bg-[#DA291C] shadow-[0_0_8px_rgba(218,41,28,0.45)]"
+                                    style={{ left: `${currentTimeWindowLeft}%` }}
+                                />
+                            </div>
+                        )}
+
+                        {groupedVisibleEmployees.length === 0 ? (
+                            <div className="p-10 text-center space-y-3 relative z-10">
+                                <p className="text-base font-bold text-[#57534E]">
+                                    {t('descansos.no_shifts_in_shift_window').replace('{mode}', viewMode.toUpperCase())}
+                                </p>
+                                {viewMode !== '24h' && activeEmployees.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setViewMode('24h')}
+                                        className="px-4 py-2 rounded-xl bg-[#DA291C] hover:bg-[#B01F15] text-white text-sm font-black shadow-xs transition-colors"
+                                    >
+                                        {t('descansos.view_all_24h')}
+                                    </button>
+                                )}
+                            </div>
+                        ) : (
+                            groupedVisibleEmployees.map((group) => (
+                                <div key={group.key} className="relative z-10 hover:z-[80] focus-within:z-[80]">
+                                    {/* Encabezado limpio de grupo (LÍDERES / CAJEROS / COCINA) */}
+                                    <div className="flex items-center justify-between px-3 sm:px-4 py-1.5 bg-[#FAF5EC]/95 border-y border-[#ECE4D7]">
+                                        <span className="text-[11px] sm:text-xs font-black uppercase tracking-widest text-[#78716C] flex items-center gap-2">
+                                            <span className={`w-2 h-2 rounded-full ${group.key === 'leaders' ? 'bg-[#FFC72C]' : group.key === 'cashiers' ? 'bg-[#DA291C]' : 'bg-[#FE5000]'}`} />
+                                            {group.label}
+                                            <span className="bg-white border border-[#E5DDD0] text-[#171614] px-2 py-0.5 rounded-full text-[10px] font-black">
+                                                {group.items.length}
+                                            </span>
+                                        </span>
+                                    </div>
+
+                                    <div className="divide-y divide-[#F1EAE0]">
+                                        {group.items.map(({ emp, shift, roleTitle }) => {
+                                            const isOff = !shift;
+                                            const empPunch = punches.find(p => p.employee_toast_guid === emp.toast_guid);
+                                            const activeTempRole = shift ? extractTempFloorRole(shift.notes) : null;
+                                            const shiftSegment = shift
+                                                ? getClippedSegmentInWindow(shift.start_time, shift.end_time, activeViewWindow)
+                                                : { leftPct: 0, widthPct: 0, visible: false };
+
+                                            const rowMinHeight = showRealPunches
+                                                ? isBoostedText
+                                                    ? 'min-h-[96px]'
+                                                    : 'min-h-[86px]'
+                                                : isBoostedText
+                                                  ? 'min-h-[76px]'
+                                                  : 'min-h-[66px]';
+
+                                            return (
+                                                <div
+                                                    key={emp.id}
+                                                    className="flex hover:bg-[#FFF9EE]/60 transition-colors group relative focus-within:z-50 hover:z-50"
+                                                >
+                                                    {/* Columna Izquierda: Nombre GRANDE + Rol + Horario */}
+                                                    <div
+                                                        data-touch-tap="true"
+                                                        onClick={() => setAbsentModalEmp(emp)}
+                                                        title="Click para editar turno, descansos o ausencia"
+                                                        className={`${empColWidthClass} shrink-0 border-r border-[#E8DFD3] px-3 sm:px-4 py-2.5 flex flex-col justify-center bg-white/95 cursor-pointer active:bg-[#FFF7D6] transition-colors select-none touch-manipulation`}
+                                                    >
+                                                        <div className={`leading-tight font-black text-[#171614] group-hover:text-[#DA291C] transition-colors truncate ${isBoostedText ? 'text-[17px] sm:text-[19px]' : 'text-[15px] sm:text-[17px]'}`}>
+                                                            {emp.first_name} {emp.last_name}
+                                                        </div>
+                                                        <div className="flex items-center flex-wrap gap-1.5 mt-0.5">
+                                                            {roleTitle && (
+                                                                <span className="text-[11px] font-extrabold text-[#78716C] uppercase tracking-wide truncate">
+                                                                    {roleTitle}
+                                                                </span>
+                                                            )}
+                                                            {activeTempRole && (
+                                                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#FFF7D6] border border-[#FFC72C] text-[#92400E] text-[10px] font-black">
+                                                                    {t('descansos.temp_role_badge')}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        {isOff ? (
+                                                            <div className="text-xs text-[#A8A29E] font-bold mt-0.5">OFF</div>
+                                                        ) : (
+                                                            <div className={`text-[#57534E] font-bold tabular-nums mt-0.5 ${isBoostedText ? 'text-xs sm:text-sm' : 'text-xs'}`}>
+                                                                {formatTimeLA(shift.start_time)} – {formatTimeLA(shift.end_time)}
+                                                            </div>
+                                                        )}
+                                                        {showRealPunches && empPunch && (
+                                                            <div className="text-[11px] text-cyan-700 mt-0.5 font-black tabular-nums">
+                                                                Toast: {formatTimeLA(empPunch.clock_in)}
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    {/* Pista del Timeline (100% ancho restante) */}
+                                                    <div className={`flex-1 relative ${rowMinHeight}`}>
+                                                        {/* Barra sutil de jornada de fondo */}
+                                                        {!isOff && shiftSegment.visible && (
+                                                            <div
+                                                                style={{
+                                                                    left: `${shiftSegment.leftPct}%`,
+                                                                    width: `${shiftSegment.widthPct}%`,
+                                                                }}
+                                                                className={`absolute ${showRealPunches ? 'top-2.5 h-12' : 'top-1/2 -translate-y-1/2 h-11'} bg-[#F4EFE6]/75 border border-[#E5DDD0] rounded-xl pointer-events-none z-[5]`}
+                                                            />
+                                                        )}
+
+                                                        {/* Píldoras GRANDES y arrastrables de Comida (30m) y Break (10m) */}
+                                                        {!isOff &&
+                                                            (shift.breaks_schedule || []).map((b: any, idx: number) => {
+                                                                const rawLeftPct = getRawPositionInWindow(b.start_time, activeViewWindow);
+                                                                const rawEndPct = getRawPositionInWindow(b.end_time, activeViewWindow);
+                                                                if (rawEndPct <= -2 || rawLeftPct >= 102) return null;
+
+                                                                const clampedLeft = Math.max(0.5, Math.min(91, rawLeftPct));
+                                                                const naturalWidthPct = Math.max(2, rawEndPct - rawLeftPct);
+                                                                const isMeal = b.type === 'meal_30';
+
+                                                                return (
+                                                                    <DraggableBreakBlock
+                                                                        key={`plan-${idx}-${b.start_time}-${viewMode}`}
+                                                                        b={b}
+                                                                        idx={idx}
+                                                                        shift={shift}
+                                                                        isMeal={isMeal}
+                                                                        leftPct={clampedLeft}
+                                                                        widthPct={naturalWidthPct}
+                                                                        windowTotalHours={activeViewWindow.totalHours}
+                                                                        viewMode={viewMode}
+                                                                        isBoostedText={isBoostedText}
+                                                                        showRealPunches={showRealPunches}
+                                                                        mealLabel={t('descansos.meal_pill_label')}
+                                                                        breakLabel={t('descansos.break_pill_label')}
+                                                                        handleBreakDragEnd={handleBreakDragEnd}
+                                                                        handleResetBreakToAI={handleResetBreakToAI}
+                                                                        allShifts={smartShifts}
+                                                                        isTabletMode={isFullscreen}
+                                                                    />
+                                                                );
+                                                            })}
+
+                                                        {/* Barra de Auditoría Real Toast (solo cuando Auditar está activo) */}
+                                                        {showRealPunches && empPunch && (() => {
+                                                            const punchSeg = getClippedSegmentInWindow(
+                                                                empPunch.clock_in,
+                                                                empPunch.clock_out || new Date().toISOString(),
+                                                                activeViewWindow
+                                                            );
+                                                            if (!punchSeg.visible) return null;
+                                                            return (
+                                                                <div
+                                                                    style={{
+                                                                        left: `${punchSeg.leftPct}%`,
+                                                                        width: `${punchSeg.widthPct}%`,
+                                                                    }}
+                                                                    className="absolute bottom-2 h-4 bg-cyan-900/20 border border-cyan-600/40 rounded-md flex items-center overflow-visible z-[12] hover:z-[120] focus-within:z-[120]"
+                                                                >
+                                                                    {Array.isArray(empPunch.breaks) &&
+                                                                        empPunch.breaks.map((rb: any, idx: number) => {
+                                                                            if (!rb.inDate) return null;
+                                                                            const outIso = rb.outDate || new Date().toISOString();
+                                                                            const rbSeg = getClippedSegmentInWindow(rb.inDate, outIso, activeViewWindow);
+                                                                            if (!rbSeg.visible) return null;
+                                                                            const relLeft = punchSeg.widthPct > 0 ? ((rbSeg.leftPct - punchSeg.leftPct) / punchSeg.widthPct) * 100 : 0;
+                                                                            const relWidth = punchSeg.widthPct > 0 ? (rbSeg.widthPct / punchSeg.widthPct) * 100 : 0;
+                                                                            const durationMins = (new Date(outIso).getTime() - new Date(rb.inDate).getTime()) / 60000;
+                                                                            const isRealMeal = durationMins > 20;
+                                                                            return (
+                                                                                <div
+                                                                                    key={`real-${idx}`}
+                                                                                    tabIndex={0}
+                                                                                    className={`absolute top-0 bottom-0 rounded border border-cyan-500 group/rbreak cursor-help min-w-[12px] hover:z-[130] focus:z-[130] ${isRealMeal ? 'bg-cyan-600' : 'bg-teal-500'}`}
+                                                                                    style={{
+                                                                                        left: `${Math.max(0, relLeft)}%`,
+                                                                                        width: `${Math.max(2, relWidth)}%`,
+                                                                                    }}
+                                                                                >
+                                                                                    <div className="opacity-0 group-hover/rbreak:opacity-100 group-focus/rbreak:opacity-100 absolute top-full mt-1.5 left-1/2 -translate-x-1/2 bg-[#171614] text-[#67E8F9] border border-cyan-400/50 text-xs sm:text-sm font-black px-3 py-1.5 rounded-xl whitespace-nowrap shadow-2xl pointer-events-none z-[140] tabular-nums">
+                                                                                        {isRealMeal ? (language === 'es' ? '🍽️ Comida Real Toast' : '🍽️ Actual Meal') : (language === 'es' ? '☕ Break Real Toast' : '☕ Actual Break')}: {durationMins.toFixed(0)}m · {formatTimeLA(rb.inDate)} – {formatTimeLA(outIso)}
+                                                                                    </div>
+                                                                                </div>
+                                                                            );
+                                                                        })}
+                                                                </div>
+                                                            );
+                                                        })()}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            ))
+                        )}
+                    </div>
+
+                    {/* Pie compacto limpio (Leyenda oficial Tacos Gavilan) */}
+                    <div className="px-4 py-2.5 bg-[#FFFAF5] border-t border-[#E8DFD3] rounded-b-2xl flex flex-wrap items-center justify-between gap-3 text-xs font-bold text-[#57534E]">
+                        <div className="flex flex-wrap items-center gap-4">
+                            <span className="inline-flex items-center gap-1.5">
+                                <span className="w-3.5 h-3.5 rounded bg-[#FFC72C] border border-[#D99B00]" />
+                                <span className="text-[#171614] font-black">{t('descansos.legend_meal')}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5">
+                                <span className="w-3.5 h-3.5 rounded bg-[#15803D]" />
+                                <span className="text-[#171614] font-black">{t('descansos.legend_break')}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5">
+                                <span className="w-3.5 h-3.5 rounded border-2 border-dashed border-[#DA291C] bg-[#DA291C]/10" />
+                                <span>{t('descansos.legend_rush')} ({liveRadar.rushRangeLabel})</span>
+                            </span>
+                            {!isFullscreen && (
+                                <span className="inline-flex items-center gap-1">
+                                    <span>📌</span>
+                                    <span>{t('descansos.legend_manual')}</span>
+                                </span>
+                            )}
+                            {showRealPunches && (
+                                <span className="inline-flex items-center gap-1.5 pl-3 border-l border-[#D8D0C2]">
+                                    <span className="w-3.5 h-3.5 rounded bg-cyan-600" />
+                                    <span className="text-cyan-800 font-black">{t('descansos.toast_real_label')}</span>
+                                </span>
+                            )}
+                        </div>
+                        <div className="text-[11px] font-bold text-[#78716C]">
+                            {language === 'es'
+                                ? 'Cambio automático AM (6:00 AM) / PM (5:00 PM) · Hora California'
+                                : 'Auto-switch AM (6:00 AM) / PM (5:00 PM) · California Time'}
+                        </div>
+                    </div>
+                </section>
+
                 <AnimatePresence>
                     {aiStatus && (
                         <motion.div
-                            initial={{ opacity: 0, y: 50, scale: 0.9 }}
+                            initial={{ opacity: 0, y: 40, scale: 0.95 }}
                             animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, scale: 0.8 }}
+                            exit={{ opacity: 0, scale: 0.9 }}
                             style={{
                                 position: 'fixed',
-                                bottom: '24px',
+                                bottom: '20px',
                                 left: '50%',
                                 transform: 'translateX(-50%)',
                                 zIndex: 9999,
-                                background: aiStatus.type === 'success' ? '#059669' : '#4f46e5',
-                                color: 'white',
-                                padding: '12px 24px',
-                                borderRadius: '999px',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '12px',
-                                boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)',
-                                border: '2px solid rgba(255,255,255,0.2)',
-                                fontWeight: '600',
-                                fontSize: '14px',
-                                cursor: 'pointer'
                             }}
                             onClick={() => setAiStatus(null)}
                             title="Click para cerrar"
+                            className={`px-5 py-3 rounded-full shadow-xl border-2 flex items-center gap-2.5 text-sm font-black cursor-pointer ${aiStatus.type === 'success'
+                                ? 'bg-[#15803D] text-white border-[#BBF7D0]/40'
+                                : aiStatus.type === 'alert'
+                                  ? 'bg-[#DA291C] text-white border-[#FFC72C]/50'
+                                  : 'bg-[#171614] text-white border-[#FFC72C]/50'
+                            }`}
                         >
-                            <div style={{ background: 'rgba(255,255,255,0.2)', padding: '6px', borderRadius: '50%' }}>
-                                <Zap size={18} fill="white" />
-                            </div>
-                            {aiStatus.message}
-                            <div className="ml-2 opacity-50 px-2 py-0.5 rounded-full border border-white/30 text-[10px]">CLOSE</div>
+                            <Zap size={16} className="text-[#FFC72C] shrink-0" />
+                            <span>{aiStatus.message}</span>
                         </motion.div>
                     )}
                 </AnimatePresence>
@@ -2486,20 +2972,39 @@ export default function DescansosPage() {
                                             <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">{t('descansos.scheduled_breaks_label')}</div>
                                             <div className="space-y-2">
                                                 {shift.breaks_schedule.map((b: any, bIdx: number) => (
-                                                    <div key={bIdx} className="flex items-center justify-between bg-slate-50 p-3 rounded-xl border border-slate-200">
-                                                        <div className="flex items-center gap-2 font-bold text-slate-800 text-sm">
-                                                            <span>{b.type === 'meal_30' ? '🍽️ Lunch 30m' : '☕ Break 10m'}</span>
-                                                            <span className="text-slate-500">
-                                                                ({new Date(b.start_time).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' })} - {new Date(b.end_time).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' })})
+                                                    <div key={bIdx} className="flex flex-wrap items-center justify-between gap-2 bg-[#FFFAF5] p-3 rounded-xl border border-[#E5DDD0]">
+                                                        <div className="flex items-center gap-2 font-black text-[#171614] text-sm">
+                                                            <span className={`px-2 py-0.5 rounded-md text-xs font-black ${b.type === 'meal_30' ? 'bg-[#FFC72C] text-[#171614]' : 'bg-[#15803D] text-white'}`}>
+                                                                {b.type === 'meal_30' ? '🍽️ 30m' : '☕ 10m'}
                                                             </span>
-                                                            {b.is_manual && <span className="text-xs text-blue-600 font-normal">📌 manual</span>}
+                                                            <span className="tabular-nums text-sm sm:text-base font-black">
+                                                                {formatTimeLA(b.start_time)} – {formatTimeLA(b.end_time)}
+                                                            </span>
+                                                            {b.is_manual && <span className="text-xs text-[#FE5000] font-bold">📌</span>}
                                                         </div>
-                                                        <button
-                                                            onClick={() => handleRemoveBreak(shift, bIdx)}
-                                                            className="text-xs bg-red-100 hover:bg-red-200 text-red-700 px-3 py-1.5 rounded-lg font-bold transition-colors"
-                                                        >
-                                                            {t('descansos.delete_btn')}
-                                                        </button>
+                                                        <div className="flex items-center gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => void applyManualBreakOffset(shift, bIdx, -10)}
+                                                                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FFF7D6] border border-[#D8D0C2] text-[#171614] text-xs font-black transition-colors cursor-pointer"
+                                                            >
+                                                                -10m
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => void applyManualBreakOffset(shift, bIdx, 10)}
+                                                                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FFF7D6] border border-[#D8D0C2] text-[#171614] text-xs font-black transition-colors cursor-pointer"
+                                                            >
+                                                                +10m
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleRemoveBreak(shift, bIdx)}
+                                                                className="text-xs bg-red-50 hover:bg-red-100 text-[#DA291C] border border-red-200 px-2.5 py-1.5 rounded-lg font-bold transition-colors cursor-pointer"
+                                                            >
+                                                                {t('descansos.delete_btn')}
+                                                            </button>
+                                                        </div>
                                                     </div>
                                                 ))}
                                             </div>
@@ -2747,7 +3252,24 @@ export default function DescansosPage() {
 }
 
 
-function DraggableBreakBlock({ b, idx, shift, isMeal, relativeLeft, relativeWidth, handleBreakDragEnd, handleResetBreakToAI, allShifts, isTabletMode }: any) {
+function DraggableBreakBlock({
+    b,
+    idx,
+    shift,
+    isMeal,
+    leftPct,
+    widthPct,
+    windowTotalHours,
+    viewMode,
+    isBoostedText,
+    showRealPunches,
+    mealLabel,
+    breakLabel,
+    handleBreakDragEnd,
+    handleResetBreakToAI,
+    allShifts,
+    isTabletMode,
+}: any) {
     const offsetRef = useRef(0);
     const [, forceRender] = useState(0);
     const [isDragging, setIsDragging] = useState(false);
@@ -2755,17 +3277,17 @@ function DraggableBreakBlock({ b, idx, shift, isMeal, relativeLeft, relativeWidt
 
     const origStart = new Date(b.start_time).getTime();
     const durMs = new Date(b.end_time).getTime() - origStart;
-    const displayStartMs = origStart + (offsetRef.current * 60000);
+    const displayStartMs = origStart + offsetRef.current * 60000;
     const displayEndMs = displayStartMs + durMs;
-    const displayDate = new Date(displayStartMs);
+    const displayTimeStr = formatTimeLA(displayStartMs);
 
-    // ── Conflict detection en tiempo real ──
-    let conflictReasons: string[] = [];
+    // Detección de conflictos en tiempo real al arrastrar
+    const conflictReasons: string[] = [];
     if (isDragging && allShifts) {
         const shiftStartMs = new Date(shift.start_time).getTime();
         const shiftEndMs = new Date(shift.end_time).getTime();
 
-        if (isMeal && displayStartMs >= shiftStartMs + (5 * 3600000)) {
+        if (isMeal && displayStartMs >= shiftStartMs + 5 * 3600000) {
             conflictReasons.push('⚠️ Meal Penalty (>=5h)');
         }
         if (displayStartMs < shiftStartMs || displayEndMs > shiftEndMs) {
@@ -2795,13 +3317,30 @@ function DraggableBreakBlock({ b, idx, shift, isMeal, relativeLeft, relativeWidt
     }
 
     const hasConflict = conflictReasons.length > 0;
-    const tooltipBg = isDragging && hasConflict ? 'bg-red-600' : 'bg-slate-800';
-    let blockBorder = isDragging && hasConflict
-        ? 'ring-2 ring-red-500 ring-offset-1'
-        : isManual
-            ? 'ring-2 ring-blue-400/60'
-            : '';
-    if (isTabletMode && !isDragging) blockBorder = '';
+    const isCompact24h = viewMode === '24h';
+
+    const pillPalette = isMeal
+        ? 'bg-[#FFC72C] hover:bg-[#FFD24C] border-[#D99B00] text-[#171614]'
+        : 'bg-[#15803D] hover:bg-[#166534] border-[#14532D] text-white';
+
+    let blockRing = '';
+    if (isDragging && hasConflict) {
+        blockRing = 'ring-2 ring-[#DA291C] ring-offset-1';
+    } else if (isManual && !isTabletMode) {
+        blockRing = 'ring-2 ring-[#FE5000]/75 ring-offset-1';
+    }
+
+    const minPillWidth = isCompact24h ? '46px' : isBoostedText ? '104px' : '90px';
+    const timeFontClass = isCompact24h
+        ? 'text-[10px] font-black leading-none'
+        : isBoostedText
+          ? 'text-[16px] sm:text-[18px] font-black leading-none tracking-tight'
+          : 'text-[14px] sm:text-[15px] font-black leading-none tracking-tight';
+    const labelFontClass = isCompact24h
+        ? 'hidden'
+        : isBoostedText
+          ? 'text-[11px] font-black uppercase tracking-wider leading-none mt-1 flex items-center gap-1'
+          : 'text-[10px] font-black uppercase tracking-wider leading-none mt-0.5 flex items-center gap-1';
 
     return (
         <motion.div
@@ -2809,7 +3348,7 @@ function DraggableBreakBlock({ b, idx, shift, isMeal, relativeLeft, relativeWidt
             onPointerDown={(e) => {
                 try { (e.currentTarget as HTMLElement).focus({ preventScroll: true }) } catch {}
             }}
-            drag={isTabletMode ? false : "x"}
+            drag={isTabletMode ? false : 'x'}
             dragMomentum={false}
             onDragStart={() => {
                 offsetRef.current = 0;
@@ -2818,9 +3357,10 @@ function DraggableBreakBlock({ b, idx, shift, isMeal, relativeLeft, relativeWidt
             onDrag={(_e: any, info: any) => {
                 const timelineEl = document.getElementById('timeline-header');
                 if (!timelineEl) return;
-                const pxPerMinute = timelineEl.getBoundingClientRect().width / (TOTAL_HOURS * 60);
+                const pxPerMinute = timelineEl.getBoundingClientRect().width / ((windowTotalHours || TOTAL_HOURS) * 60);
+                if (!Number.isFinite(pxPerMinute) || pxPerMinute <= 0) return;
                 const rawOffset = Math.round(info.offset.x / pxPerMinute);
-                const newOffset = Math.round(rawOffset / 10) * 10; // Snap a intervalos de 10 min
+                const newOffset = Math.round(rawOffset / 10) * 10;
                 if (newOffset !== offsetRef.current) {
                     offsetRef.current = newOffset;
                     forceRender(n => n + 1);
@@ -2837,28 +3377,37 @@ function DraggableBreakBlock({ b, idx, shift, isMeal, relativeLeft, relativeWidt
                     handleResetBreakToAI(shift, idx);
                 }
             }}
-            className={`absolute -top-1 -bottom-1 rounded border group/break ${isTabletMode ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'} focus:outline-none min-w-[20px] before:absolute before:content-[''] before:-inset-[10px] before:z-[-1] ${isMeal
-                ? 'bg-amber-500 border-amber-400 shadow-[0_0_10px_rgba(245,158,11,0.5)]'
-                : 'bg-emerald-500 border-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.5)]'
-                } ${isDragging ? 'z-[90] scale-110 opacity-90' : 'hover:scale-110'} ${blockBorder}`}
+            className={`absolute ${showRealPunches ? 'top-1.5' : 'top-1/2 -translate-y-1/2'} ${isCompact24h ? 'h-9 px-1' : isBoostedText ? 'h-[56px] px-2.5' : 'h-[48px] px-2'} rounded-xl border-2 shadow-sm flex flex-col items-center justify-center select-none group/break focus:outline-none ${isTabletMode ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'} ${pillPalette} ${isDragging ? 'z-[95] scale-105 shadow-xl opacity-95' : 'z-[20] hover:z-[60] hover:scale-[1.03]'} ${blockRing} transition-shadow`}
             style={{
-                left: `${relativeLeft}%`,
-                width: `max(${relativeWidth}%, 20px)`,
+                left: `${leftPct}%`,
+                width: `max(${widthPct}%, ${minPillWidth})`,
             }}
         >
-            {/* Indicador 📌 de break manual — oculto en modo tableta */}
+            {/* Pin naranja de ajuste manual (oculto en Modo Tableta) */}
             {isManual && !isDragging && !isTabletMode && (
-                <div className="absolute -top-3 -right-1 text-[10px] drop-shadow-md pointer-events-none z-[81]">📌</div>
+                <span className="absolute -top-2 -right-1.5 text-[11px] bg-white rounded-full w-4 h-4 flex items-center justify-center shadow border border-[#FE5000]/40 pointer-events-none z-[25]">
+                    📌
+                </span>
             )}
-            {/* Tooltip dinámico */}
-            <div className={`absolute -top-14 left-1/2 -translate-x-1/2 ${tooltipBg} text-white text-[13px] font-bold px-3 py-1.5 rounded-lg whitespace-nowrap shadow-lg pointer-events-none transition-all duration-100 ${isDragging ? 'opacity-100 z-[100] scale-105' : 'opacity-0 z-[80] group-hover/break:opacity-100 group-focus/break:opacity-100 scale-100'}`}>
-                {isMeal ? '🍽️ Meal' : '☕ Break'} → {displayDate.toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' })}
-                {!isDragging && isManual && !isTabletMode && <span className="text-blue-300 ml-1">(manual)</span>}
+
+            {/* Hora GRANDE + etiqueta clara COMIDA / BREAK */}
+            <span className={`tabular-nums whitespace-nowrap ${timeFontClass}`}>
+                {isCompact24h ? displayTimeStr.replace(' AM', 'a').replace(' PM', 'p') : displayTimeStr}
+            </span>
+            <span className={`whitespace-nowrap ${labelFontClass} ${isMeal ? 'text-[#451A03]' : 'text-[#ECFDF5]'}`}>
+                {isMeal ? <Utensils size={isBoostedText ? 11 : 10} /> : <Coffee size={isBoostedText ? 11 : 10} />}
+                <span>{isMeal ? mealLabel : breakLabel}</span>
+            </span>
+
+            {/* Tooltip al arrastrar o hacer hover */}
+            <div className={`absolute -top-14 left-1/2 -translate-x-1/2 ${isDragging && hasConflict ? 'bg-[#DA291C]' : 'bg-[#171614]'} text-white text-xs font-bold px-3 py-1.5 rounded-lg whitespace-nowrap shadow-xl pointer-events-none transition-opacity duration-100 ${isDragging ? 'opacity-100 z-[100]' : 'opacity-0 z-[80] group-hover/break:opacity-100 group-focus/break:opacity-100'}`}>
+                {isMeal ? '🍽️ ' + mealLabel : '☕ ' + breakLabel} → {displayTimeStr}
+                {!isDragging && isManual && !isTabletMode && <span className="text-[#FFC72C] ml-1">(manual)</span>}
                 {!isDragging && !isTabletMode && (
                     <>
                         <br />
-                        <span className="text-[11px] text-blue-200 font-normal">
-                            {isManual ? 'Doble clic para restaurar IA' : 'Doble clic para re-calcular IA'}
+                        <span className="text-[11px] text-slate-300 font-normal">
+                            {isManual ? 'Doble clic para restaurar IA' : 'Arrastra o doble clic para IA'}
                         </span>
                     </>
                 )}

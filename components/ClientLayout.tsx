@@ -59,7 +59,8 @@ function ProtectedMainContent({
         pathname && (
             pathname === '/inventory/preparador' ||
             pathname === '/inventory/preparador/bodega' ||
-            pathname === '/planificador'
+            pathname === '/planificador' ||
+            pathname === '/descansos'
         )
     )
     const isModernFullBleedMobile = Boolean(
