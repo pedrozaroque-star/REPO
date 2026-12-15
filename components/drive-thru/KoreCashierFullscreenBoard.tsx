@@ -57,6 +57,7 @@ import {
     PhoneCall,
     PhoneOff,
     Loader2,
+    VolumeX,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName } from '@/lib/store-display'
@@ -100,6 +101,7 @@ export interface KoreCashierFullscreenBoardProps {
     localInterimText: string
     localVehiclePresent: boolean | null
     localKoreSpeaking: boolean
+    localCashierTakeoverActive?: boolean
     localElapsedSec: number
     localResetKey: number
     /** `true` si este navegador es quien opera el audio/COM3 local en el carril actual. */
@@ -107,6 +109,8 @@ export interface KoreCashierFullscreenBoardProps {
     /** Inicia o detiene la interacción en tiempo real con Kore (localmente en este equipo). */
     onLocalStartSession: () => void
     onLocalStopSession: () => void
+    onLocalCashierTakeover?: () => void
+    onLocalReleaseCashierTakeover?: () => void
     localStartDisabled?: boolean
 }
 
@@ -133,11 +137,14 @@ export default function KoreCashierFullscreenBoard({
     localInterimText,
     localVehiclePresent,
     localKoreSpeaking,
+    localCashierTakeoverActive = false,
     localElapsedSec,
     localResetKey,
     isLocalHostActive,
     onLocalStartSession,
     onLocalStopSession,
+    onLocalCashierTakeover,
+    onLocalReleaseCashierTakeover,
     localStartDisabled = false,
 }: KoreCashierFullscreenBoardProps) {
     const { t } = useLanguage()
@@ -249,6 +256,9 @@ export default function KoreCashierFullscreenBoard({
     const activeInterimText = useLocalFeed ? localInterimText : (remoteSnapshot?.interimText ?? '')
     const activeVehiclePresent = useLocalFeed ? localVehiclePresent : (remoteSnapshot?.vehiclePresent ?? null)
     const activeKoreSpeaking = useLocalFeed ? localKoreSpeaking : (remoteSnapshot?.koreSpeaking ?? false)
+    const activeCashierTakeover = useLocalFeed
+        ? localCashierTakeoverActive
+        : (remoteSnapshot?.cashierTakeoverActive === true)
     const activeElapsedSec = useLocalFeed ? localElapsedSec : (remoteSnapshot?.elapsedSec ?? 0)
     const activeResetToken = useLocalFeed
         ? `local:${watchLane}:${localResetKey}`
@@ -390,7 +400,9 @@ export default function KoreCashierFullscreenBoard({
         // SIEMPRE envía el comando remoto por Broadcast a la Mini PC de Torre 1/Torre 2.
         if (useLocalFeed) {
             if (action === 'start') onLocalStartSession()
-            else onLocalStopSession()
+            else if (action === 'stop') onLocalStopSession()
+            else if (action === 'takeover') onLocalCashierTakeover?.()
+            else if (action === 'release_takeover') onLocalReleaseCashierTakeover?.()
             return
         }
         if (mirrorConnected && mirrorChannelRef.current) {
@@ -538,19 +550,50 @@ export default function KoreCashierFullscreenBoard({
                             </span>
                         </button>
                     ) : (
-                        <button
-                            type="button"
-                            disabled={remoteCmdPending === 'stop'}
-                            onClick={() => handleTriggerLiveInteraction('stop')}
-                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-black bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
-                        >
-                            {remoteCmdPending === 'stop' ? (
-                                <Loader2 size={16} className="animate-spin shrink-0" />
+                        <>
+                            {!activeCashierTakeover ? (
+                                <button
+                                    type="button"
+                                    disabled={remoteCmdPending === 'takeover' || activePhase !== 'live'}
+                                    onClick={() => handleTriggerLiveInteraction('takeover')}
+                                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+                                >
+                                    {remoteCmdPending === 'takeover' ? (
+                                        <Loader2 size={16} className="animate-spin shrink-0" />
+                                    ) : (
+                                        <VolumeX size={16} className="shrink-0" />
+                                    )}
+                                    <span>{t('drive_thru.kore_cashier_fs_silence_btn')}</span>
+                                </button>
                             ) : (
-                                <PhoneOff size={16} className="shrink-0" />
+                                <button
+                                    type="button"
+                                    disabled={remoteCmdPending === 'release_takeover'}
+                                    onClick={() => handleTriggerLiveInteraction('release_takeover')}
+                                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+                                >
+                                    {remoteCmdPending === 'release_takeover' ? (
+                                        <Loader2 size={16} className="animate-spin shrink-0" />
+                                    ) : (
+                                        <Headphones size={16} className="shrink-0" />
+                                    )}
+                                    <span>{t('drive_thru.kore_cashier_fs_resume_kore_btn')}</span>
+                                </button>
                             )}
-                            <span>{t('drive_thru.kore_cashier_fs_stop_btn')}</span>
-                        </button>
+                            <button
+                                type="button"
+                                disabled={remoteCmdPending === 'stop'}
+                                onClick={() => handleTriggerLiveInteraction('stop')}
+                                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                                {remoteCmdPending === 'stop' ? (
+                                    <Loader2 size={16} className="animate-spin shrink-0" />
+                                ) : (
+                                    <PhoneOff size={16} className="shrink-0" />
+                                )}
+                                <span>{t('drive_thru.kore_cashier_fs_stop_btn')}</span>
+                            </button>
+                        </>
                     )}
 
                     {/* Switch rápido Torre 1 / Torre 2 */}

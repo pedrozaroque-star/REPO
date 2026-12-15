@@ -85,9 +85,12 @@
  *   `KoreTurnEndVadTracker` (`audioStreamEnd: true` a `10` bloques post-hangover y anti-colapso `>= 9.5 s` en tráfico);
  *   piso anti-acompañante `clamp(primaryPeak * 0.24, 0.013, 0.025)`; y `BroadcastChannel('teg-kore-serial-signals-v1')`
  *   + `DCD/RI` (`car2Present`) en `KoreHeadsetSignalMonitor` para compartir `Sabrent COM3` entre `?lane=1` y `?lane=2`.
- * - AGC Vocal Exterior Suave HME (`2026-12-14`): `KoreVoiceBandFilter` incorpora AGC vocal con expansor de piso
- *   (`enableAgc = true` por defecto: `< 0.0065` atenúa `0.55×`; `>= 0.012` normaliza con envolvente suave hacia
- *   `targetRms = 0.115` con tope `3.8×` + limitador suave `Math.tanh(x * 1.05) * 0.88` sin clipping y silencio `0.0` exacto).
+ * - AGC Vocal Exterior Adaptativo HME (`2026-12-14`): `KoreVoiceBandFilter` incorpora AGC vocal adaptativo al piso
+ *   de ruido real (`enableAgc = true` por defecto: rastrea `agcNoiseFloorRms` para distinguir líneas HME limpias
+ *   `0.0001–0.0005` de tráfico diurno `0.004+`; en línea limpia el expansor actúa solo `< 0.0012` y el AGC enciende
+ *   desde `0.0022` con refuerzo de hasta `8.5×` (`+18.6 dB`) hacia `targetRms = 0.13`, evitando que voces suaves del
+ *   poste HME `0.0023–0.0074` sean aplastadas `0.55×`; en tráfico constante eleva suavemente el umbral hasta `0.0065/0.012`
+ *   y acota la ganancia a `3.8×`, con limitador `Math.tanh(x * 1.05) * 0.88` sin clipping y silencio `0.0` exacto).
  */
 
 /** Nombre registrado del procesador AudioWorklet. */
@@ -174,20 +177,29 @@ export const KORE_VOICE_BAND_LP_HZ = 3800
 /** Factor de calidad Butterworth 2.º orden máximamente plano (`1 / sqrt(2) ≈ 0.7071`). */
 export const KORE_VOICE_BAND_Q = Math.SQRT1_2
 
-/** Umbral RMS de piso estacionario bajo el cual el expansor suave atenúa `0.55×` para mejorar SNR sin cortes bruscos. */
-export const KORE_VOICE_AGC_FLOOR_EXPAND_RMS = 0.0065
+/** Umbral RMS base del expansor de piso en línea HME limpia (`0.0012`, 6× encima del ruido real `0.0002` de Behringer/J7 sin aplastar voces suaves `0.0023–0.0074`). */
+export const KORE_VOICE_AGC_FLOOR_EXPAND_RMS = 0.0012
 
-/** Factor de atenuación suave (`0.55×`, `~-5.2 dB`) aplicado a bloques estacionarios por debajo de `0.0065`. */
+/** Techo máximo del expansor adaptativo cuando hay tráfico/motor constante en avenida diurna (`0.0065`). */
+export const KORE_VOICE_AGC_MAX_ADAPTIVE_EXPAND_RMS = 0.0065
+
+/** Factor de atenuación suave (`0.55×`, `~-5.2 dB`) aplicado a bloques estacionarios por debajo del umbral de expansor efectivo. */
 export const KORE_VOICE_AGC_FLOOR_ATTENUATION = 0.55
 
-/** Umbral RMS de inicio de energía vocal en banda `110–3800 Hz` a partir del cual opera la normalización AGC suave. */
-export const KORE_VOICE_AGC_VOCAL_ONSET_RMS = 0.012
+/** Umbral RMS base de inicio de energía vocal en banda `110–3800 Hz` a partir del cual opera el AGC en línea limpia (`0.0022`). */
+export const KORE_VOICE_AGC_VOCAL_ONSET_RMS = 0.0022
 
-/** Nivel RMS vocal objetivo (`-18.8 dBFS`) para que voces lejanas del poste HME (`0.015–0.035`) sean nítidas para Gemini Live ASR. */
-export const KORE_VOICE_AGC_TARGET_RMS = 0.115
+/** Techo máximo del umbral de inicio vocal adaptativo en tráfico diurno intenso (`0.012`). */
+export const KORE_VOICE_AGC_MAX_ADAPTIVE_ONSET_RMS = 0.012
 
-/** Ganancia máxima permitida del AGC vocal exterior (`3.8×` = `+11.6 dB`) para levantar voz lejana sin inflar ruido puro. */
-export const KORE_VOICE_AGC_MAX_GAIN = 3.8
+/** Nivel RMS vocal objetivo (`-17.7 dBFS`) para que voces suaves o lejanas del poste HME sean cristalinas para Gemini Live ASR. */
+export const KORE_VOICE_AGC_TARGET_RMS = 0.13
+
+/** Ganancia máxima permitida del AGC vocal exterior en línea limpia (`8.5×` = `+18.6 dB`) para levantar voces bajas sin exigir que el cliente grite. */
+export const KORE_VOICE_AGC_MAX_GAIN = 8.5
+
+/** Techo conservador de ganancia AGC cuando el piso de ruido ambiental es alto (tráfico/motor diurno: `3.8×` = `+11.6 dB`). */
+export const KORE_VOICE_AGC_NOISY_MAX_GAIN = 3.8
 
 /** Ganancia mínima suave cuando el cliente habla muy fuerte pegado al micrófono. */
 export const KORE_VOICE_AGC_MIN_VOCAL_GAIN = 0.78
@@ -355,6 +367,7 @@ export class KoreVoiceBandFilter {
     private lpZ2 = 0
     private agcGain = 1.0
     private agcVocalEnvRms = 0
+    private agcNoiseFloorRms = 0
     private agcInitialized = false
     private pcmScratchFloat = new Float32Array(KORE_CHUNK_SAMPLES)
 
@@ -372,13 +385,13 @@ export class KoreVoiceBandFilter {
         this.agcVocalOnsetRms =
             typeof opts?.agcVocalOnsetRms === 'number' && opts.agcVocalOnsetRms > this.agcFloorExpandRms
                 ? opts.agcVocalOnsetRms
-                : Math.max(this.agcFloorExpandRms + 0.002, KORE_VOICE_AGC_VOCAL_ONSET_RMS)
+                : Math.max(this.agcFloorExpandRms + 0.0008, KORE_VOICE_AGC_VOCAL_ONSET_RMS)
         this.agcTargetRms =
             typeof opts?.agcTargetRms === 'number' && opts.agcTargetRms > 0 && opts.agcTargetRms <= 0.4
                 ? opts.agcTargetRms
                 : KORE_VOICE_AGC_TARGET_RMS
         this.agcMaxGain =
-            typeof opts?.agcMaxGain === 'number' && opts.agcMaxGain >= 1 && opts.agcMaxGain <= 8
+            typeof opts?.agcMaxGain === 'number' && opts.agcMaxGain >= 1 && opts.agcMaxGain <= 12
                 ? opts.agcMaxGain
                 : KORE_VOICE_AGC_MAX_GAIN
         const sr = opts?.sampleRate ?? KORE_INPUT_SAMPLE_RATE
@@ -409,6 +422,10 @@ export class KoreVoiceBandFilter {
         return this.agcGain
     }
 
+    get currentNoiseFloorRms(): number {
+        return this.agcNoiseFloorRms
+    }
+
     setEnabled(enabled: boolean): void {
         this.enabled = Boolean(enabled)
         if (!this.enabled) this.reset()
@@ -419,6 +436,7 @@ export class KoreVoiceBandFilter {
         if (!this.enableAgc) {
             this.agcGain = 1.0
             this.agcVocalEnvRms = 0
+            this.agcNoiseFloorRms = 0
             this.agcInitialized = false
         }
     }
@@ -430,6 +448,7 @@ export class KoreVoiceBandFilter {
         this.lpZ2 = 0
         this.agcGain = 1.0
         this.agcVocalEnvRms = 0
+        this.agcNoiseFloorRms = 0
         this.agcInitialized = false
     }
 
@@ -500,7 +519,9 @@ export class KoreVoiceBandFilter {
                 samples[i] = 0
             }
             this.agcVocalEnvRms *= 0.85
-            if (this.agcVocalEnvRms < 0.004) this.agcVocalEnvRms = 0
+            if (this.agcVocalEnvRms < 0.001) this.agcVocalEnvRms = 0
+            this.agcNoiseFloorRms *= 0.90
+            if (this.agcNoiseFloorRms < 1e-6) this.agcNoiseFloorRms = 0
             if (this.agcInitialized) {
                 this.agcGain = this.agcGain * 0.72 + 0.28
                 if (Math.abs(this.agcGain - 1.0) < 1e-4) this.agcGain = 1.0
@@ -508,36 +529,71 @@ export class KoreVoiceBandFilter {
             return 0
         }
 
+        // Seguimiento asimétrico del piso de ruido real (baja rápido en silencio HME 0.0001–0.0005; sube muy lento solo ante tráfico constante <= 0.010)
+        if (this.agcNoiseFloorRms === 0) {
+            this.agcNoiseFloorRms = Math.min(0.004, bandRms)
+        } else if (bandRms < this.agcNoiseFloorRms) {
+            this.agcNoiseFloorRms = this.agcNoiseFloorRms * 0.82 + bandRms * 0.18
+        } else if (bandRms <= 0.010 && bandRms <= this.agcNoiseFloorRms * 2.5) {
+            this.agcNoiseFloorRms = this.agcNoiseFloorRms * 0.985 + bandRms * 0.015
+        }
+
+        // Umbrales y techo de ganancia adaptativos al piso de ruido real:
+        // - Línea HME limpia (floor <= 0.0006): expansor 0.0012, AGC desde 0.0022 hasta 8.5× (+18.6 dB) -> voces suaves cristalinas!
+        // - Tráfico/motor diurno constante (floor 0.003–0.006): sube suavemente hasta 0.0065/0.012 y acota ganancia a 3.8× (sin inflar ruido).
+        const effExpandRms = Math.min(
+            Math.max(this.agcFloorExpandRms, KORE_VOICE_AGC_MAX_ADAPTIVE_EXPAND_RMS),
+            Math.max(this.agcFloorExpandRms, this.agcNoiseFloorRms * 2.1)
+        )
+        const effVocalOnsetRms = Math.min(
+            Math.max(this.agcVocalOnsetRms, KORE_VOICE_AGC_MAX_ADAPTIVE_ONSET_RMS),
+            Math.max(this.agcVocalOnsetRms, effExpandRms * 1.85)
+        )
+        const effMaxGain =
+            this.agcNoiseFloorRms <= 0.0012
+                ? this.agcMaxGain
+                : Math.min(
+                      this.agcMaxGain,
+                      Math.max(
+                          Math.min(this.agcMaxGain, KORE_VOICE_AGC_NOISY_MAX_GAIN),
+                          0.024 / Math.max(0.0012, this.agcNoiseFloorRms * 2.2)
+                      )
+                  )
+
         let desiredGain = 1.0
-        if (bandRms < this.agcFloorExpandRms) {
-            // Ruido estacionario bajo (< 0.0065): expansor suave 0.55×
+        if (bandRms < effExpandRms) {
+            // Ruido estacionario real (< effExpandRms): expansor suave 0.55×
             this.agcVocalEnvRms *= 0.86
-            if (this.agcVocalEnvRms < 0.004) this.agcVocalEnvRms = 0
+            if (this.agcVocalEnvRms < 0.001) this.agcVocalEnvRms = 0
             desiredGain = this.agcFloorAttenuation
-        } else if (bandRms >= this.agcVocalOnsetRms) {
-            // Energía vocal (>= 0.012): envolvente suave hacia targetRms = 0.115 con techo 3.8×
+        } else if (bandRms >= effVocalOnsetRms) {
+            // Energía vocal (>= effVocalOnsetRms): envolvente suave hacia targetRms = 0.13 con techo adaptativo effMaxGain
             if (this.agcVocalEnvRms <= 0) {
                 this.agcVocalEnvRms = bandRms
             } else if (bandRms > this.agcVocalEnvRms) {
-                this.agcVocalEnvRms = this.agcVocalEnvRms * 0.55 + bandRms * 0.45
+                this.agcVocalEnvRms = this.agcVocalEnvRms * 0.50 + bandRms * 0.50
             } else {
                 this.agcVocalEnvRms = this.agcVocalEnvRms * 0.82 + bandRms * 0.18
             }
             const refRms = Math.max(this.agcVocalEnvRms, bandRms * 0.90)
             const rawGain = this.agcTargetRms / Math.max(1e-6, refRms)
-            desiredGain = Math.min(this.agcMaxGain, Math.max(KORE_VOICE_AGC_MIN_VOCAL_GAIN, rawGain))
+            desiredGain = Math.min(effMaxGain, Math.max(KORE_VOICE_AGC_MIN_VOCAL_GAIN, rawGain))
         } else {
-            // Rodilla suave [0.0065, 0.012): interpolación Hermite C1 entre 0.55× y 1.0× (evita bombeo en tráfico)
+            // Rodilla suave [effExpandRms, effVocalOnsetRms): interpolación Hermite C1 entre 0.55× y 1.35× para no cortar sílabas suaves iniciales
             this.agcVocalEnvRms *= 0.90
-            if (this.agcVocalEnvRms < 0.004) this.agcVocalEnvRms = 0
-            const span = Math.max(1e-6, this.agcVocalOnsetRms - this.agcFloorExpandRms)
-            const t = (bandRms - this.agcFloorExpandRms) / span
+            if (this.agcVocalEnvRms < 0.001) this.agcVocalEnvRms = 0
+            const span = Math.max(1e-6, effVocalOnsetRms - effExpandRms)
+            const t = (bandRms - effExpandRms) / span
             const smoothT = t * t * (3 - 2 * t)
             desiredGain = this.agcFloorAttenuation + (1.0 - this.agcFloorAttenuation) * smoothT
         }
 
-        const startGain = this.agcInitialized ? this.agcGain : desiredGain
-        const alpha = desiredGain > startGain ? 0.62 : 0.34
+        // Protección instantánea ante transitorio fuerte (ej. grito repentino 0.35 RMS tras voz suave con ganancia 8×):
+        // evita que startGain viejo empuje el bloque al limitador tanh mientras conserva rampa suave en voz normal.
+        const rawStartGain = this.agcInitialized ? this.agcGain : desiredGain
+        const peakSafeCap = bandRms > 0.08 ? Math.max(KORE_VOICE_AGC_MIN_VOCAL_GAIN, 0.32 / bandRms) : effMaxGain
+        const startGain = Math.min(rawStartGain, peakSafeCap)
+        const alpha = desiredGain < startGain ? 0.88 : 0.78
         const endGain = this.agcInitialized ? startGain + (desiredGain - startGain) * alpha : desiredGain
         this.agcGain = endGain
         this.agcInitialized = true

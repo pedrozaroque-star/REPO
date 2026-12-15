@@ -474,6 +474,8 @@ export interface KoreOrderTotals {
 export interface KoreToolOptions {
   /** Tasa de impuesto en porcentaje (ej. 11.25). Si se omite, el resultado no incluye impuesto/total con impuesto. */
   taxRatePct?: number | null
+  /** `true` cuando el cliente preguntó explícitamente en este turno cuánto cuesta o cuál es el total de su orden. */
+  customerAskedTotal?: boolean
   /** Reloj inyectable (pruebas). Por defecto `new Date()`; se evalúa SIEMPRE en `America/Los_Angeles`. */
   now?: Date
   /** Si la ciudad/sucursal acepta EBT CalFresh en mostrador del comedor (`true` en las 13 del Condado de LA; `false` en Rialto #1 y Santa Ana #9). */
@@ -633,7 +635,8 @@ export const KORE_TOOL_DECLARATIONS = [
   {
     name: 'get_order',
     behavior: 'BLOCKING',
-    description: 'Get the current ticket with line ids, prices, subtotal, estimated tax and total.'
+    description:
+      'Get the current ticket with line ids, prices, subtotal, estimated tax, total, and spoken_total_es/spoken_total_en. ALWAYS call this silently before repeating the order OR whenever the customer asks for the cost/total of their order.'
   },
   {
     name: 'search_menu',
@@ -688,7 +691,7 @@ export const KORE_TOOL_DECLARATIONS = [
     name: 'confirm_order',
     behavior: 'BLOCKING',
     description:
-      'Confirm the order once the customer says it is complete. Returns spoken_readback_script (items + requested modifiers ONLY — DO NOT read or mention the dollar total at the speaker post unless the customer explicitly asks how much it costs) to read back ONCE before asking them to pull forward to the window.'
+      'Confirm the order once the customer says it is complete. Returns spoken_readback_script and spoken_total_es/spoken_total_en (do NOT read the dollar total unsolicited at the speaker post, EXCEPT when the customer explicitly asks for the cost/total of their order — in that case ALWAYS give them their exact estimated total with tax!) to read back ONCE before asking them to pull forward to the window.'
   },
   {
     name: 'cancel_order',
@@ -4151,11 +4154,79 @@ export function formatKoreSpokenUsdEs(cents: number): string {
 }
 
 /**
- * Política activa del dueño (2026-12-11): en Drive-Thru ser ágil, no retener al cliente en el poste
- * y NO leer el total en dólares por mientras (el cobro/total se da en ventanilla). Cambiar a `true`
- * únicamente cuando se habilite el dictado de total en poste.
+ * Política activa del dueño (2026-12-11, ampliada 2026-12-14): en Drive-Thru ser ágil, no retener
+ * al cliente en el poste y NO leer el total de oficio; PERO si el cliente pregunta explícitamente
+ * por el costo o total de su orden, SÍ dárselo al instante con impuesto estimado.
  */
 export const KORE_SPEAK_TOTAL_AT_SPEAKER_POST = false
+
+/**
+ * Detecta si el cliente preguntó explícitamente cuánto cuesta o cuál es el total de su orden
+ * (ES/EN, tolerante a acentos y variaciones coloquiales de Drive-Thru; excluye preguntas de precio
+ * de un solo platillo como "¿cuánto cuesta un taco?" o preguntas de tiempo como "¿cuánto tarda?").
+ */
+export function customerAskedOrderTotal(text?: string | null): boolean {
+  const clean = String(text ?? '').trim()
+  if (!clean) return false
+  const norm = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!norm) return false
+
+  // Español: preguntas directas de total / costo de la orden / cuenta
+  if (
+    /\b(?:en\s+)?cuanto\s+(?:es|seria)(?!\s+(?:un|una|unos|unas|el|la|los|las)\s+(?!total\b|costo\b|orden\b|pedido\b|cuenta\b))\b/.test(
+      norm
+    ) ||
+    /\b(?:en\s+)?cuanto\s+(?:va\s+a\s+(?:ser|salir)|me\s+va\s+a\s+salir|me\s+sale|me\s+salio|salio|queda|quedo|llevo|debo|le\s+debo|te\s+debo|hay\s+que\s+pagar|tengo\s+que\s+pagar|voy\s+a\s+pagar)\b/.test(
+      norm
+    ) ||
+    /\b(?:en\s+)?cuanto\s+va(?:\s+(?:mi\s+orden|la\s+orden|mi\s+pedido|el\s+pedido|la\s+cuenta|el\s+total|todo|ahorita|en\s+total|con\s+(?:tax|impuesto)))?(?=\s*$|\s*[?.!,]|\s+(?:mi|la|el|todo|ahorita|en|con)\b)/.test(
+      norm
+    ) ||
+    /\b(?:en\s+)?cuanto\s+(?:sale|me\s+cuesta|cuesta)(?=\s*[?.!,]*$|\s+(?:mi\s+orden|la\s+orden|mi\s+pedido|el\s+pedido|la\s+cuenta|todo|esto|eso|en\s+total|por\s+todo|con\s+(?:tax|impuesto))\b)/.test(
+      norm
+    ) ||
+    /\b(?:cual\s+es|que\s+(?:es|sera|seria)|dime|digame|me\s+(?:puede(?:s)?\s+)?(?:dar|decir|das|dices|dice))\s+(?:el\s+|mi\s+)?(?:total|costo|precio\s+(?:total|de\s+(?:mi|la)\s+(?:orden|cuenta|pedido)))\b/.test(
+      norm
+    ) ||
+    /\b(?:costo|precio\s+total|total)\s+de\s+(?:mi|la)\s+(?:orden|cuenta|pedido)\b/.test(norm) ||
+    /\b(?:que|cual)\s+costo\s+tiene\s+(?:mi|la)\s+(?:orden|pedido)\b/.test(norm) ||
+    /\btotal\s+(?:a\s+pagar|con\s+(?:tax|impuesto))\b/.test(norm) ||
+    /^(?:y\s+)?(?:el|mi)\s+total\s*[?.!]*$/.test(norm)
+  ) {
+    return true
+  }
+
+  // Inglés: preguntas directas o indirectas de total / costo de la orden
+  if (
+    /\b(?:what(?:'s|\s+is|\s+would\s+be)?|can\s+(?:i\s+get|you\s+(?:tell|give)\s+me)|tell\s+me|give\s+me)\s+(?:my|the)\s+(?:order\s+)?(?:total|total\s+cost|cost\s+of\s+(?:my|the)\s+order)\b/.test(
+      norm
+    ) ||
+    /\b(?:cost|price)\s+of\s+(?:my|the)\s+order\b/.test(norm) ||
+    /\bhow\s+much\s+(?:is\s+(?:it|that|my\s+order|the\s+order|everything|all\s+of\s+(?:that|this)|the\s+total|my\s+total)|(?:my\s+order|the\s+order|it|that|everything|the\s+total|my\s+total)\s+(?:is|will\s+be|would\s+be|costs?|comes?\s+(?:out\s+)?to)|will\s+(?:it|that)\s+be|would\s+(?:it|that)\s+be|does\s+(?:it|that|my\s+order|the\s+order|everything)\s+(?:cost|come\s+(?:out\s+)?to)|do\s+i\s+owe|am\s+i\s+at|so\s+far)\b/.test(
+      norm
+    ) ||
+    /\bwhat\s+does\s+(?:it|that|my\s+order|the\s+order|everything)\s+come\s+(?:out\s+)?to\b/.test(norm) ||
+    /\bwhat\s+do\s+i\s+owe\b/.test(norm) ||
+    /^(?:and\s+)?(?:my|the)\s+total\s*[?.!]*$/.test(norm)
+  ) {
+    return true
+  }
+
+  return false
+}
+
+function resolveCustomerAskedTotal(opts?: KoreToolOptions): boolean {
+  if (opts?.customerAskedTotal === true) return true
+  if (opts?.customerAskedTotal === false) return false
+  const turns = Array.isArray(opts?.sessionCustomerTurns) ? opts.sessionCustomerTurns : []
+  if (turns.length === 0) return false
+  return customerAskedOrderTotal(turns[turns.length - 1])
+}
 
 /**
  * Construye el resumen hablado completo de la orden con el 100% de los modificadores y condimentos solicitados.
@@ -4186,8 +4257,12 @@ export function formatKoreSpokenOrderReadback(
       ? ''
       : includeTotal
         ? lang === 'en'
-          ? `Your order is: ${itemsReadback}. Your total is ${amountLabelEn}. Does everything look right?`
-          : `Su orden es: ${itemsReadback}. Su total es ${amountLabelEs}. ¿Está correcta su orden?`
+          ? hasTax
+            ? `Got it: ${itemsReadback}. Your estimated total with tax is ${amountLabelEn}. Does everything look right?`
+            : `Got it: ${itemsReadback}. Your subtotal is ${amountLabelEn} plus tax. Does everything look right?`
+          : hasTax
+            ? `Perfecto, tengo: ${itemsReadback}. Su total estimado con impuesto es de ${amountLabelEs}. ¿Está todo correcto?`
+            : `Perfecto, tengo: ${itemsReadback}. Su subtotal es de ${amountLabelEs} más impuesto. ¿Está todo correcto?`
         : lang === 'en'
           ? `Got it: ${itemsReadback}. Does everything look right?`
           : `Perfecto, tengo: ${itemsReadback}. ¿Está todo correcto?`
@@ -4230,8 +4305,18 @@ function orderSummary(state: KoreOrderState, opts?: KoreToolOptions): Record<str
   if (hasTax) {
     summary.tax_estimated = formatKoreUsd(totals.taxCents)
     summary.total = formatKoreUsd(totals.totalCents)
+    if (sessionKind === 'customer_order' && state.lines.length > 0 && state.status !== 'cancelled') {
+      summary.spoken_total_es = formatKoreSpokenUsdEs(totals.totalCents)
+      summary.spoken_total_en = formatKoreUsd(totals.totalCents)
+      summary.total_includes_estimated_tax = true
+    }
   } else {
     summary.total_before_tax = formatKoreUsd(totals.subtotalCents)
+    if (sessionKind === 'customer_order' && state.lines.length > 0 && state.status !== 'cancelled') {
+      summary.spoken_total_es = formatKoreSpokenUsdEs(totals.subtotalCents)
+      summary.spoken_total_en = formatKoreUsd(totals.subtotalCents)
+      summary.total_includes_estimated_tax = false
+    }
   }
   if (state.status !== 'cancelled' && state.lines.some((l) => l.needsSalsaChoice === true)) {
     summary.pending_salsa_choice = state.lines
@@ -8695,39 +8780,40 @@ function toolConfirm(state: KoreOrderState, opts?: KoreToolOptions): KoreToolOut
 
   const nextConfirmedVersion = (state.version || 0) + 1
   const next = bump(state, effectiveLinesForConfirm, { status: 'confirmed', confirmedAtVersion: nextConfirmedVersion })
-  const readbackEs = formatKoreSpokenOrderReadback(next, { lang: 'es', taxRatePct: opts?.taxRatePct })
-  const readbackEn = formatKoreSpokenOrderReadback(next, { lang: 'en', taxRatePct: opts?.taxRatePct })
+  const askedTotal = resolveCustomerAskedTotal(opts)
+  const speakTotal = KORE_SPEAK_TOTAL_AT_SPEAKER_POST || askedTotal
+  const readbackEs = formatKoreSpokenOrderReadback(next, { lang: 'es', taxRatePct: opts?.taxRatePct, includeTotal: speakTotal })
+  const readbackEn = formatKoreSpokenOrderReadback(next, { lang: 'en', taxRatePct: opts?.taxRatePct, includeTotal: speakTotal })
   const activeReadback = isEn ? readbackEn : readbackEs
-  const speakTotal = KORE_SPEAK_TOTAL_AT_SPEAKER_POST
   return ok(
     next,
     'confirmed',
     thirdLang
       ? speakTotal
-        ? `Order confirmed (SIMULATION). Translate spoken_readback_script ONCE cleanly in natural ${thirdLang.nameEn} (NEVER repeat the order or total twice); once confirmed, call end_session.`
-        : `Order ready for quick readback (AGILE MODE). In natural ${thirdLang.nameEn}: read spoken_readback_script ONCE (NO dollar total) and ask if everything looks right. Do NOT tell them to pull forward yet — wait for their "Yes" before calling end_session.`
+        ? `Order confirmed (SIMULATION). Translate spoken_readback_script ONCE cleanly in natural ${thirdLang.nameEn} INCLUDING the exact estimated total with tax (NEVER repeat the order or total twice); wait for their confirmation before calling end_session.`
+        : `Order ready for quick readback (AGILE MODE). In natural ${thirdLang.nameEn}: read spoken_readback_script ONCE (NO unsolicited dollar total — EXCEPT if the customer asked how much it costs, give them the exact estimated total using spoken_total_en) and ask if everything looks right. Do NOT tell them to pull forward yet — wait for their "Yes" before calling end_session.`
       : isEn
         ? speakTotal
-          ? 'Order ready for readback (SIMULATION). Read spoken_readback_script ONCE cleanly in 100% English ONLY (NEVER add a second summary or repeat the total twice). Wait for confirmation before calling end_session.'
-          : 'Order ready for quick readback (AGILE MODE). In 100% English ONLY: read spoken_readback_script ONCE cleanly (NO dollar total) and ask if everything looks right. STRICTLY DO NOT say "pull forward to the window" yet — wait for their "Yes" and then call end_session.'
+          ? 'Order ready for readback (customer asked for total). Read spoken_readback_script ONCE cleanly in 100% English ONLY INCLUDING the exact estimated total with tax (NEVER repeat twice). Do NOT say "pull forward to the window" yet — wait for their "Yes" and then call end_session.'
+          : 'Order ready for quick readback (AGILE MODE). In 100% English ONLY: read spoken_readback_script ONCE cleanly (NO unsolicited dollar total — EXCEPT if the customer asked how much their order costs, ALWAYS give them their exact estimated total with tax from spoken_total_en) and ask if everything looks right. STRICTLY DO NOT say "pull forward to the window" yet — wait for their "Yes" and then call end_session.'
         : speakTotal
-          ? 'Orden lista para lectura (SIMULACIÓN). Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (PROHIBIDO repetir la orden o el total dos veces). Espera confirmación antes de llamar end_session.'
-          : 'Orden lista para lectura rápida (MODO ÁGIL). En 100% ESPAÑOL: lee spoken_readback_script UNA SOLA VEZ (SIN decir el total en dólares) y pregunta "¿Está todo correcto?". PROHIBIDO decir "pase a la ventanilla" todavía — espera que el cliente diga "Sí" para llamar end_session.',
+          ? 'Orden lista para lectura (el cliente pidió el costo/total). Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL INCLUYENDO el total estimado con impuesto usando spoken_total_es (NO repitas dos veces) y pregunta "¿Está todo correcto?". PROHIBIDO decir "pase a la ventanilla" todavía — espera el "Sí" del cliente para llamar end_session.'
+          : 'Orden lista para lectura rápida (MODO ÁGIL). En 100% ESPAÑOL: lee spoken_readback_script UNA SOLA VEZ (SIN decir el total de oficio — PERO si el cliente preguntó cuánto cuesta su orden, SÍ dale el total estimado con impuesto usando spoken_total_es) y pregunta "¿Está todo correcto?". PROHIBIDO decir "pase a la ventanilla" todavía — espera que el cliente diga "Sí" para llamar end_session.',
     opts,
     {
       spoken_readback_script: activeReadback.fullConfirmScript,
       omit_spoken_total: !speakTotal,
       instruction: thirdLang
         ? speakTotal
-          ? `Speak ONCE in 100% natural ${thirdLang.nameEn}, including every item, modifier/condiment, and exact USD total from spoken_readback_script, then ask if everything looks right.`
-          : `Speak ONCE briskly in 100% natural ${thirdLang.nameEn} using spoken_readback_script (items + modifiers ONLY, NO dollar total) and ask if everything looks right. Do NOT say pull forward yet.`
+          ? `Speak ONCE in 100% natural ${thirdLang.nameEn}, including every item, modifier/condiment, and exact estimated USD total with tax from spoken_readback_script, then ask if everything looks right.`
+          : `Speak ONCE briskly in 100% natural ${thirdLang.nameEn} using spoken_readback_script (items + modifiers ONLY, NO unsolicited dollar total — if the customer asked for the cost, include the exact estimated total from spoken_total_en) and ask if everything looks right. Do NOT say pull forward yet.`
         : isEn
           ? speakTotal
-            ? 'Speak spoken_readback_script ONCE verbatim in 100% English ONLY (do NOT summarize twice).'
-            : 'Speak spoken_readback_script ONCE briskly in 100% English ONLY (NO dollar total). Do NOT say "pull forward to the window" until the customer confirms and you call end_session.'
+            ? 'Speak spoken_readback_script ONCE cleanly in 100% English ONLY including the exact estimated total with tax. Do NOT say "pull forward to the window" until the customer confirms and you call end_session.'
+            : 'Speak spoken_readback_script ONCE briskly in 100% English ONLY (NO unsolicited dollar total — if the customer asked how much it costs, include spoken_total_en as estimated total with tax). Do NOT say "pull forward to the window" until the customer confirms and you call end_session.'
           : speakTotal
-            ? 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (NO repitas el pedido ni el total dos veces; incluye todos los modificadores).'
-            : 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (SIN decir el total en dólares). PROHIBIDO decir "pase a la ventanilla" en este turno — espera el "Sí" del cliente y entonces llama end_session.'
+            ? 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL incluyendo el total estimado con impuesto (spoken_total_es). PROHIBIDO decir "pase a la ventanilla" en este turno — espera el "Sí" del cliente y entonces llama end_session.'
+            : 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (SIN decir el total de oficio — PERO si el cliente preguntó el costo/total, SÍ dáselo usando spoken_total_es con impuesto estimado). PROHIBIDO decir "pase a la ventanilla" en este turno — espera el "Sí" del cliente y entonces llama end_session.'
     }
   )
 }
@@ -8959,8 +9045,9 @@ function toolEndSession(state: KoreOrderState, args: Record<string, any>, opts?:
       state.confirmedAtVersion !== null &&
       state.confirmedAtVersion !== state.version
     if (state.status !== 'confirmed' || versionMismatch) {
-      // Modo Ágil Drive-Thru (regla del dueño: no retener al cliente ni exigir leer el total en dólares):
-      // si no se exige dictar total en poste O ya se autorizó cierre implícito, confirmar con bump() y despedir de inmediato.
+      // Modo Ágil Drive-Thru (regla del dueño: no retener al cliente ni decir total de oficio, pero sí darlo si el cliente lo pregunta):
+      const askedTotal = resolveCustomerAskedTotal(opts)
+      const speakTotalOnClose = KORE_SPEAK_TOTAL_AT_SPEAKER_POST || askedTotal
       const allowFastClose =
         !KORE_SPEAK_TOTAL_AT_SPEAKER_POST ||
         (opts?.allowImplicitConfirmOnEndSession === true && opts?.confirmedInCurrentTurn !== true)
@@ -8970,6 +9057,10 @@ function toolEndSession(state: KoreOrderState, args: Record<string, any>, opts?:
           confirmedAtVersion: (state.version || 0) + 1
         })
         const reason = sanitizeNotes(args.reason) || 'order_confirmed'
+        const summary = orderSummary(autoConfirmedState, opts)
+        const totalEs = typeof summary.spoken_total_es === 'string' ? summary.spoken_total_es : String(summary.total || summary.subtotal || '')
+        const totalEn = typeof summary.spoken_total_en === 'string' ? summary.spoken_total_en : String(summary.total || summary.subtotal || '')
+        const hasEstTax = summary.total_includes_estimated_tax === true
         return {
           state: autoConfirmedState,
           result: {
@@ -8977,15 +9068,21 @@ function toolEndSession(state: KoreOrderState, args: Record<string, any>, opts?:
             action: 'end_session',
             should_end_session: true,
             implicitly_confirmed: true,
-            omit_spoken_total: !KORE_SPEAK_TOTAL_AT_SPEAKER_POST,
-            ...orderSummary(autoConfirmedState, opts),
+            omit_spoken_total: !speakTotalOnClose,
+            ...summary,
             status: autoConfirmedState.status,
             reason,
             instruction: thirdLang
-              ? `Give ONE brief warm send-off 100% in natural ${thirdLang.nameEn} asking the customer to pull forward to the window (NO dollar total, NO question); the lane session will close automatically right after your audio finishes.`
+              ? speakTotalOnClose
+                ? `First tell the customer their exact estimated total${hasEstTax ? ' with tax' : ' before tax'} (${totalEn}) in natural ${thirdLang.nameEn}, then give ONE brief warm send-off asking them to pull forward to the window (NO question); the lane session will close automatically right after your audio finishes.`
+                : `Give ONE brief warm send-off 100% in natural ${thirdLang.nameEn} asking the customer to pull forward to the window (NO unsolicited dollar total — EXCEPT if they just asked how much it costs, state ${totalEn} first; NO question); the lane session will close automatically right after your audio finishes.`
               : isEn
-                ? 'Give ONE brief warm send-off in English ONLY (e.g. "Awesome, thank you! Please pull forward to the window.") with NO dollar total and NO question; the lane session will close automatically right after your audio finishes.'
-                : 'Da UNA despedida breve, alegre y ágil 100% en ESPAÑOL (ej. "¡Perfecto, muchas gracias! Pase a la ventanilla por favor.") SIN decir total y SIN hacer preguntas; la sesión se cerrará automáticamente al terminar tu voz.'
+                ? speakTotalOnClose
+                  ? `First give the customer their exact ${hasEstTax ? 'estimated total with tax' : 'subtotal plus tax'} (${totalEn}) and then give ONE brief warm send-off in English ONLY (e.g. "Your ${hasEstTax ? 'estimated total with tax' : 'subtotal'} is ${totalEn}${hasEstTax ? '' : ' plus tax'}. Thank you, please pull forward to the window!") with NO question; the lane session will close automatically right after your audio finishes.`
+                  : `Give ONE brief warm send-off in English ONLY (e.g. "Awesome, thank you! Please pull forward to the window.") with NO unsolicited dollar total (EXCEPT if they just asked for the total/cost, give them ${totalEn} first!) and NO question; the lane session will close automatically right after your audio finishes.`
+                : speakTotalOnClose
+                  ? `Primero dale al cliente su ${hasEstTax ? 'total estimado con impuesto' : 'subtotal más impuesto'} (${totalEs}) y enseguida da UNA despedida breve y cálida 100% en ESPAÑOL (ej. "Su ${hasEstTax ? 'total estimado con impuesto es de' : 'subtotal es de'} ${totalEs}${hasEstTax ? '' : ' más impuesto'}. ¡Muchas gracias, pase a la ventanilla por favor!") SIN hacer preguntas; la sesión se cerrará automáticamente al terminar tu voz.`
+                  : `Da UNA despedida breve, alegre y ágil 100% en ESPAÑOL (ej. "¡Perfecto, muchas gracias! Pase a la ventanilla por favor.") SIN decir total de oficio (PERO si el cliente acaba de preguntar cuánto es o el costo de su orden, díselo primero: ${totalEs}) y SIN hacer preguntas; la sesión se cerrará automáticamente al terminar tu voz.`
           }
         }
       }
@@ -9015,23 +9112,33 @@ function toolEndSession(state: KoreOrderState, args: Record<string, any>, opts?:
       )
     }
     const reason = !rawIsCancelOrLeave && rawReason ? rawReason : 'order_confirmed'
-    const noTotalTailEn = KORE_SPEAK_TOTAL_AT_SPEAKER_POST ? '' : ' with NO dollar total and'
-    const noTotalTailEs = KORE_SPEAK_TOTAL_AT_SPEAKER_POST ? '' : ' SIN decir total y'
+    const askedTotal = resolveCustomerAskedTotal(opts)
+    const speakTotalOnClose = KORE_SPEAK_TOTAL_AT_SPEAKER_POST || askedTotal
+    const summary = orderSummary(state, opts)
+    const totalEs = typeof summary.spoken_total_es === 'string' ? summary.spoken_total_es : String(summary.total || summary.subtotal || '')
+    const totalEn = typeof summary.spoken_total_en === 'string' ? summary.spoken_total_en : String(summary.total || summary.subtotal || '')
+    const hasEstTax = summary.total_includes_estimated_tax === true
     return {
       state,
       result: {
         ok: true,
         action: 'end_session',
         should_end_session: true,
-        omit_spoken_total: !KORE_SPEAK_TOTAL_AT_SPEAKER_POST,
-        ...orderSummary(state, opts),
+        omit_spoken_total: !speakTotalOnClose,
+        ...summary,
         status: state.status,
         reason,
         instruction: thirdLang
-          ? `Give ONE brief warm send-off 100% in natural ${thirdLang.nameEn} asking the customer to pull forward to the window (${KORE_SPEAK_TOTAL_AT_SPEAKER_POST ? '' : 'NO dollar total, '}NO question); the lane session will close automatically right after your audio finishes.`
+          ? speakTotalOnClose
+            ? `First tell the customer their exact estimated total${hasEstTax ? ' with tax' : ' before tax'} (${totalEn}) in natural ${thirdLang.nameEn}, then give ONE brief warm send-off asking them to pull forward to the window (NO question); the lane session will close automatically right after your audio finishes.`
+            : `Give ONE brief warm send-off 100% in natural ${thirdLang.nameEn} asking the customer to pull forward to the window (NO unsolicited dollar total — EXCEPT if they just asked how much it costs, state ${totalEn} first; NO question); the lane session will close automatically right after your audio finishes.`
           : isEn
-            ? `Give ONE brief warm send-off in English ONLY (e.g. "Awesome, thank you! Please pull forward to the window.")${noTotalTailEn} NO question; the lane session will close automatically right after your audio finishes.`
-            : `Da UNA despedida breve y cálida 100% en ESPAÑOL (ej. "¡Perfecto, muchas gracias! Pase a la ventanilla por favor.")${noTotalTailEs} SIN ninguna pregunta; la sesión se cerrará automáticamente al terminar tu voz.`
+            ? speakTotalOnClose
+              ? `First give the customer their exact ${hasEstTax ? 'estimated total with tax' : 'subtotal plus tax'} (${totalEn}) and then give ONE brief warm send-off in English ONLY (e.g. "Your ${hasEstTax ? 'estimated total with tax' : 'subtotal'} is ${totalEn}${hasEstTax ? '' : ' plus tax'}. Thank you, please pull forward to the window!") with NO question; the lane session will close automatically right after your audio finishes.`
+              : `Give ONE brief warm send-off in English ONLY (e.g. "Awesome, thank you! Please pull forward to the window.") with NO unsolicited dollar total (EXCEPT if they just asked for the total/cost, give them ${totalEn} first!) and NO question; the lane session will close automatically right after your audio finishes.`
+            : speakTotalOnClose
+              ? `Primero dale al cliente su ${hasEstTax ? 'total estimado con impuesto' : 'subtotal más impuesto'} (${totalEs}) y enseguida da UNA despedida breve y cálida 100% en ESPAÑOL (ej. "Su ${hasEstTax ? 'total estimado con impuesto es de' : 'subtotal es de'} ${totalEs}${hasEstTax ? '' : ' más impuesto'}. ¡Muchas gracias, pase a la ventanilla por favor!") SIN hacer preguntas; la sesión se cerrará automáticamente al terminar tu voz.`
+              : `Da UNA despedida breve y cálida 100% en ESPAÑOL (ej. "¡Perfecto, muchas gracias! Pase a la ventanilla por favor.") SIN decir total de oficio (PERO si el cliente acaba de preguntar cuánto es o el costo de su orden, díselo primero: ${totalEs}) y SIN ninguna pregunta; la sesión se cerrará automáticamente al terminar tu voz.`
       }
     }
   }
@@ -9263,8 +9370,24 @@ export function applyKoreTool(
         case 'remove_item':
           return toolRemoveItem(current, safeMenu, a, opts)
         case 'get_order': {
-          const noTotalNoteEn = KORE_SPEAK_TOTAL_AT_SPEAKER_POST ? '' : ' Do NOT read the dollar total unless the customer explicitly asks how much it costs.'
-          const noTotalNoteEs = KORE_SPEAK_TOTAL_AT_SPEAKER_POST ? '' : ' NO digas el total en dólares salvo que el cliente pregunte explícitamente cuánto cuesta.'
+          const askedTotal = resolveCustomerAskedTotal(opts)
+          const speakTotalNow = KORE_SPEAK_TOTAL_AT_SPEAKER_POST || askedTotal
+          const previewSummary = orderSummary(current, opts)
+          const spokenEs =
+            typeof previewSummary.spoken_total_es === 'string'
+              ? previewSummary.spoken_total_es
+              : String(previewSummary.total || previewSummary.subtotal || '')
+          const spokenEn =
+            typeof previewSummary.spoken_total_en === 'string'
+              ? previewSummary.spoken_total_en
+              : String(previewSummary.total || previewSummary.subtotal || '')
+          const hasEstTax = previewSummary.total_includes_estimated_tax === true
+          const totalDirectiveEn = speakTotalNow
+            ? ` The customer asked for the cost/total: IMMEDIATELY tell them their exact ${hasEstTax ? 'estimated total with tax' : 'subtotal plus tax'} is ${spokenEn}${hasEstTax ? '' : ' plus tax'}!`
+            : ` Do NOT read the dollar total unsolicited — HOWEVER, if the customer asks how much their order costs or asks for the total, ALWAYS give them ${spokenEn} (${hasEstTax ? 'estimated total with tax' : 'subtotal plus tax'}).`
+          const totalDirectiveEs = speakTotalNow
+            ? ` El cliente preguntó el costo/total de su orden: DÍSELO DE INMEDIATO usando spoken_total_es ("Su ${hasEstTax ? 'total estimado con impuesto' : 'subtotal'} es de ${spokenEs}${hasEstTax ? '' : ' más impuesto'}")!`
+            : ` NO digas el total de oficio — PERO si el cliente pregunta cuánto cuesta o pide el costo de su orden, SÍ dáselo usando spoken_total_es ("Su ${hasEstTax ? 'total estimado con impuesto' : 'subtotal'} es de ${spokenEs}${hasEstTax ? '' : ' más impuesto'}").`
           const hybridDriverSuffixEn =
             current.lines.length > 0 && current.driverPickup?.orders.length
               ? ` Also registered driver pickup (${current.driverPickup.platform}, ${current.driverPickup.orders.length} order(s) at Window 2).`
@@ -9280,11 +9403,11 @@ export function applyKoreTool(
               ? `Driver pickup (${current.driverPickup.platform}, ${current.driverPickup.orders.length} order(s)).`
               : current.lines.length
                 ? opts?.lang === 'en'
-                  ? `Current order (when repeating the order to the customer, ALWAYS include ALL requested modifiers, condiments, salsas, and prep details on each item: ${formatKoreSpokenOrderReadback(current, { lang: 'en', taxRatePct: opts?.taxRatePct }).itemsReadback}).${hybridDriverSuffixEn}${noTotalNoteEn}`
-                  : `Orden actual (al repetirle la orden al cliente, menciona SIEMPRE cada platillo CON TODOS sus modificadores, condimentos, salsas y preparación solicitados: ${formatKoreSpokenOrderReadback(current, { lang: 'es', taxRatePct: opts?.taxRatePct }).itemsReadback}).${hybridDriverSuffixEs}${noTotalNoteEs}`
+                  ? `Current order (when repeating the order to the customer, ALWAYS include ALL requested modifiers, condiments, salsas, and prep details on each item: ${formatKoreSpokenOrderReadback(current, { lang: 'en', taxRatePct: opts?.taxRatePct, includeTotal: speakTotalNow }).itemsReadback}).${hybridDriverSuffixEn}${totalDirectiveEn}`
+                  : `Orden actual (al repetirle la orden al cliente, menciona SIEMPRE cada platillo CON TODOS sus modificadores, condimentos, salsas y preparación solicitados: ${formatKoreSpokenOrderReadback(current, { lang: 'es', taxRatePct: opts?.taxRatePct, includeTotal: speakTotalNow }).itemsReadback}).${hybridDriverSuffixEs}${totalDirectiveEs}`
                 : 'The order is empty.',
             { ...opts, menu: safeMenu, includeTicketCheaperAlternatives: true },
-            { omit_spoken_total: !KORE_SPEAK_TOTAL_AT_SPEAKER_POST }
+            { omit_spoken_total: !speakTotalNow }
           )
         }
         case 'search_menu':
@@ -9611,12 +9734,26 @@ const CASHIER_VERBAL_TAKEOVER_PATTERNS: readonly RegExp[] = [
   /\b(?:ill|i\s+will|let\s+me)\s+take\s+your\s+order\s+(?:from\s+here|myself|at\s+the\s+window)\b/
 ]
 
+const CASHIER_VERBAL_TAKEOVER_QUESTION_PATTERNS: readonly RegExp[] = [
+  // Preguntas exclusivas de cajera atendiendo al cliente (jamás dichas por un cliente hacia Kore)
+  /\b(?:en\s+que|como|con\s+que)\s+le\s+puedo\s+(?:ayudar|servir)\b/,
+  /\b(?:que\s+le\s+(?:puedo\s+)?(?:servir|ofrecer|doy|damos)|que\s+se\s+le\s+ofrece|que\s+va\s+a\s+(?:llevar|ordenar|pedir))\b/,
+  /\b(?:le\s+puedo\s+tomar|le\s+tomo)\s+(?:su|la)\s+orden\b/,
+  /\b(?:desea\s+(?:ordenar\s+)?algo\s+mas|algo\s+mas\s+que\s+le\s+pueda\s+(?:servir|ayudar))\b/,
+  /\b(?:how\s+can\s+i\s+help\s+you|what\s+can\s+i\s+get\s+(?:started\s+)?for\s+you|(?:may|can)\s+i\s+take\s+your\s+order|would\s+you\s+like\s+anything\s+else)\b/
+]
+
 /**
  * Detecta frases inequívocas dichas por una cajera humana cuando en `HME EOS|HD` entra un solo cable por `J7,1`
  * (`Ceiling Speaker` con `A channel > 0`), garantizando CERO falsos positivos ante frases normales de clientes
  * (ej. "quiero pagar en ventana", "permítame ver el menú", "¿puedo pasar a la ventana?").
+ * Con `opts.allowCashierQuestions = true` (usado únicamente cuando Kore NO acaba de hablar para evitar auto-eco),
+ * detecta también preguntas exclusivas de cajera real ("¿En qué le puedo ayudar?", "¿Qué va a llevar?", "¿Le tomo su orden?").
  */
-export function detectKoreCashierVerbalTakeoverCue(text: string): boolean {
+export function detectKoreCashierVerbalTakeoverCue(
+  text: string,
+  opts?: { allowCashierQuestions?: boolean }
+): boolean {
   const raw = String(text ?? '').trim()
   if (raw.length < 12) return false
   const norm = raw
@@ -9629,15 +9766,20 @@ export function detectKoreCashierVerbalTakeoverCue(text: string): boolean {
     .trim()
   if (!norm) return false
 
-  // Jamás activar takeover de cajera ante preguntas o confirmaciones del cliente
-  if (raw.includes('?') || raw.includes('¿')) return false
+  // Jamás activar takeover de cajera ante preguntas o peticiones iniciadas por el cliente
   if (
-    /^(?:quiero|quisiera|puedo|podria|vamos\s+a|voy\s+a|me\s+dejas?|entonces|me\s+dijo|can\s+i|could\s+i|do\s+i|should\s+i|so\s+i|i\s+want\s+to|id\s+like\s+to)\b/.test(
+    /^(?:quiero|quisiera|puedo|podria|vamos\s+a|voy\s+a|me\s+(?:dejas?|das?|da|puede|puedes)|entonces|me\s+dijo|cuanto|tienen|tienes|can\s+i\s+(?:get|have|order|pull)|could\s+i|do\s+i|do\s+you|should\s+i|so\s+i|i\s+want\s+to|id\s+like\s+to)\b/.test(
       norm
     )
   ) {
     return false
   }
+
+  if (opts?.allowCashierQuestions === true && CASHIER_VERBAL_TAKEOVER_QUESTION_PATTERNS.some((re) => re.test(norm))) {
+    return true
+  }
+
+  if (raw.includes('?') || raw.includes('¿')) return false
 
   return CASHIER_VERBAL_TAKEOVER_PATTERNS.some((re) => re.test(norm))
 }

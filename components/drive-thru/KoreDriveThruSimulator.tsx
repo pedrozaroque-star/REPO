@@ -129,6 +129,7 @@ import {
     buildKoreHumanTakeoverReleaseCue,
     computeKoreTotals,
     createKoreOrderState,
+    customerAskedOrderTotal,
     detectKoreCashierVerbalTakeoverCue,
     detectKoreSpokenLanguage,
     isKoreClosingSendoffText,
@@ -1328,10 +1329,11 @@ export function evaluateKoreWindowSendoffShield(params: {
     return { action: 'none' }
 }
 
-/** Detecta si el cliente incluyó una pregunta informativa real en su turno de cierre (ej. "Sí. ¿Qué horas cierran hoy?") que requiere respuesta viva de Kore antes de despedir. */
+/** Detecta si el cliente incluyó una pregunta informativa real en su turno de cierre (ej. "Sí. ¿Qué horas cierran hoy?", "Sí, ¿cuánto sería?") que requiere respuesta viva de Kore antes de despedir. */
 export function hasCustomerClosingQuestionRequiringLiveAnswer(customerTurnText: string): boolean {
     const clean = String(customerTurnText ?? '').trim()
     if (!clean) return false
+    if (customerAskedOrderTotal(clean)) return true
     const norm = clean
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
@@ -1353,7 +1355,7 @@ export function hasCustomerClosingQuestionRequiringLiveAnswer(customerTurnText: 
     return false
 }
 
-/** Impide que un fast-clip parcial (ej. ack_1_super_burrito_asada) calle la pregunta/acción viva de Kore cuando faltan platillos compuestos del turno o de la sesión, o que un sendoff pregrabado corte una pregunta final del cliente (b6ba376c). */
+/** Impide que un fast-clip parcial (ej. ack_1_super_burrito_asada) calle la pregunta/acción viva de Kore cuando el cliente pidió el costo/total de su orden o faltan platillos compuestos del turno/sesión, o que un sendoff pregrabado corte una pregunta final del cliente (b6ba376c). */
 export function shouldSuppressFastClipForCompoundTurn(params: {
     isTerminalSendoff: boolean
     customerTurnText: string
@@ -1361,6 +1363,9 @@ export function shouldSuppressFastClipForCompoundTurn(params: {
     unfulfilledSessionCategories?: readonly string[] | null
     clipCategory?: KoreFastClipCategory | null
 }): boolean {
+    if (customerAskedOrderTotal(params.customerTurnText)) {
+        return true
+    }
     if (params.isTerminalSendoff) {
         return hasCustomerClosingQuestionRequiringLiveAnswer(params.customerTurnText)
     }
@@ -1921,6 +1926,37 @@ export function resolveKoreLiveLanguageState(
     }
 
     if (currentThirdLang !== null) {
+        // Recuperación inteligente (Incidente Orden 1239): si un 3.er idioma quedó bloqueado pero el cliente habla una
+        // frase completa con verbo inequívoco de pedido en español o inglés (jamás ruido o loanword suelto "Asada, por favor"
+        // ni cháchara de terceros "Las dos se quedaron calladas"), desbloquear y regresar al idioma real al instante!
+        const hasFullSpanishOrderRecovery =
+            /\b(?:me\s+(?:da|das|puede\s+dar|pone|pones)|quiero|quisiera|dame|deme|ponme|pongame|voy\s+a\s+(?:llevar|pedir|querer))\b/i.test(
+                clean
+            ) &&
+            /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|flan(?:es)?|cheesecake|horchata|jamaica|tamarindo|pina|piña|champurrado|cafe|café|coca|agua|soda|bebida|asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|milanesa|regular|super|mediano|mediana|grande|azucar|azúcar)\b/i.test(
+                clean
+            )
+        const hasFullEnglishOrderRecovery =
+            /\b(?:can\s+i\s+(?:get|have|order)|could\s+i\s+(?:get|have|order)|i\s+(?:want|would\s+like)|i['’]?d\s+like|i['’]?ll\s+(?:take|have|get)|let\s+me\s+(?:get|have)|give\s+me)\b/i.test(
+                clean
+            ) &&
+            /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|plates?|flan|cheesecake|horchata|jamaica|coffee|coke|water|soda|drink|asada|pastor|chicken|steak|pork|regular|super|medium|large)\b/i.test(
+                clean
+            )
+        if (hasFullSpanishOrderRecovery) {
+            return {
+                baseLang: 'es',
+                thirdLang: null,
+                switchCue: KORE_SYSTEM_LANG_SWITCH_CUE.es,
+            }
+        }
+        if (hasFullEnglishOrderRecovery) {
+            return {
+                baseLang: 'en',
+                thirdLang: null,
+                switchCue: KORE_SYSTEM_LANG_SWITCH_CUE.en,
+            }
+        }
         const isNonLatinSession = NON_LATIN_THIRD_LANG_CODES.has(currentThirdLang.code)
         const hasLatinChars = /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(clean)
         const hasClientScript = matchesThirdLanguageScript(clean, currentThirdLang.code)
@@ -2203,7 +2239,8 @@ export class KoreCashierSessionController {
         nowMs: number,
         currentTranscriptLen: number,
         hasOpenCustomerBubble: boolean,
-        isoNow?: string
+        isoNow?: string,
+        opts?: { koreRecentlySpoke?: boolean }
     ): {
         triggeredVerbalCue: boolean
         newlyActivated: boolean
@@ -2218,10 +2255,13 @@ export class KoreCashierSessionController {
         let promoteOpenCustomerBubble = false
 
         const trimmedTurn = String(combinedTurnText ?? '').trim()
-        const isCustomerQuestionOrKoreWindowPhrase =
-            /^[¿]|\?$/.test(trimmedTurn) || CUSTOMER_WINDOW_CONFIRM_OR_KORE_SENDOFF_RE.test(trimmedTurn)
+        const allowCashierQuestions = opts?.koreRecentlySpoke !== true
+        const isKoreWindowEchoOrConfirm = CUSTOMER_WINDOW_CONFIRM_OR_KORE_SENDOFF_RE.test(trimmedTurn)
 
-        if (!isCustomerQuestionOrKoreWindowPhrase && detectKoreCashierVerbalTakeoverCue(trimmedTurn)) {
+        if (
+            !isKoreWindowEchoOrConfirm &&
+            detectKoreCashierVerbalTakeoverCue(trimmedTurn, { allowCashierQuestions })
+        ) {
             triggeredVerbalCue = !this.verbalCueActive
             this.verbalCueActive = true
             this.attributionUntilMs = Math.max(this.attributionUntilMs, nowMs + KORE_CASHIER_SPEECH_GRACE_MS)
@@ -3735,10 +3775,16 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         return () => { cancelled = true }
     }, [])
 
-    // Idioma de arranque sigue al idioma de la UI hasta que el gerente lo elija a mano
+    // Idioma de arranque por carro sigue al idioma de la UI (ES en #6 LA Central) hasta que el gerente lo cambie a mano;
+    // un cliente en inglés JAMÁS contamina el saludo inicial del siguiente carro (Incidente Orden 1239).
     const langTouchedRef = useRef(false)
+    const preferredStartLangRef = useRef<KoreLang>(language === 'en' ? 'en' : 'es')
     useEffect(() => {
-        if (!langTouchedRef.current && !isBusy) setLang(language === 'en' ? 'en' : 'es')
+        if (!langTouchedRef.current && !isBusy) {
+            const nextDefault: KoreLang = language === 'en' ? 'en' : 'es'
+            preferredStartLangRef.current = nextDefault
+            setLang(nextDefault)
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [language])
 
@@ -4167,6 +4213,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         abortInFlightTools()
         clearAutoEnd(true)
         clearLangCueTimer()
+        activeThirdLangRef.current = null
         suppressGeminiTurnAudioRef.current = true
         currentKoreTurnTextRef.current = ''
         pendingKorePrefixRef.current = ''
@@ -5196,6 +5243,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
 
     const handleManualLanguageSelect = (code: KoreLang) => {
         langTouchedRef.current = true
+        preferredStartLangRef.current = code
         activeThirdLangRef.current = null
         sawRecentNonLatinNoiseRef.current = false
         sessionMetaRef.current = { ...sessionMetaRef.current, lang: code }
@@ -5424,9 +5472,9 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                         (activeThirdCode === null &&
                             ANY_NON_LATIN_SCRIPT_CHAR_RE.test(trimmedTurn) &&
                             !detectKoreThirdLanguage(trimmedTurn)))
-                if (!cashierTakeoverActiveRef.current && chunkNonLatinNoise && activeThirdCode === null && sessionMetaRef.current.lang === 'es') {
+                if (!cashierTakeoverActiveRef.current && chunkNonLatinNoise && activeThirdCode === null) {
                     sawRecentNonLatinNoiseRef.current = true
-                    scheduleSilentLangCueWhenIdle('es', gen)
+                    scheduleSilentLangCueWhenIdle(sessionMetaRef.current.lang, gen)
                 }
                 const isPureTvTurn =
                     trimmedTurn.length > 0 &&
@@ -5501,12 +5549,18 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 const openCustIdx = openEntryRef.current.customer
                     ? transcriptRef.current.findIndex(e => e.id === openEntryRef.current.customer)
                     : -1
+                const koreRecentlySpokeForTakeover =
+                    Boolean(playbackRef.current?.isEchoShieldActive()) ||
+                    Boolean(playbackRef.current?.isActive) ||
+                    (lastSpokenKoreAtMsRef.current > 0 && nowInMs - lastSpokenKoreAtMsRef.current <= 2800)
                 const inspected = !isPureTvTurn && !isCompanionTurn
                     ? cashierControllerRef.current.inspectInputText(
                           trimmedTurn,
                           nowInMs,
                           openCustIdx >= 0 ? openCustIdx + 1 : transcriptRef.current.length,
-                          openCustIdx >= 0
+                          openCustIdx >= 0,
+                          undefined,
+                          { koreRecentlySpoke: koreRecentlySpokeForTakeover }
                       )
                     : {
                           triggeredVerbalCue: false,
@@ -6353,6 +6407,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                         unchangedConfirmedZeroDollarEdit
                     const toolOpts: Parameters<typeof applyKoreTool>[4] = {
                         taxRatePct: sessionRef.current?.store.taxRatePct ?? null,
+                        customerAskedTotal: customerAskedOrderTotal(activeTurnCustomerText),
                         lang: activeLang,
                         thirdLanguage: activeThirdLangRef.current,
                         confirmedInCurrentTurn: confirmedOrderInCurrentTurnRef.current,
@@ -6960,7 +7015,9 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         pendingAutoStartOnVehicleRef.current = false
         stopFastClipPreview(true)
         const gen = ++genRef.current
-        const meta = { storeId: selectedStore.id, lang }
+        const startLang: KoreLang = preferredStartLangRef.current
+        if (lang !== startLang) setLang(startLang)
+        const meta = { storeId: selectedStore.id, lang: startLang }
         sessionMetaRef.current = meta
 
         // Reinicio de estado visible
@@ -7734,6 +7791,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     startSessionRemoteRef.current = startSession
     const finishSessionRemoteRef = useRef(finishSession)
     finishSessionRemoteRef.current = finishSession
+    const manualTakeoverRemoteRef = useRef(handleManualCashierTakeover)
+    manualTakeoverRemoteRef.current = handleManualCashierTakeover
+    const releaseTakeoverRemoteRef = useRef(releaseCashierTakeoverToKore)
+    releaseTakeoverRemoteRef.current = releaseCashierTakeoverToKore
 
     const currentBroadcastSnapshot = useMemo(
         () =>
@@ -7751,6 +7812,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 interimText,
                 vehiclePresent: vehiclePresentAtJ1,
                 koreSpeaking,
+                cashierTakeoverActive,
                 elapsedSec,
                 resetKey,
             }),
@@ -7768,6 +7830,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             interimText,
             vehiclePresentAtJ1,
             koreSpeaking,
+            cashierTakeoverActive,
             elapsedSec,
             resetKey,
         ]
@@ -7810,6 +7873,14 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     const p = phaseRef.current
                     if (p === 'live' || p === 'connecting' || p === 'requesting') {
                         void finishSessionRemoteRef.current()
+                    }
+                } else if (ctrl.action === 'takeover') {
+                    if (phaseRef.current === 'live') {
+                        manualTakeoverRemoteRef.current()
+                    }
+                } else if (ctrl.action === 'release_takeover') {
+                    if (phaseRef.current === 'live') {
+                        releaseTakeoverRemoteRef.current()
                     }
                 }
             })
@@ -7906,11 +7977,14 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 localInterimText={interimText}
                 localVehiclePresent={vehiclePresentAtJ1}
                 localKoreSpeaking={koreSpeaking}
+                localCashierTakeoverActive={cashierTakeoverActive}
                 localElapsedSec={elapsedSec}
                 localResetKey={resetKey}
                 isLocalHostActive={isLocalHostActive}
                 onLocalStartSession={() => void startSession()}
                 onLocalStopSession={() => void finishSession()}
+                onLocalCashierTakeover={handleManualCashierTakeover}
+                onLocalReleaseCashierTakeover={releaseCashierTakeoverToKore}
                 localStartDisabled={!selectedStore}
             />
             {/* Barra compacta Kiosco (?kiosk=1): deja el Ticket en Vivo arriba sin scroll */}

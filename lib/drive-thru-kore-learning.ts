@@ -76,6 +76,7 @@ import { sanitizeCustomerStoreReferencesInText } from '@/lib/customer-store-name
 import { generateGeminiLearningJson } from '@/lib/order-ready-tts'
 import { invalidateStorePhoneContextCache } from '@/lib/phone-agent'
 import { KORE_MAX_ACTIVE_LEARNED_RULES, invalidateKoreKnowledgeCache } from '@/lib/drive-thru-kore'
+import { customerAskedOrderTotal } from '@/lib/drive-thru-kore-order'
 import {
   extractDirectCustomerIntentFromNoisyTurn,
   isExplicitWholeOrderCancelIntent,
@@ -1661,19 +1662,16 @@ export function extractDeterministicSessionFindings(
     })
   }
 
-  // 2j) Regla dueño 2026-12-11: Kore leyó el total en dólares en el poste sin que el cliente preguntara
+  // 2j) Regla dueño 2026-12-11 (ampliada 2026-12-14): Kore leyó el total en dólares de oficio SIN que el cliente lo preguntara
+  // (Si el cliente SÍ preguntó el costo o total de su orden, Kore DEBE dárselo con impuesto estimado y NO cuenta como infracción).
   const customerAskedTotal = turns.some(
-    (t) =>
-      t.role === 'customer' &&
-      /\b(?:cu[aá]nto\s+(?:es|va|ser[ií]a|sale|me\s+sale)|total|how\s+much|what(?:'s|\s+is)\s+(?:my|the)\s+total)\b/i.test(
-        String(t.text || '')
-      )
+    (t) => t.role === 'customer' && customerAskedOrderTotal(String(t.text || ''))
   )
   const koreSpokeTotalTurn = !customerAskedTotal
     ? turns.find(
         (t) =>
           t.role === 'kore' &&
-          /\b(?:su\s+total\s+(?:es|ser[ií]a)|el\s+total\s+(?:es|ser[ií]a)|your\s+total\s+(?:is|comes\s+to)|that(?:'ll|\s+will)?\s+be)\s+(?:de\s+)?\$\d/i.test(
+          /\b(?:su\s+total\s+(?:estimado\s+(?:con\s+impuesto\s+)?)?(?:es|ser[ií]a)|el\s+total\s+(?:es|ser[ií]a)|your\s+(?:estimated\s+)?total\s+(?:with\s+tax\s+)?(?:is|comes\s+to)|that(?:'ll|\s+will)?\s+be)\s+(?:de\s+)?(?:\$\d|\d+\s+d[oó]lares)/i.test(
             String(t.text || '')
           )
       )
@@ -1687,14 +1685,14 @@ export function extractDeterministicSessionFindings(
       itemKind: 'learned_rule',
       status: 'auto_applied',
       appliesToChannels: 'drive_thru_only',
-      questionOrTrigger: 'Cierre ágil en Drive-Thru sin retener al cliente ni leer el total por ahora',
-      questionOrTriggerEn: 'Agile Drive-Thru closing without delaying customers or reading the dollar total for now',
+      questionOrTrigger: 'Cierre ágil en Drive-Thru sin leer el total de oficio (darlo solo si el cliente lo pide)',
+      questionOrTriggerEn: 'Agile Drive-Thru closing without unsolicited total (give estimated total whenever customer asks)',
       customerQuote: sanitizeRuleText(turns.find((t) => t.role === 'customer')?.text || '', 220) || null,
       koreQuote: sanitizeRuleText(koreSpokeTotalTurn.text, 240),
       proposedRuleEs:
-        'VELOCIDAD EN DRIVE-THRU: Sé muy ágil y no retengas al cliente en el poste. Toma sus platillos directo, pregunta breve "¿Sería todo?", repite rápido solo si hace falta y envíalo a ventanilla ("¡Perfecto, pase a la ventanilla por favor!"). POR AHORA NO menciones ni leas el total en dólares en el poste — el total se cobra directo en ventanilla.',
+        'VELOCIDAD EN DRIVE-THRU + COSTO BAJO SOLICITUD: Sé muy ágil y no retengas al cliente en el poste. Toma sus platillos directo, pregunta breve "¿Sería todo?", repite rápido solo si hace falta y envíalo a ventanilla ("¡Perfecto, pase a la ventanilla por favor!"). NO leas el total de oficio; SIN EMBARGO, si el cliente pregunta cuánto es o pide el costo de su orden ("¿cuánto es?", "¿cuánto cuesta mi orden?", "¿cuál es el total?"), SÍ dale de inmediato su total estimado con impuesto usando get_order / spoken_total_es ("Su total estimado con impuesto es de X dólares con Y centavos") sin desviarlo a la ventanilla.',
       proposedRuleEn:
-        'DRIVE-THRU SPEED: Stay brisk and never delay customers at the speaker post. Take items directly, ask briefly "Anything else?", confirm quickly if needed, and send them to the window ("Perfect, please pull forward to the window!"). FOR NOW do NOT mention or read the dollar total at the speaker post — the window handles the final total.',
+        'DRIVE-THRU SPEED + TOTAL ON REQUEST: Stay brisk and never delay customers at the speaker post. Take items directly, ask briefly "Anything else?", confirm quickly if needed, and send them to the window ("Perfect, please pull forward to the window!"). Do NOT read the dollar total unsolicited; HOWEVER, if the customer asks for the cost or total of their order ("what\'s my total?", "how much is my order?", "how much will that be?"), ALWAYS give them their exact estimated total with tax immediately using get_order / spoken_total_en ("Your estimated total with tax is $X.YY") without deflecting to the window.',
       avgLatencyMs: avgLat
     })
   }
