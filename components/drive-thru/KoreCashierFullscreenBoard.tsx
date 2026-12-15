@@ -183,11 +183,29 @@ export default function KoreCashierFullscreenBoard({
         })
         mirrorChannelRef.current = channel
 
+        let hasReceivedSnapshot = false
+        let reqRetryId: number | null = null
+        const sendSnapshotRequest = () => {
+            if (cancelled) return
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+            void channel.send({
+                type: 'broadcast',
+                event: KORE_LIVE_BROADCAST_EVENT_REQUEST,
+                payload: { storeId, laneNum: watchLane, requestedAtMs: Date.now() },
+            })
+        }
+        setRemoteSnapshot(null)
+
         channel
             .on('broadcast', { event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT }, (msg: { payload?: unknown }) => {
                 if (cancelled) return
                 const payload = msg?.payload as KoreLiveBroadcastSnapshot | undefined
                 if (!payload || payload.v !== 1 || payload.storeId !== storeId || payload.laneNum !== watchLane) return
+                hasReceivedSnapshot = true
+                if (reqRetryId !== null) {
+                    window.clearInterval(reqRetryId)
+                    reqRetryId = null
+                }
                 setRemoteSnapshot(payload)
                 setRemoteCmdPending(null)
             })
@@ -195,11 +213,12 @@ export default function KoreCashierFullscreenBoard({
                 if (cancelled) return
                 if (status === 'SUBSCRIBED') {
                     setMirrorConnected(true)
-                    void channel.send({
-                        type: 'broadcast',
-                        event: KORE_LIVE_BROADCAST_EVENT_REQUEST,
-                        payload: { storeId, laneNum: watchLane, requestedAtMs: Date.now() },
-                    })
+                    sendSnapshotRequest()
+                    if (!hasReceivedSnapshot && reqRetryId === null) {
+                        reqRetryId = window.setInterval(() => {
+                            if (!hasReceivedSnapshot) sendSnapshotRequest()
+                        }, 5000)
+                    }
                 } else if (status === 'CHANNEL_ERROR' || status === 'CLOSED' || status === 'TIMED_OUT') {
                     setMirrorConnected(false)
                 }
@@ -207,6 +226,7 @@ export default function KoreCashierFullscreenBoard({
 
         return () => {
             cancelled = true
+            if (reqRetryId !== null) window.clearInterval(reqRetryId)
             setMirrorConnected(false)
             mirrorChannelRef.current = null
             void supabase.removeChannel(channel)
@@ -365,7 +385,10 @@ export default function KoreCashierFullscreenBoard({
     const isConnectingNow = activePhase === 'connecting' || activePhase === 'requesting' || remoteCmdPending === 'start'
 
     const handleTriggerLiveInteraction = (action: KoreLiveControlAction) => {
-        if (useLocalFeed || (!remoteSnapshot && watchLane === defaultLaneNum)) {
+        // Solo corre Kore en este mismo dispositivo cuando ESTE dispositivo es el Anfitrión (Mini PC / simulador local activo).
+        // En una tableta/pantalla de cajera (Espejo), JAMÁS abre el micrófono ni la voz en la tableta:
+        // SIEMPRE envía el comando remoto por Broadcast a la Mini PC de Torre 1/Torre 2.
+        if (useLocalFeed) {
             if (action === 'start') onLocalStartSession()
             else onLocalStopSession()
             return
@@ -389,9 +412,7 @@ export default function KoreCashierFullscreenBoard({
         }
     }
 
-    const canTriggerStart = useLocalFeed
-        ? !localStartDisabled
-        : (mirrorConnected && remoteSnapshot !== null) || (!localStartDisabled && watchLane === defaultLaneNum)
+    const canTriggerStart = useLocalFeed ? !localStartDisabled : mirrorConnected && remoteSnapshot !== null
 
     const toggleLineCaptured = (lineId: string) => {
         setCheckedLineIds(prev => {

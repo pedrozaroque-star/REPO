@@ -7829,8 +7829,20 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 }
             })
 
+        // Latido ligero de presencia cada 15 s (solo cuando pestaña visible, 0 escrituras DB) para que tabletas espejo detecten al instante la Mini PC
+        const presenceIntervalId = window.setInterval(() => {
+            if (cancelled || !liveBroadcastReadyRef.current || !latestBroadcastSnapshotRef.current) return
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+            void channel.send({
+                type: 'broadcast',
+                event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
+                payload: latestBroadcastSnapshotRef.current,
+            })
+        }, 15_000)
+
         return () => {
             cancelled = true
+            window.clearInterval(presenceIntervalId)
             liveBroadcastReadyRef.current = false
             liveBroadcastChannelRef.current = null
             if (broadcastThrottleTimerRef.current !== null) {
