@@ -7493,7 +7493,34 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         })
         sigMon.attachKeyboard()
         headsetSignalMonitorRef.current = sigMon
+
+        // Auto-conexión Web Serial (COM3 / J1) en arranque kiosco 24/7 sin clics:
+        // Carril 1 ('left'/'both') reclama COM3 de inmediato; Carril 2 ('right') espera 450 ms para recibirlo por BroadcastChannel sin pelea de puerto.
+        let initialAutoConnectTimer: number | null = null
+        let serialWatchdogTimer: number | null = null
+        if (isKoreWebSerialSupported()) {
+            const initialDelayMs = laneAudioChannelRef.current === 'right' ? 450 : 120
+            initialAutoConnectTimer = window.setTimeout(() => {
+                initialAutoConnectTimer = null
+                if (!mountedRef.current) return
+                void sigMon.tryAutoReconnectSerialPort()
+            }, initialDelayMs)
+            serialWatchdogTimer = window.setInterval(() => {
+                if (!mountedRef.current || sigMon.isSerialConnected) return
+                if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+                void sigMon.tryAutoReconnectSerialPort()
+            }, 6000)
+        }
+
         return () => {
+            if (initialAutoConnectTimer !== null) {
+                window.clearTimeout(initialAutoConnectTimer)
+                initialAutoConnectTimer = null
+            }
+            if (serialWatchdogTimer !== null) {
+                window.clearInterval(serialWatchdogTimer)
+                serialWatchdogTimer = null
+            }
             if (serialReconnectTimerRef.current !== null) {
                 window.clearTimeout(serialReconnectTimerRef.current)
                 serialReconnectTimerRef.current = null
