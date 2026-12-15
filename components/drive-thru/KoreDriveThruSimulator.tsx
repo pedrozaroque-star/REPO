@@ -3218,7 +3218,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const [phase, setPhase] = useState<SessionPhase>('idle')
     const [micMode, setMicMode] = useState<KoreMicMode>('vad')
     const [pttTalking, setPttTalking] = useState(false)
-    const [noiseGateEnabled, setNoiseGateEnabled] = useState(true)
+    const [noiseGateEnabled, setNoiseGateEnabled] = useState(false)
     const [noiseGatedNow, setNoiseGatedNow] = useState(false)
     const [micEnabled, setMicEnabled] = useState(true)
     const [koreSpeaking, setKoreSpeaking] = useState(false)
@@ -3281,6 +3281,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         }
     })
     const [detectedInputChannels, setDetectedInputChannels] = useState<number | null>(null)
+    const [kioskMode, setKioskMode] = useState(false)
+    const [kioskConfigOpen, setKioskConfigOpen] = useState(false)
 
     // ─── Refs de sesión (los handlers del socket SOLO leen refs) ───
     const tRef = useRef(t)
@@ -3296,7 +3298,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const outNodeRef = useRef<GainNode | null>(null)
     const playbackRef = useRef<KorePlaybackQueue | null>(null)
     const voiceBandFilterRef = useRef<KoreVoiceBandFilter>(new KoreVoiceBandFilter())
-    const noiseGateRef = useRef<KoreNoiseGate>(new KoreNoiseGate({ enabled: true }))
+    const noiseGateRef = useRef<KoreNoiseGate>(new KoreNoiseGate({ enabled: false }))
     const turnEndVadRef = useRef<KoreTurnEndVadTracker>(new KoreTurnEndVadTracker())
     const toolsExecutedInCurrentTurnRef = useRef<Set<string>>(new Set())
     const pendingMeatClarificationRef = useRef(false)
@@ -3458,6 +3460,12 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             }
             outputChannelOverrideRef.current = resolvedOut
             setOutputChannelOverride(prev => (prev === resolvedOut ? prev : resolvedOut))
+            try {
+                const urlParams = new URLSearchParams(window.location.search || '')
+                setKioskMode(urlParams.get('kiosk') === '1')
+            } catch {
+                // ignore malformed URLSearchParams
+            }
             if (resolved !== 'both' && cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID) {
                 setCashierChannelId('')
                 cashierChannelIdRef.current = ''
@@ -7637,7 +7645,96 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     // Render
     // ─────────────────────────────────────────────
     return (
-        <div className="space-y-4" data-teg-live-sim={isBusy ? 'true' : 'false'}>
+        <div className="space-y-3" data-teg-live-sim={isBusy ? 'true' : 'false'}>
+            {/* Barra compacta Kiosco (?kiosk=1): deja el Ticket en Vivo arriba sin scroll */}
+            {kioskMode && (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap shadow-2xs">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-extrabold border ${
+                                laneAudioChannel === 'left'
+                                    ? 'bg-sky-100 dark:bg-sky-950/70 text-sky-900 dark:text-sky-200 border-sky-300 dark:border-sky-700'
+                                    : laneAudioChannel === 'right'
+                                        ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-950 dark:text-amber-200 border-amber-300 dark:border-amber-700'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                            }`}
+                        >
+                            <Radio size={12} className="shrink-0" />
+                            <span>
+                                {laneAudioChannel === 'left'
+                                    ? t('dtManual.dualLaneBadgeLeft')
+                                    : laneAudioChannel === 'right'
+                                        ? t('dtManual.dualLaneBadgeRight')
+                                        : t('dtManual.dualLaneBadgeStandard')}
+                            </span>
+                        </span>
+                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${statusInfo.cls}`}>
+                            {statusInfo.icon}
+                            <span>{statusInfo.label}</span>
+                        </span>
+                        <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                                serialConnected
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                            }`}
+                        >
+                            <Car size={12} className="shrink-0" />
+                            <span>
+                                {vehiclePresentAtJ1
+                                    ? t('dtManual.kioskCarDetected')
+                                    : serialConnected
+                                        ? t('dtManual.kioskSerialOnline')
+                                        : t('dtManual.kioskSerialOffline')}
+                            </span>
+                        </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                        {!isBusy ? (
+                            <button
+                                type="button"
+                                onClick={() => void startSession()}
+                                disabled={!selectedStore}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                                <PhoneCall size={14} />
+                                <span>{t('drive_thru.kore_start')}</span>
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={() => void finishSession()}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                            >
+                                <PhoneOff size={14} />
+                                <span>{t('drive_thru.kore_stop')}</span>
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setKioskConfigOpen(v => !v)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                            <Wrench size={13} className="text-slate-500" />
+                            <span>{kioskConfigOpen ? t('dtManual.kioskHideControls') : t('dtManual.kioskShowControls')}</span>
+                            {kioskConfigOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {kioskMode && !kioskConfigOpen && error && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-sm text-rose-700 dark:text-rose-300">
+                    <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                    <span className="flex-1 break-words">{error}</span>
+                    <button type="button" onClick={() => setError(null)} aria-label={t('drive_thru.kore_dismiss')} className="shrink-0 hover:opacity-70 cursor-pointer">
+                        <X size={16} />
+                    </button>
+                </div>
+            )}
+
+            {(!kioskMode || kioskConfigOpen) && (
+            <>
             {/* Badge de simulación (siempre visible) */}
             <div className="flex items-start gap-3 rounded-2xl border-2 border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-4 py-3">
                 <ShieldAlert className="shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" size={22} />
@@ -8512,6 +8609,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">{t('drive_thru.kore_confirmed_hint')}</p>
                 )}
             </div>
+            </>
+            )}
 
             {/* Aviso prominente de error de guardado con botón Reintentar (siempre visible sobre Ticket/Conversación) */}
             {saveError && (
@@ -8545,8 +8644,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             )}
 
             {/* Ticket en vivo + conversación */}
-            <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
-                <div className="lg:col-span-3">
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+                <div className="md:col-span-3">
                     <KoreLiveTicket
                         order={order}
                         totals={totals}
@@ -8557,7 +8656,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                         resetKey={resetKey}
                     />
                 </div>
-                <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col min-h-[460px] max-h-[640px]">
+                <div className={`md:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col ${kioskMode ? 'min-h-[540px] max-h-[760px]' : 'min-h-[460px] max-h-[640px]'}`}>
                     <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                         <h3 className="text-sm font-black text-slate-900 dark:text-white">{t('drive_thru.kore_transcript')}</h3>
                         {phase === 'live' && koreSpeaking && <Volume2 size={16} className="text-violet-500 animate-pulse" />}

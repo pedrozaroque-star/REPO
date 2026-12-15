@@ -301,6 +301,7 @@ function DriveThruContent() {
 
     // ─── State global ───
     const [activeTab, setActiveTab] = useState<TabId>('leaderboard')
+    const isKioskMode = searchParams.get('kiosk') === '1' && activeTab === 'kore'
     const [selectedDate, setSelectedDate] = useState(() => urlDateParam || getBusinessDate())
     const [startDateRange, setStartDateRange] = useState(() => urlStartDate)
     const [endDateRange, setEndDateRange] = useState(() => urlEndDate)
@@ -845,7 +846,7 @@ function DriveThruContent() {
             {/* ═══════════════════════════════════════════ */}
             {/* HEADER ESTÁNDAR (SOLO CUANDO NO ESTÁ EN PANTALLA COMPLETA) */}
             {/* ═══════════════════════════════════════════ */}
-            {!isFullscreen && (
+            {!isFullscreen && !isKioskMode && (
                 <div className="relative bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-sm">
                     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4">
                         <div className="flex items-center justify-between flex-wrap gap-3">
@@ -899,7 +900,7 @@ function DriveThruContent() {
             {/* ═══════════════════════════════════════════ */}
             {/* TAB CONTENT */}
             {/* ═══════════════════════════════════════════ */}
-            <div className={`${isFullscreen ? 'w-full flex-1 flex flex-col min-h-0' : 'max-w-7xl mx-auto px-4 sm:px-6 py-6'}`}>
+            <div className={`${isFullscreen ? 'w-full flex-1 flex flex-col min-h-0' : isKioskMode ? 'w-full px-3 py-2.5' : 'max-w-7xl mx-auto px-4 sm:px-6 py-6'}`}>
 
                 {/* ─────────────────────────────────── */}
                 {/* TAB 1: LEADERBOARD */}
@@ -1895,7 +1896,7 @@ function DriveThruContent() {
                 {/* ─────────────────────────────────── */}
                 {activeTab === 'kore' && (
                     <div className="space-y-4">
-                        {!isFullscreen && (
+                        {!isFullscreen && !isKioskMode && (
                             <div className="flex items-center justify-between">
                                 <button
                                     onClick={() => setActiveTab('leaderboard')}
