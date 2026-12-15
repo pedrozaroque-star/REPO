@@ -68,6 +68,9 @@
  *      ítems prohibidos, Champurrado/Café 16 oz), y añade `distillShadowCorpusInsights` por lotes (`>= 3` carros reales, 0 contaminación).
  *   4) Regla oficial dueño (`2026-12-14`): lechuga de cortesía `$0.00` bajo pedido explícito (`"Con Lechuga"` / `"Lechuga aparte"`),
  *      `"sin lechuga"` aceptado en 1 paso y bloqueo total de la palabra interna de bodega `"papelito"` en toda regla/respuesta al cliente.
+ *   5) Blindaje `deadlineMs` + Reconciliación `[LRN-2]` (`2026-12-15`): `analyzeUnprocessedKoreSessions` respeta `deadlineMs` real
+ *      en sus bucles de sesiones/llamadas y `timeoutMs` dinámico en `extractLlmSessionDoubts` (cero `HTTP 504`); y `distillShadowCorpusInsights`
+ *      refleja la regla vigente de no leer el total por defecto en el poste EXCEPTO cuando el cliente pregunte expresamente el costo/total.
  */
 
 import { createHash } from 'node:crypto'
@@ -223,10 +226,10 @@ function sanitizeRuleText(raw: unknown, maxLen = 420, lang: 'es' | 'en' = 'es'):
 }
 
 const OFFICIAL_SOPE_COURTESY_LETTUCE_RULE_ES =
-  'En Tacos Gavilan el Sope de receta base es una tortilla gruesa de maíz con frijoles refritos, crema (sour cream), queso Cotija desmoronado y la carne a elegir (el Sope de Queso lleva Queso Fresco y Cotija), sin lechuga ni tomate por defecto; PERO si el cliente pide explícitamente agregarle lechuga (arriba o aparte), SÍ se le otorga de cortesía sin costo ($0.00) pasándola en modifiers sin negarla jamás.'
+  'En Tacos Gavilan el Sope de receta base es una tortilla gruesa de maíz con frijoles refritos, crema (sour cream), queso Cotija desmoronado y la carne a elegir (el Sope de Queso lleva Queso Fresco y Cotija), sin lechuga ni tomate por defecto; PERO si el cliente pide expresamente agregarle lechuga (arriba o aparte), SÍ se permite y otorga de cortesía sin costo ($0.00) registrando "Con Lechuga" o "Lechuga aparte" en modifiers sin negarla jamás.'
 
 const OFFICIAL_SOPE_COURTESY_LETTUCE_RULE_EN =
-  'At Tacos Gavilan, a Sope by base recipe is a thick corn tortilla topped with refried beans, sour cream, crumbled Cotija cheese, and choice of meat (Cheese Sope uses Queso Fresco and Cotija), without lettuce or tomato by default; HOWEVER, if the customer explicitly asks to add lettuce (on top or on the side), always grant it complimentary at $0.00 via modifiers without ever refusing it.'
+  'At Tacos Gavilan, a Sope by base recipe is a thick corn tortilla topped with refried beans, sour cream, crumbled Cotija cheese, and choice of meat (Cheese Sope uses Queso Fresco and Cotija), without lettuce or tomato by default; HOWEVER, when the customer explicitly asks to add lettuce (on top or on the side), ALWAYS allow and grant it complimentary at $0.00 using "Con Lechuga" or "Lechuga aparte" in modifiers without ever refusing it.'
 
 export function isRuleDenyingCourtesyLettuce(raw: unknown): boolean {
   const txt = String(raw ?? '').trim()
@@ -1690,9 +1693,9 @@ export function extractDeterministicSessionFindings(
       customerQuote: sanitizeRuleText(turns.find((t) => t.role === 'customer')?.text || '', 220) || null,
       koreQuote: sanitizeRuleText(koreSpokeTotalTurn.text, 240),
       proposedRuleEs:
-        'VELOCIDAD EN DRIVE-THRU + COSTO BAJO SOLICITUD: Sé muy ágil y no retengas al cliente en el poste. Toma sus platillos directo, pregunta breve "¿Sería todo?", repite rápido solo si hace falta y envíalo a ventanilla ("¡Perfecto, pase a la ventanilla por favor!"). NO leas el total de oficio; SIN EMBARGO, si el cliente pregunta cuánto es o pide el costo de su orden ("¿cuánto es?", "¿cuánto cuesta mi orden?", "¿cuál es el total?"), SÍ dale de inmediato su total estimado con impuesto usando get_order / spoken_total_es ("Su total estimado con impuesto es de X dólares con Y centavos") sin desviarlo a la ventanilla.',
+        'VELOCIDAD EN DRIVE-THRU + COSTO BAJO SOLICITUD: Sé muy ágil y no retengas al cliente en el poste. Toma sus platillos directo, pregunta breve "¿Algo más?" / "¿Sería todo?", y al cerrar haz una confirmación ágil y clara (sin recitación robótica eterna) preguntando si está correcta su orden; PROHIBIDO decir "pase a la ventanilla" antes de que el cliente confirme y ejecutes end_session (solo al llamar end_session despide con "¡Perfecto, pase a la ventanilla por favor!"). NO leas el total en dólares de oficio; EXCEPTO si el cliente pregunta el costo, precio o total ("¿Cuánto va a ser?", "¿Cuánto es?", "¿Cuál es el total?"), caso en el cual SÍ das de inmediato el total estimado exacto con impuestos en USD vía get_order / spoken_total_es sin desviarlo a ventanilla.',
       proposedRuleEn:
-        'DRIVE-THRU SPEED + TOTAL ON REQUEST: Stay brisk and never delay customers at the speaker post. Take items directly, ask briefly "Anything else?", confirm quickly if needed, and send them to the window ("Perfect, please pull forward to the window!"). Do NOT read the dollar total unsolicited; HOWEVER, if the customer asks for the cost or total of their order ("what\'s my total?", "how much is my order?", "how much will that be?"), ALWAYS give them their exact estimated total with tax immediately using get_order / spoken_total_en ("Your estimated total with tax is $X.YY") without deflecting to the window.',
+        'DRIVE-THRU SPEED + TOTAL ON REQUEST: Stay brisk and never delay customers at the speaker post. Take items directly, ask briefly "Anything else?", and when closing give an agile, clear confirmation (without endless robotic recitation) asking if their order is correct; NEVER say "pull forward to the window" before the customer confirms and you call end_session (only upon end_session send them off with "Perfect, please pull forward to the window!"). Do NOT read the dollar total unsolicited; EXCEPT if the customer asks for the cost, price, or total ("How much is it?", "What\'s my total?"), in which case ALWAYS give their exact estimated total with tax in USD immediately via get_order / spoken_total_en without deflecting to the window.',
       avgLatencyMs: avgLat
     })
   }
@@ -2114,7 +2117,8 @@ export function extractPhoneCallFindings(call: any): CandidateFinding[] {
 async function extractLlmSessionDoubts(
   session: any,
   sourceType: KoreLearningSourceType,
-  cashierFallback: CandidateFinding | null = null
+  cashierFallback: CandidateFinding | null = null,
+  maxTimeoutMs = 16_000
 ): Promise<CandidateFinding[]> {
   const turns: Array<{ role: string; text: string }> = Array.isArray(session.transcript) ? session.transcript : []
   const meaningfulCustomerTurns = turns.filter((t) => t.role === 'customer' && FOOD_OR_DT_WORDS_RE.test(t.text))
@@ -2146,7 +2150,7 @@ async function extractLlmSessionDoubts(
       prompt,
       maxOutputTokens: 2048,
       temperature: 0.1,
-      timeoutMs: 16_000
+      timeoutMs: Math.min(16_000, Math.max(4_000, Math.trunc(maxTimeoutMs) || 16_000))
     })
     if (!llmRes?.data) return []
 
@@ -2374,15 +2378,33 @@ export async function analyzeUnprocessedKoreSessions(opts?: {
   limit?: number
   includePhoneCalls?: boolean
   triggerSource?: KoreLearningSourceType
+  deadlineMs?: number
 }): Promise<{
   analyzedSessionsCount: number
   analyzedPhoneCallsCount: number
   insertedItems: number
   incrementedItems: number
   phoneInsightsAdded: number
+  stoppedByDeadline?: boolean
 }> {
   const limit = Math.min(50, Math.max(1, Math.trunc(Number(opts?.limit) || 25)))
   const sourceType: KoreLearningSourceType = opts?.triggerSource || 'dt_simulation'
+  const deadlineMs =
+    typeof opts?.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs) ? opts.deadlineMs : null
+  const hasTimeLeft = (minRemainingMs = 1_500): boolean =>
+    deadlineMs === null || Date.now() + minRemainingMs < deadlineMs
+  let stoppedByDeadline = false
+
+  if (!hasTimeLeft(1_500)) {
+    return {
+      analyzedSessionsCount: 0,
+      analyzedPhoneCallsCount: 0,
+      insertedItems: 0,
+      incrementedItems: 0,
+      phoneInsightsAdded: 0,
+      stoppedByDeadline: true
+    }
+  }
 
   let q = supabaseAdmin
     .from('dt_kore_sim_sessions')
@@ -2402,9 +2424,14 @@ export async function analyzeUnprocessedKoreSessions(opts?: {
 
   let insertedItems = 0
   let incrementedItems = 0
+  let analyzedSessionsCount = 0
   const list = sessions || []
 
   for (const s of list) {
+    if (!hasTimeLeft(1_800)) {
+      stoppedByDeadline = true
+      break
+    }
     // Blindaje: las grabaciones pasivas reales del HME (`shadowMode: true`) NO son fallos de Kore ni
     // rescates de cajera; sellar `analyzed_at` y omitir auto-reglas ciegas (se curan en lote revisado).
     if (s?.order_json?.shadowMode === true || s?.order_json?.source === 'live_hme_shadow') {
@@ -2412,29 +2439,42 @@ export async function analyzeUnprocessedKoreSessions(opts?: {
         .from('dt_kore_sim_sessions')
         .update({ analyzed_at: new Date().toISOString() })
         .eq('id', s.id)
+      analyzedSessionsCount++
       continue
     }
     const det = extractDeterministicSessionFindings(s, sourceType)
     const cashierFallback = buildDeterministicCashierInterventionFinding(s, sourceType)
-    const llm = await extractLlmSessionDoubts(s, sourceType, cashierFallback)
+    let llm: CandidateFinding[] = []
+    if (hasTimeLeft(5_500)) {
+      const llmBudgetMs = deadlineMs !== null ? Math.min(16_000, Math.max(4_000, deadlineMs - Date.now() - 2_000)) : 16_000
+      llm = await extractLlmSessionDoubts(s, sourceType, cashierFallback, llmBudgetMs)
+    }
     const combinedFindings =
       cashierFallback && !llm.some((item) => item.dedupeKey === cashierFallback.dedupeKey)
         ? [...det, cashierFallback, ...llm]
         : [...det, ...llm]
+    let sessionCompleted = true
     for (const f of combinedFindings) {
+      if (!hasTimeLeft(1_200)) {
+        stoppedByDeadline = true
+        sessionCompleted = false
+        break
+      }
       const outcome = await upsertCandidateFinding(f)
       if (outcome === 'inserted') insertedItems++
       else if (outcome === 'incremented') incrementedItems++
     }
+    if (!sessionCompleted) break
     await supabaseAdmin
       .from('dt_kore_sim_sessions')
       .update({ analyzed_at: new Date().toISOString() })
       .eq('id', s.id)
+    analyzedSessionsCount++
   }
 
   let phoneInsightsAdded = 0
   let analyzedPhoneCallsCount = 0
-  if (opts?.includePhoneCalls !== false) {
+  if (opts?.includePhoneCalls !== false && !stoppedByDeadline && hasTimeLeft(2_500)) {
     // Sellar en lote acotado (<=100 IDs) llamadas completadas de 0 turnos para evitar locks amplios en Postgres
     let zeroTurnsSelect = supabaseAdmin
       .from('phone_calls')
@@ -2449,7 +2489,7 @@ export async function analyzeUnprocessedKoreSessions(opts?: {
     }
     const { data: zeroTurnTargets } = await zeroTurnsSelect
     const zeroTurnIds = (zeroTurnTargets || []).map((r: any) => String(r.id)).filter(Boolean)
-    if (zeroTurnIds.length > 0) {
+    if (zeroTurnIds.length > 0 && hasTimeLeft(1_200)) {
       await supabaseAdmin
         .from('phone_calls')
         .update({ kore_analyzed_at: new Date().toISOString() })
@@ -2457,47 +2497,66 @@ export async function analyzeUnprocessedKoreSessions(opts?: {
       analyzedPhoneCallsCount += zeroTurnIds.length
     }
 
-    let pq = supabaseAdmin
-      .from('phone_calls')
-      .select('id, store_id, source, status, turns_count, unanswered_question, summary, transcript, started_at, ended_at, kore_analyzed_at')
-      .is('kore_analyzed_at', null)
-      .gt('turns_count', 0)
-      .not('status', 'in', '("in_progress","in-progress","ringing","queued","initiated")')
-      .order('started_at', { ascending: true })
-      .limit(Math.max(40, limit))
-
-    if (opts?.storeId && Number.isInteger(opts.storeId) && opts.storeId > 0) {
-      pq = pq.eq('store_id', opts.storeId)
-    }
-
-    const { data: pRows } = await pq
-    for (const pr of pRows || []) {
-      const callFindings = extractPhoneCallFindings(pr)
-      for (const cf of callFindings) {
-        const res = await upsertCandidateFinding(cf)
-        if (res === 'inserted') {
-          phoneInsightsAdded++
-          insertedItems++
-        } else if (res === 'incremented') {
-          incrementedItems++
-        }
-      }
-      await supabaseAdmin
+    if (hasTimeLeft(2_200)) {
+      const phoneBatchLimit = deadlineMs !== null ? Math.min(25, Math.max(10, limit)) : Math.max(40, limit)
+      let pq = supabaseAdmin
         .from('phone_calls')
-        .update({ kore_analyzed_at: new Date().toISOString() })
-        .eq('id', (pr as any).id)
-      analyzedPhoneCallsCount++
+        .select('id, store_id, source, status, turns_count, unanswered_question, summary, transcript, started_at, ended_at, kore_analyzed_at')
+        .is('kore_analyzed_at', null)
+        .gt('turns_count', 0)
+        .not('status', 'in', '("in_progress","in-progress","ringing","queued","initiated")')
+        .order('started_at', { ascending: true })
+        .limit(phoneBatchLimit)
+
+      if (opts?.storeId && Number.isInteger(opts.storeId) && opts.storeId > 0) {
+        pq = pq.eq('store_id', opts.storeId)
+      }
+
+      const { data: pRows } = await pq
+      for (const pr of pRows || []) {
+        if (!hasTimeLeft(1_800)) {
+          stoppedByDeadline = true
+          break
+        }
+        const callFindings = extractPhoneCallFindings(pr)
+        let callCompleted = true
+        for (const cf of callFindings) {
+          if (!hasTimeLeft(1_200)) {
+            stoppedByDeadline = true
+            callCompleted = false
+            break
+          }
+          const res = await upsertCandidateFinding(cf)
+          if (res === 'inserted') {
+            phoneInsightsAdded++
+            insertedItems++
+          } else if (res === 'incremented') {
+            incrementedItems++
+          }
+        }
+        if (!callCompleted) break
+        await supabaseAdmin
+          .from('phone_calls')
+          .update({ kore_analyzed_at: new Date().toISOString() })
+          .eq('id', (pr as any).id)
+        analyzedPhoneCallsCount++
+      }
+    } else {
+      stoppedByDeadline = true
     }
+  } else if (opts?.includePhoneCalls !== false && !hasTimeLeft(2_500)) {
+    stoppedByDeadline = true
   }
 
   invalidateKoreLearnedRulesCache()
   invalidateKoreKnowledgeCache()
   return {
-    analyzedSessionsCount: list.length,
+    analyzedSessionsCount,
     analyzedPhoneCallsCount,
     insertedItems,
     incrementedItems,
-    phoneInsightsAdded
+    phoneInsightsAdded,
+    ...(stoppedByDeadline ? { stoppedByDeadline: true } : {})
   }
 }
 
@@ -3140,7 +3199,7 @@ export async function distillShadowCorpusInsights(opts?: {
       'Políticas INQUEBRANTABLES de Tacos Gavilan (NUNCA proponer nada que las contradiga):',
       '- Marca estricta "Tacos Gavilan", precios en USD (jamás pesos).',
       '- Verdura (cebolla y cilantro) y salsas SIEMPRE aparte ($0.00) por defecto; solo adentro si el cliente lo pide explícitamente.',
-      '- NO leer el total en dólares en el poste por ahora (regla dueño 2026-12-11).',
+      '- NO leer el total en dólares por defecto en el poste, EXCEPTO si el cliente pregunta expresamente el costo, precio o total ("¿Cuánto va a ser?" / "How much is it?"), caso en el cual SÍ se da de inmediato el total estimado exacto con impuestos en USD.',
       '- Champurrado y Café de Olla son vaso único de 16 oz directo (jamás preguntar tamaño mediano/grande; 96 oz solo si piden caja/box/olla).',
       '- Super Nachos lleva "Queso on the chips" ($0.00) por defecto salvo queso aparte.',
       '- NO vendemos Tripa, Dr Pepper, Pepsi, Churros, Birria, Suadero ni pasteles de cumpleaños.',

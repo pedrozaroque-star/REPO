@@ -156,8 +156,10 @@ export async function POST(request: NextRequest) {
       }
       const analysis = await analyzeUnprocessedKoreSessions({
         storeId: effectiveStoreId,
+        limit: 15,
         includePhoneCalls: true,
-        triggerSource: 'dt_simulation'
+        triggerSource: 'dt_simulation',
+        deadlineMs: Date.now() + 21_000
       })
       const dashboard = await getKoreLearningDashboard(effectiveStoreId)
       return NextResponse.json({ ok: true, analysis, ...dashboard }, { headers: NO_STORE_HEADERS })

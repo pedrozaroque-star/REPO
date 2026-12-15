@@ -22,6 +22,10 @@
  * - La orden se guarda en la columna `order_json` (ORDER es palabra reservada en SQL/PostgREST).
  * - `taxRatePct` enviado por el cliente se ignora: se usa siempre la tasa del servidor (marcada como estimada).
  * - Blindaje de Seguridad (2026-11-21): `authorizePhoneModuleRequest(request, { permission: 'simulate', targetStoreId })` más límite de tasa acotado por usuario.
+ * - Blindaje `server-db-protection.md` (2026-12-15): `GET` valida `storeId` antes de `authorize()`, ordena determinísticamente
+ *   `(created_at DESC, id DESC)`, excluye `transcript` y líneas pesadas de `order_json` por defecto (`SELECT_SUMMARY_COLUMNS`,
+ *   extrayendo solo `lane` y `cashierIntervention` para paridad 100% con la tabla de historial; `?include_details=1` o `session_id`
+ *   devuelven `transcript` acotado), y `after()` en `POST` pasa `deadlineMs: Date.now() + 20_000`.
  */
 
 import { NextRequest, NextResponse, after } from 'next/server'
@@ -72,10 +76,15 @@ const TRANSCRIPT_ROLE_MAP: Readonly<Record<string, string>> = {
 }
 const MAX_TRANSCRIPT_TURNS = 400
 const MAX_TURN_CHARS = 2000
+const MAX_DETAIL_TRANSCRIPT_TURNS = 120
+const MAX_DETAIL_TURN_CHARS = 800
 const MAX_SESSION_MS = 2 * 60 * 60 * 1000
 const CLOCK_SKEW_MS = 5 * 60 * 1000
-const SELECT_COLUMNS =
+const SESSION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SELECT_DETAIL_COLUMNS =
   'id, store_id, started_at, ended_at, duration_sec, lang, transcript, order_json, subtotal_cents, tax_cents, total_cents, tax_rate_pct, tax_is_estimate, item_count, outcome, model, avg_latency_ms, p95_latency_ms, barge_in_count, session_kind, analyzed_at, created_by, created_by_name, created_at'
+const SELECT_SUMMARY_COLUMNS =
+  'id, store_id, started_at, ended_at, duration_sec, lang, subtotal_cents, tax_cents, total_cents, tax_rate_pct, tax_is_estimate, item_count, outcome, model, avg_latency_ms, p95_latency_ms, barge_in_count, session_kind, analyzed_at, created_by, created_by_name, created_at, order_lane:order_json->lane, order_cashier_intervention:order_json->cashierIntervention'
 
 function jsonError(error: string, status: number, details?: string[]) {
   if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
@@ -154,7 +163,37 @@ function parseOptionalMetric(raw: unknown, max: number): number | null {
   return Math.min(max, n)
 }
 
-function mapRow(r: any) {
+function boundTranscriptForResponse(raw: unknown): any[] {
+  if (!Array.isArray(raw) || raw.length === 0) return []
+  const slice = raw.length > MAX_DETAIL_TRANSCRIPT_TURNS ? raw.slice(-MAX_DETAIL_TRANSCRIPT_TURNS) : raw
+  const out: any[] = []
+  for (const turn of slice) {
+    if (!turn || typeof turn !== 'object') continue
+    const entry: Record<string, unknown> = {
+      role: typeof (turn as any).role === 'string' ? (turn as any).role : 'system',
+      text: String((turn as any).text ?? '').slice(0, MAX_DETAIL_TURN_CHARS)
+    }
+    if (typeof (turn as any).speaker === 'string') entry.speaker = (turn as any).speaker
+    if (typeof (turn as any).at === 'string') entry.at = (turn as any).at
+    if (typeof (turn as any).ts === 'string') entry.ts = (turn as any).ts
+    out.push(entry)
+  }
+  return out
+}
+
+function mapRow(r: any, opts?: { includeDetails?: boolean }) {
+  const includeDetails = opts?.includeDetails === true
+  const lane = normalizeKoreLane(r.order_lane ?? r.order_json?.lane)
+  const cashierIntervention =
+    sanitizeKoreCashierIntervention(r.order_cashier_intervention ?? r.order_json?.cashierIntervention) || null
+  const summaryOrder =
+    lane !== null || cashierIntervention
+      ? {
+          ...(lane !== null ? { lane } : {}),
+          ...(cashierIntervention ? { cashierIntervention } : {})
+        }
+      : null
+
   return {
     id: r.id,
     storeId: Number(r.store_id),
@@ -178,10 +217,10 @@ function mapRow(r: any) {
     createdBy: r.created_by === null ? null : Number(r.created_by),
     createdByName: r.created_by_name || null,
     createdAt: r.created_at,
-    lane: normalizeKoreLane(r.order_json?.lane),
-    cashierIntervention: sanitizeKoreCashierIntervention(r.order_json?.cashierIntervention) || null,
-    order: r.order_json || null,
-    transcript: Array.isArray(r.transcript) ? r.transcript : []
+    lane,
+    cashierIntervention,
+    order: includeDetails ? r.order_json || summaryOrder : summaryOrder,
+    transcript: includeDetails ? boundTranscriptForResponse(r.transcript) : []
   }
 }
 
@@ -334,7 +373,7 @@ export async function POST(request: NextRequest) {
       created_by: createdBy,
       created_by_name: String(user.name || '').slice(0, 120)
     }
-    const { data, error } = await supabaseAdmin.from('dt_kore_sim_sessions').insert(insertPayload).select(SELECT_COLUMNS).single()
+    const { data, error } = await supabaseAdmin.from('dt_kore_sim_sessions').insert(insertPayload).select(SELECT_DETAIL_COLUMNS).single()
     if (error || !data) {
       console.error('[Kore DT sessions] insert error:', error?.message)
       return jsonError('No se pudo guardar la simulación.', 500)
@@ -350,7 +389,8 @@ export async function POST(request: NextRequest) {
             storeId: store.id,
             limit: 6,
             includePhoneCalls: false,
-            triggerSource: 'auto_analysis'
+            triggerSource: 'auto_analysis',
+            deadlineMs: Date.now() + 20_000
           })
         } catch (e) {
           console.warn('[Kore DT auto-learn]', e)
@@ -358,7 +398,7 @@ export async function POST(request: NextRequest) {
       })
     }
 
-    return NextResponse.json({ session: mapRow(data) }, { status: 201, headers: NO_STORE_HEADERS })
+    return NextResponse.json({ session: mapRow(data, { includeDetails: true }) }, { status: 201, headers: NO_STORE_HEADERS })
   } catch (err: any) {
     console.error('[Kore DT sessions] POST error:', String(err?.message || err).slice(0, 300))
     return jsonError('Error interno guardando la simulación.', 500)
@@ -369,26 +409,55 @@ export async function GET(request: NextRequest) {
   try {
     const params = request.nextUrl.searchParams
     const storeId = parseStoreId(params.get('storeId') ?? params.get('store_id'))
+    if (!storeId) return jsonError('storeId inválido (usa stores.id numérico).', 400)
+
+    const rawSessionId = (params.get('session_id') ?? params.get('sessionId') ?? '').trim()
+    if (rawSessionId && !SESSION_UUID_RE.test(rawSessionId)) {
+      return jsonError('session_id inválido (debe ser un UUID válido).', 400)
+    }
+
     const { user, response } = await authorize(request, storeId)
     if (!user) return response!
     if (!checkSessionRateLimit(`get:${user.id}`, 60, 60_000)) {
       return jsonError('Demasiadas consultas por minuto. Intenta en unos segundos.', 429)
     }
-    if (!storeId) return jsonError('storeId inválido (usa stores.id numérico).', 400)
     if (!canAccessStore(user, storeId)) return jsonError('Acceso denegado: no tienes autorización sobre esa sucursal.', 403)
+
+    const includeDetails =
+      params.get('include_details') === '1' ||
+      params.get('includeDetails') === '1' ||
+      Boolean(rawSessionId)
+    const maxLimit = includeDetails ? 20 : 50
     const rawLimit = Number(params.get('limit') ?? 20)
-    const limit = Number.isInteger(rawLimit) ? Math.min(50, Math.max(1, rawLimit)) : 20
-    const { data, error } = await supabaseAdmin
+    const limit = rawSessionId
+      ? 1
+      : Number.isInteger(rawLimit)
+        ? Math.min(maxLimit, Math.max(1, rawLimit))
+        : Math.min(maxLimit, 20)
+
+    const selectColumns: string = includeDetails ? SELECT_DETAIL_COLUMNS : SELECT_SUMMARY_COLUMNS
+    let query = supabaseAdmin
       .from('dt_kore_sim_sessions')
-      .select(SELECT_COLUMNS)
+      .select(selectColumns)
       .eq('store_id', storeId)
+
+    if (rawSessionId) {
+      query = query.eq('id', rawSessionId)
+    }
+
+    const { data, error } = await query
       .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
       .limit(limit)
+
     if (error) {
       console.error('[Kore DT sessions] select error:', error.message)
       return jsonError('No se pudo cargar el historial de simulaciones.', 500)
     }
-    return NextResponse.json({ sessions: (data || []).map(mapRow) }, { headers: NO_STORE_HEADERS })
+    return NextResponse.json(
+      { sessions: (data || []).map((row) => mapRow(row, { includeDetails })) },
+      { headers: NO_STORE_HEADERS }
+    )
   } catch (err: any) {
     console.error('[Kore DT sessions] GET error:', String(err?.message || err).slice(0, 300))
     return jsonError('Error interno cargando el historial.', 500)

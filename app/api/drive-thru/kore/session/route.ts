@@ -64,6 +64,7 @@ export const maxDuration = 30
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
 const RATE_WINDOW_MS = 60_000
 const RATE_MAX_PER_WINDOW = 12
+const MAX_SESSION_START_BUCKETS = 500
 const sessionStartsByUser = new Map<string, number[]>()
 
 function jsonError(error: string, status: number) {
@@ -71,6 +72,10 @@ function jsonError(error: string, status: number) {
 }
 
 function allowRate(userId: string, now = Date.now()): boolean {
+  if (sessionStartsByUser.size >= MAX_SESSION_START_BUCKETS && !sessionStartsByUser.has(userId)) {
+    const oldest = sessionStartsByUser.keys().next().value
+    if (oldest) sessionStartsByUser.delete(oldest)
+  }
   const recent = (sessionStartsByUser.get(userId) || []).filter((t) => now - t < RATE_WINDOW_MS)
   if (recent.length >= RATE_MAX_PER_WINDOW) {
     sessionStartsByUser.set(userId, recent)
@@ -78,9 +83,6 @@ function allowRate(userId: string, now = Date.now()): boolean {
   }
   recent.push(now)
   sessionStartsByUser.set(userId, recent)
-  if (sessionStartsByUser.size > 500) {
-    for (const [k, v] of sessionStartsByUser) if (!v.some((t) => now - t < RATE_WINDOW_MS)) sessionStartsByUser.delete(k)
-  }
   return true
 }
 

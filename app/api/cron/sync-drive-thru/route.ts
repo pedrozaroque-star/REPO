@@ -29,15 +29,18 @@
  * - 2026-11-19 (Paquete 2A): Alineadas horas muertas a `4:15–6:59 AM LA` con soporte `?force=1` y corregido disparo de `autoDetectDTStores()` a `currentHour === 7 && currentMinute < 15` (1×/mañana en lugar de 6×).
  */
 import { NextResponse } from 'next/server'
-import { syncDriveThruData, autoDetectDTStores } from '@/lib/drive-thru-api'
+import { syncDriveThruData, autoDetectDTStores, getLABusinessDateForTimestamp, isValidIsoDate } from '@/lib/drive-thru-api'
 import { verifyStaffAuth } from '@/lib/auth-server'
 
 export const dynamic = 'force-dynamic'
 
-// Timeout máximo para Vercel Pro — procesamos lo que podamos en ese lapso
+// Timeout máximo para Vercel Pro — procesamos dentro de un presupuesto interno de 250s
 export const maxDuration = 300
 
 export async function GET(request: Request) {
+    const startedAtMs = Date.now()
+    const deadlineMs = startedAtMs + 250_000
+
     try {
         const auth = await verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
         if (!auth.authorized) {
@@ -51,26 +54,27 @@ export async function GET(request: Request) {
         const now = new Date()
         const laParts = new Intl.DateTimeFormat('en-US', {
             timeZone: 'America/Los_Angeles',
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
             hour: '2-digit',
             minute: '2-digit',
             hour12: false
         }).formatToParts(now)
         const getPart = (type: string) => laParts.find(p => p.type === type)?.value || '0'
-        const laYear = parseInt(getPart('year'), 10)
-        const laMonth = parseInt(getPart('month'), 10)
-        const laDay = parseInt(getPart('day'), 10)
         const rawHour = parseInt(getPart('hour'), 10)
         const currentHour = rawHour === 24 ? 0 : rawHour
         const currentMinute = parseInt(getPart('minute'), 10)
 
         let todayStr: string
 
-        if (forceDateParam && /^\d{4}-\d{2}-\d{2}$/.test(forceDateParam)) {
+        if (forceDateParam !== null && forceDateParam.trim() !== '') {
+            const cleanedDate = forceDateParam.trim()
+            if (!isValidIsoDate(cleanedDate)) {
+                return NextResponse.json(
+                    { error: 'Invalid date parameter. Expected valid YYYY-MM-DD.' },
+                    { status: 400 }
+                )
+            }
             // Manual override — skip dead hours check, use provided date
-            todayStr = forceDateParam
+            todayStr = cleanedDate
             console.log(`⏰ [⏰ CRON DT] Manual override: syncing ${todayStr}`)
         } else {
             // Omitir horas muertas: 4:15 AM - 6:59 AM LA (ventana sin ventas)
@@ -85,16 +89,8 @@ export async function GET(request: Request) {
                 })
             }
 
-            // Regla de las 6 AM: si es antes de las 6 AM, sigue siendo el día operativo anterior
-            const bizDateUtc = new Date(Date.UTC(laYear, laMonth - 1, laDay))
-            if (currentHour < 6) {
-                bizDateUtc.setUTCDate(bizDateUtc.getUTCDate() - 1)
-            }
-
-            const y = bizDateUtc.getUTCFullYear()
-            const m = String(bizDateUtc.getUTCMonth() + 1).padStart(2, '0')
-            const day = String(bizDateUtc.getUTCDate()).padStart(2, '0')
-            todayStr = `${y}-${m}-${day}`
+            // Regla de las 6:00 AM America/Los_Angeles
+            todayStr = getLABusinessDateForTimestamp(now)
         }
 
         console.log(`⏰ [⏰ CRON DT] Iniciando sincronización Drive-Thru para: ${todayStr} (hora LA: ${currentHour}:${String(currentMinute).padStart(2, '0')})`)
@@ -112,8 +108,8 @@ export async function GET(request: Request) {
             }
         }
 
-        // ─── Ejecutar sincronización DT ───
-        const result = await syncDriveThruData(todayStr)
+        // ─── Ejecutar sincronización DT dentro del presupuesto interno (250s / 300s) ───
+        const result = await syncDriveThruData(todayStr, { deadlineMs })
 
         console.log(`✅ [⏰ CRON DT] Sincronización completada para ${todayStr}. Órdenes almacenadas: ${result.stored}`)
 

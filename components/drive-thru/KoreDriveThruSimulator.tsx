@@ -109,6 +109,14 @@
  *   "otra carne", "no manejamos tripa") + memoria de platillo previo en `isBareMeatFragmentWithoutDishContext`, liberación inmediata
  *   de `wasHoldSuppressed` obsoleto ante pedido directo del cliente ("Quiero un sope."), limpieza de `suppressGeminiTurnAudioRef` en
  *   barge-in post-Fast-Clip y deduplicación de llamadas `update_item` idénticas dentro del mismo lote.
+ * - [2026-12-15 Blindaje Forense DSP, Cero Doble Voz BLOCKING & Mini PC 24/7] Separación `rawBandRms` (pre-AGC) vs `pcm`
+ *   post-AGC en `handleMicChunk` con tope `KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS = 0.075` y restauración `snapshotAgcState`
+ *   cuando `bgStep.suppressed === true`; `consumePendingOnsetAndReset()` al salir de `echoWindowActive` (`0` sílabas
+ *   amputadas en `240–360 ms`); supresión total de Fast Clips no terminales en lotes con tools `BLOCKING` (`HALLAZGO-A`)
+ *   y de `isTerminalSendoff` si Gemini ya habló en vivo (`SIM-05`); reset automático `lang = 'es'` por llegada de vehículo
+ *   (`Orden 1239 / #46`); `resolveJ1VehiclePresenceAction` con `prev === null`, `useWakeLock`, reconexión exponencial
+ *   del canal Realtime Host, ahorro de `288` WAVs en modo espejo puro `?cashier=1`, `buildKoreReconnectContextSummary`
+ *   con `[lineId]`/notas/`driverPickup` + `goAway` diferido y atribución limpia de rol cliente en `manual_button`.
  */
 'use client'
 
@@ -120,6 +128,7 @@ import {
     ChevronDown, ChevronUp, Search, ExternalLink, Maximize2
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import { useWakeLock } from '@/lib/use-wake-lock'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { CANONICAL_CUSTOMER_STORES_BY_ID, formatCustomerGreetingTarget, formatCustomerStoreName } from '@/lib/customer-store-names'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
@@ -260,10 +269,10 @@ export const KORE_BARGE_IN_NO_AEC_FLOOR_RMS = 0.020
 /** Piso RMS activo en modo `noAec` mientras Kore emite audio o dentro de los `240 ms` de retorno acústico del poste HME. */
 export const KORE_BARGE_IN_NO_AEC_ACTIVE_ECHO_FLOOR_RMS = 0.036
 export const KORE_BARGE_IN_NO_AEC_MAX_THRESHOLD_RMS = 0.062
-/** Cola acústica física del poste exterior HME BS6200 (`240 ms`) durante la cual se aplica el techo `learnedEchoRms <= 0.135`. */
+/** Cola acústica física del poste exterior HME BS6200 (`240 ms`) durante la cual se aplica el techo pre-AGC `learnedEchoRms <= 0.075`. */
 export const KORE_HME_POST_ECHO_TAIL_SEC = 0.24
-/** Tope máximo del piso de auto-eco aprendido del poste HME en modo `noAec: true` durante reproducción activa + 240 ms. */
-export const KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS = 0.135
+/** Tope máximo del piso de auto-eco aprendido del poste HME (en unidades `rawBandRms` pre-AGC) en modo `noAec: true` durante reproducción activa + 240 ms. */
+export const KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS = 0.075
 /** Margen multiplicador sobre `learnedEchoRms` exigido junto con `>= 6` bloques para barge-in real del conductor sobre rebote HME. */
 export const KORE_HME_NO_AEC_ECHO_MARGIN_MULTIPLIER = 1.22
 export const KORE_BARGE_IN_PRE_ONSET_CHUNKS = 7
@@ -283,7 +292,9 @@ export const KORE_CONTINUATION_GRACE_RMS_THRESHOLD = 0.024
 export const KORE_CUSTOMER_HOLD_STANDBY_MS = 45_000
 /** Duración (ms) de paciencia silenciosa cuando el hablante principal consulta a un acompañante en cabina (hombre/mujer/niño). */
 export const KORE_COMPANION_CONSULTATION_HOLD_MS = 18_000
-/** Tiempo (ms) de silencio real sin voz del cliente antes de enviar un recordatorio breve en el idioma activo. */
+/** Tiempo (ms) de silencio inicial sin que el cliente haya hablado aún antes de hacer un re-saludo cálido (evita dejarlo 40 s esperando si no oyó el primer saludo: Incidente Orden 1257). */
+export const KORE_INITIAL_SILENCE_REGREET_MS = 15_000
+/** Tiempo (ms) de silencio real sin voz del cliente (cuando ya empezó a hablar) antes de enviar un recordatorio breve en el idioma activo. */
 export const KORE_IDLE_NUDGE_MS = 40_000
 /** Tiempo (ms) de silencio real antes de cerrar automáticamente la sesión (evita sesiones zombi de 8 min como fdb665ef). */
 export const KORE_IDLE_AUTO_END_MS = 85_000
@@ -460,15 +471,23 @@ export function shouldCountKoreServerBargeIn(params: {
 /** Construye un recordatorio de inactividad estrictamente en el idioma activo de la sesión (jamás en inglés si `lang === 'es'`). */
 export function buildKoreInactivityNudgeCue(
     lang: 'es' | 'en',
-    thirdLang: KoreThirdLanguageMatch | null = null
+    thirdLang: KoreThirdLanguageMatch | null = null,
+    opts?: { customerNeverSpokeYet?: boolean }
 ): string {
+    const initialRegreet = opts?.customerNeverSpokeYet === true
     if (thirdLang) {
-        return `[SYSTEM INACTIVITY NUDGE -> ${thirdLang.nameEn.toUpperCase()} (${thirdLang.code})] Customer has been quiet for 40 seconds. Say ONE very brief, warm line 100% in ${thirdLang.nameEn} letting them know you are listening whenever they are ready. Do NOT add or confirm any item.`
+        return `[SYSTEM INACTIVITY NUDGE -> ${thirdLang.nameEn.toUpperCase()} (${thirdLang.code})] Customer has been quiet. Say ONE very brief, warm line 100% in ${thirdLang.nameEn} letting them know you are listening and ready to take their order. Do NOT add or confirm any item.`
     }
     if (lang === 'en') {
+        if (initialRegreet) {
+            return '[SYSTEM INITIAL RE-GREET — ENGLISH ONLY] The customer has not spoken yet (they may have missed the first greeting while rolling down their window). Say ONE brief, warm greeting 100% in ENGLISH inviting them to order right now (e.g., "Hi there! I am right here whenever you are ready — what can we get started for you?"). Do NOT say "take your time" and do NOT add or confirm any item.'
+        }
         return '[SYSTEM INACTIVITY NUDGE — ENGLISH ONLY] The customer has been silent for 40 seconds. Say ONE very brief, warm line 100% in ENGLISH (e.g., "Take your time, I am right here whenever you are ready."). Do NOT add or confirm any item.'
     }
-    return '[SYSTEM INACTIVITY NUDGE — ESPAÑOL OBLIGATORIO] El cliente lleva 40 segundos en silencio. Di UNA sola frase muy breve y amable 100% en ESPAÑOL (ej. "Tómese su tiempo, aquí sigo cuando guste ordenar."). NUNCA respondas en inglés y NO agregues ni confirmes ningún producto.'
+    if (initialRegreet) {
+        return '[SYSTEM INITIAL RE-GREET — ESPAÑOL OBLIGATORIO] El cliente todavía no ha hablado (pudo no haber escuchado el primer saludo mientras bajaba su ventana). Di UNA sola frase cálida y directa 100% en ESPAÑOL invitándolo a ordenar ahora mismo (ej. "¡Hola! Aquí estoy lista para tomarle su orden, ¿qué le servimos hoy?"). NO digas "tómese su tiempo" y NO agregues ni confirmes ningún producto.'
+    }
+    return '[SYSTEM INACTIVITY NUDGE — ESPAÑOL OBLIGATORIO] El cliente lleva 40 segundos en silencio. Di UNA sola frase muy breve y amable 100% en ESPAÑOL (ej. "Tómese su tiempo, aquí sigo lista cuando guste ordenar."). NUNCA respondas en inglés y NO agregues ni confirmes ningún producto.'
 }
 
 function normalizeEchoCheckTokens(raw: string): string[] {
@@ -1572,6 +1591,19 @@ export class KorePlaybackBargeInGuard {
         return this.learnedEchoRms
     }
 
+    /**
+     * Drena y devuelve los bloques iniciales de voz (`preOnsetQueue` reciente + `onsetChunks`) acumulados
+     * justo antes de que expire `echoWindowActive` (`240..360 ms` post-Kore), evitando amputar primeras sílabas (`DSP-02`).
+     */
+    consumePendingOnsetAndReset(): ArrayBuffer[] {
+        const flushed =
+            !this.latched && this.consecutiveAbove > 0 && this.onsetChunks.length > 0
+                ? [...this.preOnsetQueue.slice(-2), ...this.onsetChunks]
+                : []
+        this.reset()
+        return flushed
+    }
+
     reset(): void {
         this.latched = false
         this.consecutiveAbove = 0
@@ -1649,10 +1681,10 @@ export class KorePlaybackBargeInGuard {
             )
             autoRequiredChunks = 6
         } else if (safeOutputRms >= (noAec ? 0.040 : 0.055)) {
-            // Régimen 2: sílabas activas en bocina — techo elevado a 0.168 en noAec para respetar learnedEchoRms <= 0.135 * 1.22
+            // Régimen 2: sílabas activas en bocina — techo en escala rawBandRms pre-AGC coherente con learnedEchoRms <= 0.075 * 1.22 = 0.0915
             currentRegime = 2
             autoThreshold = Math.min(
-                noAec && activePostEchoWindow ? 0.168 : noAec ? 0.115 : 0.095,
+                noAec && activePostEchoWindow ? 0.115 : noAec ? 0.105 : 0.095,
                 Math.max(
                     baseThreshold,
                     safeOutputRms * (noAec ? 0.52 : 0.38),
@@ -2276,7 +2308,7 @@ export class KoreCashierSessionController {
 
         const isCashier =
             this.active &&
-            (this.speaking || this.manualEngaged || this.verbalCueActive || nowMs <= this.attributionUntilMs)
+            (this.speaking || this.verbalCueActive || nowMs <= this.attributionUntilMs)
 
         return {
             triggeredVerbalCue,
@@ -2368,13 +2400,31 @@ export function buildKoreReconnectContextSummary(
         order.lines.length > 0
             ? order.lines
                   .map(l => {
-                      const mods = l.modifiers?.length ? ` (${l.modifiers.map(m => m.name).join(', ')})` : ''
-                      return `${l.quantity}x ${l.name}${mods}`
+                      const lineTag = l.lineId ? `[${l.lineId}] ` : ''
+                      const mods = l.modifiers?.length
+                          ? ` (${l.modifiers.map(m => (m.quantity && m.quantity > 1 ? `${m.quantity}x ${m.name}` : m.name)).join(', ')})`
+                          : ''
+                      const noteTag = l.notes?.trim() ? ` [note: ${l.notes.trim()}]` : ''
+                      return `${lineTag}${l.quantity}x ${l.name}${mods}${noteTag}`
                   })
                   .join('; ')
             : lang === 'en'
                 ? 'none yet'
                 : 'ninguno todavía'
+    const dp = order.driverPickup
+    const driverPickupSummary =
+        dp && Array.isArray(dp.orders) && dp.orders.length > 0
+            ? `${dp.platform || 'Delivery'}: ${dp.orders
+                  .map(o => {
+                      const code = o.orderCode ? ` #${o.orderCode}` : ''
+                      const disp = o.matchedDisplayNumber ? ` (Toast #${o.matchedDisplayNumber})` : ''
+                      const st = o.lookupStatus ? ` [${o.lookupStatus}]` : ''
+                      return `${o.customerName || 'Driver'}${code}${disp}${st}`
+                  })
+                  .join(', ')}${dp.notes?.trim() ? ` [note: ${dp.notes.trim()}]` : ''}`
+            : ''
+    const driverClauseEn = driverPickupSummary ? ` Driver pickup registered: ${driverPickupSummary}.` : ''
+    const driverClauseEs = driverPickupSummary ? ` Recolección de repartidor registrada: ${driverPickupSummary}.` : ''
     const recentTurns = transcript
         .filter(e => e.role === 'customer' || e.role === 'kore' || e.role === 'cashier')
         .slice(-4)
@@ -2382,14 +2432,14 @@ export function buildKoreReconnectContextSummary(
         .filter(Boolean)
         .join(' | ')
     if (lang === 'en') {
-        return `[SYSTEM SEAMLESS RECONNECT — DO NOT RE-GREET] The live audio socket reconnected mid-car. Already greeted customer. Order status: ${order.status}. Current ticket items already captured (do NOT re-add them): ${itemsList}. Recent turns: ${recentTurns || 'n/a'}. Wait quietly for the customer to continue in English.`
+        return `[SYSTEM SEAMLESS RECONNECT — DO NOT RE-GREET] The live audio socket reconnected mid-car. Already greeted customer. Order status: ${order.status}. Current ticket items already captured (do NOT re-add them; use [lineId] for update_item/remove_item): ${itemsList}.${driverClauseEn} Recent turns: ${recentTurns || 'n/a'}. Wait quietly for the customer to continue in English.`
     }
-    return `[RECONEXIÓN TRANSPARENTE DE SISTEMA — NO VOLVER A SALUDAR] El enlace de voz se reconectó a mitad del mismo auto. Ya saludaste al cliente. Estado de orden: ${order.status}. Artículos ya capturados en ticket (NO volver a agregarlos): ${itemsList}. Últimos turnos: ${recentTurns || 'n/a'}. Espera en silencio a que continúe el cliente en español.`
+    return `[RECONEXIÓN TRANSPARENTE DE SISTEMA — NO VOLVER A SALUDAR] El enlace de voz se reconectó a mitad del mismo auto. Ya saludaste al cliente. Estado de orden: ${order.status}. Artículos ya capturados en ticket (NO volver a agregarlos; usa [lineId] para update_item/remove_item): ${itemsList}.${driverClauseEs} Últimos turnos: ${recentTurns || 'n/a'}. Espera en silencio a que continúe el cliente en español.`
 }
 
 export type KoreJ1VehicleAction = 'start' | 'queue_start' | 'finish' | 'clear_queued' | 'noop'
 
-/** Resuelve la acción determinista ante cambio de presencia física `J1 COM3 DSR` para operación 24/7 sin bloqueos. */
+/** Resuelve la acción determinista ante cambio de presencia física `J1 COM3 DSR` para operación 24/7 sin bloqueos (incluyendo auto ya presente al abrir/reconectar `COM3`). */
 export function resolveJ1VehiclePresenceAction(params: {
     prev: boolean | null
     present: boolean
@@ -2397,7 +2447,7 @@ export function resolveJ1VehiclePresenceAction(params: {
     isEnding: boolean
     isStarting: boolean
 }): KoreJ1VehicleAction {
-    if (params.prev === false && params.present === true) {
+    if ((params.prev === false || params.prev === null) && params.present === true) {
         if (params.isEnding || params.phase === 'ending') return 'queue_start'
         if (!params.isStarting && (params.phase === 'idle' || params.phase === 'ended' || params.phase === 'error')) {
             return 'start'
@@ -2531,6 +2581,8 @@ interface KoreHistoryRow {
 interface MicChunkMessage {
     pcm: ArrayBuffer
     rms: number
+    /** RMS pre-AGC en banda vocal 110–3800 Hz para VAD, Barge-In y piso anti-acompañante sin compresión 8.5×. */
+    rawBandRms?: number
     leftRms?: number
     rightRms?: number
     inputChannels?: number
@@ -3374,9 +3426,23 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         }
     })
     const [detectedInputChannels, setDetectedInputChannels] = useState<number | null>(null)
-    const [kioskMode, setKioskMode] = useState(false)
+    const [kioskMode, setKioskMode] = useState<boolean>(() => {
+        if (typeof window === 'undefined') return false
+        try {
+            return new URLSearchParams(window.location.search || '').get('kiosk') === '1'
+        } catch {
+            return false
+        }
+    })
     const [kioskConfigOpen, setKioskConfigOpen] = useState(false)
-    const [cashierFullscreenOpen, setCashierFullscreenOpen] = useState(false)
+    const [cashierFullscreenOpen, setCashierFullscreenOpen] = useState<boolean>(() => {
+        if (typeof window === 'undefined') return false
+        try {
+            return new URLSearchParams(window.location.search || '').get('cashier') === '1'
+        } catch {
+            return false
+        }
+    })
 
     // ─── Refs de sesión (los handlers del socket SOLO leen refs) ───
     const tRef = useRef(t)
@@ -3531,7 +3597,13 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const baseDocTitleRef = useRef<string | null>(null)
     const transcriptBoxRef = useRef<HTMLDivElement | null>(null)
 
+    const kioskModeRef = useRef(kioskMode)
+    kioskModeRef.current = kioskMode
+    const goAwayDrainTimerRef = useRef<number | null>(null)
     const isBusy = phase === 'requesting' || phase === 'connecting' || phase === 'live' || phase === 'ending'
+    const isLocalHostActive = isBusy || order.lines.length > 0 || serialConnected || kioskMode
+    const isPureCashierMirror = cashierFullscreenOpen && !isLocalHostActive
+    const simulatorWakeLock = useWakeLock(kioskMode || isBusy || serialConnected || cashierFullscreenOpen)
 
     // Inicialización aislada por pestaña/ventana (?lane=1|2|both -> sessionStorage, jamás localStorage)
     useEffect(() => {
@@ -4004,7 +4076,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     }
 
     useEffect(() => {
-        if (isBusy) return
+        if (isBusy || isPureCashierMirror) return
         stopFastClipPreview(false)
         if (!selectedStore) {
             historyReqRef.current += 1
@@ -4026,7 +4098,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         void loadHistory(selectedStore.id)
         void loadFastClips(selectedStore.id)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedStore?.id, loadHistory, loadFastClips])
+    }, [selectedStore?.id, isPureCashierMirror, loadHistory, loadFastClips])
 
     // ─────────────────────────────────────────────
     // Transcripción
@@ -4322,6 +4394,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     }, [])
 
     const handleConnectSerialJ1 = async () => {
+        void simulatorWakeLock.requestNow()
         const mon = headsetSignalMonitorRef.current
         if (!mon) return
         try {
@@ -4340,13 +4413,35 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
 
     const handleMicChunk = (rawChunk: MicChunkMessage) => {
         if (!rawChunk || !(rawChunk.pcm instanceof ArrayBuffer)) return
+        const agcSnapBeforeChunk = voiceBandFilterRef.current.snapshotAgcState()
+        let rawBandRms = Number.isFinite(rawChunk.rms) && rawChunk.rms >= 0 ? rawChunk.rms : 0
         let data = rawChunk
         if (rawChunk.voiceBandFiltered !== true) {
             const filtered = voiceBandFilterRef.current.processPcm16Chunk(rawChunk.pcm)
-            data = { ...rawChunk, pcm: filtered.pcm, rms: filtered.rms, voiceBandFiltered: true, vocalAgcApplied: true }
+            rawBandRms = filtered.rawBandRms
+            data = {
+                ...rawChunk,
+                pcm: filtered.pcm,
+                rms: filtered.rms,
+                rawBandRms,
+                voiceBandFiltered: true,
+                vocalAgcApplied: true,
+            }
         } else if (rawChunk.vocalAgcApplied !== true) {
+            rawBandRms =
+                Number.isFinite(rawChunk.rms) && rawChunk.rms >= 0
+                    ? rawChunk.rms
+                    : voiceBandFilterRef.current.measureBandOnlyRms(rawChunk.pcm)
             const agcOut = voiceBandFilterRef.current.applyAgcPcm16Chunk(rawChunk.pcm)
-            data = { ...rawChunk, pcm: agcOut.pcm, rms: agcOut.rms, vocalAgcApplied: true }
+            data = {
+                ...rawChunk,
+                pcm: agcOut.pcm,
+                rms: agcOut.rms,
+                rawBandRms,
+                vocalAgcApplied: true,
+            }
+        } else if (typeof rawChunk.rawBandRms === 'number' && Number.isFinite(rawChunk.rawBandRms) && rawChunk.rawBandRms >= 0) {
+            rawBandRms = rawChunk.rawBandRms
         }
         if (typeof data.inputChannels === 'number' && data.inputChannels > 0 && data.inputChannels !== lastInputChannelsRef.current) {
             lastInputChannelsRef.current = data.inputChannels
@@ -4369,9 +4464,9 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         ) {
             cashierMonitorRef.current?.feedRightChannelRms(data.rightRms)
         }
-        if (Number.isFinite(data.rms) && data.rms >= 0) {
+        if (Number.isFinite(rawBandRms) && rawBandRms >= 0) {
             recentRawMicRmsRef.current =
-                recentRawMicRmsRef.current === 0 ? data.rms : recentRawMicRmsRef.current * 0.85 + data.rms * 0.15
+                recentRawMicRmsRef.current === 0 ? rawBandRms : recentRawMicRmsRef.current * 0.85 + rawBandRms * 0.15
         }
         const canTransmit = micModeRef.current === 'ptt' ? pttTalkingRef.current : micEnabledRef.current
         if (!canTransmit) {
@@ -4398,13 +4493,19 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             Boolean(playbackRef.current?.isEchoShieldActive()) ||
             (koreModelStreamingRef.current && nowMicMs - lastModelAudioChunkMsRef.current < 450)
         const pbActive = echoWindowActive
-        if (echoWindowActive && Number.isFinite(data.rms) && data.rms >= 0) {
-            lastEchoMicPeakRmsRef.current = Math.max(lastEchoMicPeakRmsRef.current * 0.96, data.rms)
+        if (echoWindowActive && Number.isFinite(rawBandRms) && rawBandRms >= 0) {
+            lastEchoMicPeakRmsRef.current = Math.max(lastEchoMicPeakRmsRef.current * 0.96, rawBandRms)
         }
         const useVadBargeInShield = echoWindowActive && micModeRef.current === 'vad' && !cashierTakeoverActiveRef.current
 
+        // DSP-02: al expirar echoWindowActive (360 ms post-Kore) con inicio vocal pendiente (240..360 ms),
+        // drenar onsetChunks en vez de destruirlos para preservar el 100% de las primeras sílabas ("Can I", "Quiero")
+        let pendingEchoTailOnsetChunks: ArrayBuffer[] = []
         if (!useVadBargeInShield && !customerBargeInActiveRef.current && bargeInGuardRef.current.hasPendingState) {
-            bargeInGuardRef.current.reset()
+            pendingEchoTailOnsetChunks = bargeInGuardRef.current.consumePendingOnsetAndReset()
+            if (pendingEchoTailOnsetChunks.length > 0) {
+                noiseGateRef.current.primeOpenFromBargeIn()
+            }
         }
 
         if (useVadBargeInShield) {
@@ -4423,7 +4524,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             const noAecMode =
                 laneAudioChannelRef.current !== 'both' ||
                 cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID
-            // Calibración preventiva del rebote acústico del poste HME en LINE IN (0..550 ms sin voz reciente del conductor)
+            // DSP-01: Calibración preventiva del rebote acústico del poste HME en escala rawBandRms pre-AGC (0..550 ms)
             if (
                 noAecMode &&
                 activePostEchoWindow &&
@@ -4431,15 +4532,15 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 currentElapsedMs >= 0 &&
                 currentElapsedMs <= 550 &&
                 currentOutputRms >= 0.045 &&
-                data.rms >= 0.045 &&
-                data.rms <= KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS &&
+                rawBandRms >= 0.018 &&
+                rawBandRms <= KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS &&
                 (lastCustomerSpeechTimestampMsRef.current === 0 || nowMicMs - lastCustomerSpeechTimestampMsRef.current >= 900)
             ) {
-                bargeInGuardRef.current.bumpLearnedEchoFloor(data.rms * 0.96, { noAec: true })
+                bargeInGuardRef.current.bumpLearnedEchoFloor(rawBandRms * 0.96, { noAec: true })
             }
             const bgStep = bargeInGuardRef.current.processDuringPlayback(
                 data.pcm,
-                data.rms,
+                rawBandRms,
                 noiseGateRef.current.effectiveThresholdRms,
                 {
                     continuationGraceActive,
@@ -4453,12 +4554,14 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             customerBargeInActiveRef.current = bgStep.bargeInLatched
 
             if (bgStep.suppressed) {
+                // Congelar adaptación del AGC durante eco suprimido para que la voz de Kore no hunda ni infle agcGain/agcNoiseFloorRms
+                voiceBandFilterRef.current.restoreAgcState(agcSnapBeforeChunk)
                 // Cierra solo la ventana transitoria SIN borrar ambientFloorRms aprendido de la TV
                 noiseGateRef.current.closeTransientGate()
                 const decayedEcho = meterLevelRef.current * 0.8
                 meterLevelRef.current = decayedEcho < 0.01 ? 0 : decayedEcho
                 if (meterRef.current) meterRef.current.style.width = `${Math.round(meterLevelRef.current * 100)}%`
-                const filteringNow = Number.isFinite(data.rms) && data.rms >= 0.004
+                const filteringNow = Number.isFinite(rawBandRms) && rawBandRms >= 0.004
                 if (filteringNow !== noiseGatedRef.current) {
                     noiseGatedRef.current = filteringNow
                     setNoiseGatedNow(filteringNow)
@@ -4482,7 +4585,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
 
             if (bgStep.justTriggeredBargeIn) {
                 noiseGateRef.current.primeOpenFromBargeIn()
-                const rawBurst = Math.min(1, Math.max(0, data.rms) * 5)
+                const rawBurst = Math.min(1, Math.sqrt(Math.min(1, Math.max(0, rawBandRms) * 5.5)))
                 meterLevelRef.current = Math.max(rawBurst, meterLevelRef.current * 0.82)
                 if (meterRef.current) meterRef.current.style.width = `${Math.round(meterLevelRef.current * 100)}%`
                 if (noiseGatedRef.current) {
@@ -4520,7 +4623,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 if (!wsBurst || wsBurst.readyState !== WebSocket.OPEN || wsBurst.bufferedAmount > WS_BACKPRESSURE_BYTES) return
                 for (const onsetBuf of bgStep.chunksToForward) {
                     const cashierExtra = cashierMonitorRef.current?.popPendingPcm() ?? null
-                    const outboundBuf = cashierExtra ? mixPcm16Buffers(onsetBuf, cashierExtra) : onsetBuf
+                    const outboundBuf = cashierExtra ? mixPcm16Buffers(onsetBuf, cashierExtra, 2.4) : onsetBuf
                     sendJson({
                         realtimeInput: {
                             audio: {
@@ -4534,19 +4637,19 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             }
         }
 
-        const gate = noiseGateRef.current.process(data.pcm, data.rms)
+        const gate = noiseGateRef.current.process(data.pcm, rawBandRms)
         if (!gate.speechActive && (customerBargeInActiveRef.current || bargeInGuardRef.current.hasPendingState)) {
             bargeInGuardRef.current.reset()
             customerBargeInActiveRef.current = false
             customerSpokeSinceFastClipRef.current = false
         }
 
-        const raw = Math.min(1, gate.effectiveRms * 5)
+        const raw = Math.min(1, Math.sqrt(Math.min(1, Math.max(0, gate.effectiveRms) * 5.5)))
         const level = Math.max(raw, meterLevelRef.current * 0.82)
         meterLevelRef.current = level
         if (meterRef.current) meterRef.current.style.width = `${Math.round(level * 100)}%`
 
-        const activelyFilteringNoise = gate.gated && Number.isFinite(data.rms) && data.rms >= 0.004
+        const activelyFilteringNoise = gate.gated && Number.isFinite(rawBandRms) && rawBandRms >= 0.004
         if (activelyFilteringNoise !== noiseGatedRef.current) {
             noiseGatedRef.current = activelyFilteringNoise
             setNoiseGatedNow(activelyFilteringNoise)
@@ -4558,7 +4661,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             speechActive: gate.speechActive && bargeInOrPtt,
             speechJustEnded: gate.speechJustEnded,
             forcedTvCut: gate.forcedTvCut,
-            rms: data.rms,
+            rms: rawBandRms,
             baseGateThresholdRms: gate.effectiveThresholdRms,
         })
         if (turnVadStep.shouldForceCloseGate) {
@@ -4616,9 +4719,15 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 !cashierTakeoverActiveRef.current &&
                 (!fastClipSuppressedTurnRef.current ||
                     customerBargeInActiveRef.current ||
+                    (!playbackRef.current?.isActive &&
+                        !koreModelStreamingRef.current &&
+                        activeTurnVoiceSamplesRef.current >= 2) ||
                     (micModeRef.current === 'ptt' && pttTalkingRef.current))
             ) {
                 fastClipSuppressedTurnRef.current = false
+                if (!playbackRef.current?.isActive) {
+                    localFastClipStartedAtRef.current = 0
+                }
                 suppressGeminiTurnAudioRef.current = false
             }
             lastCustomerVoiceMsRef.current = nowSpeechMs
@@ -4646,7 +4755,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     const cancelThr = computeKoreBargeInThresholdRms(noiseGateRef.current.effectiveThresholdRms, {
                         noAec: noAecCancel,
                     })
-                    if (data.rms >= cancelThr) {
+                    if (rawBandRms >= cancelThr) {
                         autoEndCancelConsecRef.current += 1
                         if (autoEndCancelConsecRef.current >= KORE_AUTO_END_CANCEL_CONSECUTIVE_CHUNKS) {
                             clearAutoEnd(true)
@@ -4666,11 +4775,13 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         const ws = wsRef.current
         if (!ws || ws.readyState !== WebSocket.OPEN) return
         if (ws.bufferedAmount > WS_BACKPRESSURE_BYTES) return
-        const chunksOut = turnVadStep.suppressIdleSilence && gate.gated ? [] : gate.chunksToSend
+        const baseChunksOut = turnVadStep.suppressIdleSilence && gate.gated ? [] : gate.chunksToSend
+        const chunksOut =
+            pendingEchoTailOnsetChunks.length > 0 ? [...pendingEchoTailOnsetChunks, ...baseChunksOut] : baseChunksOut
         if (chunksOut.length > 0) {
             for (const chunkBuf of chunksOut) {
                 const cashierExtra = cashierMonitorRef.current?.popPendingPcm() ?? null
-                const outboundBuf = cashierExtra ? mixPcm16Buffers(chunkBuf, cashierExtra) : chunkBuf
+                const outboundBuf = cashierExtra ? mixPcm16Buffers(chunkBuf, cashierExtra, 2.4) : chunkBuf
                 sendJson({
                     realtimeInput: {
                         audio: { data: bytesToBase64(new Uint8Array(outboundBuf)), mimeType: `audio/pcm;rate=${KORE_INPUT_SAMPLE_RATE}` },
@@ -4705,6 +4816,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         if (timers.cap !== null) window.clearTimeout(timers.cap)
         if (timers.tick !== null) window.clearInterval(timers.tick)
         timersRef.current = { setup: null, cap: null, tick: null }
+        if (goAwayDrainTimerRef.current !== null) {
+            window.clearTimeout(goAwayDrainTimerRef.current)
+            goAwayDrainTimerRef.current = null
+        }
     }
 
     const abortInFlightTools = () => {
@@ -5006,7 +5121,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                         !startingSessionRef.current &&
                         (phaseRef.current === 'idle' || phaseRef.current === 'ended' || phaseRef.current === 'error')
                     ) {
-                        void startSession()
+                        void startSession({ autoVehicleArrival: true })
                     }
                 }, 60)
             }
@@ -5067,12 +5182,39 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         if (wsReconnectingRef.current && liveRef.current) {
             wsReconnectingRef.current = false
             goAwayPendingRef.current = false
+            if (goAwayDrainTimerRef.current !== null) {
+                window.clearTimeout(goAwayDrainTimerRef.current)
+                goAwayDrainTimerRef.current = null
+            }
+            koreModelStreamingRef.current = false
+            lastModelAudioChunkMsRef.current = 0
+            fastClipSuppressedTurnRef.current = false
+            localFastClipStartedAtRef.current = 0
+            pendingKorePrefixRef.current = ''
+            currentKoreTurnTextRef.current = ''
+            continuationScheduledInCurrentTurnRef.current = false
+            mutatedInCurrentModelTurnRef.current = false
+            toolsExecutedInCurrentTurnRef.current.clear()
+            turnEndVadRef.current.reset()
+            suppressGeminiTurnAudioRef.current =
+                cashierTakeoverActiveRef.current || holdSuppressedCurrentTurnRef.current
             const ctxCue = buildKoreReconnectContextSummary(
                 orderRef.current,
                 transcriptRef.current,
                 sessionMetaRef.current.lang
             )
             sendJson(buildSilentContextClientContent(ctxCue, false))
+            if (activeThirdLangRef.current !== null) {
+                sendJson(buildSilentContextClientContent(buildKoreThirdLangLockCue(activeThirdLangRef.current), false))
+            }
+            if (cashierTakeoverActiveRef.current) {
+                sendJson(
+                    buildSilentContextClientContent(
+                        KORE_HUMAN_TAKEOVER_OBSERVER_CUE[sessionMetaRef.current.lang],
+                        false
+                    )
+                )
+            }
             setNotice(null)
             return
         }
@@ -5116,17 +5258,29 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 setNotice(idleNotice)
                 pushSystem(idleNotice, 'warning')
                 void finishSession()
-            } else if (!idleNudgeSentRef.current && idleMs >= KORE_IDLE_NUDGE_MS) {
-                idleNudgeSentRef.current = true
-                if (!cashierTakeoverActiveRef.current) {
-                    holdSuppressedCurrentTurnRef.current = false
-                    holdSuppressedAtMsRef.current = 0
-                    holdSuppressedTurnSeqRef.current = -1
-                    freshCustomerSpeechAfterHoldSuppressRef.current = false
-                    suppressGeminiTurnAudioRef.current = false
+            } else {
+                const customerNeverSpokeYet =
+                    orderRef.current.lines.length === 0 &&
+                    !orderRef.current.driverPickup?.orders.length &&
+                    lastCompletedCustomerTurnTextRef.current.trim().length === 0 &&
+                    currentCustomerTurnTextRef.current.trim().length === 0
+                const targetNudgeMs = customerNeverSpokeYet ? KORE_INITIAL_SILENCE_REGREET_MS : KORE_IDLE_NUDGE_MS
+                if (!idleNudgeSentRef.current && idleMs >= targetNudgeMs) {
+                    idleNudgeSentRef.current = true
+                    if (!cashierTakeoverActiveRef.current) {
+                        holdSuppressedCurrentTurnRef.current = false
+                        holdSuppressedAtMsRef.current = 0
+                        holdSuppressedTurnSeqRef.current = -1
+                        freshCustomerSpeechAfterHoldSuppressRef.current = false
+                        suppressGeminiTurnAudioRef.current = false
+                    }
+                    const nudgeCue = buildKoreInactivityNudgeCue(
+                        sessionMetaRef.current.lang,
+                        activeThirdLangRef.current,
+                        { customerNeverSpokeYet }
+                    )
+                    sendJson(buildSilentContextClientContent(nudgeCue, true))
                 }
-                const nudgeCue = buildKoreInactivityNudgeCue(sessionMetaRef.current.lang, activeThirdLangRef.current)
-                sendJson(buildSilentContextClientContent(nudgeCue, true))
             }
         }, 1000)
         timers.cap = window.setTimeout(() => {
@@ -5460,7 +5614,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     holdSuppressedAtMsRef.current = 0
                     holdSuppressedTurnSeqRef.current = -1
                     freshCustomerSpeechAfterHoldSuppressRef.current = false
-                    suppressGeminiTurnAudioRef.current = cashierTakeoverActiveRef.current
+                    suppressGeminiTurnAudioRef.current =
+                        cashierTakeoverActiveRef.current || fastClipSuppressedTurnRef.current
                 }
                 if (holdEval?.shouldLockNoiseFloor) {
                     noiseGateRef.current.lockBackgroundMediaFloor(recentRawMicRmsRef.current)
@@ -5519,17 +5674,23 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     if (
                         !isPureTvTurn &&
                         !isCompanionTurn &&
-                        localFastClipStartedAtRef.current > 0 &&
-                        nowInMs - localFastClipStartedAtRef.current > 280 &&
-                        (micModeRef.current === 'ptt' || customerBargeInActiveRef.current)
+                        ((localFastClipStartedAtRef.current > 0 &&
+                            nowInMs - localFastClipStartedAtRef.current > 280 &&
+                            (micModeRef.current === 'ptt' ||
+                                customerBargeInActiveRef.current ||
+                                !playbackRef.current?.isActive)) ||
+                            (fastClipSuppressedTurnRef.current &&
+                                !playbackRef.current?.isActive &&
+                                !koreModelStreamingRef.current))
                     ) {
                         customerSpokeSinceFastClipRef.current = true
                         fastClipSuppressedTurnRef.current = false
-                        suppressGeminiTurnAudioRef.current = cashierTakeoverActiveRef.current
+                        suppressGeminiTurnAudioRef.current =
+                            cashierTakeoverActiveRef.current || holdSuppressedCurrentTurnRef.current
                         if (playbackRef.current?.isActive) {
                             playbackRef.current.clear()
-                            localFastClipStartedAtRef.current = 0
                         }
+                        localFastClipStartedAtRef.current = 0
                     }
                 }
                 if (
@@ -5672,7 +5833,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     holdSuppressedAtMsRef.current = 0
                     holdSuppressedTurnSeqRef.current = -1
                     freshCustomerSpeechAfterHoldSuppressRef.current = false
-                    suppressGeminiTurnAudioRef.current = cashierTakeoverActiveRef.current
+                    suppressGeminiTurnAudioRef.current =
+                        cashierTakeoverActiveRef.current || fastClipSuppressedTurnRef.current
                 }
                 const isPureTvPreview =
                     combinedPreview.length > 0 &&
@@ -5709,17 +5871,24 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     }
                     if (
                         !isPureTvPreview &&
-                        localFastClipStartedAtRef.current > 0 &&
-                        nowInterimMs - localFastClipStartedAtRef.current > 280 &&
-                        (micModeRef.current === 'ptt' || customerBargeInActiveRef.current)
+                        !previewCompanionConsultation &&
+                        ((localFastClipStartedAtRef.current > 0 &&
+                            nowInterimMs - localFastClipStartedAtRef.current > 280 &&
+                            (micModeRef.current === 'ptt' ||
+                                customerBargeInActiveRef.current ||
+                                !playbackRef.current?.isActive)) ||
+                            (fastClipSuppressedTurnRef.current &&
+                                !playbackRef.current?.isActive &&
+                                !koreModelStreamingRef.current))
                     ) {
                         customerSpokeSinceFastClipRef.current = true
                         fastClipSuppressedTurnRef.current = false
-                        suppressGeminiTurnAudioRef.current = cashierTakeoverActiveRef.current
+                        suppressGeminiTurnAudioRef.current =
+                            cashierTakeoverActiveRef.current || holdSuppressedCurrentTurnRef.current
                         if (playbackRef.current?.isActive) {
                             playbackRef.current.clear()
-                            localFastClipStartedAtRef.current = 0
                         }
+                        localFastClipStartedAtRef.current = 0
                     }
                 }
                 if (combinedPreview) {
@@ -6633,12 +6802,34 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 }
             }
         }
+        // HALLAZGO-A (fccd5c28, f51bf09d, f6ceb406, 22f64615, a0a9833a):
+        // En tools BLOCKING (behavior !== 'NON_BLOCKING'), Gemini Live ignora scheduling: 'SILENT' y SIEMPRE habla
+        // tras recibir toolResponse. Reproducir un Fast Clip NO terminal causa doble/triple voz y desincroniza $0.00!
+        const hasBlockingToolInValidBatch =
+            hasAnyBlockingCallInBatch ||
+            validResponses.some(fn => toolBehaviorRef.current.get(fn.name) !== 'NON_BLOCKING')
+        const suppressNonTerminalForBlockingTool =
+            rawSingleCandidate !== undefined &&
+            !rawSingleCandidate.match.isTerminalSendoff &&
+            hasBlockingToolInValidBatch
+        // SIM-05 + Orden 1257: recalcular DESPUÉS del bucle async (register_driver_pickup) y suprimir TAMBIÉN
+        // isTerminalSendoff si Gemini ya empezó a hablar en vivo en este turno (evita cortarle su despedida viva y repetirla)
+        const koreSpokeByEndOfBatch =
+            koreAlreadySpokeThisTurn ||
+            koreModelStreamingRef.current ||
+            currentKoreTurnTextRef.current.trim().length > 0 ||
+            (localFastClipStartedAtRef.current > 0 && Boolean(playbackRef.current?.isActive))
+        const suppressBecauseKoreAlreadySpoke =
+            rawSingleCandidate !== undefined &&
+            koreSpokeByEndOfBatch
         const allowPreRecordedClips = shouldUseKorePreRecordedFastClips(activeSessionVoiceRef.current)
         const singleCandidate =
             !allowPreRecordedClips ||
             wasHoldSuppressed ||
+            suppressNonTerminalForBlockingTool ||
             suppressForMultiToolOrHybridDriver ||
             suppressForCompoundTurn ||
+            suppressBecauseKoreAlreadySpoke ||
             duplicateEbtClip ||
             duplicateItemAckInSameTurn ||
             activeThirdLangRef.current !== null
@@ -6653,6 +6844,15 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         if (duplicateEbtClip && allowTerminal) {
             scheduleAutoEndAfterAudioDrain(450, gen)
             return
+        }
+        if (
+            allowTerminal &&
+            suppressBecauseKoreAlreadySpoke &&
+            rawSingleCandidate?.match.isTerminalSendoff === true &&
+            !hasBlockingToolInValidBatch
+        ) {
+            // Si end_session fue NON_BLOCKING y Kore ya se estaba despidiendo en vivo, agendar cierre tras drenar su voz
+            scheduleAutoEndAfterAudioDrain(KORE_AUTO_END_EXPLICIT_CUSHION_MS, gen)
         }
 
         if (singleCandidate && chosenClip && chosenClip.samples.length > 0) {
@@ -6811,14 +7011,38 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             setNotice(text)
             pushSystem(text, 'warning')
             if (
-                seconds !== null &&
-                seconds <= 20 &&
+                (seconds === null || seconds <= 25) &&
                 !wsReconnectingRef.current &&
-                !sessionEndedSealedRef.current &&
-                !playbackRef.current?.isActive &&
-                !koreModelStreamingRef.current
+                !sessionEndedSealedRef.current
             ) {
-                void reconnectLiveSocketPreservingOrder(gen, 'goaway')
+                const attemptDeferredGoAwayReconnect = () => {
+                    goAwayDrainTimerRef.current = null
+                    if (
+                        gen !== genRef.current ||
+                        !liveRef.current ||
+                        endingRef.current ||
+                        sessionEndedSealedRef.current ||
+                        wsReconnectingRef.current ||
+                        !goAwayPendingRef.current
+                    ) {
+                        return
+                    }
+                    const busyWithToolsOrAudio =
+                        pendingToolCallsCountRef.current > 0 ||
+                        Boolean(playbackRef.current?.isActive) ||
+                        (playbackRef.current?.remainingMs ?? 0) > 0 ||
+                        koreModelStreamingRef.current
+                    if (busyWithToolsOrAudio) {
+                        goAwayDrainTimerRef.current = window.setTimeout(attemptDeferredGoAwayReconnect, 120)
+                        return
+                    }
+                    void reconnectLiveSocketPreservingOrder(gen, 'goaway')
+                }
+                if (goAwayDrainTimerRef.current !== null) {
+                    window.clearTimeout(goAwayDrainTimerRef.current)
+                    goAwayDrainTimerRef.current = null
+                }
+                attemptDeferredGoAwayReconnect()
             }
         }
         if (isPlainObject(msg.error) && typeof msg.error.message === 'string') {
@@ -6980,6 +7204,12 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             }
             const freshSession = data as unknown as KoreSessionResponse
             sessionRef.current = freshSession
+            if (Array.isArray(freshSession.menu) && freshSession.menu.length > 0) {
+                menuRef.current = freshSession.menu
+            }
+            if (Array.isArray(freshSession.knowledge)) {
+                knowledgeRef.current = freshSession.knowledge
+            }
             toolBehaviorRef.current = extractToolBehaviors(freshSession.setup)
             const opened = openSessionWebSocket(freshSession, gen, true)
             if (!opened) {
@@ -6999,7 +7229,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         }
     }
 
-    const startSession = async () => {
+    const startSession = async (opts?: { autoVehicleArrival?: boolean }) => {
         if (
             !selectedStore ||
             startingSessionRef.current ||
@@ -7011,11 +7241,21 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         ) {
             return
         }
+        void simulatorWakeLock.requestNow()
         startingSessionRef.current = true
         pendingAutoStartOnVehicleRef.current = false
         stopFastClipPreview(true)
         const gen = ++genRef.current
-        const startLang: KoreLang = preferredStartLangRef.current
+        // Orden 1239 / Orden #46 / 89bf2492: cada auto nuevo por J1 DSR o en modo kiosco SIEMPRE inicia en 'es'
+        // limpiando cualquier 'en' o tercer idioma heredado del auto anterior (conservando cambio espejo en Turno 1 si habla inglés)
+        const resetToSpanishForNewCar = opts?.autoVehicleArrival === true || kioskModeRef.current === true
+        if (resetToSpanishForNewCar) {
+            langTouchedRef.current = false
+            preferredStartLangRef.current = 'es'
+            activeThirdLangRef.current = null
+            sawRecentNonLatinNoiseRef.current = false
+        }
+        const startLang: KoreLang = resetToSpanishForNewCar ? 'es' : preferredStartLangRef.current
         if (lang !== startLang) setLang(startLang)
         const meta = { storeId: selectedStore.id, lang: startLang }
         sessionMetaRef.current = meta
@@ -7577,7 +7817,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         })
         if (action === 'start') {
             pendingAutoStartOnVehicleRef.current = false
-            void startSession()
+            void startSession({ autoVehicleArrival: true })
         } else if (action === 'queue_start') {
             pendingAutoStartOnVehicleRef.current = true
         } else if (action === 'finish') {
@@ -7641,10 +7881,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         let initialAutoConnectTimer: number | null = null
         let serialWatchdogTimer: number | null = null
         if (isKoreWebSerialSupported()) {
-            const initialDelayMs = laneAudioChannelRef.current === 'right' ? 450 : 120
+            const initialDelayMs = laneAudioChannelRef.current === 'right' ? 950 : 120
             initialAutoConnectTimer = window.setTimeout(() => {
                 initialAutoConnectTimer = null
-                if (!mountedRef.current) return
+                if (!mountedRef.current || sigMon.isRemoteSerialBridged || sigMon.isSerialConnected) return
                 void sigMon.tryAutoReconnectSerialPort()
             }, initialDelayMs)
             serialWatchdogTimer = window.setInterval(() => {
@@ -7779,7 +8019,6 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     // Emisor en vivo (Supabase Realtime Broadcast -> Pantalla Completa Cajera, 0 escrituras DB)
     // ─────────────────────────────────────────────
     const localLaneNum = resolveKoreLaneNumberFromAudioChannel(laneAudioChannel)
-    const isLocalHostActive = isBusy || order.lines.length > 0 || serialConnected || kioskMode
     const broadcastStoreId = selectedStore?.id ?? storeId
     const broadcastStoreName = selectedStore?.name ?? ''
     const liveBroadcastChannelRef = useRef<ReturnType<ReturnType<typeof createClient>['channel']> | null>(null)
@@ -7844,67 +8083,140 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             return
         }
         let cancelled = false
+        let subscribeGen = 0
+        let reconnectAttempt = 0
+        let reconnectTimerId: number | null = null
         const supabase = createClient()
         const channelName = buildKoreLiveLaneChannelName(broadcastStoreId, localLaneNum)
-        const channel = supabase.channel(channelName, {
-            config: { broadcast: { self: false } },
-        })
-        liveBroadcastChannelRef.current = channel
+        let activeChannel: ReturnType<typeof supabase.channel> | null = null
 
-        channel
-            .on('broadcast', { event: KORE_LIVE_BROADCAST_EVENT_REQUEST }, () => {
-                if (cancelled || !liveBroadcastReadyRef.current || !latestBroadcastSnapshotRef.current) return
-                void channel.send({
+        const clearReconnectTimer = () => {
+            if (reconnectTimerId !== null) {
+                window.clearTimeout(reconnectTimerId)
+                reconnectTimerId = null
+            }
+        }
+
+        const teardownActiveChannel = () => {
+            liveBroadcastReadyRef.current = false
+            liveBroadcastChannelRef.current = null
+            if (activeChannel) {
+                const ch = activeChannel
+                activeChannel = null
+                void supabase.removeChannel(ch)
+            }
+        }
+
+        const scheduleReconnect = () => {
+            if (cancelled || reconnectTimerId !== null) return
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+            const baseMs = Math.min(15_000, 1500 * Math.pow(2, reconnectAttempt))
+            const delayMs = Math.min(15_000, Math.round(baseMs + Math.random() * 350))
+            reconnectAttempt = Math.min(6, reconnectAttempt + 1)
+            reconnectTimerId = window.setTimeout(() => {
+                reconnectTimerId = null
+                if (!cancelled) connectChannel()
+            }, delayMs)
+        }
+
+        const connectChannel = () => {
+            if (cancelled) return
+            clearReconnectTimer()
+            teardownActiveChannel()
+            const myGen = ++subscribeGen
+            const channel = supabase.channel(channelName, {
+                config: { broadcast: { self: false } },
+            })
+            activeChannel = channel
+            liveBroadcastChannelRef.current = channel
+
+            channel
+                .on('broadcast', { event: KORE_LIVE_BROADCAST_EVENT_REQUEST }, () => {
+                    if (cancelled || myGen !== subscribeGen || !liveBroadcastReadyRef.current || !latestBroadcastSnapshotRef.current) return
+                    void channel.send({
+                        type: 'broadcast',
+                        event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
+                        payload: latestBroadcastSnapshotRef.current,
+                    })
+                })
+                .on('broadcast', { event: KORE_LIVE_BROADCAST_EVENT_CONTROL }, (msg: { payload?: unknown }) => {
+                    if (cancelled || myGen !== subscribeGen) return
+                    const ctrl = msg?.payload as KoreLiveControlPayload | undefined
+                    if (!ctrl || ctrl.storeId !== broadcastStoreId || ctrl.laneNum !== localLaneNum) return
+                    if (ctrl.action === 'start') {
+                        const p = phaseRef.current
+                        if (p === 'idle' || p === 'ended' || p === 'error') {
+                            void startSessionRemoteRef.current({ autoVehicleArrival: true })
+                        }
+                    } else if (ctrl.action === 'stop') {
+                        const p = phaseRef.current
+                        if (p === 'live' || p === 'connecting' || p === 'requesting') {
+                            void finishSessionRemoteRef.current()
+                        }
+                    } else if (ctrl.action === 'takeover') {
+                        if (phaseRef.current === 'live') {
+                            manualTakeoverRemoteRef.current()
+                        }
+                    } else if (ctrl.action === 'release_takeover') {
+                        if (phaseRef.current === 'live') {
+                            releaseTakeoverRemoteRef.current()
+                        }
+                    }
+                })
+                .subscribe(status => {
+                    if (cancelled || myGen !== subscribeGen) return
+                    if (status === 'SUBSCRIBED') {
+                        reconnectAttempt = 0
+                        liveBroadcastReadyRef.current = true
+                        if (latestBroadcastSnapshotRef.current) {
+                            void channel.send({
+                                type: 'broadcast',
+                                event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
+                                payload: latestBroadcastSnapshotRef.current,
+                            })
+                        }
+                    } else if (status === 'CHANNEL_ERROR' || status === 'CLOSED' || status === 'TIMED_OUT') {
+                        teardownActiveChannel()
+                        scheduleReconnect()
+                    }
+                })
+        }
+
+        const handleWakeOrOnline = () => {
+            if (cancelled) return
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+            if (!liveBroadcastReadyRef.current || !activeChannel) {
+                reconnectAttempt = 0
+                connectChannel()
+            } else if (latestBroadcastSnapshotRef.current) {
+                void activeChannel.send({
                     type: 'broadcast',
                     event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
                     payload: latestBroadcastSnapshotRef.current,
                 })
-            })
-            .on('broadcast', { event: KORE_LIVE_BROADCAST_EVENT_CONTROL }, (msg: { payload?: unknown }) => {
-                if (cancelled) return
-                const ctrl = msg?.payload as KoreLiveControlPayload | undefined
-                if (!ctrl || ctrl.storeId !== broadcastStoreId || ctrl.laneNum !== localLaneNum) return
-                if (ctrl.action === 'start') {
-                    const p = phaseRef.current
-                    if (p === 'idle' || p === 'ended' || p === 'error') {
-                        void startSessionRemoteRef.current()
-                    }
-                } else if (ctrl.action === 'stop') {
-                    const p = phaseRef.current
-                    if (p === 'live' || p === 'connecting' || p === 'requesting') {
-                        void finishSessionRemoteRef.current()
-                    }
-                } else if (ctrl.action === 'takeover') {
-                    if (phaseRef.current === 'live') {
-                        manualTakeoverRemoteRef.current()
-                    }
-                } else if (ctrl.action === 'release_takeover') {
-                    if (phaseRef.current === 'live') {
-                        releaseTakeoverRemoteRef.current()
-                    }
-                }
-            })
-            .subscribe(status => {
-                if (cancelled) return
-                if (status === 'SUBSCRIBED') {
-                    liveBroadcastReadyRef.current = true
-                    if (latestBroadcastSnapshotRef.current) {
-                        void channel.send({
-                            type: 'broadcast',
-                            event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
-                            payload: latestBroadcastSnapshotRef.current,
-                        })
-                    }
-                } else if (status === 'CHANNEL_ERROR' || status === 'CLOSED' || status === 'TIMED_OUT') {
-                    liveBroadcastReadyRef.current = false
-                }
-            })
+            }
+        }
+
+        connectChannel()
+        if (typeof window !== 'undefined') {
+            window.addEventListener('online', handleWakeOrOnline)
+        }
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', handleWakeOrOnline)
+        }
 
         // Latido ligero de presencia cada 15 s (solo cuando pestaña visible, 0 escrituras DB) para que tabletas espejo detecten al instante la Mini PC
         const presenceIntervalId = window.setInterval(() => {
-            if (cancelled || !liveBroadcastReadyRef.current || !latestBroadcastSnapshotRef.current) return
+            if (cancelled) return
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-            void channel.send({
+            if (!liveBroadcastReadyRef.current || !activeChannel) {
+                if (reconnectTimerId === null) {
+                    scheduleReconnect()
+                }
+                return
+            }
+            if (!latestBroadcastSnapshotRef.current) return
+            void activeChannel.send({
                 type: 'broadcast',
                 event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
                 payload: latestBroadcastSnapshotRef.current,
@@ -7913,20 +8225,34 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
 
         return () => {
             cancelled = true
+            clearReconnectTimer()
             window.clearInterval(presenceIntervalId)
-            liveBroadcastReadyRef.current = false
-            liveBroadcastChannelRef.current = null
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('online', handleWakeOrOnline)
+            }
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', handleWakeOrOnline)
+            }
             if (broadcastThrottleTimerRef.current !== null) {
                 window.clearTimeout(broadcastThrottleTimerRef.current)
                 broadcastThrottleTimerRef.current = null
             }
-            void supabase.removeChannel(channel)
+            teardownActiveChannel()
         }
     }, [isLocalHostActive, broadcastStoreId, localLaneNum])
 
     useEffect(() => {
         if (!isLocalHostActive || !liveBroadcastReadyRef.current || !liveBroadcastChannelRef.current) return
-        const structuralSig = [phase, order.version, order.status, order.lines.length, transcript.length, vehiclePresentAtJ1, resetKey].join('|')
+        const structuralSig = [
+            phase,
+            order.version,
+            order.status,
+            order.lines.length,
+            transcript.length,
+            vehiclePresentAtJ1,
+            cashierTakeoverActive,
+            resetKey,
+        ].join('|')
         const isStructuralChange = structuralSig !== lastBroadcastOrderSigRef.current
         lastBroadcastOrderSigRef.current = structuralSig
 
@@ -7954,7 +8280,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 emitNow()
             }, 140)
         }
-    }, [isLocalHostActive, currentBroadcastSnapshot, phase, order.version, order.status, order.lines.length, transcript.length, vehiclePresentAtJ1, resetKey])
+    }, [isLocalHostActive, currentBroadcastSnapshot, phase, order.version, order.status, order.lines.length, transcript.length, vehiclePresentAtJ1, cashierTakeoverActive, resetKey])
 
     // ─────────────────────────────────────────────
     // Render
@@ -7981,7 +8307,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 localElapsedSec={elapsedSec}
                 localResetKey={resetKey}
                 isLocalHostActive={isLocalHostActive}
-                onLocalStartSession={() => void startSession()}
+                onLocalStartSession={() => void startSession({ autoVehicleArrival: true })}
                 onLocalStopSession={() => void finishSession()}
                 onLocalCashierTakeover={handleManualCashierTakeover}
                 onLocalReleaseCashierTakeover={releaseCashierTakeoverToKore}
@@ -9170,8 +9496,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 )}
             </div>
 
-            {/* Aprendizaje Continuo de Kore (criterios del dueño + reglas activas) */}
-            {selectedStore && (
+            {/* Aprendizaje Continuo de Kore (criterios del dueño + reglas activas; omitido en modo espejo puro ?cashier=1) */}
+            {selectedStore && !isPureCashierMirror && (
                 <KoreLearningPanel
                     storeId={selectedStore.id}
                     isGlobalScope={viewerScope.isGlobal}

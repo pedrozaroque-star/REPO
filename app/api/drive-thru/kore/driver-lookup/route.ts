@@ -23,6 +23,7 @@
  *
  * @notes
  * - `Cache-Control: no-store` para reflejar el estatus de cocina/empaque al segundo.
+ * - Blindaje `server-db-protection.md` (2026-12-15): rate limit preventivo por usuario (`30/min`).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -34,6 +35,25 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 15
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
+const MAX_DRIVER_LOOKUP_BUCKETS = 500
+const driverLookupRateBuckets = new Map<string, number[]>()
+
+function checkDriverLookupRateLimit(userId: string, limit = 30, windowMs = 60_000): boolean {
+  const now = Date.now()
+  const key = `lookup:${userId}`
+  if (driverLookupRateBuckets.size >= MAX_DRIVER_LOOKUP_BUCKETS && !driverLookupRateBuckets.has(key)) {
+    const oldest = driverLookupRateBuckets.keys().next().value
+    if (oldest) driverLookupRateBuckets.delete(oldest)
+  }
+  const hits = (driverLookupRateBuckets.get(key) || []).filter((t) => now - t < windowMs)
+  if (hits.length >= limit) {
+    driverLookupRateBuckets.set(key, hits)
+    return false
+  }
+  hits.push(now)
+  driverLookupRateBuckets.set(key, hits)
+  return true
+}
 
 function jsonError(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: NO_STORE_HEADERS })
@@ -48,6 +68,9 @@ export async function POST(request: NextRequest) {
     const user = auth.user
     if (!KORE_SIM_ALLOWED_ROLES.has(user.role)) {
       return jsonError(`Acceso denegado: el rol '${user.role}' no tiene acceso a Kore Drive-Thru.`, 403)
+    }
+    if (!checkDriverLookupRateLimit(user.id, 30, 60_000)) {
+      return jsonError('Demasiadas consultas de repartidor por minuto. Intenta en unos segundos.', 429)
     }
 
     const body = await request.json().catch(() => null)

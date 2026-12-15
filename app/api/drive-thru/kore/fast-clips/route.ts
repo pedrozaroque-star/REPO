@@ -19,6 +19,9 @@
  *
  * @notes
  * - `Cache-Control: no-store` para reflejar de inmediato el conteo real de clips pregrabados en Storage.
+ * - Blindaje `server-db-protection.md` (2026-12-15): `POST` aplica rate limit por usuario (`20/min`), `concurrency <= 2`,
+ *   `maxClips <= 40` y presupuesto interno `deadlineMs = 45_000 ms` dentro de `maxDuration = 60`; `GET` opera en `O(1)`
+ *   sobre Storage sin escaneos JSONB ni `count: 'exact'` sobre `dt_orders` / `toast_ticket_consumption_snapshots`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -35,6 +38,26 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
+const POST_TIME_BUDGET_MS = 45_000
+const MAX_FAST_CLIPS_RATE_BUCKETS = 500
+const fastClipsPostBuckets = new Map<string, number[]>()
+
+function checkFastClipsPostRateLimit(userId: string, limit = 20, windowMs = 60_000): boolean {
+  const now = Date.now()
+  const key = `post:${userId}`
+  if (fastClipsPostBuckets.size >= MAX_FAST_CLIPS_RATE_BUCKETS && !fastClipsPostBuckets.has(key)) {
+    const oldest = fastClipsPostBuckets.keys().next().value
+    if (oldest) fastClipsPostBuckets.delete(oldest)
+  }
+  const hits = (fastClipsPostBuckets.get(key) || []).filter((t) => now - t < windowMs)
+  if (hits.length >= limit) {
+    fastClipsPostBuckets.set(key, hits)
+    return false
+  }
+  hits.push(now)
+  fastClipsPostBuckets.set(key, hits)
+  return true
+}
 
 function jsonError(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: NO_STORE_HEADERS })
@@ -93,6 +116,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const startedAtMs = Date.now()
+  const deadlineMs = startedAtMs + POST_TIME_BUDGET_MS
   try {
     const auth = await authorizePhoneModuleRequest(request, { permission: 'simulate' })
     if (!auth.authorized || !auth.user) {
@@ -102,13 +127,16 @@ export async function POST(request: NextRequest) {
     if (!KORE_SIM_ALLOWED_ROLES.has(user.role)) {
       return jsonError(`Acceso denegado: el rol '${user.role}' no tiene acceso a Kore Drive-Thru.`, 403)
     }
+    if (!checkFastClipsPostRateLimit(user.id, 20, 60_000)) {
+      return jsonError('Demasiadas solicitudes de pre-grabación por minuto. Intenta en unos segundos.', 429)
+    }
 
     const body = await request.json().catch(() => ({}))
     const b = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, any>) : {}
 
     if (typeof b.dynamicPhrase === 'string' && b.dynamicPhrase.trim().length > 0) {
       const phraseLang = b.lang === 'en' ? 'en' : 'es'
-      const saved = await cacheDynamicKoreFastClip(b.dynamicPhrase, phraseLang)
+      const saved = await cacheDynamicKoreFastClip(b.dynamicPhrase, phraseLang, deadlineMs)
       return NextResponse.json(saved, { headers: NO_STORE_HEADERS })
     }
     const parsedStoreId = parseOptionalStoreId(b.storeId ?? b.store_id ?? request.nextUrl.searchParams.get('storeId'))
@@ -126,15 +154,16 @@ export async function POST(request: NextRequest) {
     }
 
     const rawMax = Number(b.maxClips ?? b.max_clips)
-    const maxClipsToSynthesize = Number.isInteger(rawMax) && rawMax > 0 ? Math.min(350, rawMax) : 80
+    const maxClipsToSynthesize = Number.isInteger(rawMax) && rawMax > 0 ? Math.min(40, rawMax) : 24
     const targetStores = parsedStoreId !== null ? [parsedStoreId] : user.isGlobalAdmin ? KORE_DRIVE_THRU_STORE_IDS : user.allowedStoreIds
 
     const prewarm = await prewarmAllKoreFastClips({
       storeIds: targetStores,
-      concurrency: 4,
-      maxClipsToSynthesize
+      concurrency: 2,
+      maxClipsToSynthesize,
+      deadlineMs
     })
-    const bundle = await getKoreFastClipsBundle(parsedStoreId, { offset: 0, limit: 36 })
+    const bundle = await getKoreFastClipsBundle(parsedStoreId, { offset: 0, limit: 6 })
 
     return NextResponse.json(
       {

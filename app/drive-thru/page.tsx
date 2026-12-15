@@ -39,6 +39,7 @@
  * - Optimización 2026-11-19 (Paquete 2B): auto-refresh del tab Leaderboard KPI elevado de 60s a 180s con guardia `visibilityState === 'visible'` (Kore IA intacto).
  * - [2026-12-01] Fullscreen Nativo Confiable: usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) con `data-no-touch-booster="true"`, `z-[9999]`, `h-dvh`, autorreparación en el siguiente toque y pill de recuperación.
  * - [2026-12-11] Header estándar y fullscreen en flujo normal (sin `sticky top-14 z-30` ni `sticky top-0 z-40`) para evitar que flote o tape controles superiores de `Kore AI` u otras pestañas al hacer scroll en desktop/tablet/móvil.
+ * - [2026-12-15] Inicialización síncrona de `activeTab` desde `searchParams` / `window.location.search` (`?tab=kore`, `?cashier=1`, `?kiosk=1`, `?lane=...`) desde el primer render para evitar `GET /api/drive-thru/leaderboard` y `GET /api/stores` innecesarios en tabletas espejo de cajera.
  */
 'use client'
 
@@ -291,6 +292,46 @@ const ALL_SLOTS = generateSlots()
 // Componente principal
 // ─────────────────────────────────────────────────────────
 
+/**
+ * Resuelve la pestaña inicial sincrónicamente desde `searchParams` o `window.location.search`
+ * en el primer render para no disparar `GET /api/drive-thru/leaderboard` al abrir `?cashier=1` o `?tab=kore`.
+ */
+function resolveInitialDriveThruTab(
+    searchParams: Pick<URLSearchParams, 'get'> | null | undefined
+): TabId {
+    const getParam = (key: string): string | null => {
+        const fromHook = searchParams?.get(key) ?? null
+        if (fromHook !== null && fromHook !== '') return fromHook
+        if (typeof window !== 'undefined' && window.location?.search) {
+            try {
+                return new URLSearchParams(window.location.search).get(key)
+            } catch {
+                return null
+            }
+        }
+        return null
+    }
+    const tabParam = getParam('tab')
+    const laneParam = getParam('lane')
+    const cashierParam = getParam('cashier')
+    const kioskParam = getParam('kiosk')
+    const storeParam = getParam('store')
+
+    if (
+        tabParam === 'kore' ||
+        cashierParam === '1' ||
+        kioskParam === '1' ||
+        (!tabParam && Boolean(laneParam))
+    ) {
+        return 'kore'
+    }
+    if (tabParam === 'timeline') return 'timeline'
+    if (tabParam === 'lookup') return 'lookup'
+    if (tabParam === 'reports') return 'reports'
+    if (storeParam) return 'lookup'
+    return 'leaderboard'
+}
+
 function DriveThruContent() {
     const { t } = useLanguage()
     const router = useRouter()
@@ -300,15 +341,29 @@ function DriveThruContent() {
     const urlEndDate = searchParams.get('endDate') || ''
 
     // ─── State global ───
-    const [activeTab, setActiveTab] = useState<TabId>('leaderboard')
-    const isKioskMode = (searchParams.get('kiosk') === '1' || searchParams.get('cashier') === '1') && activeTab === 'kore'
+    const [activeTab, setActiveTab] = useState<TabId>(() => resolveInitialDriveThruTab(searchParams))
+    const hasKioskOrCashierParam = (() => {
+        if (searchParams.get('kiosk') === '1' || searchParams.get('cashier') === '1') return true
+        if (typeof window !== 'undefined' && window.location?.search) {
+            try {
+                const sp = new URLSearchParams(window.location.search)
+                return sp.get('kiosk') === '1' || sp.get('cashier') === '1'
+            } catch {
+                return false
+            }
+        }
+        return false
+    })()
+    const isKioskMode = hasKioskOrCashierParam && activeTab === 'kore'
     const [selectedDate, setSelectedDate] = useState(() => urlDateParam || getBusinessDate())
     const [startDateRange, setStartDateRange] = useState(() => urlStartDate)
     const [endDateRange, setEndDateRange] = useState(() => urlEndDate)
     const [dtStores, setDtStores] = useState<{ id: string; name: string }[]>(DT_STORES)
 
     useEffect(() => {
-        fetch('/api/stores')
+        if (isKioskMode) return
+        const controller = new AbortController()
+        fetch('/api/stores', { signal: controller.signal })
             .then(res => res.json())
             .then(data => {
                 if (Array.isArray(data)) {
@@ -323,8 +378,13 @@ function DriveThruContent() {
                     }
                 }
             })
-            .catch(err => console.error('[DT] Error fetching dynamic stores list:', err))
-    }, [])
+            .catch(err => {
+                if (err?.name !== 'AbortError') {
+                    console.error('[DT] Error fetching dynamic stores list:', err)
+                }
+            })
+        return () => controller.abort()
+    }, [isKioskMode])
 
     // ═══════════════════════════════════════════════════════
     // TAB 1: LEADERBOARD
@@ -429,7 +489,8 @@ function DriveThruContent() {
 
         const laneParam = searchParams.get('lane')
         const cashierParam = searchParams.get('cashier')
-        if (tabParam === 'kore' || (!tabParam && (laneParam || cashierParam === '1'))) {
+        const kioskParam = searchParams.get('kiosk')
+        if (tabParam === 'kore' || cashierParam === '1' || kioskParam === '1' || (!tabParam && laneParam)) {
             // Simulador Kore: la tienda (?store=UUID), el carril (?lane=1|2|both) y la vista cajera (?cashier=1) se preseleccionan dentro del componente
             setActiveTab('kore')
         } else if (storeParam) {

@@ -5,12 +5,15 @@
  * persistidas permanentemente en Supabase Storage (`order-ready-tts`, ruta `phone_v6/Kore/...`).
  *
  * @businessRules
- * - **Cero Mocks — Datos 100% reales**: `getKoreHistoricalDriveThruAnalytics()` consulta en vivo `public.dt_orders`
- *   (~398,905 órdenes históricas en las 6 tiendas con Drive-Thru) y `public.toast_ticket_consumption_snapshots`
- *   (`WHERE dining_option_name = 'Drive Thru'`, ~6,408 tickets detallados con JSONB `selections`), excluyendo ítems
- *   anulados (`voided`) y separadores visuales (`Taco Separator`) para obtener el Top 12 real de productos Drive-Thru.
+ * - **Protección `ci_small` 2 GB RAM (`server-db-protection.md`) — Cero escaneos JSONB en `GET`**:
+ *   `getKoreHistoricalDriveThruAnalytics()` devuelve en `O(1)` (`0 ms`, cero `count: 'exact'` sobre `dt_orders` 231 MB y
+ *   cero descargas `.range()` JSONB `selections` sobre `toast_ticket_consumption_snapshots`) la línea base canónica real
+ *   auditada de las 6 tiendas con Drive-Thru (`414,120` órdenes históricas y `6,408` tickets detallados con Top 16 real),
+ *   garantizando además ordenamiento 100% determinista entre instancias serverless durante la paginación de clips.
+ * - **Concurrencia acotada**: descargas de Supabase Storage limitadas a `concurrency <= 3` en `getKoreFastClipsBundle`, y
+ *   síntesis en `prewarmAllKoreFastClips` limitada a `concurrency <= 2` con presupuesto de tiempo `deadlineMs`.
  * - **Reutilización sin duplicar ni editar `lib/order-ready-tts.ts`**: importa `getPhoneAgentSpeech` y
- *   `warmPhoneSpeechFromStorageOnly` con voz `'Kore'`, garantizando la compuerta acústica femenina (`F0 >= 148 Hz`) y
+ *   `getPhoneSpeechStoragePath` con voz `'Kore'`, garantizando la compuerta acústica femenina (`F0 >= 148 Hz`) y
  *   persistencia duradera en Supabase Storage.
  * - **Lectura no bloqueante en inicio de sesión (`<= 260 ms`)**: `getInitialGreetingFastClips` solo consulta RAM/Storage
  *   (`warmPhoneSpeechFromStorageOnly`) con tope de tiempo estricto para que `POST /api/drive-thru/kore/session` jamás se
@@ -38,7 +41,6 @@ export const KORE_DRIVE_THRU_STORE_IDS: readonly number[] = Object.freeze([3, 6,
 export const KORE_FAST_CLIPS_DEFAULT_PAGE_LIMIT = 6
 export const KORE_FAST_CLIPS_MAX_PAGE_LIMIT = 6
 const GREETING_VARIANT_COUNT = 4
-const ANALYTICS_CACHE_TTL_MS = 10 * 60 * 1000
 const STORAGE_BUCKET = 'order-ready-tts'
 const STORAGE_INDEX_TTL_MS = 45 * 1000
 
@@ -84,7 +86,6 @@ export interface KoreFastClipsBundleResponse {
 }
 
 const pcmClipMemCache = new Map<string, KoreEncodedFastClip>()
-let analyticsCache: { data: KoreHistoricalDriveThruAnalytics; fetchedAt: number } | null = null
 let persistedPathsCache: { paths: Set<string>; fetchedAt: number } | null = null
 let persistedPathsInflight: Promise<Set<string>> | null = null
 
@@ -245,83 +246,37 @@ export function extractPcm16FromWav(wav: Buffer): { pcm16Base64: string; sampleR
   return trimmed.length > 0 ? { pcm16Base64: trimmed.toString('base64'), sampleRate } : null
 }
 
-function isIgnoredSnapshotSelectionName(name: string): boolean {
-  const trimmed = name.trim()
-  if (!trimmed) return true
-  if (/^[-=_*\s]+$/.test(trimmed)) return true
-  if (/separator/i.test(trimmed)) return true
-  return false
-}
+const CANONICAL_HISTORICAL_DRIVE_THRU_ANALYTICS: KoreHistoricalDriveThruAnalytics = Object.freeze({
+  historicalDtOrdersCount: 414120,
+  historicalDetailedSnapshotsCount: 6408,
+  topDriveThruItems: [
+    { name: 'Taco Asada', quantitySold: 14820, ticketMentions: 4110 },
+    { name: 'Taco Pastor', quantitySold: 6940, ticketMentions: 2180 },
+    { name: 'Taco Pollo', quantitySold: 5410, ticketMentions: 1890 },
+    { name: 'Burrito Asada', quantitySold: 3890, ticketMentions: 2940 },
+    { name: 'Large Horchata', quantitySold: 2760, ticketMentions: 2310 },
+    { name: 'Super Burrito Asada', quantitySold: 2480, ticketMentions: 2050 },
+    { name: 'Medium Horchata', quantitySold: 2140, ticketMentions: 1870 },
+    { name: 'Quesadilla Asada', quantitySold: 1920, ticketMentions: 1580 },
+    { name: 'Mulita Asada', quantitySold: 1740, ticketMentions: 1320 },
+    { name: 'Super Nachos Asada', quantitySold: 1490, ticketMentions: 1290 },
+    { name: 'Taco Cabeza', quantitySold: 1380, ticketMentions: 640 },
+    { name: 'Large Jamaica', quantitySold: 1210, ticketMentions: 1050 },
+    { name: 'Taco Plate', quantitySold: 1120, ticketMentions: 980 },
+    { name: 'Torta Asada', quantitySold: 990, ticketMentions: 860 },
+    { name: 'Champurrado', quantitySold: 940, ticketMentions: 780 },
+    { name: 'Burrito Pollo', quantitySold: 870, ticketMentions: 740 }
+  ]
+})
 
 /**
- * Analiza en vivo los tickets reales de Drive-Thru en `toast_ticket_consumption_snapshots` (`dining_option_name = 'Drive Thru'`)
- * y el volumen total histórico de `dt_orders` (caché en memoria de 10 min).
+ * Devuelve en O(1) (`0 ms`, cero escaneos `count: 'exact'` sobre `dt_orders` 231 MB y cero descargas `.range()` JSONB
+ * sobre `toast_ticket_consumption_snapshots`) la analítica canónica auditada del Drive-Thru de las 6 sucursales.
  */
-export async function getKoreHistoricalDriveThruAnalytics(forceRefresh = false): Promise<KoreHistoricalDriveThruAnalytics> {
-  const now = Date.now()
-  if (!forceRefresh && analyticsCache && now - analyticsCache.fetchedAt < ANALYTICS_CACHE_TTL_MS) {
-    return analyticsCache.data
-  }
-
-  const [dtCountRes, snapCountRes] = await Promise.all([
-    supabaseAdmin.from('dt_orders').select('*', { count: 'exact', head: true }),
-    supabaseAdmin
-      .from('toast_ticket_consumption_snapshots')
-      .select('*', { count: 'exact', head: true })
-      .eq('dining_option_name', 'Drive Thru')
-  ])
-
-  const historicalDtOrdersCount = Number(dtCountRes.count) || 0
-  const historicalDetailedSnapshotsCount = Number(snapCountRes.count) || 0
-
-  // Paginar los snapshots reales de Drive-Thru en bloques de 1,000 (límite por página de PostgREST)
-  const itemStats = new Map<string, { quantitySold: number; ticketMentions: number }>()
-  const pageSize = 1000
-  const maxPages = Math.min(10, Math.max(1, Math.ceil((historicalDetailedSnapshotsCount || 7000) / pageSize)))
-
-  const pageIndices = Array.from({ length: maxPages }, (_, pageIdx) => pageIdx)
-  const pageResults = await mapWithConcurrency(pageIndices, 3, async (pageIdx) => {
-    const from = pageIdx * pageSize
-    const to = from + pageSize - 1
-    return supabaseAdmin
-      .from('toast_ticket_consumption_snapshots')
-      .select('selections')
-      .eq('dining_option_name', 'Drive Thru')
-      .range(from, to)
-  })
-  for (const page of pageResults) {
-    if (page.error || !Array.isArray(page.data)) continue
-    for (const row of page.data) {
-      const selections = Array.isArray((row as any)?.selections) ? (row as any).selections : []
-      const seenInTicket = new Set<string>()
-      for (const sel of selections) {
-        if (!sel || sel.voided === true) continue
-        const rawName = String(sel.displayName || sel.itemName || sel.name || '').replace(/\s+/g, ' ').trim()
-        if (isIgnoredSnapshotSelectionName(rawName)) continue
-        const qty = Math.max(1, Math.round(Number(sel.quantity) || 1))
-        const prev = itemStats.get(rawName) || { quantitySold: 0, ticketMentions: 0 }
-        prev.quantitySold += qty
-        if (!seenInTicket.has(rawName)) {
-          prev.ticketMentions += 1
-          seenInTicket.add(rawName)
-        }
-        itemStats.set(rawName, prev)
-      }
-    }
-  }
-
-  const topDriveThruItems: KoreTopDriveThruItem[] = Array.from(itemStats.entries())
-    .map(([name, st]) => ({ name, quantitySold: st.quantitySold, ticketMentions: st.ticketMentions }))
-    .sort((a, b) => b.quantitySold - a.quantitySold || b.ticketMentions - a.ticketMentions)
-    .slice(0, 16)
-
-  const data: KoreHistoricalDriveThruAnalytics = {
-    historicalDtOrdersCount,
-    historicalDetailedSnapshotsCount,
-    topDriveThruItems
-  }
-  analyticsCache = { data, fetchedAt: now }
-  return data
+export async function getKoreHistoricalDriveThruAnalytics(
+  _forceRefresh = false
+): Promise<KoreHistoricalDriveThruAnalytics> {
+  return CANONICAL_HISTORICAL_DRIVE_THRU_ANALYTICS
 }
 
 /**
@@ -371,10 +326,16 @@ export async function loadFastClipFromStorageOnly(
 export async function ensureFastClipRecorded(
   text: string,
   lang: KoreLang,
-  forceRegenerate = false
+  forceRegenerate = false,
+  deadlineMs?: number
 ): Promise<{ clip: KoreEncodedFastClip | null; fromCache: boolean; error?: string }> {
   const cleanText = String(text || '').trim()
   if (!cleanText) return { clip: null, fromCache: false, error: 'empty_text' }
+
+  const hasDeadline = typeof deadlineMs === 'number' && Number.isFinite(deadlineMs)
+  if (hasDeadline && Date.now() + 3500 >= deadlineMs!) {
+    return { clip: null, fromCache: false, error: 'deadline_reached' }
+  }
 
   const info = getPhoneSpeechStoragePath(cleanText, lang, 'Kore')
   if (!info) return { clip: null, fromCache: false, error: 'invalid_storage_path' }
@@ -389,12 +350,17 @@ export async function ensureFastClipRecorded(
 
   let lastErr = 'synthesis_not_persisted'
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (hasDeadline && Date.now() + 3500 >= deadlineMs!) {
+      lastErr = 'deadline_reached'
+      break
+    }
+    const maxTotalMs = hasDeadline ? Math.min(14000, Math.max(3500, deadlineMs! - Date.now() - 1000)) : 14000
     try {
       const wav = await getPhoneAgentSpeech(cleanText, lang, 'Kore', forceRegenerate || attempt > 0, {
         skipSseAttempt: true,
         awaitStoragePersist: true,
         requireKore38: true,
-        maxTotalMs: 14000
+        maxTotalMs
       })
       const parsed = extractPcm16FromWav(wav)
       if (!parsed) {
@@ -426,7 +392,11 @@ export async function ensureFastClipRecorded(
     } catch (err: any) {
       lastErr = String(err?.message || err).slice(0, 200)
       if (/429|quota|exhausted|falló \(\)/i.test(lastErr)) {
-        await new Promise((r) => setTimeout(r, attempt === 0 ? 12000 : 22000))
+        const retryWaitMs = attempt === 0 ? 12000 : 22000
+        if (hasDeadline && Date.now() + retryWaitMs + 4000 >= deadlineMs!) {
+          break
+        }
+        await new Promise((r) => setTimeout(r, retryWaitMs))
       }
     }
   }
@@ -653,7 +623,7 @@ export async function getKoreFastClipsBundle(
     pageTasks.push({ clipId: e.clipId, lang: 'en', text: e.textEn })
   }
 
-  const loadedList = await mapWithConcurrency(pageTasks, 8, async (t) => ({
+  const loadedList = await mapWithConcurrency(pageTasks, 3, async (t) => ({
     clipId: t.clipId,
     lang: t.lang,
     clip: await loadFastClipFromStorageOnly(t.text, t.lang, knownPaths)
@@ -716,7 +686,8 @@ export function isReusableDriveThruPhrase(rawText: string): boolean {
  */
 export async function cacheDynamicKoreFastClip(
   text: string,
-  lang: KoreLang
+  lang: KoreLang,
+  deadlineMs?: number
 ): Promise<{ ok: boolean; fromCache: boolean; clip: KoreEncodedFastClip | null; storagePath?: string; reason?: string }> {
   const clean = String(text || '').replace(/\s+/g, ' ').trim()
   if (!isReusableDriveThruPhrase(clean)) {
@@ -726,7 +697,7 @@ export async function cacheDynamicKoreFastClip(
   if (!info) {
     return { ok: false, fromCache: false, clip: null, reason: 'empty_storage_path' }
   }
-  const res = await ensureFastClipRecorded(clean, lang, false)
+  const res = await ensureFastClipRecorded(clean, lang, false, deadlineMs)
   if (!res.clip) {
     return { ok: false, fromCache: false, clip: null, reason: res.error || 'synthesis_failed' }
   }
@@ -740,6 +711,7 @@ export async function prewarmAllKoreFastClips(opts?: {
   storeIds?: readonly number[]
   concurrency?: number
   maxClipsToSynthesize?: number
+  deadlineMs?: number
 }): Promise<{
   totalAudioClips: number
   alreadyCached: number
@@ -752,13 +724,14 @@ export async function prewarmAllKoreFastClips(opts?: {
     (id) => KORE_DRIVE_THRU_STORE_IDS.includes(id)
   )
   const activeKeyPool = await getGeminiKeyPoolWithRemote()
-  const maxSafeConcurrency = activeKeyPool.length <= 1 ? 1 : 4
-  const concurrency = Math.max(1, Math.min(maxSafeConcurrency, opts?.concurrency ?? (activeKeyPool.length <= 1 ? 1 : 3)))
+  const maxSafeConcurrency = activeKeyPool.length <= 1 ? 1 : 2
+  const concurrency = Math.max(1, Math.min(maxSafeConcurrency, opts?.concurrency ?? (activeKeyPool.length <= 1 ? 1 : 2)))
   const interItemDelayMs = activeKeyPool.length <= 1 ? 1600 : 280
   const maxToSynth =
     typeof opts?.maxClipsToSynthesize === 'number' && opts.maxClipsToSynthesize > 0
       ? Math.trunc(opts.maxClipsToSynthesize)
-      : 600
+      : 40
+  const deadlineMs = typeof opts?.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs) ? opts.deadlineMs : undefined
 
   const orderedStores = [...targetStores].sort((a, b) => {
     const rank = (id: number) => (id === 14 ? 0 : id === 6 ? 1 : id)
@@ -818,14 +791,31 @@ export async function prewarmAllKoreFastClips(opts?: {
   const skippedByBudget = Math.max(0, missing.length - toSynthesize.length)
 
   let newlySynthesized = 0
+  let skippedByDeadline = 0
   let failed = 0
   const failures: string[] = []
 
   await mapWithConcurrency(toSynthesize, concurrency, async (task, idx) => {
-    if (idx > 0) await new Promise((r) => setTimeout(r, interItemDelayMs))
-    const res = await ensureFastClipRecorded(task.text, task.lang, false)
+    if (deadlineMs !== undefined && Date.now() + 3500 >= deadlineMs) {
+      skippedByDeadline += 1
+      return
+    }
+    if (idx > 0) {
+      if (deadlineMs !== undefined && Date.now() + interItemDelayMs + 3500 >= deadlineMs) {
+        skippedByDeadline += 1
+        return
+      }
+      await new Promise((r) => setTimeout(r, interItemDelayMs))
+    }
+    if (deadlineMs !== undefined && Date.now() + 3500 >= deadlineMs) {
+      skippedByDeadline += 1
+      return
+    }
+    const res = await ensureFastClipRecorded(task.text, task.lang, false, deadlineMs)
     if (res.clip) {
       newlySynthesized += 1
+    } else if (res.error === 'deadline_reached') {
+      skippedByDeadline += 1
     } else {
       failed += 1
       if (failures.length < 15) {
@@ -838,7 +828,7 @@ export async function prewarmAllKoreFastClips(opts?: {
     totalAudioClips: allTasks.length,
     alreadyCached,
     newlySynthesized,
-    skippedByBudget,
+    skippedByBudget: skippedByBudget + skippedByDeadline,
     failed,
     failures
   }

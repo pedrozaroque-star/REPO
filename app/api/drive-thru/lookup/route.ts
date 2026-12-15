@@ -22,13 +22,28 @@
  *
  * @notes
  * - Requiere sesión autenticada de personal vía `verifyStaffAuth` (con soporte `CRON_SECRET`).
- * - Si no se pasa date ni orderNumber, usa la fecha laboral actual (regla 6 AM).
- * - order_guid se retorna para poder abrir el ticket en Toast.
+ * - Si no se pasa date ni orderNumber, usa la fecha laboral actual (regla 6 AM `America/Los_Angeles`).
+ * - Si se busca por `orderNumber` sin fecha, acota automáticamente a los últimos 35 días laborales para
+ *   evitar escaneos completos sobre `dt_orders` (`231 MB`, ~414k filas).
+ * - Protección `server-db-protection.md`: singleton `supabaseAdmin`, `0 SELECT *`, `maxDays <= 65`,
+ *   tope `offset <= 5000`, desempate determinista `.order('id')` y bloqueo de `skipCache` masivo.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
+import { supabaseAdmin } from '@/lib/supabase'
+import {
+    DT_MAX_RANGE_DAYS,
+    getLABusinessDateForTimestamp,
+    isMassSkipCacheRequested,
+    isValidIsoDate,
+    shiftIsoDateDays,
+    validateDateRangeMaxDays,
+} from '@/lib/drive-thru-api'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
+
+const MAX_LOOKUP_OFFSET = 5000
 
 export async function GET(request: NextRequest) {
     const auth = await verifyStaffAuth(request)
@@ -38,48 +53,98 @@ export async function GET(request: NextRequest) {
         const searchParams = request.nextUrl.searchParams
 
         // ─── Parámetros ───
-        const orderNumber = searchParams.get('orderNumber') || undefined
-        const storeId = searchParams.get('storeId') || undefined
-        const limit = Math.min(parseInt(searchParams.get('limit') || '1000'), 1000)
-        const offset = parseInt(searchParams.get('offset') || '0')
+        const rawOrderNum = (searchParams.get('orderNumber') || '').trim()
+        const orderNumber = rawOrderNum ? rawOrderNum.slice(0, 32) : undefined
+        const rawStoreId = (searchParams.get('storeId') || '').trim()
+        const storeId = rawStoreId && rawStoreId !== 'all' ? rawStoreId : undefined
 
-        // Date: si no viene, calcular fecha laboral actual
-        let date = searchParams.get('date') || undefined
-        if (!date && !orderNumber) {
-            const now = new Date()
-            const laNow = new Date(now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }))
-            if (laNow.getHours() < 6) laNow.setDate(laNow.getDate() - 1)
-            date = laNow.getFullYear() + '-' +
-                String(laNow.getMonth() + 1).padStart(2, '0') + '-' +
-                String(laNow.getDate()).padStart(2, '0')
+        const parsedLimit = parseInt(searchParams.get('limit') || '200', 10)
+        const parsedOffset = parseInt(searchParams.get('offset') || '0', 10)
+        const offset = Number.isFinite(parsedOffset) ? parsedOffset : 0
+        if (offset < 0 || offset > MAX_LOOKUP_OFFSET) {
+            return NextResponse.json(
+                { error: `Invalid offset. Must be between 0 and ${MAX_LOOKUP_OFFSET}. Narrow your date/store filter instead.` },
+                { status: 400 }
+            )
         }
 
-        // ─── Consultar Supabase ───
-        const { createClient } = require('@supabase/supabase-js')
-        const supabase = createClient(
-            process.env.NEXT_PUBLIC_SUPABASE_URL!,
-            process.env.SUPABASE_SERVICE_ROLE_KEY!
-        )
+        // Date / Range: validar estrictamente para impedir Seq Scan sobre dt_orders (231 MB)
+        const rawDate = (searchParams.get('date') || '').trim()
+        const rawStart = (searchParams.get('startDate') || '').trim()
+        const rawEnd = (searchParams.get('endDate') || '').trim()
 
-        // Primero: contar total de resultados
-        let countQuery = supabase
+        let date: string | undefined = rawDate || undefined
+        let startDate: string | undefined
+        let endDate: string | undefined
+
+        if (rawStart || rawEnd) {
+            const effStart = rawStart || rawDate
+            const effEnd = rawEnd || effStart
+            const rangeCheck = validateDateRangeMaxDays(effStart, effEnd, DT_MAX_RANGE_DAYS.lookup)
+            if (!rangeCheck.ok) {
+                return NextResponse.json({ error: rangeCheck.error }, { status: 400 })
+            }
+            startDate = effStart
+            endDate = effEnd
+        } else if (date) {
+            if (!isValidIsoDate(date)) {
+                return NextResponse.json(
+                    { error: 'Invalid date format. Expected valid YYYY-MM-DD.' },
+                    { status: 400 }
+                )
+            }
+        } else if (!orderNumber) {
+            date = getLABusinessDateForTimestamp()
+        } else {
+            // Búsqueda por número de orden sin fecha explícita: acotar a últimos 35 días laborales LA
+            endDate = getLABusinessDateForTimestamp()
+            startDate = shiftIsoDateDays(endDate, -34)
+        }
+
+        const isMultiDay = Boolean(startDate && endDate && startDate !== endDate)
+        if (isMassSkipCacheRequested(searchParams, { isMultiDay, isAllStores: !storeId })) {
+            return NextResponse.json(
+                { error: 'skipCache is blocked on multi-day or all-store order lookup queries.' },
+                { status: 400 }
+            )
+        }
+
+        const maxAllowedLimit = isMultiDay ? 500 : 1000
+        const limit = Number.isFinite(parsedLimit)
+            ? Math.max(1, Math.min(parsedLimit, maxAllowedLimit))
+            : 200
+
+        // Primero: contar total de resultados (columna escalar id, cero SELECT *)
+        let countQuery = supabaseAdmin
             .from('dt_orders')
-            .select('*', { count: 'exact', head: true })
+            .select('id', { count: 'exact', head: true })
 
         if (orderNumber) countQuery = countQuery.eq('order_number', orderNumber)
         if (storeId) countQuery = countQuery.eq('store_id', storeId)
-        if (date) countQuery = countQuery.eq('business_date', date)
+        if (date) {
+            countQuery = countQuery.eq('business_date', date)
+        } else if (startDate && endDate) {
+            countQuery = countQuery.gte('business_date', startDate).lte('business_date', endDate)
+        }
 
-        const { count: total } = await countQuery
+        const { count: total, error: countErr } = await countQuery
+        if (countErr) {
+            console.error('[DT Lookup] Count error:', countErr.message)
+            return NextResponse.json({ error: countErr.message }, { status: 500 })
+        }
 
-        // Segundo: obtener datos paginados
-        let query = supabase
+        // Segundo: obtener datos paginados con proyección escalar explícita y desempate .order('id')
+        let query = supabaseAdmin
             .from('dt_orders')
             .select('id, store_id, store_name, business_date, order_guid, order_number, opened_at, closed_at, duration_seconds, half_hour_slot, hour, net_sales')
 
         if (orderNumber) query = query.eq('order_number', orderNumber)
         if (storeId) query = query.eq('store_id', storeId)
-        if (date) query = query.eq('business_date', date)
+        if (date) {
+            query = query.eq('business_date', date)
+        } else if (startDate && endDate) {
+            query = query.gte('business_date', startDate).lte('business_date', endDate)
+        }
 
         const validSortFields = [
             'order_number',
@@ -99,7 +164,7 @@ export async function GET(request: NextRequest) {
         if (sortBy !== 'opened_at') {
             query = query.order('opened_at', { ascending: false })
         }
-        query = query.range(offset, offset + limit - 1)
+        query = query.order('id', { ascending }).range(offset, offset + limit - 1)
 
         const { data: orders, error } = await query
 

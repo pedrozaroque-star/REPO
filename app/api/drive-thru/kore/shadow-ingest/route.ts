@@ -35,6 +35,8 @@
  *   `Partido en Dos` vs `Half <Meat>`, `remove_modifiers -> No X`, lechuga de cortesía `$0.00` bajo pedido
  *   `Con Lechuga` / `Lechuga aparte` / `"sin lechuga"` en 1 paso y cero jerga interna `"papelito"`, 2.ª pasada graciosa en `invalid_modifiers`,
  *   cotización de drivers híbridos con ítems propios, detección `multiCarMerged` y captura de acompañantes).
+ * - Blindaje `server-db-protection.md` (2026-12-15): caché RAM single-flight de 5 min en `resolveStoreByCode`,
+ *   backoff con jitter ante `429/502/503/504` en el pool Gemini, y sanitización de errores internos en respuestas `500`/`502`.
  */
 
 import { NextResponse } from 'next/server'
@@ -104,20 +106,63 @@ function sanitizeClipName(raw: string): string {
   return cleaned || `clip_${Date.now()}.wav`
 }
 
+const STORE_DIRECTORY_TTL_MS = 5 * 60 * 1000
+
+interface StoreDirectoryRow {
+  id: number
+  name?: string | null
+  code?: string | null
+  external_id?: string | null
+}
+
+let storesDirectoryCache: { rows: StoreDirectoryRow[]; fetchedAt: number } | null = null
+let storesDirectoryInflight: Promise<StoreDirectoryRow[]> | null = null
+
+function sanitizeInternalErrorLog(raw: unknown): string {
+  const msg =
+    raw instanceof Error
+      ? raw.message
+      : raw && typeof raw === 'object' && 'message' in raw
+        ? String((raw as { message?: unknown }).message || '')
+        : String(raw ?? 'UNKNOWN_ERROR')
+  return msg
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/AQ\.[0-9A-Za-z._-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/eyJ[0-9A-Za-z_-]{15,}\.[0-9A-Za-z_-]{15,}\.[0-9A-Za-z_-]{10,}/g, '[REDACTED_JWT]')
+    .slice(0, 280)
+}
+
+async function loadActiveStoresDirectoryCached(): Promise<StoreDirectoryRow[]> {
+  const now = Date.now()
+  if (storesDirectoryCache && now - storesDirectoryCache.fetchedAt < STORE_DIRECTORY_TTL_MS) {
+    return storesDirectoryCache.rows
+  }
+  if (storesDirectoryInflight) {
+    return storesDirectoryInflight
+  }
+  const job = (async (): Promise<StoreDirectoryRow[]> => {
+    const { data, error } = await supabaseAdmin
+      .from('stores')
+      .select('id, name, code, external_id')
+      .eq('is_active', true)
+      .limit(30)
+    if (error || !Array.isArray(data) || data.length === 0) {
+      return storesDirectoryCache?.rows || []
+    }
+    const rows = data as StoreDirectoryRow[]
+    storesDirectoryCache = { rows, fetchedAt: Date.now() }
+    return rows
+  })().finally(() => {
+    if (storesDirectoryInflight === job) storesDirectoryInflight = null
+  })
+  storesDirectoryInflight = job
+  return job
+}
+
 async function resolveStoreByCode(storeCode: string): Promise<{ id: number; externalId: string | null } | null> {
   const code = String(storeCode || '').trim().toUpperCase()
   if (!code) return null
-  const { data } = await supabaseAdmin
-    .from('stores')
-    .select('id, name, code, external_id')
-    .eq('is_active', true)
-    .limit(30)
-  const rows = (data || []) as Array<{
-    id: number
-    name?: string | null
-    code?: string | null
-    external_id?: string | null
-  }>
+  const rows = await loadActiveStoresDirectoryCached()
   const exact = rows.find((r) => String(r.code || '').trim().toUpperCase() === code)
   if (exact) return { id: Number(exact.id), externalId: exact.external_id || null }
   if (code === 'LACENTRAL') {
@@ -191,6 +236,7 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
   const deadlineMs = Date.now() + 48_000
   let lastErr = 'UNKNOWN'
   let abortAll = false
+  let transientBackoffCount = 0
   for (const model of TRANSCRIBE_MODELS) {
     if (abortAll || Date.now() >= deadlineMs - 5_000) break
     for (const key of orderedKeys) {
@@ -232,11 +278,18 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
         )
         if (!res.ok) {
           const errBody = await res.text().catch(() => '')
-          lastErr = `HTTP_${res.status}_${model}:${errBody.slice(0, 140)}`
+          lastErr = `HTTP_${res.status}_${model}`
           if (res.status === 404) break
           if (res.status === 400 && !/API_KEY_INVALID|API key not valid/i.test(errBody)) {
             abortAll = true
             break
+          }
+          if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
+            transientBackoffCount += 1
+            const backoffMs = Math.min(800, 260 + transientBackoffCount * 110 + Math.floor(Math.random() * 120))
+            if (deadlineMs - Date.now() > backoffMs + 5_500) {
+              await new Promise((resolve) => setTimeout(resolve, backoffMs))
+            }
           }
           continue
         }
@@ -317,8 +370,9 @@ export async function POST(request: Request) {
     const audioStoragePath = `dt-training/${storeCode}/${dayYmd}/${clipName}`
     const tr = await transcribeShadowWav(wavBytes, lane, storeCode)
     if (!tr.parsed) {
+      console.warn('[shadow-ingest] Transcription failed:', sanitizeInternalErrorLog(tr.error || 'TRANSCRIPTION_FAILED'))
       return NextResponse.json(
-        { ok: false, error: tr.error || 'TRANSCRIPTION_FAILED', audioUploaded: false, audioStoragePath: null },
+        { ok: false, error: 'TRANSCRIPTION_FAILED', audioUploaded: false, audioStoragePath: null },
         { status: 502 }
       )
     }
@@ -647,8 +701,11 @@ export async function POST(request: Request) {
       .single()
 
     if (insErr || !inserted?.id) {
-      console.error('[shadow-ingest] DB insert error:', insErr)
-      return NextResponse.json({ error: insErr?.message || 'DB_INSERT_FAILED' }, { status: 500 })
+      console.error('[shadow-ingest] DB insert error:', sanitizeInternalErrorLog(insErr))
+      return NextResponse.json(
+        { ok: false, error: 'DB_INSERT_FAILED', message: 'No se pudo guardar la sesión de entrenamiento.' },
+        { status: 500 }
+      )
     }
 
     return NextResponse.json({
@@ -670,9 +727,9 @@ export async function POST(request: Request) {
       audioStoragePath: audioUploaded ? audioStoragePath : null,
     })
   } catch (e) {
-    console.error('[shadow-ingest] Unhandled error:', e)
+    console.error('[shadow-ingest] Unhandled error:', sanitizeInternalErrorLog(e))
     return NextResponse.json(
-      { error: e instanceof Error ? e.message : 'INTERNAL_ERROR' },
+      { ok: false, error: 'INTERNAL_ERROR', message: 'Error interno procesando audio de entrenamiento.' },
       { status: 500 }
     )
   }

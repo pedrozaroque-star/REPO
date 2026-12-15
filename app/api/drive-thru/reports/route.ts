@@ -31,11 +31,20 @@
  * - groupBy es opcional (default 'day').
  * - Requiere sesión autenticada de personal vía `verifyStaffAuth` (con soporte `CRON_SECRET`).
  * - El pct_within_goal se calcula usando los slots donde avg_duration ≤ 210 como proporción de order_count.
+ * - Protección `server-db-protection.md`: singleton `supabaseAdmin`, candado `maxDays <= 95`,
+ *   bloqueo de `skipCache` masivo, desempate determinista `.order('id')` + `MAX_PAGES = 35` y `maxDuration = 60`.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
+import { supabaseAdmin } from '@/lib/supabase'
+import {
+    DT_MAX_RANGE_DAYS,
+    isMassSkipCacheRequested,
+    validateDateRangeMaxDays,
+} from '@/lib/drive-thru-api'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 /** Umbral verde (goal) en segundos */
 const GOAL_THRESHOLD_SECONDS = 210
@@ -85,8 +94,8 @@ export async function GET(request: NextRequest) {
         const searchParams = request.nextUrl.searchParams
 
         // ─── Parámetros obligatorios ───
-        const startDate = searchParams.get('startDate')
-        const endDate = searchParams.get('endDate')
+        const startDate = (searchParams.get('startDate') || '').trim()
+        const endDate = (searchParams.get('endDate') || '').trim()
 
         if (!startDate || !endDate) {
             return NextResponse.json(
@@ -95,9 +104,14 @@ export async function GET(request: NextRequest) {
             )
         }
 
+        const rangeCheck = validateDateRangeMaxDays(startDate, endDate, DT_MAX_RANGE_DAYS.reports)
+        if (!rangeCheck.ok) {
+            return NextResponse.json({ error: rangeCheck.error }, { status: 400 })
+        }
+
         // Parámetros opcionales
-        const storeId = searchParams.get('storeId') || 'all'
-        const groupBy = searchParams.get('groupBy') || 'day'
+        const storeId = (searchParams.get('storeId') || 'all').trim() || 'all'
+        const groupBy = (searchParams.get('groupBy') || 'day').trim()
 
         if (!['day', 'week', 'month'].includes(groupBy)) {
             return NextResponse.json(
@@ -106,23 +120,25 @@ export async function GET(request: NextRequest) {
             )
         }
 
-        // ─── Consultar Supabase con paginación ───
-        const { createClient } = require('@supabase/supabase-js')
-        const supabase = createClient(
-            process.env.NEXT_PUBLIC_SUPABASE_URL!,
-            process.env.SUPABASE_SERVICE_ROLE_KEY!
-        )
+        if (isMassSkipCacheRequested(searchParams, { isMultiDay: startDate !== endDate, isAllStores: storeId === 'all' })) {
+            return NextResponse.json(
+                { error: 'skipCache is blocked on multi-day or all-store reports to protect database stability.' },
+                { status: 400 }
+            )
+        }
 
+        // ─── Consultar Supabase con paginación determinista (.order('id') + MAX_PAGES) ───
         let allRows: any[] = []
         let page = 0
         const pageSize = 1000
+        const MAX_PAGES = 35
         let hasMore = true
         let queryError = null
 
-        while (hasMore) {
-            let query = supabase
+        while (hasMore && page < MAX_PAGES) {
+            let query = supabaseAdmin
                 .from('dt_halfhour_stats')
-                .select('store_id, store_name, business_date, slot, order_count, avg_duration_sec, min_duration_sec, max_duration_sec')
+                .select('id, store_id, store_name, business_date, slot, order_count, avg_duration_sec, min_duration_sec, max_duration_sec')
                 .gte('business_date', startDate)
                 .lte('business_date', endDate)
 
@@ -135,6 +151,7 @@ export async function GET(request: NextRequest) {
                 .order('business_date', { ascending: true })
                 .order('slot_index', { ascending: true })
                 .order('store_id', { ascending: true })
+                .order('id', { ascending: true })
                 .range(page * pageSize, (page + 1) * pageSize - 1)
 
             if (error) {

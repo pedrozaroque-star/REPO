@@ -62,6 +62,10 @@
  *   `libras`, `docena/orden de tortillas`, `charolas/trays`, `20 oz salsa` y solicitudes fuera de menú (`Pepsi`, `Dr Pepper`, `tripa`,
  *   `birria`, `papas/fries`, `churros`, `takis`, etc.); `Taco Plate` satisface `taco_plate` + `tacos`; y `shouldBlockUnconfirmedCancelOrder`
  *   bloquea colisiones acústicas como `"quita todo"` / `"quita eso"` en 1 paso salvo confirmación previa de Kore.
+ * - Calibrado v12 (`2026-12-15`, Auditoría Forense 58 Sims): `findUnfulfilledSessionOrderCategories` cubre las 6 familias
+ *   de cancelación/reemplazo/post-nominales/pivotes/exclusividad y preserva `lastNonEmptyTurnCats` tras turnos de aclaración;
+ *   `normalizeKoreCustomerSpeech` cubre singular `de hadas?`, `sepergurito`/`super gurito`, `san purrados`, vetos
+ *   `What's the plan?`, `media <fría/dulce/...>` y `voy a / ir a Taco Bell`; `KORE_SELF_ECHO_SIGNATURE_RE` filtra `segunda ventana/ventanilla` y `Window 2`.
  */
 
 export type KoreSpeechChannelMode = 'phone' | 'drive_thru'
@@ -227,8 +231,11 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     .replace(/\b(?:party|pari)\s+(?:play|plays|plate|plates|trey|treys)\b/gi, 'party tray')
     .replace(/\btacos?\s+plays\b/gi, 'taco plates')
     .replace(/\btacos?\s+play\b/gi, 'taco plate')
+    .replace(/\b((?:un[ao]s?|dos|tres|cuatro|\d{1,2}|dame\s+una|quiero\s+una|me\s+das?\s+una)\s+)crota(s?)\b/gi, '$1torta$2')
+    // Colisión STT Orden 1257: "un trato de cabeza" -> "un plato de cabeza" (jamás existe "trato de carne" en el menú)
+    .replace(/\btrato(s?)\s+de\s+(asada|pastor|adobada|pollo|cabeza|lengua|buche|chorizo|carnitas|milanesa|tacos?)\b/gi, 'plato$1 de $2')
     .replace(
-      /(?<!\b(?:lado\s+de|enfrente\s+del?|cerca\s+del?|next\s+to|across\s+from|era|es|son|o|or|vs|versus)\s+)\btaco\s+bell\b/gi,
+      /(?<!\b(?:lado\s+de|enfrente\s+del?|cerca\s+del?|next\s+to|across\s+from|voy\s+a|vas\s+a|va\s+a|vamos\s+a|van\s+a|ir\s+a|fui\s+a|fuimos\s+a|vengo\s+de|viene\s+de|como\s+en|igual\s+que|mejor\s+que|peor\s+que|go\s+to|going\s+to|went\s+to|at|from|like|than|is|was|era|es|son|en|de|que|o|or|vs|versus)\s+)\btaco\s+bell\b/gi,
       'Taco Plate'
     )
     .replace(/(?<!\b(?:sin|no|without)\s+)\bfrijol(?:es)?\s+enteros?\b/gi, 'frijoles de la olla')
@@ -246,7 +253,7 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     .replace(/\b(?:rice|oat)\s+waters?\b/gi, 'horchata')
     .replace(/\b(?:hamica|hamaica)(s?)\b/gi, 'jamaica$1')
     .replace(
-      /\b(horchata|jamaica|tamarindo|pi[ñn]a|limonada|lemonade|coca|coke|sprite|fanta|iced\s+tea|soda|refresco|agua(?:\s+de\s+\w+)?)\s+media\b/gi,
+      /\b(horchata|jamaica|tamarindo|pi[ñn]a|limonada|lemonade|coca|coke|sprite|fanta|iced\s+tea|soda|refresco|agua(?:\s+de\s+\w+)?)\s+media\b(?!\s+(?:fr[ií][oa]s?|tibi[oa]s?|calientes?|dulces?|amarg[oa]s?|simples?|aguad[oa]s?|espes[oa]s?|desabrid[oa]s?|rebajad[oa]s?|llen[oa]s?|vac[ií][oa]s?|horas?|docenas?|libras?|jarras?|tazas?|botellas?|cajas?|ollas?)\b)/gi,
       '$1 mediana'
     )
     .replace(/^\s*(?:una\s+)?media(?=\s*(?:por\s+favor|gracias|please)?\s*[.!?]*$)/i, 'mediana')
@@ -273,18 +280,18 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     .replace(/\bcarne\s+(?:a\s+)?sada\b/gi, 'carne asada')
     .replace(/\bah\s+sah\s+dah\b/gi, 'asada')
     .replace(/\ba\s+sada\b/gi, 'asada')
-    // "las hadas" / "de hadas" / "hadas tacos" / "how do you make hadas" -> "asada" (excluyendo "cuento(s) de hadas" / "fairy tale")
-    .replace(/(?<!\bcuentos?\s+)\bde\s+hadas\b/gi, 'de asada')
+    // "las hadas" / "de hada(s)" / "hada(s) tacos" / "how do you make hadas" -> "asada" (excluyendo "cuento(s) de hadas" / "hadas madrinas")
+    .replace(/(?<!\bcuentos?\s+|\bmadrinas?\s+)\bde\s+(?:las\s+)?hadas?\b/gi, 'de asada')
     .replace(/\blas\s+hadas\b/gi, 'la asada')
-    .replace(/\bhadas\s+(tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|plates?|nachos?|meat)\b/gi, 'asada $1')
-    .replace(/\b(how\s+(?:do\s+you|is|are)\s+(?:make|made|prepare|season|cook)(?:\s+the)?)\s+hadas\b/gi, '$1 asada')
+    .replace(/\bhadas?\s+(tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|plates?|nachos?|meat)\b/gi, 'asada $1')
+    .replace(/\b(how\s+(?:do\s+you|is|are)\s+(?:make|made|prepare|season|cook)(?:\s+the)?)\s+hadas?\b/gi, '$1 asada')
     // "al pasture" / "pasture tacos/burrito/..." -> "pastor"
     .replace(/\bal\s+pasture\b/gi, 'al pastor')
     .replace(/\bpasture\s+(tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|plates?|nachos?|meat)\b/gi, 'pastor $1')
     // Auditoría v25: "super nachos pasta" / "tacos de pasta" -> pastor, "una cheta" -> horchata, "Taco's Galley" -> Tacos Gavilan
     .replace(/\b(super\s+nachos|nachos|tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|platos?)(\s+de)?\s+pasta\b/gi, '$1$2 pastor')
     .replace(/\b((?:una|un|falt[oó]\s+una|mi|la|con|agua\s+de)\s+)cheta(s?)\b/gi, '$1horchata$2')
-    .replace(/\b(?:san\s+purrado|porrado)\b/gi, 'champurrado')
+    .replace(/\b(?:san\s+purrado|porrado)(s?)\b/gi, 'champurrado$1')
     .replace(/\btaco['’]?s\s+galley\b/gi, 'Tacos Gavilan')
     .replace(/\badobadas?\b/gi, 'pastor')
     .replace(/\badobados?\b/gi, 'pastor')
@@ -318,9 +325,12 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
       '$1mulita$2'
     )
     .replace(/\b(s[uú]per|regular)\s+multa(s?)\b/gi, '$1 mulita$2')
+    .replace(/\b((?:quiero|quisiera|dame|deme|me\s+das?)\s+(?:un[ao]s?|dos|tres|cuatro|\d{1,2})\s+)multa(s?)\b(?!\s+de\s+(?:tr[aá]nsito|tr[aá]fico|estacionamiento|polic[ií]a))/gi, '$1mulita$2')
     .replace(/\bfiesta\s+plarer(s?)\b/gi, 'fiesta platter$1')
     .replace(/\bparty\s+packet(s?)\b/gi, 'party tray$1')
     .replace(/\bs[uú]per\s+boleto(s?)\b/gi, 'super burrito$1')
+    .replace(/\b(?:sepergurito|supergurito|s[uú]per\s+gurito)(s?)\b/gi, 'super burrito$1')
+    .replace(/\b((?:un|uno|dos|tres|cuatro|\d{1,2}|regular)\s+)gurito(s?)\b/gi, '$1burrito$2')
     .replace(/\bcentralia,?\s+washington\b/gi, 'Central y Washington')
     // Equivalencia Supreme / Supremo / Suprema -> Super DESPUÉS de normalizar sasada/burro/molita/adobada (soporta "al pastor" y "carne asada")
     .replace(
@@ -385,7 +395,7 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
   // "un plan" / "el plan" / "a plan" / "sell plans" -> "flan" en contexto de comida/postre/orden (excluyendo planes telefónicos/comerciales y "plan para/to")
   const outFold = stripDiacriticsLower(out)
   const hasTelecomOrBusinessPlanContext =
-    /\b(datos|celular|telefonico|movil|internet|pago\s+mensual|negocio|marketing|seguro|data\s+plan|phone\s+plan|cell\s+plan|mobile\s+plan|payment\s+plan|business\s+plan|insurance\s+plan|health\s+plan|floor\s+plan|meal\s+plan)\b/i.test(
+    /\b(datos|celular|telefonico|movil|internet|pago\s+mensual|negocio|marketing|seguro|data\s+plan|phone\s+plan|cell\s+plan|mobile\s+plan|payment\s+plan|business\s+plan|insurance\s+plan|health\s+plan|floor\s+plan|meal\s+plan|game\s+plan|backup\s+plan|action\s+plan|master\s+plan)\b/i.test(
       outFold
     )
   const hasFoodDessertOrOrderContext =
@@ -397,7 +407,16 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
 
   if (!hasTelecomOrBusinessPlanContext && hasFoodDessertOrOrderContext) {
     out = out
-      .replace(/\b(un|el|mi|del|otro|a|one|another|the|my)\s+plan\b(?!\s+(?:para|de|to|for)\b)/gi, '$1 flan')
+      .replace(
+        /(?<!\b(?:what(?:'s|’s|\s+is|\s+was)|that(?:'s|’s|\s+is)|whats|thats|cual\s+es|ese\s+es|este\s+es|stick\s+to|part\s+of|change\s+of|according\s+to|cambio\s+d|segun)\s+)\b(un|el|mi|del|otro|a|one|another|the|my)\s+plan\b(?!\s*(?:\?|(?:para|de|to|for|is|was|es|era)\b))/gi,
+        (_m, det, offset, fullStr) => {
+          const before = fullStr.slice(Math.max(0, offset - 28), offset)
+          if (/\b(?:what(?:'s|’s|\s+is|\s+was)|that(?:'s|’s|\s+is)|cual\s+es|ese\s+es|segun)\s*$/i.test(before)) {
+            return `${det} plan`
+          }
+          return `${det} flan`
+        }
+      )
       .replace(/\b(sell|have|venden|tienen|hay)\s+(?:plans|planes)\b/gi, '$1 flan')
   }
 
@@ -1468,7 +1487,7 @@ export function shouldBlockUnconfirmedCancelOrder(
 }
 
 const KORE_SELF_ECHO_SIGNATURE_RE =
-  /\b(?:bienvenid[oa]s?\s+a\s+tacos|tacos\s+gavilan|como\s+le\s+podemos\s+ayudar|que\s+se\s+le\s+antoja|que\s+le\s+gustaria\s+ordenar|me\s+podrias?(?:\s+repetir)?|repetir\s+su\s+orden|no\s+le\s+escuche|adelante\s+le\s+escucho|esta\s+correcta\s+su\s+orden|pase\s+a\s+la\s+ventanilla|pasa\s+a\s+la\s+ventana|welcome\s+to\s+tacos|how\s+can\s+we\s+help\s+you|what\s+are\s+you\s+craving|does\s+everything\s+look\s+right|pull\s+forward\s+to\s+the\s+window)\b/i
+  /\b(?:bienvenid[oa]s?\s+a\s+tacos|tacos\s+gavilan|como\s+le\s+podemos\s+ayudar|que\s+se\s+le\s+antoja|que\s+le\s+gustaria\s+ordenar|me\s+podrias?(?:\s+repetir)?|repetir\s+su\s+orden|no\s+le\s+escuche|adelante\s+le\s+escucho|esta\s+correcta\s+su\s+orden|pas[ea]\s+a\s+la\s+(?:(?:segunda|primera|siguiente)\s+)?ventan(?:illa|a)(?:\s*(?:2|dos|1|uno))?|welcome\s+to\s+tacos|how\s+can\s+we\s+help\s+you|what\s+are\s+you\s+craving|does\s+everything\s+look\s+right|pull\s+forward\s+to\s+(?:(?:the\s+)?(?:second\s+|next\s+|first\s+)?window(?:\s*(?:2|two|1|one))?|window\s*(?:2|two|1|one)))\b/i
 
 const KORE_CUSTOMER_OWN_INTENT_VETO_RE =
   /\b(?:yo|quiero|quisiera|querria|prefiero|dame|deme|me\s+(?:das?|da|pones?|agregas?|cambias?|cobras?|escuchas?|oyes?)|ponme|ponle|agregame|cambialo|cambiame|quitale|cancela|olvidalo|espera(?:me)?|estoy\s+pensando|si|yes|yep|yeah|nope|ok|okay|gracias|thanks|thank\s+you|correcto|exacto|esta\s+bien|todo\s+bien|es\s+todo|ya\s+es\s+todo|nada\s+mas|i\s+(?:want|prefer|would\s+like|need)|i\s*d\s+like|i\s*ll\s+(?:take|have)|can\s+i\s+(?:get|have)|give\s+me|that\s*s\s+all|thats\s+all|hold\s+on|let\s+me\s+think|gostaria|eu\s+quero|je\s+voudrais|vorrei|ich\s+mochte|gusto\s+ko|cho\s+toi)\b/i
@@ -1758,7 +1777,7 @@ export function extractMentionedOrderCategories(rawText: string): string[] {
       ' __cat_taco_plate__ '
     )
     .replace(/(?:タコス?プレート)/gu, ' __cat_taco_plate__ ')
-    .replace(/\b(?:fiesta\s+platters?|party\s+trays?)\b/gi, ' ')
+    .replace(/\b(?:fiesta\s+platters?|party\s+trays?|taco\s+bell)\b/gi, ' ')
     .replace(/\b(?:pan(?:es)?\s+tostados?|toasted\s+breads?)\b/gi, ' __cat_pan_tostado__ ')
     .replace(
       /\b(?:\d{1,2}|una?|dos|tres|cuatro|cinco|seis|ocho|diez|doce|one|two|three|four|six|twelve)\s*(?:lbs?|libras?|pounds?)(?!\s+(?:de\s+|of\s+)?guac)(?:\s+(?:de\s+|of\s+)?(?:carne|meat|asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas))?\b/gi,
@@ -1776,18 +1795,23 @@ export function extractMentionedOrderCategories(rawText: string): string[] {
       /\b(?:20\s*(?:oz\.?|onzas?)\s+(?:de\s+|of\s+)?salsas?(?:\s+(?:verde|roja|green|red))?|salsas?\s+(?:(?:verde|roja|green|red)\s+)?(?:de\s+)?20\s*(?:oz\.?|onzas?))\b/gi,
       ' __cat_salsa_20oz__ '
     )
-    // Retirar el origen X en "cambiar X por Y" / "change/swap/switch X to/for Y" / "en vez de X" / "instead of X"
+    // Retirar el origen X en "cambiar X por Y" / "change/swap/switch/replace X to/for/with Y" / "en vez de X" / "instead of X"
     .replace(
-      /\b(?:cambiar|cambia|cambialo|cambiame|change|swap|switch)\s+(?:el\s+|la\s+|los\s+|las\s+|mi\s+|mis\s+|the\s+|my\s+|our\s+|a\s+|an\s+)?(?:(?:asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|regular|super)\s+)?(?:__cat_taco_plate__|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|cafes?|coffees?|champurrados?)(?:\s+(?:de|of)\s+\w+)?\s+(?:por|to|for)\b/gi,
+      /\b(?:cambiar|cambia|cambial[oa]s?|cambiame|reemplaza(?:r)?|sustituye|change|swap|switch|replace)\s+([^,;.!?]+?)\s+(?:por|a|to|for|with)\b/gi,
       ' quiero '
     )
     .replace(
-      /\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of)\s+(?:el\s+|la\s+|los\s+|las\s+|un\s+|una\s+|the\s+|my\s+|our\s+|a\s+|an\s+)?(?:(?:asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|regular|super)\s+)?(?:__cat_taco_plate__|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|cafes?|coffees?|champurrados?)(?:\s+(?:de|of)\s+\w+)?\b/gi,
+      /\b(?:en\s+(?:vez|lugar)\s+de(?:l)?|a\s+cambio\s+de(?:l)?|instead\s+of|rather\s+than)\s+([^,;.!?]+?)(?=\s+\b(?:dame|deme|quiero|quisiera|pon(?:le|me)?|agregame|me\s+das?|mejor|give\s+me|can\s+i\s+(?:get|have)|i\s+(?:want|would\s+like)|i\s*['’`]?\s*ll\s+(?:take|have)|i\s*['’`]?\s*d\s+like|make\s+it|let\s*['’`]?\s*s\s+do|put)\b|[,;.!?]|$)/gi,
       ' '
     )
-    // Retirar negaciones directas sobre categorías ("no quiero tacos", "quita el burrito", "sin flan", "forget the tacos", "don't want the tacos", "never mind the tacos", "skip the drink", "cancel the burrito")
+    // Retirar cancelaciones post-nominales ("la mulita ya no", "los tacos siempre no", "el champurrado quítalo", "the torta, take it off")
     .replace(
-      /\b(?:no\s+quiero|ya\s+no\s+quiero|quita(?:r|me|le)?|elimina(?:r)?|cancela(?:r)?|sin|without|remove|cancel|forget(?:\s+about)?|never\s*mind(?:\s+about)?|skip|drop|delete|take\s+off|(?:don\s*['’`]?\s*t|do\s+not)\s+want)\s+(?:el\s+|la\s+|los\s+|las\s+|mi\s+|mis\s+|un\s+|una\s+|unos\s+|unas\s+|the\s+|my\s+|our\s+|any\s+|those\s+|these\s+|a\s+|an\s+)?(?:(?:asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|regular|super)\s+)?(?:__cat_taco_plate__|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|cafes?|coffees?|champurrados?|horchatas?|jamaicas?|lemonades?|waters?|drinks?|sodas?|refrescos?|flan(?:es)?|cheesecakes?|desserts?)\b/gi,
+      /\b(?:el\s+|la\s+|los\s+|las\s+|ese\s+|esa\s+|esos\s+|esas\s+|mi\s+|mis\s+|the\s+|that\s+|those\s+|my\s+)?(?:(?:carne\s+asada|al\s+pastor|asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|milanesa|regular|regulares|super)\s+){0,2}(?:__cat_taco_plate__|__cat_pan_tostado__|__cat_meat_pound__|__cat_tortillas__|__cat_trays__|__cat_salsa_20oz__|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|cafes?|coffees?|champurrados?|horchatas?|jamaicas?|tamarindos?|pinas?|limonadas?|lemonades?|waters?|aguas?|drinks?|sodas?|refrescos?|flan(?:es)?|cheesecakes?|desserts?|postres?)(?:\s+(?:de|of)\s+\w+)?\s*,?\s*(?:ya\s+no|siempre\s+no|mejor\s+no|no\s+l[oa]s?\s+quiero|quital[oa]s?|borral[oa]s?|cancelal[oa]s?|eliminal[oa]s?|sacal[oa]s?|take\s+(?:it|them|that|those)\s+off|leave\s+(?:it|them)\s+off|remove\s+(?:it|them|that)|cancel\s+(?:it|them|that)|scratch\s+(?:it|that))\b/gi,
+      ' '
+    )
+    // Retirar negaciones directas conjugadas o preposicionales sobre categorías ("no quiere la mulita", "ya no queremos los sopes", "no quería la quesadilla", "mejor sin el flan", "quita el burrito", "don't/doesn't/didn't want")
+    .replace(
+      /\b(?:(?:ya\s+)?no\s+(?:quier[oa]|quieren?|queremos|quer[ií]a(?:n|mos)?|quisiera(?:n|mos)?|voy\s+a\s+(?:querer|llevar|pedir)|va(?:n|mos)?\s+a\s+(?:querer|llevar|pedir)|me\s+(?:des|de|pongas|ponga|agregues|agregue|eches|eche)|ped[ií](?:mos)?|pidi[oó]|pidieron)|quita(?:r|lo|la|los|las|me|le|nos)?|elimina(?:r|lo|la|los|las|me)?|borra(?:r|lo|la|los|las|me)?|saca(?:r|lo|la|los|las|me)?|cancela(?:r|lo|la|los|las|me)?|mejor\s+sin|sin|without|remove|cancel|forget(?:\s+about)?|never\s*mind(?:\s+about)?|skip|drop|delete|scratch|take\s+off|leave\s+off|(?:(?:i|we|he|she|they)\s+)?(?:don\s*['’`]?\s*t|do\s+not|doesn\s*['’`]?\s*t|does\s+not|didn\s*['’`]?\s*t|did\s+not|no\s+longer)\s+(?:want|need))\s+(?:el\s+|la\s+|los\s+|las\s+|ese\s+|esa\s+|esos\s+|esas\s+|mi\s+|mis\s+|un\s+|una\s+|unos\s+|unas\s+|dos\s+|tres\s+|\d+\s+|the\s+|that\s+|those\s+|these\s+|my\s+|our\s+|any\s+|a\s+|an\s+|two\s+|three\s+)?(?:(?:carne\s+asada|al\s+pastor|asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|milanesa|regular|regulares|super)\s+){0,2}(?:__cat_taco_plate__|__cat_pan_tostado__|__cat_meat_pound__|__cat_tortillas__|__cat_trays__|__cat_salsa_20oz__|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|cafes?|coffees?|champurrados?|horchatas?|jamaicas?|tamarindos?|pinas?|limonadas?|lemonades?|waters?|aguas?|drinks?|sodas?|refrescos?|flan(?:es)?|cheesecakes?|desserts?|postres?)\b/gi,
       ' '
     )
 
@@ -1806,7 +1830,7 @@ export function extractMentionedOrderCategories(rawText: string): string[] {
     .map(([cat]) => cat)
 }
 
-function classifyOrderLineToSessionCategories(line: { name: string; category: string }): KoreSessionOrderCategory[] {
+export function classifyOrderLineToSessionCategories(line: { name: string; category: string }): KoreSessionOrderCategory[] {
   const n = stripDiacriticsLower(String(line?.name || '')).trim()
   const c = stripDiacriticsLower(String(line?.category || '')).trim()
   const out: KoreSessionOrderCategory[] = []
@@ -1858,7 +1882,7 @@ function classifyOrderLineToSessionCategories(line: { name: string; category: st
 }
 
 const REMOVAL_VERB_ARTICLES_PREFIX =
-  '(?:quita(?:r|me|le)?|elimina(?:r)?|cancela(?:r)?|(?:yo\\s+)?no\\s+ped[ií]|ya\\s+no\\s+quiero|no\\s+quiero|remove|cancel|forget(?:\\s+about)?|never\\s*mind(?:\\s+about)?|skip|drop|delete|take\\s+off|(?:don\\s*[\'’`]?\\s*t|do\\s+not)\\s+want)\\s+(?:el\\s+|la\\s+|los\\s+|las\\s+|mi\\s+|mis\\s+|un\\s+|una\\s+|the\\s+|my\\s+|our\\s+|any\\s+|those\\s+|these\\s+|a\\s+|an\\s+)?(?:(?:asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|regular|super)\\s+)?'
+  '(?:quita(?:r|lo|la|los|las|me|le|nos)?|elimina(?:r|lo|la|los|las|me)?|borra(?:r|lo|la|los|las|me)?|saca(?:r|lo|la|los|las|me)?|cancela(?:r|lo|la|los|las|me)?|(?:(?:yo|el|ella|ellos)\\s+)?no\\s+(?:ped[ií](?:mos)?|pidi[oó]|pidieron)|(?:ya\\s+)?no\\s+(?:quier[oa]|quieren?|queremos|quer[ií]a(?:n|mos)?|quisiera(?:n|mos)?|voy\\s+a\\s+(?:querer|llevar|pedir)|va(?:n|mos)?\\s+a\\s+(?:querer|llevar|pedir)|me\\s+(?:des|de|pongas|ponga|agregues|agregue|eches|eche)|le\\s+(?:des|pongas|agregues)|nos\\s+(?:des|pongas|agregues))|mejor\\s+sin|sin\\s+(?:el|la|los|las|ese|esa|esos|esas|mi|mis|un|una|unos|unas)|without\\s+(?:the|that|those|my|our|a|an)|better\\s+without|remove|cancel|forget(?:\\s+about)?|never\\s*mind(?:\\s+about)?|skip|drop|delete|scratch|take\\s+off|leave\\s+off|(?:(?:i|we|he|she|they)\\s+)?(?:don\\s*[\'’`]?\\s*t|do\\s+not|doesn\\s*[\'’`]?\\s*t|does\\s+not|didn\\s*[\'’`]?\\s*t|did\\s+not|no\\s+longer)\\s+(?:want|need))\\s+(?:el\\s+|la\\s+|los\\s+|las\\s+|ese\\s+|esa\\s+|esos\\s+|esas\\s+|mi\\s+|mis\\s+|un\\s+|una\\s+|unos\\s+|unas\\s+|dos\\s+|tres\\s+|\\d+\\s+|the\\s+|that\\s+|those\\s+|these\\s+|my\\s+|our\\s+|any\\s+|a\\s+|an\\s+|two\\s+|three\\s+)?(?:(?:carne\\s+asada|al\\s+pastor|asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|milanesa|regular|regulares|super)\\s+){0,2}'
 
 const EXPLICIT_CATEGORY_REMOVAL_PATTERNS: ReadonlyArray<readonly [RegExp, KoreSessionOrderCategory]> = [
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}taco\\s+plates?\\b`, 'i'), 'taco_plate'],
@@ -1878,8 +1902,8 @@ const EXPLICIT_CATEGORY_REMOVAL_PATTERNS: ReadonlyArray<readonly [RegExp, KoreSe
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:20\\s*oz\\.?\\s+)?salsas?\\b`, 'i'), 'salsa_20oz'],
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:cafes?|coffees?)\\b`, 'i'), 'coffee'],
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}champurrados?\\b`, 'i'), 'champurrado'],
-  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:drinks?|sodas?|refrescos?|horchatas?|jamaicas?|lemonades?|limonadas?|iced\\s+teas?|tes?\\s+helados?|jarritos?|waters?|aguas?)\\b`, 'i'), 'cold_drinks'],
-  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:drinks?|sodas?|refrescos?|horchatas?|jamaicas?|lemonades?|limonadas?|iced\\s+teas?|tes?\\s+helados?|jarritos?|waters?|aguas?)\\b`, 'i'), 'drinks'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:bebidas?|drinks?|sodas?|refrescos?|horchatas?|jamaicas?|tamarindos?|pinas?|lemonades?|limonadas?|iced\\s+teas?|tes?\\s+helados?|jarritos?|waters?|aguas?)\\b`, 'i'), 'cold_drinks'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:bebidas?|drinks?|sodas?|refrescos?|horchatas?|jamaicas?|tamarindos?|pinas?|lemonades?|limonadas?|iced\\s+teas?|tes?\\s+helados?|jarritos?|waters?|aguas?)\\b`, 'i'), 'drinks'],
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:flan(?:es)?|cheesecakes?|desserts?|postres?)\\b`, 'i'), 'desserts']
 ]
 
@@ -1887,6 +1911,34 @@ const EXPLICIT_CATEGORY_REMOVAL_PATTERNS: ReadonlyArray<readonly [RegExp, KoreSe
  * Compara todas las categorías pedidas por el cliente a lo largo de `customerTurns` contra las líneas activas en el ticket
  * (`orderLineCategoriesAndNames`), retornando las categorías que siguen con `0` líneas agregadas (ej. `['tacos']` en `acafb5d0:14`).
  */
+function matchSessionCategoriesInRawFragment(rawFrag: string): KoreSessionOrderCategory[] {
+  const frag = String(rawFrag || '')
+    .replace(
+      /\b(?:taco\s+plates?|platos?\s+de\s+(?:tres|3)\s+tacos?|combos?\s+de\s+(?:tres|3)\s+tacos?)\b/gi,
+      ' __cat_taco_plate__ '
+    )
+    .replace(/\b(?:pan(?:es)?\s+tostados?|toasted\s+breads?)\b/gi, ' __cat_pan_tostado__ ')
+    .replace(
+      /\b(?:\d{1,2}|una?|dos|tres|cuatro|cinco|seis|ocho|diez|doce|one|two|three|four|six|twelve)\s*(?:lbs?|libras?|pounds?)(?!\s+(?:de\s+|of\s+)?guac)\b/gi,
+      ' __cat_meat_pound__ '
+    )
+    .replace(/\b(?:docenas?|dozens?|dz|orden(?:es)?|orders?|paquetes?|packs?)\s+(?:de\s+|of\s+)?tortillas?\b/gi, ' __cat_tortillas__ ')
+    .replace(/\b(?:(?:media|half|full|completa|1\s*\/\s*2)\s+)?(?:charolas?|trays?)\b/gi, ' __cat_trays__ ')
+    .replace(/\b20\s*(?:oz\.?|onzas?)\s+(?:de\s+|of\s+)?salsas?\b/gi, ' __cat_salsa_20oz__ ')
+  const found: KoreSessionOrderCategory[] = []
+  for (const [re, cat] of SESSION_CATEGORY_MATCHERS) {
+    if (re.test(frag) && !found.includes(cat)) found.push(cat)
+  }
+  if (/\b(?:bebidas?|drinks?|aguas?|waters?)\b/i.test(frag)) {
+    if (!found.includes('cold_drinks')) found.push('cold_drinks')
+    if (!found.includes('drinks')) found.push('drinks')
+  }
+  if (/\b(?:postres?|desserts?)\b/i.test(frag) && !found.includes('desserts')) {
+    found.push('desserts')
+  }
+  return found
+}
+
 export function findUnfulfilledSessionOrderCategories(
   customerTurns: readonly string[],
   orderLineCategoriesAndNames: readonly { name: string; category: string }[]
@@ -1895,41 +1947,108 @@ export function findUnfulfilledSessionOrderCategories(
   const wantedOrder: KoreSessionOrderCategory[] = []
   const wantedSet = new Set<KoreSessionOrderCategory>()
 
-  let prevTurnAddedCats: KoreSessionOrderCategory[] = []
+  let lastNonEmptyTurnCats: KoreSessionOrderCategory[] = []
   for (const turn of customerTurns) {
     const raw = String(turn ?? '').trim()
     if (!raw) continue
     const norm = stripDiacriticsLower(normalizeKoreCustomerSpeech(raw, { mode: 'drive_thru' }))
     // Ignorar ecos de la lista del menú de Kore (ej. "Burritos, tacos, quesadillas y mucho más")
     if (/\by\s+mucho\s+mas\b/.test(norm) || (/\bburritos?\b/.test(norm) && /\btacos?\b/.test(norm) && /\bquesadillas?\b/.test(norm) && !/\b(?:quiero|dame|me\s+das|want|get|order|\d+|un[ao]?|dos|tres)\b/.test(norm))) {
-      prevTurnAddedCats = []
       continue
     }
     const removedThisTurn = new Set<KoreSessionOrderCategory>()
+    const markRemoved = (cat: KoreSessionOrderCategory) => {
+      wantedSet.delete(cat)
+      removedThisTurn.add(cat)
+      if (cat === 'cold_drinks') {
+        wantedSet.delete('drinks')
+        removedThisTurn.add('drinks')
+      } else if (cat === 'drinks') {
+        wantedSet.delete('cold_drinks')
+        removedThisTurn.add('cold_drinks')
+      }
+    }
+
+    // 1) Eliminaciones pre-nominales conjugadas y preposicionales (ES/EN)
     for (const [remRe, remCat] of EXPLICIT_CATEGORY_REMOVAL_PATTERNS) {
       if (remRe.test(norm)) {
-        wantedSet.delete(remCat)
-        removedThisTurn.add(remCat)
+        markRemoved(remCat)
       }
     }
-    // Si el cliente se corrige ("Mejor no, un burrito" / "No, solo el burrito" / "Never mind, just a burrito"), retirar lo que acaba de mencionar en el turno anterior
-    const isPivotCorrection = /^(?:no[,.]?\s+)?(?:mejor\s+no|mejor\s+(?:dame|quiero|un[ao]?)|no,?\s+solo\b|never\s*mind\b|actually\s+no\b|no\s+va\b)/.test(norm)
-    if (isPivotCorrection && prevTurnAddedCats.length > 0) {
-      for (const prevCat of prevTurnAddedCats) {
-        wantedSet.delete(prevCat)
+
+    // 2) Reemplazos explícitos ("cambia X por Y", "swap X for Y", "en vez de X dame Y", "instead of X give me Y")
+    const swapSourceRe =
+      /\b(?:cambiar|cambia|cambial[oa]s?|cambiame|reemplaza(?:r)?|sustituye|change|swap|switch|replace)\s+([^,;.!?]+?)\s+(?:por|a|to|for|with)\b/gi
+    let mSwap: RegExpExecArray | null
+    while ((mSwap = swapSourceRe.exec(norm)) !== null) {
+      for (const rc of matchSessionCategoriesInRawFragment(mSwap[1])) {
+        markRemoved(rc)
       }
     }
+    const insteadOfRe =
+      /\b(?:en\s+(?:vez|lugar)\s+de(?:l)?|a\s+cambio\s+de(?:l)?|instead\s+of|rather\s+than)\s+([^,;.!?]+?)(?=\s+\b(?:dame|deme|quiero|quisiera|pon(?:le|me)?|agregame|me\s+das?|mejor|give\s+me|can\s+i\s+(?:get|have)|i\s+(?:want|would\s+like)|i\s*['’]?\s*ll\s+(?:take|have)|i\s*['’]?\s*d\s+like|make\s+it|let\s*['’]?\s*s\s+do|put)\b|[,;.!?]|$)/gi
+    let mInstead: RegExpExecArray | null
+    while ((mInstead = insteadOfRe.exec(norm)) !== null) {
+      for (const rc of matchSessionCategoriesInRawFragment(mInstead[1])) {
+        markRemoved(rc)
+      }
+    }
+
+    // 3) Cancelaciones post-nominales por sub-cláusula ("la mulita ya no", "los tacos siempre no", "el champurrado quítalo", "the torta, take it off")
+    const subClauses = norm.split(/(?:[;.!?]+|\b(?:pero|sino|but|actually)\b|\s+(?:y|and)\s+(?=(?:el|la|los|las|ese|esa|the|that|those)\b))/)
+    const postNomRe =
+      /\b((?:el\s+|la\s+|los\s+|las\s+|ese\s+|esa\s+|esos\s+|esas\s+|mi\s+|mis\s+|the\s+|that\s+|those\s+|my\s+)?[a-z0-9_\s]{2,45}?)\s*,?\s*(?:ya\s+no|siempre\s+no|mejor\s+no|no\s+l[oa]s?\s+quiero|quital[oa]s?|borral[oa]s?|cancelal[oa]s?|eliminal[oa]s?|sacal[oa]s?|take\s+(?:it|them|that|those)\s+off|leave\s+(?:it|them)\s+off|remove\s+(?:it|them|that)|cancel\s+(?:it|them|that)|scratch\s+(?:it|that))\b/gi
+    for (const sc of subClauses) {
+      postNomRe.lastIndex = 0
+      let mPost: RegExpExecArray | null
+      while ((mPost = postNomRe.exec(sc)) !== null) {
+        for (const rc of matchSessionCategoriesInRawFragment(mPost[1])) {
+          markRemoved(rc)
+        }
+      }
+    }
+
+    // 4) Correcciones pivote de STT o cambio inmediato tras aclaración ("Mejor no, dame...", "No, it is a super mulita", "No, era...", "Never mind, ...")
+    const isPivotCorrection =
+      /^(?:no[,.]?\s+)?(?:mejor\s+no\b|mejor\s+(?:dame|deme|quiero|ponme|un[ao]?|dos|tres|\d+)\b|no[,.]?\s+(?:solo|solamente|nada\s+mas|it\s+is|it\s*['’]?\s*s|its|era|eran|es|son|dije|pedi|quise\s+decir|i\s+said|i\s+meant|make\s+it|that\s+was)\b|never\s*mind\b|actually\s+(?:no|make\s+it|just)\b|no\s+va\b|siempre\s+no\b)/.test(
+        norm
+      )
+    if (isPivotCorrection && lastNonEmptyTurnCats.length > 0) {
+      for (const prevCat of lastNonEmptyTurnCats) {
+        markRemoved(prevCat)
+      }
+    }
+
     const cats = extractMentionedOrderCategories(raw) as KoreSessionOrderCategory[]
-    const addedThisTurn: KoreSessionOrderCategory[] = []
-    for (const c of cats) {
-      if (removedThisTurn.has(c)) continue
+    const mentionedThisTurn = cats.filter((c) => !removedThisTurn.has(c))
+
+    // 5) Cláusulas de reseteo exclusivo ("Mejor solo dame tres tacos", "No quiere la mulita, solo dos burritos", "Actually just...")
+    const isExclusiveOrderReset =
+      mentionedThisTurn.length > 0 &&
+      /\b(?:mejor|no|ya\s+no|siempre\s+no|olvidalo|cancela|actually|never\s*mind|instead|rather)\b/.test(norm) &&
+      /\b(?:solo|solamente|nada\s+mas|unicamente|just|only)\b/.test(norm) &&
+      !/\b(?:solo|solamente|nada\s+mas|just|only)\s+(?:con|sin|de|with|without|eso|that)\b/.test(norm)
+    if (isExclusiveOrderReset) {
+      const keepSet = new Set<KoreSessionOrderCategory>(mentionedThisTurn)
+      for (const existingWanted of Array.from(wantedSet)) {
+        if (!keepSet.has(existingWanted)) {
+          wantedSet.delete(existingWanted)
+        }
+      }
+    }
+
+    for (const c of mentionedThisTurn) {
       if (!wantedSet.has(c)) {
         wantedSet.add(c)
-        addedThisTurn.push(c)
         if (!wantedOrder.includes(c)) wantedOrder.push(c)
       }
     }
-    prevTurnAddedCats = addedThisTurn
+
+    if (mentionedThisTurn.length > 0) {
+      lastNonEmptyTurnCats = mentionedThisTurn
+    } else if (removedThisTurn.size > 0) {
+      lastNonEmptyTurnCats = lastNonEmptyTurnCats.filter((c) => !removedThisTurn.has(c))
+    }
   }
 
   const presentSet = new Set<KoreSessionOrderCategory>()

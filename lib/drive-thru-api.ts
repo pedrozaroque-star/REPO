@@ -43,9 +43,15 @@
  * - **Cálculo KDS Prep Time (SOS)**: Las métricas de Speed of Service se calculan basándose en
  *   el tiempo de preparación de la KDS (desde que se manda el ticket a cocina con createdDate
  *   hasta que se le hace bump en pantalla con modifiedDate para selections listas).
+ * - **Protección de Servidores (`server-db-protection.md`)**:
+ *   * Reutiliza el singleton `supabaseAdmin` (cero `createClient()` por petición).
+ *   * Cero `SELECT *` en `dt_orders`, `dt_halfhour_stats` y `sales_daily_cache`; paginación con `.order('id')` + `MAX_PAGES`.
+ *   * `AbortSignal.timeout(20_000..25_000)` + tope `MAX_429_RETRIES = 4` en Toast API y presupuesto de tiempo (`deadlineMs`).
+ *   * `UPSERT` atómico primero seguido de poda selectiva de huérfanos (cero `DELETE` + `INSERT` destructivo ante fallos de red).
  */
 
 import { getAuthToken } from '@/lib/toast-api'
+import { supabaseAdmin } from '@/lib/supabase'
 
 // ============================================================================
 // CONFIGURATION & CONSTANTS
@@ -155,15 +161,143 @@ export interface LeaderboardEntry {
 // ============================================================================
 
 /**
- * Creates a server-side Supabase client using the service role key.
- * Same pattern as sync-sales-today/route.ts — bypasses RLS.
+ * Returns the shared server-side Supabase singleton client (`service_role`).
+ * Avoids instantiating a new `createClient()` per request (`server-db-protection.md`).
  */
 function getServerSupabase() {
-    const { createClient } = require('@supabase/supabase-js')
-    return createClient(
-        process.env.NEXT_PUBLIC_SUPABASE_URL!,
-        process.env.SUPABASE_SERVICE_ROLE_KEY!
+    return supabaseAdmin
+}
+
+// ============================================================================
+// BUSINESS DAY, SHIFT & DATE GUARDRAIL HELPERS (America/Los_Angeles)
+// ============================================================================
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+export const DT_MAX_RANGE_DAYS = {
+    stats: 95,
+    reports: 95,
+    leaderboard: 95,
+    lookup: 65,
+} as const
+
+/** Validates strict YYYY-MM-DD format and real calendar existence. */
+export function isValidIsoDate(value: unknown): value is string {
+    if (typeof value !== 'string' || !ISO_DATE_RE.test(value)) return false
+    const [y, m, d] = value.split('-').map(Number)
+    const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0))
+    return (
+        dt.getUTCFullYear() === y &&
+        dt.getUTCMonth() === m - 1 &&
+        dt.getUTCDate() === d
     )
+}
+
+/** Shifts a YYYY-MM-DD calendar date by `deltaDays` using DST-immune UTC noon math. */
+export function shiftIsoDateDays(isoDate: string, deltaDays: number): string {
+    const [y, m, d] = isoDate.split('-').map(Number)
+    const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0))
+    dt.setUTCDate(dt.getUTCDate() + deltaDays)
+    return dt.toISOString().slice(0, 10)
+}
+
+function extractLaDateParts(input: Date | string | number = new Date()): {
+    valid: boolean
+    year: number
+    month: number
+    day: number
+    hour: number
+    minute: number
+} {
+    const d = input instanceof Date ? input : new Date(input)
+    if (!Number.isFinite(d.getTime())) {
+        return { valid: false, year: 1970, month: 1, day: 1, hour: 6, minute: 0 }
+    }
+    const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Los_Angeles',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    }).formatToParts(d)
+    const get = (type: string) => parts.find(p => p.type === type)?.value || '0'
+    const rawHour = parseInt(get('hour'), 10)
+    return {
+        valid: true,
+        year: parseInt(get('year'), 10),
+        month: parseInt(get('month'), 10),
+        day: parseInt(get('day'), 10),
+        hour: rawHour === 24 ? 0 : rawHour,
+        minute: parseInt(get('minute'), 10),
+    }
+}
+
+/**
+ * Computes the Tacos Gavilan business date (`YYYY-MM-DD`) in `America/Los_Angeles`.
+ * Business day runs from `06:00 AM` to `05:59 AM` of the next calendar day.
+ */
+export function getLABusinessDateForTimestamp(input: Date | string | number = new Date()): string {
+    const p = extractLaDateParts(input)
+    if (!p.valid) return new Date().toISOString().slice(0, 10)
+    const utcNoon = new Date(Date.UTC(p.year, p.month - 1, p.day, 12, 0, 0))
+    if (p.hour < 6) {
+        utcNoon.setUTCDate(utcNoon.getUTCDate() - 1)
+    }
+    return utcNoon.toISOString().slice(0, 10)
+}
+
+/**
+ * Computes the Tacos Gavilan shift (`AM` vs `PM`) in `America/Los_Angeles`.
+ * - `AM`: `06:00 AM` – `04:59 PM` (`06:00..16:59`)
+ * - `PM`: `05:00 PM` – `05:59 AM` (`17:00..23:59` and `00:00..05:59`)
+ */
+export function getLAShiftPeriodForTimestamp(input: Date | string | number = new Date()): 'AM' | 'PM' {
+    const p = extractLaDateParts(input)
+    if (!p.valid) return 'AM'
+    return p.hour >= 6 && p.hour < 17 ? 'AM' : 'PM'
+}
+
+/**
+ * Validates `startDate..endDate` inclusive range against `maxDays` (`server-db-protection.md` Law 3).
+ */
+export function validateDateRangeMaxDays(
+    startDate: string,
+    endDate: string,
+    maxDays: number
+): { ok: true; days: number } | { ok: false; error: string } {
+    if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate)) {
+        return { ok: false, error: 'Invalid date format. Expected valid YYYY-MM-DD for startDate and endDate.' }
+    }
+    if (startDate > endDate) {
+        return { ok: false, error: 'Invalid date range: startDate must be less than or equal to endDate.' }
+    }
+    const [sy, sm, sd] = startDate.split('-').map(Number)
+    const [ey, em, ed] = endDate.split('-').map(Number)
+    const startUtc = Date.UTC(sy, sm - 1, sd, 12, 0, 0)
+    const endUtc = Date.UTC(ey, em - 1, ed, 12, 0, 0)
+    const days = Math.round((endUtc - startUtc) / 86_400_000) + 1
+    if (days > maxDays) {
+        return {
+            ok: false,
+            error: `Date range of ${days} days exceeds maximum allowed limit of ${maxDays} days.`,
+        }
+    }
+    return { ok: true, days }
+}
+
+/**
+ * Blocks `skipCache=true` abuse over multi-day ranges or all-store scans (`server-db-protection.md` Law 3).
+ */
+export function isMassSkipCacheRequested(
+    searchParams: Pick<URLSearchParams, 'get'>,
+    context: { isMultiDay?: boolean; isAllStores?: boolean } = {}
+): boolean {
+    const raw = (searchParams.get('skipCache') || '').trim().toLowerCase()
+    const requested = raw === 'true' || raw === '1'
+    if (!requested) return false
+    return Boolean(context.isMultiDay || context.isAllStores)
 }
 
 // ============================================================================
@@ -180,26 +314,34 @@ function getServerSupabase() {
  * @returns Record<guid, name>
  */
 async function getDiningOptionsMap(token: string, storeId: string): Promise<Record<string, string>> {
-    try {
-        const url = new URL(`${TOAST_API_HOST}/config/v2/diningOptions`)
-        const res = await fetch(url.toString(), {
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'Toast-Restaurant-External-ID': storeId
-            }
-        })
-        if (!res.ok) return {}
-        const data = await res.json()
-        const map: Record<string, string> = {}
-        if (Array.isArray(data)) {
-            data.forEach((opt: any) => {
-                if (opt.guid && opt.name) map[opt.guid] = opt.name
+    const url = new URL(`${TOAST_API_HOST}/config/v2/diningOptions`)
+    for (let attempt = 0; attempt <= 2; attempt++) {
+        try {
+            const res = await fetch(url.toString(), {
+                signal: AbortSignal.timeout(20_000),
+                headers: {
+                    'Authorization': `Bearer ${token}`,
+                    'Toast-Restaurant-External-ID': storeId
+                }
             })
+            if (res.status === 429 && attempt < 2) {
+                await new Promise(r => setTimeout(r, 2500 * (attempt + 1)))
+                continue
+            }
+            if (!res.ok) return {}
+            const data = await res.json()
+            const map: Record<string, string> = {}
+            if (Array.isArray(data)) {
+                data.forEach((opt: any) => {
+                    if (opt.guid && opt.name) map[opt.guid] = opt.name
+                })
+            }
+            return map
+        } catch {
+            return {}
         }
-        return map
-    } catch {
-        return {}
     }
+    return {}
 }
 
 // ============================================================================
@@ -214,6 +356,7 @@ async function getDiningOptionsMap(token: string, storeId: string): Promise<Reco
  * @returns 'green' | 'yellow' | 'red'
  */
 export function getColorForDuration(seconds: number): 'green' | 'yellow' | 'red' {
+    if (!Number.isFinite(seconds)) return 'red'
     if (seconds <= DT_THRESHOLDS.green) return 'green'
     if (seconds <= DT_THRESHOLDS.yellow) return 'yellow'
     return 'red'
@@ -227,8 +370,9 @@ export function getColorForDuration(seconds: number): 'green' | 'yellow' | 'red'
  * @returns Formatted string "M:SS"
  */
 export function formatDuration(seconds: number): string {
-    const mins = Math.floor(seconds / 60)
-    const secs = Math.floor(seconds % 60)
+    const safeSeconds = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0
+    const mins = Math.floor(safeSeconds / 60)
+    const secs = safeSeconds % 60
     return `${mins}:${String(secs).padStart(2, '0')}`
 }
 
@@ -244,24 +388,13 @@ export function formatDuration(seconds: number): string {
  * @returns { slot: "HH:MM", hour: number (0-23), slotIndex: number (0-47) }
  */
 export function calculateHalfHourSlot(timestamp: string): { slot: string; hour: number; slotIndex: number } {
-    const date = new Date(timestamp)
+    const p = extractLaDateParts(timestamp)
+    if (!p.valid) {
+        return { slot: '06:00', hour: 6, slotIndex: 0 }
+    }
 
-    // Convert to LA timezone components
-    const laTimeStr = date.toLocaleString('en-US', {
-        timeZone: 'America/Los_Angeles',
-        hour12: false,
-        hour: '2-digit',
-        minute: '2-digit'
-    })
-
-    // Parse "HH:MM" from locale string — handles "24:00" edge case
-    const parts = laTimeStr.split(':')
-    let hour = parseInt(parts[0], 10)
-    const minute = parseInt(parts[1], 10)
-    if (hour === 24) hour = 0
-
-    // Determine which 30-min block: 0 = :00-:29, 1 = :30-:59
-    const halfHour = minute < 30 ? 0 : 30
+    const hour = p.hour
+    const halfHour = p.minute < 30 ? 0 : 30
     const slot = `${String(hour).padStart(2, '0')}:${String(halfHour).padStart(2, '0')}`
 
     // Calculate slot_index relative to 06:00 start
@@ -292,15 +425,15 @@ export function calculateHalfHourSlot(timestamp: string): { slot: string; hour: 
  * @param businessDate - Date in YYYY-MM-DD format
  * @returns Array of DTOrder objects
  */
-export async function fetchDriveThruOrders(
+async function fetchDriveThruOrdersInternal(
     storeId: string,
     storeName: string,
     businessDate: string
-): Promise<DTOrder[]> {
+): Promise<{ orders: DTOrder[]; fetchFailed: boolean; failureReason?: string }> {
     const token = await getAuthToken()
     if (!token) {
         console.error('[DT-SYNC] Failed to obtain auth token')
-        return []
+        return { orders: [], fetchFailed: true, failureReason: 'Failed to obtain Toast auth token' }
     }
 
     // Fetch dining options map to resolve DT dining option name dynamically
@@ -309,7 +442,12 @@ export async function fetchDriveThruOrders(
     const orders: DTOrder[] = []
     let page = 1
     const pageSize = 100
+    const MAX_TOAST_PAGES = 50
+    const MAX_429_RETRIES = 4
+    let rateLimitRetries = 0
     let hasMore = true
+    let fetchFailed = false
+    let failureReason: string | undefined
 
     // Format date YYYY-MM-DD → YYYYMMDD for Toast API
     const formattedDate = businessDate.replace(/-/g, '')
@@ -322,6 +460,7 @@ export async function fetchDriveThruOrders(
         'diningOption',
         'displayNumber',
         'checks.voided',
+        'checks.diningOption',
         'checks.amount',
         'checks.taxAmount',
         'checks.selections.createdDate',
@@ -329,37 +468,43 @@ export async function fetchDriveThruOrders(
         'checks.selections.voided'
     ].join(',')
 
-    while (hasMore) {
+    while (hasMore && page <= MAX_TOAST_PAGES) {
         const url = new URL(`${TOAST_API_HOST}/orders/v2/ordersBulk`)
         url.searchParams.append('businessDate', formattedDate)
         url.searchParams.append('pageSize', String(pageSize))
         url.searchParams.append('page', String(page))
         url.searchParams.append('fields', fields)
 
-        const controller = new AbortController()
-        const timeoutId = setTimeout(() => controller.abort(), 60000) // 60s timeout
-
         try {
             const res = await fetch(url.toString(), {
-                signal: controller.signal,
+                signal: AbortSignal.timeout(25_000),
                 headers: {
                     'Authorization': `Bearer ${token}`,
                     'Toast-Restaurant-External-ID': storeId
                 }
             })
-            clearTimeout(timeoutId)
 
             if (!res.ok) {
                 if (res.status === 429) {
-                    console.warn(`[DT-SYNC] Rate limited on page ${page} for ${storeName}, waiting 5s...`)
-                    await new Promise(r => setTimeout(r, 5000))
-                    continue // Retry same page
+                    if (rateLimitRetries < MAX_429_RETRIES) {
+                        rateLimitRetries++
+                        console.warn(`[DT-SYNC] Rate limited (${rateLimitRetries}/${MAX_429_RETRIES}) on page ${page} for ${storeName}, waiting 5s...`)
+                        await new Promise(r => setTimeout(r, 5000))
+                        continue
+                    }
+                    fetchFailed = true
+                    failureReason = `Toast API 429 rate limit exceeded after ${MAX_429_RETRIES} retries on page ${page}`
+                    console.error(`[DT-SYNC] ${storeName}: ${failureReason}`)
+                    break
                 }
                 const errTxt = await res.text().catch(() => 'No body')
+                fetchFailed = true
+                failureReason = `Toast API HTTP ${res.status}: ${errTxt.slice(0, 180)}`
                 console.error(`[DT-SYNC] Toast API error ${res.status} for ${storeName}: ${errTxt}`)
                 break
             }
 
+            rateLimitRetries = 0
             const data = await res.json()
             const rawOrders = Array.isArray(data) ? data : []
 
@@ -367,10 +512,14 @@ export async function fetchDriveThruOrders(
                 // Skip voided orders
                 if (order.voided) continue
 
-                // Resolve dining option name
-                const diningOptionName = order.diningOption?.name
-                    || diningOptionsMap[order.diningOption?.guid]
-                    || ''
+                // Resolve dining option name dynamically via getDiningOptionsMap (never hardcode GUIDs)
+                const checkOpt = Array.isArray(order.checks) ? order.checks[0]?.diningOption : undefined
+                const diningOptionName =
+                    order.diningOption?.name ||
+                    (order.diningOption?.guid ? diningOptionsMap[order.diningOption.guid] : '') ||
+                    checkOpt?.name ||
+                    (checkOpt?.guid ? diningOptionsMap[checkOpt.guid] : '') ||
+                    ''
 
                 // Only keep Drive-Thru orders
                 if (!diningOptionName.toLowerCase().includes('drive')) continue
@@ -438,17 +587,19 @@ export async function fetchDriveThruOrders(
                 if (order.checks && Array.isArray(order.checks)) {
                     for (const check of order.checks) {
                         if (check.voided) continue
-                        const amount = Number(check.amount || 0)
-                        const tax = Number(check.taxAmount || 0)
-                        netSales += (amount - tax)
+                        const amount = Number(check.amount ?? 0)
+                        const tax = Number(check.taxAmount ?? 0)
+                        if (Number.isFinite(amount) && Number.isFinite(tax)) {
+                            netSales += (amount - tax)
+                        }
                     }
                 }
 
                 // --- Determine half_hour_slot based on KDS kitchen start time ---
                 const openedAt = kdsOpenedAt || order.openedDate || ''
-                const { slot, hour, slotIndex } = openedAt
+                const { slot, hour } = openedAt
                     ? calculateHalfHourSlot(openedAt)
-                    : { slot: '06:00', hour: 6, slotIndex: 0 }
+                    : { slot: '06:00', hour: 6 }
 
                 // --- Build DTOrder ---
                 orders.push({
@@ -473,18 +624,29 @@ export async function fetchDriveThruOrders(
                 page++
             }
         } catch (err: any) {
-            clearTimeout(timeoutId)
-            if (err.name === 'AbortError') {
+            fetchFailed = true
+            if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+                failureReason = `Timeout fetching Toast page ${page}`
                 console.error(`[DT-SYNC] Timeout fetching page ${page} for ${storeName}`)
                 break
             }
-            console.error(`[DT-SYNC] Fetch error for ${storeName} page ${page}:`, err.message)
+            failureReason = err?.message || 'Toast fetch network error'
+            console.error(`[DT-SYNC] Fetch error for ${storeName} page ${page}:`, err?.message)
             break
         }
     }
 
-    console.log(`[DT-SYNC] ${storeName}: fetched ${orders.length} DT orders for ${businessDate}`)
-    return orders
+    console.log(`[DT-SYNC] ${storeName}: fetched ${orders.length} DT orders for ${businessDate}${fetchFailed ? ` (partial/failed: ${failureReason})` : ''}`)
+    return { orders, fetchFailed, failureReason }
+}
+
+export async function fetchDriveThruOrders(
+    storeId: string,
+    storeName: string,
+    businessDate: string
+): Promise<DTOrder[]> {
+    const res = await fetchDriveThruOrdersInternal(storeId, storeName, businessDate)
+    return res.orders
 }
 
 // ============================================================================
@@ -526,10 +688,10 @@ export function aggregateHalfHourStats(
     for (const [slot, slotOrders] of Object.entries(slotGroups)) {
         if (slotOrders.length === 0) continue
 
-        // Collect durations (only non-null)
+        // Collect durations (only non-null finite positives)
         const durations = slotOrders
             .map(o => o.duration_seconds)
-            .filter((d): d is number => d !== null && d > 0)
+            .filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d > 0)
 
         const avgDuration = durations.length > 0
             ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)
@@ -538,18 +700,18 @@ export function aggregateHalfHourStats(
         const minDuration = durations.length > 0 ? Math.min(...durations) : null
         const maxDuration = durations.length > 0 ? Math.max(...durations) : null
 
-        // Order numbers for min/max display
+        // Order numbers for min/max display (numeric-aware sort so "100" > "20")
         const orderNumbers = slotOrders
             .map(o => o.order_number)
-            .filter((n): n is string => n !== null)
-            .sort()
+            .filter((n): n is string => typeof n === 'string' && n.length > 0)
+            .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
 
         const minOrderNumber = orderNumbers.length > 0 ? orderNumbers[0] : null
         const maxOrderNumber = orderNumbers.length > 0 ? orderNumbers[orderNumbers.length - 1] : null
 
-        // Total sales
+        // Total sales (guard against NaN)
         const totalSales = Math.round(
-            slotOrders.reduce((sum, o) => sum + o.net_sales, 0) * 100
+            slotOrders.reduce((sum, o) => sum + (Number.isFinite(o.net_sales) ? o.net_sales : 0), 0) * 100
         ) / 100
 
         // Slot index (0-based from 06:00)
@@ -640,10 +802,12 @@ export async function getDTStores(): Promise<{ store_id: string; store_name: str
  * @returns Summary: { stored: orders upserted, stats: stats rows upserted, errors: error messages }
  */
 export async function syncDriveThruData(
-    businessDate: string
+    businessDate: string,
+    options?: { deadlineMs?: number }
 ): Promise<{ stored: number; stats: number; errors: string[] }> {
     const supabase = getServerSupabase()
     const dtStores = await getDTStores()
+    const deadlineMs = options?.deadlineMs ?? (Date.now() + 250_000)
 
     let totalStored = 0
     let totalStats = 0
@@ -652,37 +816,44 @@ export async function syncDriveThruData(
     console.log(`[DT-SYNC] Starting sync for ${businessDate} across ${dtStores.length} stores`)
 
     for (let i = 0; i < dtStores.length; i++) {
+        if (Date.now() >= deadlineMs) {
+            const msg = `Time budget exhausted before store ${i + 1}/${dtStores.length} (${dtStores[i].store_name})`
+            console.warn(`[DT-SYNC] ${msg}`)
+            errors.push(msg)
+            break
+        }
+
         const { store_id, store_name } = dtStores[i]
 
         try {
             // --- 1. Fetch DT orders from Toast ---
-            const orders = await fetchDriveThruOrders(store_id, store_name, businessDate)
+            const { orders, fetchFailed, failureReason } = await fetchDriveThruOrdersInternal(store_id, store_name, businessDate)
 
-            // Explicitly delete existing orders and stats for this store and date before upserting.
-            // This ensures that any old outliers or stale orders are completely removed!
-            await supabase
-                .from('dt_orders')
-                .delete()
-                .eq('store_id', store_id)
-                .eq('business_date', businessDate)
-
-            await supabase
-                .from('dt_halfhour_stats')
-                .delete()
-                .eq('store_id', store_id)
-                .eq('business_date', businessDate)
-
-            if (orders.length === 0) {
-                console.log(`[DT-SYNC] ${store_name}: No DT orders found, cleaned up database entries`)
-                // Wait between stores even if empty (to maintain rate limit spacing)
+            // Never destroy existing DB data when Toast API failed or timed out (Law 4 & Law 6)
+            if (fetchFailed) {
+                const msg = `${store_name}: skipped DB overwrite due to Toast fetch error — ${failureReason || 'unknown'}`
+                console.warn(`[DT-SYNC] ${msg}`)
+                errors.push(msg)
                 if (i < dtStores.length - 1) {
                     await new Promise(r => setTimeout(r, 1000))
                 }
                 continue
             }
 
-            // --- 2. Upsert orders into dt_orders ---
-            const orderRows = orders.map(o => ({
+            if (orders.length === 0) {
+                await supabase.from('dt_orders').delete().eq('store_id', store_id).eq('business_date', businessDate)
+                await supabase.from('dt_halfhour_stats').delete().eq('store_id', store_id).eq('business_date', businessDate)
+                console.log(`[DT-SYNC] ${store_name}: 0 valid DT orders on clean fetch, cleaned up stale entries`)
+                if (i < dtStores.length - 1) {
+                    await new Promise(r => setTimeout(r, 1000))
+                }
+                continue
+            }
+
+            // --- 2. Atomic UPSERT FIRST into dt_orders (deduplicated by order_guid, chunked <= 250) ---
+            const dedupMap = new Map<string, DTOrder>()
+            for (const o of orders) dedupMap.set(o.order_guid, o)
+            const orderRows = Array.from(dedupMap.values()).map(o => ({
                 store_id: o.store_id,
                 store_name: o.store_name,
                 business_date: o.business_date,
@@ -696,21 +867,44 @@ export async function syncDriveThruData(
                 net_sales: o.net_sales
             }))
 
-            const { error: ordersError } = await supabase
-                .from('dt_orders')
-                .upsert(orderRows, { onConflict: 'store_id,order_guid' })
-
-            if (ordersError) {
-                const msg = `${store_name}: dt_orders upsert error — ${ordersError.message}`
-                console.error(`[DT-SYNC] ${msg}`)
-                errors.push(msg)
-            } else {
-                totalStored += orderRows.length
-                console.log(`[DT-SYNC] ${store_name}: upserted ${orderRows.length} orders`)
+            let ordersUpsertFailed = false
+            for (let c = 0; c < orderRows.length; c += 250) {
+                const chunk = orderRows.slice(c, c + 250)
+                const { error: ordersError } = await supabase
+                    .from('dt_orders')
+                    .upsert(chunk, { onConflict: 'store_id,order_guid' })
+                if (ordersError) {
+                    ordersUpsertFailed = true
+                    const msg = `${store_name}: dt_orders upsert error — ${ordersError.message}`
+                    console.error(`[DT-SYNC] ${msg}`)
+                    errors.push(msg)
+                    break
+                }
             }
 
-            // --- 3. Aggregate and upsert half-hour stats ---
-            const halfHourStats = aggregateHalfHourStats(orders, store_id, store_name, businessDate)
+            if (!ordersUpsertFailed) {
+                totalStored += orderRows.length
+                console.log(`[DT-SYNC] ${store_name}: upserted ${orderRows.length} orders`)
+
+                // Selective post-upsert prune of stale order_guids (zero data-loss window)
+                const freshGuids = new Set(orderRows.map(r => r.order_guid))
+                const { data: existingOrders } = await supabase
+                    .from('dt_orders')
+                    .select('id, order_guid')
+                    .eq('store_id', store_id)
+                    .eq('business_date', businessDate)
+                    .order('id', { ascending: true })
+                    .limit(1000)
+                const staleOrderIds = (existingOrders || [])
+                    .filter((r: any) => r.id && !freshGuids.has(r.order_guid))
+                    .map((r: any) => r.id)
+                for (let c = 0; c < staleOrderIds.length; c += 150) {
+                    await supabase.from('dt_orders').delete().in('id', staleOrderIds.slice(c, c + 150))
+                }
+            }
+
+            // --- 3. Aggregate and atomic UPSERT FIRST into dt_halfhour_stats ---
+            const halfHourStats = aggregateHalfHourStats(Array.from(dedupMap.values()), store_id, store_name, businessDate)
 
             if (halfHourStats.length > 0) {
                 const statsRows = halfHourStats.map(s => ({
@@ -741,6 +935,21 @@ export async function syncDriveThruData(
                 } else {
                     totalStats += statsRows.length
                     console.log(`[DT-SYNC] ${store_name}: upserted ${statsRows.length} half-hour stats`)
+
+                    const freshSlots = new Set(statsRows.map(r => r.slot))
+                    const { data: existingSlots } = await supabase
+                        .from('dt_halfhour_stats')
+                        .select('id, slot')
+                        .eq('store_id', store_id)
+                        .eq('business_date', businessDate)
+                        .order('id', { ascending: true })
+                        .limit(96)
+                    const staleSlotIds = (existingSlots || [])
+                        .filter((r: any) => r.id && !freshSlots.has(r.slot))
+                        .map((r: any) => r.id)
+                    if (staleSlotIds.length > 0) {
+                        await supabase.from('dt_halfhour_stats').delete().in('id', staleSlotIds)
+                    }
                 }
             }
         } catch (err: any) {
@@ -804,42 +1013,50 @@ export async function autoDetectDTStores(): Promise<{
             return { activated, deactivated, unchanged: 0 }
         }
 
-        // ── Step 2: Check sales_daily_cache for DT activity (last 7 days) ──
+        // ── Step 2: Check sales_daily_cache for DT activity (last 7 and 30 LA business days in 1 scalar query) ──
         // guest_count is repurposed as DT ticket count in toast-api.ts
-        const sevenDaysAgo = new Date()
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7)
-        const sevenDaysStr = sevenDaysAgo.toISOString().slice(0, 10)
+        const todayLa = getLABusinessDateForTimestamp()
+        const sevenDaysStr = shiftIsoDateDays(todayLa, -7)
+        const fourteenDaysStr = shiftIsoDateDays(todayLa, -14)
+        const thirtyDaysStr = shiftIsoDateDays(todayLa, -30)
 
         const { data: cacheRows, error: cacheErr } = await supabase
             .from('sales_daily_cache')
-            .select('store_id, guest_count')
-            .gte('business_date', sevenDaysStr)
+            .select('store_id, business_date, guest_count')
+            .gte('business_date', thirtyDaysStr)
             .gt('guest_count', 0)
+            .order('business_date', { ascending: false })
+            .limit(600)
 
         const storesWithDTFromCache = new Set<string>()
+        const storesWithDTLast30Days = new Set<string>()
         if (!cacheErr && cacheRows) {
             for (const row of cacheRows) {
                 if (row.store_id && row.guest_count > 0) {
-                    storesWithDTFromCache.add(row.store_id)
+                    storesWithDTLast30Days.add(row.store_id)
+                    if (row.business_date >= sevenDaysStr) {
+                        storesWithDTFromCache.add(row.store_id)
+                    }
                 }
             }
         }
 
-        // ── Step 3: Also check dt_orders table (last 14 days) ──
-        const fourteenDaysAgo = new Date()
-        fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 14)
-        const fourteenDaysStr = fourteenDaysAgo.toISOString().slice(0, 10)
-
-        const { data: dtOrderRows, error: dtErr } = await supabase
-            .from('dt_orders')
+        // ── Step 3: Also check dt_halfhour_stats table (last 14 LA business days — 48x lighter than dt_orders) ──
+        const { data: dtStatRows, error: dtErr } = await supabase
+            .from('dt_halfhour_stats')
             .select('store_id')
             .gte('business_date', fourteenDaysStr)
-            .limit(500)
+            .gt('order_count', 0)
+            .order('id', { ascending: true })
+            .limit(1000)
 
         const storesWithDTFromOrders = new Set<string>()
-        if (!dtErr && dtOrderRows) {
-            for (const row of dtOrderRows) {
-                if (row.store_id) storesWithDTFromOrders.add(row.store_id)
+        if (!dtErr && dtStatRows) {
+            for (const row of dtStatRows) {
+                if (row.store_id) {
+                    storesWithDTFromOrders.add(row.store_id)
+                    storesWithDTLast30Days.add(row.store_id)
+                }
             }
         }
 
@@ -848,27 +1065,14 @@ export async function autoDetectDTStores(): Promise<{
 
         console.log(`[DT-AUTO] Detected ${storesWithDT.size} stores with DT activity (last 7-14 days)`)
 
-        // ── Step 5: Check for stores to deactivate (30+ days no DT) ──
-        const thirtyDaysAgo = new Date()
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30)
-        const thirtyDaysStr = thirtyDaysAgo.toISOString().slice(0, 10)
-
-        // Get stores currently marked as DT but with no recent activity
+        // ── Step 5: Check for stores to deactivate (30+ days no DT, guard if cache query errored) ──
         const currentDTStores = allStores.filter((s: any) => s.has_drive_thru === true)
         const storesNoRecentDT = new Set<string>()
 
-        for (const store of currentDTStores) {
-            const extId = store.external_id
-            if (!storesWithDT.has(extId)) {
-                // No DT in last 14 days — check if they had any in last 30 days
-                const { count, error: countErr } = await supabase
-                    .from('sales_daily_cache')
-                    .select('*', { count: 'exact', head: true })
-                    .eq('store_id', extId)
-                    .gte('business_date', thirtyDaysStr)
-                    .gt('guest_count', 0)
-
-                if (!countErr && (count === 0 || count === null)) {
+        if (!cacheErr) {
+            for (const store of currentDTStores) {
+                const extId = store.external_id
+                if (!storesWithDT.has(extId) && !storesWithDTLast30Days.has(extId)) {
                     storesNoRecentDT.add(extId)
                 }
             }
@@ -944,58 +1148,68 @@ export async function getLeaderboard(
 ): Promise<LeaderboardEntry[]> {
     const supabase = getServerSupabase()
     const entries: LeaderboardEntry[] = []
+    const effectiveEnd = endDate || businessDate
+    const rangeCheck = validateDateRangeMaxDays(businessDate, effectiveEnd, DT_MAX_RANGE_DAYS.leaderboard)
+    if (!rangeCheck.ok) {
+        throw new Error(rangeCheck.error)
+    }
     const isMultiDay = Boolean(!slot && endDate && endDate !== businessDate)
 
     if (slot) {
-        // --- Query specific slot from dt_halfhour_stats ---
+        // --- Query specific slot from dt_halfhour_stats (scalar columns only, 0 SELECT *) ---
         const targetDate = endDate || businessDate
         const { data: statsRows, error } = await supabase
             .from('dt_halfhour_stats')
-            .select('*')
+            .select('id, store_id, store_name, order_count, avg_duration_sec, min_duration_sec, max_duration_sec, min_order_number, max_order_number')
             .eq('business_date', targetDate)
             .eq('slot', slot)
+            .order('id', { ascending: true })
+            .limit(100)
 
         if (error) {
             console.error(`[DT-SYNC] Leaderboard query error (slot=${slot}):`, error.message)
-            return []
+            throw new Error(error.message)
         }
 
         if (!statsRows || statsRows.length === 0) return []
 
         for (const row of statsRows) {
+            const avgSec = Number(row.avg_duration_sec) || 0
             entries.push({
                 store_id: row.store_id,
                 store_name: row.store_name,
-                avg_duration_sec: row.avg_duration_sec,
-                order_count: row.order_count,
+                avg_duration_sec: avgSec,
+                order_count: Number(row.order_count) || 0,
                 fastest_order: row.min_duration_sec !== null
                     ? { number: row.min_order_number, duration: row.min_duration_sec }
                     : null,
                 slowest_order: row.max_duration_sec !== null
                     ? { number: row.max_order_number, duration: row.max_duration_sec }
                     : null,
-                color: getColorForDuration(row.avg_duration_sec),
+                color: getColorForDuration(avgSec),
                 rank: 0 // Will be assigned after sorting
             })
         }
     } else if (isMultiDay && endDate) {
-        // --- Multi-day range: aggregate pre-computed dt_halfhour_stats for high speed ---
+        // --- Multi-day range: aggregate pre-computed dt_halfhour_stats with deterministic order(id) + MAX_PAGES ---
         let allStats: any[] = []
         let page = 0
         const pageSize = 1000
+        const MAX_PAGES = 35
         let hasMore = true
 
-        while (hasMore) {
+        while (hasMore && page < MAX_PAGES) {
             const { data, error } = await supabase
                 .from('dt_halfhour_stats')
-                .select('store_id, store_name, order_count, avg_duration_sec, min_duration_sec, max_duration_sec, min_order_number, max_order_number')
+                .select('id, store_id, store_name, order_count, avg_duration_sec, min_duration_sec, max_duration_sec, min_order_number, max_order_number')
                 .gte('business_date', businessDate)
                 .lte('business_date', endDate)
+                .order('id', { ascending: true })
                 .range(page * pageSize, (page + 1) * pageSize - 1)
 
             if (error) {
                 console.error(`[DT-SYNC] Leaderboard multi-day stats query error:`, error.message)
-                break
+                throw new Error(error.message)
             }
             if (data && data.length > 0) {
                 allStats = allStats.concat(data)
@@ -1067,20 +1281,22 @@ export async function getLeaderboard(
             }
         }
     } else {
-        // --- Query full day from dt_orders ---
+        // --- Query full day from dt_orders with deterministic order + MAX_PAGES ---
         let allOrders: any[] = []
         let page = 0
         const pageSize = 1000
+        const MAX_PAGES = 15
         let hasMore = true
         let queryError = null
 
-        while (hasMore) {
+        while (hasMore && page < MAX_PAGES) {
             const { data, error } = await supabase
                 .from('dt_orders')
-                .select('store_id, store_name, order_number, duration_seconds')
+                .select('id, store_id, store_name, order_number, duration_seconds')
                 .eq('business_date', businessDate)
                 .not('duration_seconds', 'is', null)
                 .order('opened_at', { ascending: true })
+                .order('id', { ascending: true })
                 .range(page * pageSize, (page + 1) * pageSize - 1)
 
             if (error) {
@@ -1158,52 +1374,41 @@ export async function getLeaderboard(
 }
 
 // ============================================================================
-// IDEAL TIME (PERCENTILES)
+// IDEAL TIME (PERCENTILES) — Single-Flight + Bounded 30s TTL Cache
 // ============================================================================
 
-/**
- * Calculates ideal DT time percentiles from the last 30 days of half-hour stats.
- *
- * Returns overall percentiles (p25, p50, p75, p90) and broken down by daypart:
- * - breakfast: 06:00–09:59
- * - lunch:     10:00–13:59
- * - afternoon: 14:00–16:59
- * - dinner:    17:00–21:59
- * - late:      22:00–05:59
- *
- * @param storeId - Optional: filter to a specific store. If omitted, includes all stores.
- * @returns Percentile data overall and by daypart
- */
-export async function getIdealTime(
-    storeId?: string
-): Promise<{
+export interface IdealTimeResult {
     p25: number
     p50: number
     p75: number
     p90: number
     byDaypart: Record<string, { p25: number; p50: number }>
-}> {
+}
+
+const IDEAL_TIME_CACHE_TTL_MS = 30_000
+const MAX_IDEAL_CACHE_KEYS = 40
+const idealTimeCache = new Map<string, { expiresAt: number; value: IdealTimeResult }>()
+const idealTimeInFlight = new Map<string, Promise<IdealTimeResult>>()
+
+async function computeIdealTimeUncached(storeId?: string): Promise<IdealTimeResult> {
     const supabase = getServerSupabase()
 
-    // Calculate date range: last 30 days
-    const now = new Date()
-    const thirtyDaysAgo = new Date(now)
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30)
+    // Calculate date range: last 30 LA business days (6:00 AM America/Los_Angeles rule)
+    const endDate = getLABusinessDateForTimestamp()
+    const startDate = shiftIsoDateDays(endDate, -30)
 
-    const endDate = now.toISOString().split('T')[0]
-    const startDate = thirtyDaysAgo.toISOString().split('T')[0]
-
-    // Build query with pagination loop
+    // Build query with deterministic order(id) + MAX_PAGES pagination loop
     let allRows: any[] = []
     let page = 0
     const pageSize = 1000
+    const MAX_PAGES = 30
     let hasMore = true
     let queryError = null
 
-    while (hasMore) {
+    while (hasMore && page < MAX_PAGES) {
         let query = supabase
             .from('dt_halfhour_stats')
-            .select('avg_duration_sec, slot, slot_index')
+            .select('id, avg_duration_sec, slot, slot_index')
             .gte('business_date', startDate)
             .lte('business_date', endDate)
             .gt('avg_duration_sec', 0)
@@ -1215,6 +1420,7 @@ export async function getIdealTime(
         const { data, error } = await query
             .order('business_date', { ascending: true })
             .order('slot_index', { ascending: true })
+            .order('id', { ascending: true })
             .range(page * pageSize, (page + 1) * pageSize - 1)
 
         if (error) {
@@ -1234,8 +1440,12 @@ export async function getIdealTime(
         }
     }
 
-    if (queryError || allRows.length === 0) {
-        console.warn('[DT-SYNC] getIdealTime: no data found or error:', queryError?.message)
+    if (queryError) {
+        console.error('[DT-SYNC] getIdealTime DB error:', queryError.message)
+        throw new Error(queryError.message)
+    }
+
+    if (allRows.length === 0) {
         return {
             p25: 0,
             p50: 0,
@@ -1251,19 +1461,21 @@ export async function getIdealTime(
         }
     }
 
-    const rows = allRows;
+    const rows = allRows
 
     // --- Overall percentiles ---
-    const allDurations = rows.map((r: any) => r.avg_duration_sec as number).sort((a: number, b: number) => a - b)
+    const allDurations = rows
+        .map((r: any) => Number(r.avg_duration_sec))
+        .filter((n: number) => Number.isFinite(n) && n > 0)
+        .sort((a: number, b: number) => a - b)
 
     const calcPercentile = (arr: number[], p: number): number => {
         if (arr.length === 0) return 0
         const idx = Math.ceil((p / 100) * arr.length) - 1
-        return arr[Math.max(0, idx)]
+        return arr[Math.max(0, Math.min(arr.length - 1, idx))]
     }
 
-    // --- Daypart classification based on slot hour ---
-    // Parse hour from slot string "HH:MM"
+    // --- Daypart classification based on slot hour ("HH:MM") ---
     const daypartMap: Record<string, number[]> = {
         breakfast: [],  // 06:00–09:59
         lunch: [],      // 10:00–13:59
@@ -1273,8 +1485,10 @@ export async function getIdealTime(
     }
 
     for (const row of rows) {
-        const slotHour = parseInt(row.slot.split(':')[0], 10)
-        const dur = row.avg_duration_sec as number
+        const slotStr = typeof row.slot === 'string' ? row.slot : '06:00'
+        const slotHour = parseInt(slotStr.split(':')[0], 10)
+        const dur = Number(row.avg_duration_sec)
+        if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(slotHour)) continue
 
         if (slotHour >= 6 && slotHour <= 9) {
             daypartMap.breakfast.push(dur)
@@ -1285,12 +1499,10 @@ export async function getIdealTime(
         } else if (slotHour >= 17 && slotHour <= 21) {
             daypartMap.dinner.push(dur)
         } else {
-            // 22–23 and 0–5
             daypartMap.late.push(dur)
         }
     }
 
-    // Sort each daypart array
     for (const key of Object.keys(daypartMap)) {
         daypartMap[key].sort((a, b) => a - b)
     }
@@ -1310,4 +1522,38 @@ export async function getIdealTime(
         p90: calcPercentile(allDurations, 90),
         byDaypart
     }
+}
+
+/**
+ * Calculates ideal DT time percentiles from the last 30 LA business days of half-hour stats.
+ * Deduplicated with Single-Flight + bounded 30s TTL cache (`MAX_IDEAL_CACHE_KEYS = 40`).
+ */
+export async function getIdealTime(storeId?: string): Promise<IdealTimeResult> {
+    const cacheKey = storeId ? `store:${storeId}` : 'all'
+    const nowMs = Date.now()
+    const cached = idealTimeCache.get(cacheKey)
+    if (cached && cached.expiresAt > nowMs) {
+        return cached.value
+    }
+
+    const existingFlight = idealTimeInFlight.get(cacheKey)
+    if (existingFlight) {
+        return existingFlight
+    }
+
+    const flight = computeIdealTimeUncached(storeId)
+        .then((res) => {
+            if (idealTimeCache.size >= MAX_IDEAL_CACHE_KEYS) {
+                const oldestKey = idealTimeCache.keys().next().value
+                if (oldestKey !== undefined) idealTimeCache.delete(oldestKey)
+            }
+            idealTimeCache.set(cacheKey, { expiresAt: Date.now() + IDEAL_TIME_CACHE_TTL_MS, value: res })
+            return res
+        })
+        .finally(() => {
+            idealTimeInFlight.delete(cacheKey)
+        })
+
+    idealTimeInFlight.set(cacheKey, flight)
+    return flight
 }

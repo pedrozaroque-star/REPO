@@ -18,7 +18,8 @@
  *
  * @notes
  * - Escalonado estrictamente fuera de los minutos usados por Toast (`:02,:06,:12,:16...`) y Drive-Thru (`:04,:19,:38,:49`).
- * - Ultra-ligero en Supabase (`<25 ms`, solo 2 filas de `remote_fleet_devices` + 1 fila de `integrations` + 1 fila de `dt_kore_sim_sessions`).
+ * - Ultra-ligero en Supabase (`<25 ms`, solo 2 filas de `remote_fleet_devices` + 1 fila de `integrations` + 1 fila de `dt_kore_sim_sessions`, `0 SELECT *`).
+ * - [2026-12-15] Incluye diagnóstico informativo seguro `AUDIO_CAPTURE_CLIPPING_WARNING` (`peakL/peakR >= 0.88` en `dt-shadow`) sin auto-remediaciones destructivas.
  */
 
 import { NextRequest, NextResponse } from 'next/server'

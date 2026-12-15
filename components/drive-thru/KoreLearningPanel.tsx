@@ -23,7 +23,11 @@
  * - `PATCH /api/drive-thru/kore/learning` → `{ id, status: 'approved' | 'dismissed', ownerInstruction?, applyAllStores? }`.
  *
  * @notes
- * - Protegido contra condiciones de carrera al cambiar de sucursal (`reqIdRef`) y desmontaje (`mountedRef`).
+ * - Protegido contra condiciones de carrera al cambiar de sucursal (`reqIdRef` + `AbortController`) y desmontaje (`mountedRef`).
+ * - Cumple estrictamente `.agents/rules/server-db-protection.md`: el 100% de llamadas `fetch()` usa `AbortSignal.timeout`
+ *   (`15 s` lecturas/mutaciones, `30 s` análisis) sin reintentos automáticos en cascada (*zero retry-piling*).
+ * - Cumple `.agents/rules/mandatory-surprise-loader.md` (`<SurpriseLoader size="sm" />` en carga inicial y `overlay` al recargar)
+ *   y `.agents/rules/ui-design-native-teg.md` (diseño claro nativo SM TEG con `dark:*`, cero brillitos decorativos ni gradientes oscuros/morados).
  * - Los campos de texto (`<input>`, `<textarea>`) son elementos nativos estándar para que el modo
  *   Push-to-Talk con barra espaciadora del simulador no intercepte la escritura del gerente.
  */
@@ -31,7 +35,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-    Sparkles, HelpCircle, CheckCircle2, Trash2, Plus, RefreshCw, Loader2,
+    HelpCircle, CheckCircle2, Trash2, Plus, RefreshCw, Loader2,
     AlertTriangle, Gauge, BookOpen, MessageSquareQuote, PhoneCall, Pencil, X
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
@@ -149,12 +153,29 @@ export function buildOrderedBilingualLines(
     ]
 }
 
+const KORE_LEARNING_FETCH_TIMEOUT_MS = 15_000
+const KORE_LEARNING_ANALYZE_TIMEOUT_MS = 30_000
+
 function getAuthHeaders(): Record<string, string> {
     const token = typeof window !== 'undefined' ? localStorage.getItem('teg_token') : null
     return {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
     }
+}
+
+/**
+ * Construye un `AbortSignal` con `AbortSignal.timeout(timeoutMs)` obligatorio, acoplado opcionalmente
+ * a un `AbortController` de ciclo de vida para cancelar vuelos anteriores al cambiar de sucursal o desmontar.
+ */
+function buildTimedSignal(timeoutMs: number, controller?: AbortController): AbortSignal {
+    const timeoutSig = AbortSignal.timeout(timeoutMs)
+    if (!controller) return timeoutSig
+    if (typeof AbortSignal.any === 'function') {
+        return AbortSignal.any([controller.signal, timeoutSig])
+    }
+    timeoutSig.addEventListener('abort', () => controller.abort(timeoutSig.reason), { once: true })
+    return controller.signal
 }
 
 export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey = 0 }: KoreLearningPanelProps) {
@@ -193,22 +214,29 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
 
     const mountedRef = useRef(true)
     const reqIdRef = useRef(0)
+    const loadAbortRef = useRef<AbortController | null>(null)
 
     useEffect(() => {
         mountedRef.current = true
         return () => {
             mountedRef.current = false
+            loadAbortRef.current?.abort()
+            loadAbortRef.current = null
         }
     }, [])
 
     const loadLearning = useCallback(async (targetStoreId: number) => {
         if (!Number.isInteger(targetStoreId) || targetStoreId <= 0) return
+        loadAbortRef.current?.abort()
+        const controller = new AbortController()
+        loadAbortRef.current = controller
         const reqId = ++reqIdRef.current
         setLoading(true)
         setError(null)
         try {
             const res = await fetch(`/api/drive-thru/kore/learning?storeId=${targetStoreId}`, {
                 headers: getAuthHeaders(),
+                signal: buildTimedSignal(KORE_LEARNING_FETCH_TIMEOUT_MS, controller),
             })
             const data: unknown = await res.json().catch(() => null)
             if (reqId !== reqIdRef.current || !mountedRef.current) return
@@ -232,6 +260,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
             })
         } catch (e) {
             if (reqId !== reqIdRef.current || !mountedRef.current) return
+            if (controller.signal.aborted && e instanceof DOMException && e.name === 'AbortError') return
             setError(t('drive_thru.kore_learn_error', { message: e instanceof Error ? e.message : String(e) }))
         } finally {
             if (reqId === reqIdRef.current && mountedRef.current) setLoading(false)
@@ -241,6 +270,8 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
     useEffect(() => {
         if (!Number.isInteger(storeId) || storeId <= 0) {
             reqIdRef.current += 1
+            loadAbortRef.current?.abort()
+            loadAbortRef.current = null
             setItems([])
             setError(null)
             setLoading(false)
@@ -259,6 +290,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                 method: 'POST',
                 headers: getAuthHeaders(),
                 body: JSON.stringify({ action: 'analyze_now', storeId }),
+                signal: AbortSignal.timeout(KORE_LEARNING_ANALYZE_TIMEOUT_MS),
             })
             const data: unknown = await res.json().catch(() => null)
             if (!mountedRef.current) return
@@ -326,6 +358,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                     applyAllStores: applyAll,
                     appliesToChannels,
                 }),
+                signal: AbortSignal.timeout(KORE_LEARNING_FETCH_TIMEOUT_MS),
             })
             const data: unknown = await res.json().catch(() => null)
             if (!mountedRef.current) return
@@ -354,6 +387,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                 method: 'PATCH',
                 headers: getAuthHeaders(),
                 body: JSON.stringify({ id, status: 'dismissed' }),
+                signal: AbortSignal.timeout(KORE_LEARNING_FETCH_TIMEOUT_MS),
             })
             const data: unknown = await res.json().catch(() => null)
             if (!mountedRef.current) return
@@ -400,6 +434,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                     ownerInstruction: trimmed,
                     appliesToChannels: normalizeKoreChannels(rule.appliesToChannels),
                 }),
+                signal: AbortSignal.timeout(KORE_LEARNING_FETCH_TIMEOUT_MS),
             })
             const data: unknown = await res.json().catch(() => null)
             if (!mountedRef.current) return
@@ -439,6 +474,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                     proposedRuleEn: rule.proposedRuleEn,
                     appliesToChannels: nextChannel,
                 }),
+                signal: AbortSignal.timeout(KORE_LEARNING_FETCH_TIMEOUT_MS),
             })
             const data: unknown = await res.json().catch(() => null)
             if (!mountedRef.current) return
@@ -477,6 +513,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                     ownerInstruction: instruction,
                     appliesToChannels: newChannels,
                 }),
+                signal: AbortSignal.timeout(KORE_LEARNING_FETCH_TIMEOUT_MS),
             })
             const data: unknown = await res.json().catch(() => null)
             if (!mountedRef.current) return
@@ -519,7 +556,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
     }
 
     const renderScopeBadge = (itemStoreId: number | null) => (
-        <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-violet-50 text-violet-700 dark:bg-violet-950/50 dark:text-violet-300">
+        <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
             {itemStoreId === null
                 ? t('drive_thru.kore_learn_scope_all')
                 : (formatStoreDisplayName(itemStoreId) || t('drive_thru.kore_learn_scope_store', { id: itemStoreId }))}
@@ -541,7 +578,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
         }
         if (isManual) {
             return (
-                <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
                     {t('drive_thru.kore_learn_src_manual')}
                 </span>
             )
@@ -588,14 +625,14 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
 
     return (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
-            {/* Encabezado */}
-            <div className="flex items-start justify-between gap-3 flex-wrap">
+            {/* Encabezado limpio estilo nativo SM TEG */}
+            <div className="flex items-start justify-between gap-3 flex-wrap pb-3.5 border-b border-slate-200 dark:border-slate-800">
                 <div className="flex items-start gap-3">
-                    <div className="p-2.5 bg-gradient-to-br from-amber-500 to-orange-600 rounded-xl shadow-md shadow-orange-500/20 shrink-0">
-                        <Sparkles className="text-white" size={20} />
+                    <div className="bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl p-2.5 shrink-0">
+                        <BookOpen size={20} />
                     </div>
                     <div>
-                        <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">{t('drive_thru.kore_learn_title')}</h3>
+                        <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">{t('drive_thru.kore_learn_title')}</h3>
                         <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-2xl">{t('drive_thru.kore_learn_subtitle')}</p>
                     </div>
                 </div>
@@ -604,18 +641,18 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                         type="button"
                         onClick={() => void handleAnalyzeNow()}
                         disabled={analyzing}
-                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white text-xs sm:text-sm font-black shadow-sm transition-all active:scale-95 disabled:opacity-60 cursor-pointer"
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-bold shadow-2xs transition-colors active:scale-95 disabled:opacity-60 cursor-pointer"
                     >
-                        {analyzing ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+                        {analyzing ? <Loader2 size={15} className="animate-spin" /> : <Gauge size={15} />}
                         <span>{analyzing ? t('drive_thru.kore_learn_analyzing') : t('drive_thru.kore_learn_analyze_btn')}</span>
                     </button>
                     <button
                         type="button"
                         onClick={() => void loadLearning(storeId)}
                         disabled={loading}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                     >
-                        <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                        {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                         <span>{t('drive_thru.kore_refresh')}</span>
                     </button>
                 </div>
@@ -680,7 +717,8 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
             {loading && items.length === 0 ? (
                 <SurpriseLoader size="sm" message={t('drive_thru.kore_learn_loading')} />
             ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="relative grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {loading && <SurpriseLoader overlay size="sm" message={t('drive_thru.kore_learn_loading')} />}
                     {/* Bandeja 1: Dudas para Definir Criterio */}
                     <div className="rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/30 dark:bg-amber-950/15 p-4 space-y-3">
                         <div className="flex items-center justify-between gap-2">
@@ -773,7 +811,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                                                             disabled={isRowBusy}
                                                             onChange={e => setDraftText(prev => ({ ...prev, [key]: e.target.value }))}
                                                             placeholder={t('drive_thru.kore_learn_instruction_placeholder')}
-                                                            className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-orange-500 outline-none"
+                                                            className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-orange-500 outline-none"
                                                         />
                                                     </div>
 
@@ -790,7 +828,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                                                                     [key]: normalizeKoreChannels(e.target.value),
                                                                 }))
                                                             }
-                                                            className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-orange-500 outline-none"
+                                                            className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-orange-500 outline-none"
                                                         >
                                                             <option value="both">{t('drive_thru.kore_learn_channel_both')}</option>
                                                             <option value="drive_thru_only">{t('drive_thru.kore_learn_channel_dt')}</option>
@@ -869,7 +907,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                                         disabled={creating}
                                         onChange={e => setNewTrigger(e.target.value)}
                                         placeholder={t('drive_thru.kore_learn_trigger_placeholder')}
-                                        className="w-full px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                                        className="w-full px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 outline-none"
                                     />
                                 </div>
                                 <div>
@@ -882,7 +920,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                                         disabled={creating}
                                         onChange={e => setNewInstruction(e.target.value)}
                                         placeholder={t('drive_thru.kore_learn_instruction_placeholder')}
-                                        className="w-full px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                                        className="w-full px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 outline-none"
                                     />
                                 </div>
                                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -893,7 +931,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                                         value={newChannels}
                                         disabled={creating}
                                         onChange={e => setNewChannels(normalizeKoreChannels(e.target.value))}
-                                        className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                                        className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 outline-none"
                                     >
                                         <option value="both">{t('drive_thru.kore_learn_channel_both')}</option>
                                         <option value="drive_thru_only">{t('drive_thru.kore_learn_channel_dt')}</option>
@@ -970,7 +1008,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                                                             value={currentChannel}
                                                             disabled={isRowBusy}
                                                             onChange={e => void handleUpdateRuleChannel(rule, normalizeKoreChannels(e.target.value))}
-                                                            className="px-2 py-0.5 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                                                            className="px-2 py-0.5 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 outline-none cursor-pointer"
                                                         >
                                                             <option value="both">{t('drive_thru.kore_learn_channel_both')}</option>
                                                             <option value="drive_thru_only">{t('drive_thru.kore_learn_channel_dt')}</option>
@@ -1011,7 +1049,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
                                                         value={editingRuleText}
                                                         disabled={isRowBusy}
                                                         onChange={e => setEditingRuleText(e.target.value)}
-                                                        className="w-full px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                                                        className="w-full px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 outline-none"
                                                     />
                                                     <div className="flex justify-end gap-2">
                                                         <button

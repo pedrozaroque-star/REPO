@@ -24,12 +24,12 @@
  * @dataFlow
  * - `POST /api/drive-thru/kore/genie-world`
  *   -> `authorizePhoneModuleRequest('simulate')` -> `KORE_SIM_ALLOWED_ROLES` -> rate limit por usuario
- *   -> `serverAi.interactions.create({ model: 'models/genie-4', api_version: 'v1beta' }, { timeout_ms: 30_000 })`
- *   -> `serverAi.interactions.authTokens.create(interaction.id, { api_version: 'v1beta' }, { timeout_ms: 30_000 })`
+ *   -> `serverAi.interactions.create({ model: 'models/genie-4', api_version: 'v1beta' }, { timeout_ms: 11_000 })`
+ *   -> `serverAi.interactions.authTokens.create(interaction.id, { api_version: 'v1beta' }, { timeout_ms: 11_000 })`
  *   -> `{ interactionId, authToken, expiresAt, maxSessionSec: 90 }`.
  * - `DELETE /api/drive-thru/kore/genie-world` `{ interactionId }`
  *   -> `authorizePhoneModuleRequest('simulate')` -> validación de `interactionId`
- *   -> `serverAi.interactions.cancel(interactionId, { api_version: 'v1beta' }, { timeout_ms: 15_000 })`
+ *   -> `serverAi.interactions.cancel(interactionId, { api_version: 'v1beta' }, { timeout_ms: 11_000 })`
  *   -> `{ ok: true, interactionId }`.
  *
  * @notes
@@ -50,6 +50,8 @@ export const maxDuration = 30
 const GENIE_MODEL_ID = 'models/genie-4'
 const GENIE_API_VERSION = 'v1beta'
 const GENIE_MAX_CLIENT_SESSION_SEC = 90
+const GENIE_STEP_TIMEOUT_MS = 11_000
+const GENIE_ROLLBACK_CANCEL_TIMEOUT_MS = 6_500
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
 
 const RATE_WINDOW_MS = 60_000
@@ -133,7 +135,7 @@ export async function POST(request: NextRequest) {
         model: GENIE_MODEL_ID,
         api_version: GENIE_API_VERSION,
       },
-      { timeout_ms: 30_000 },
+      { timeout_ms: GENIE_STEP_TIMEOUT_MS },
     )
 
     if (!interaction?.id) {
@@ -144,7 +146,7 @@ export async function POST(request: NextRequest) {
       const tokenResp = await serverAi.interactions.authTokens.create(
         interaction.id,
         { api_version: GENIE_API_VERSION },
-        { timeout_ms: 30_000 },
+        { timeout_ms: GENIE_STEP_TIMEOUT_MS },
       )
 
       const authToken = tokenResp?.auth_token?.trim()
@@ -163,7 +165,7 @@ export async function POST(request: NextRequest) {
       )
     } catch (tokenErr) {
       await serverAi.interactions
-        .cancel(interaction.id, { api_version: GENIE_API_VERSION }, { timeout_ms: 15_000 })
+        .cancel(interaction.id, { api_version: GENIE_API_VERSION }, { timeout_ms: GENIE_ROLLBACK_CANCEL_TIMEOUT_MS })
         .catch(() => {})
       const safeMsg = sanitizeSecretMessage(tokenErr)
       console.error('[genie-world POST authTokens.create error]', safeMsg)
@@ -213,7 +215,7 @@ export async function DELETE(request: NextRequest) {
       await serverAi.interactions.cancel(
         rawId,
         { api_version: GENIE_API_VERSION },
-        { timeout_ms: 15_000 },
+        { timeout_ms: GENIE_STEP_TIMEOUT_MS },
       )
       return NextResponse.json(
         { ok: true, interactionId: rawId, cancelled: true },

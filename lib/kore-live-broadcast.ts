@@ -26,6 +26,11 @@
  * @notes
  * - `transcript` en el payload se recorta a las últimas `24` entradas útiles (`customer`/`kore`/`cashier`)
  *   para mantener cada mensaje Broadcast pequeño (`< 8 KB`) y ultrarrápido.
+ * - [2026-12-15] Incluye utilidades puras e isomórficas de reconexión exponencial con jitter (`1.5s..15s`),
+ *   watchdog pasivo de latido (`22s`), token de sesión inmune a reconexiones (preservación 100% de
+ *   `checkedLineIds`), archivado de carro anterior (`90s` Bumper-to-Bumper), pulso de llegada (`6s`),
+ *   detección de override de condimentos de café (`>7` Toast POS) / empaque separado y chips detallados
+ *   de líneas eliminadas.
  */
 
 import type { KoreOrderLine, KoreOrderState, KoreOrderTotals } from '@/lib/drive-thru-kore-order'
@@ -214,4 +219,219 @@ export function buildKoreLiveBroadcastSnapshot(params: {
         resetKey: params.resetKey,
         emittedAtMs: Date.now(),
     }
+}
+
+export const KORE_LIVE_RECONNECT_BASE_MS = 1_500
+export const KORE_LIVE_RECONNECT_MAX_MS = 15_000
+export const KORE_LIVE_HOST_HEARTBEAT_WATCHDOG_MS = 22_000
+export const KORE_PREVIOUS_CAR_TTL_MS = 90_000
+export const KORE_NEW_CAR_PULSE_MS = 6_000
+
+/**
+ * Calcula el retraso de re-suscripción con backoff exponencial (`1.5s -> 3s -> 6s -> 12s -> máx 15s`)
+ * y jitter acotado (`±10%`, nunca superior a `15_000 ms`).
+ */
+export function computeKoreBroadcastReconnectDelayMs(attempt: number, jitterSeed?: number): number {
+    const safeAttempt = Number.isFinite(attempt) && attempt > 0 ? Math.min(10, Math.floor(attempt)) : 0
+    const rawBase = KORE_LIVE_RECONNECT_BASE_MS * Math.pow(2, safeAttempt)
+    const cappedBase = Math.min(KORE_LIVE_RECONNECT_MAX_MS, rawBase)
+    const seed =
+        typeof jitterSeed === 'number' && Number.isFinite(jitterSeed)
+            ? Math.min(1, Math.max(0, jitterSeed))
+            : Math.random()
+    const jitterFactor = 0.9 + seed * 0.2
+    return Math.min(KORE_LIVE_RECONNECT_MAX_MS, Math.max(1_200, Math.round(cappedBase * jitterFactor)))
+}
+
+/**
+ * Resuelve el token único de orden activa sin caer jamás a `:0` cuando el espejo aún espera señal
+ * o está reconectándose sobre la misma tienda y torre, evitando borrar `checkedLineIds`.
+ */
+export function resolveCashierResetToken(params: {
+    useLocalFeed: boolean
+    storeId: number
+    watchLane: KoreLiveLaneNumber
+    localResetKey: number
+    remoteSnapshot: Pick<KoreLiveBroadcastSnapshot, 'storeId' | 'laneNum' | 'resetKey'> | null
+}): string | null {
+    if (params.useLocalFeed) {
+        return `local:${params.storeId}:${params.watchLane}:${params.localResetKey}`
+    }
+    const snap = params.remoteSnapshot
+    if (!snap || snap.storeId !== params.storeId || snap.laneNum !== params.watchLane) {
+        return null
+    }
+    return `remote:${params.storeId}:${params.watchLane}:${snap.resetKey}`
+}
+
+export interface CashierArchivedCarOrder {
+    resetToken: string
+    laneNum: KoreLiveLaneNumber
+    order: KoreOrderState
+    totals: KoreOrderTotals
+    checkedLineIds: Record<string, boolean>
+    autoExpanded: boolean
+    archivedAtMs: number
+    expiresAtMs: number
+}
+
+/**
+ * Construye el respaldo temporal (`90 s`) de la orden saliente cuando entra un carro nuevo pegado atrás
+ * (`Bumper-to-Bumper`). Se auto-expande si quedaron líneas sin capturar en Toast POS y nace colapsado
+ * si todas las líneas ya estaban palomeadas.
+ */
+export function buildArchivedPreviousCarOrder(params: {
+    outgoingResetToken: string | null
+    incomingResetToken: string | null
+    laneNum: KoreLiveLaneNumber
+    outgoingLaneNum: KoreLiveLaneNumber | null
+    outgoingOrder: KoreOrderState | null
+    outgoingTotals: KoreOrderTotals | null
+    outgoingCheckedLineIds: Readonly<Record<string, boolean>>
+    nowMs?: number
+}): CashierArchivedCarOrder | null {
+    const {
+        outgoingResetToken,
+        incomingResetToken,
+        laneNum,
+        outgoingLaneNum,
+        outgoingOrder,
+        outgoingTotals,
+        outgoingCheckedLineIds,
+    } = params
+    if (!outgoingResetToken || !incomingResetToken || outgoingResetToken === incomingResetToken) {
+        return null
+    }
+    if (outgoingLaneNum !== laneNum || !outgoingOrder || !outgoingTotals) {
+        return null
+    }
+    const lines = Array.isArray(outgoingOrder.lines) ? outgoingOrder.lines : []
+    const driverOrders = Array.isArray(outgoingOrder.driverPickup?.orders)
+        ? outgoingOrder.driverPickup.orders
+        : []
+    if (lines.length === 0 && driverOrders.length === 0) {
+        return null
+    }
+    const checkedCopy: Record<string, boolean> = {}
+    let checkedCount = 0
+    for (const line of lines) {
+        if (outgoingCheckedLineIds[line.lineId]) {
+            checkedCopy[line.lineId] = true
+            checkedCount += 1
+        }
+    }
+    const autoExpanded = lines.length > 0 ? checkedCount < lines.length : false
+    const now = typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now()
+
+    return {
+        resetToken: outgoingResetToken,
+        laneNum,
+        order: {
+            ...outgoingOrder,
+            lines: lines.map(l => ({
+                ...l,
+                modifiers: Array.isArray(l.modifiers) ? l.modifiers.map(m => ({ ...m })) : [],
+            })),
+            ...(outgoingOrder.driverPickup
+                ? {
+                      driverPickup: {
+                          ...outgoingOrder.driverPickup,
+                          orders: driverOrders.map(o => ({ ...o })),
+                      },
+                  }
+                : {}),
+        },
+        totals: { ...outgoingTotals },
+        checkedLineIds: checkedCopy,
+        autoExpanded,
+        archivedAtMs: now,
+        expiresAtMs: now + KORE_PREVIOUS_CAR_TTL_MS,
+    }
+}
+
+function isLiveActiveBroadcastPhase(phase: KoreLiveBroadcastPhase): boolean {
+    return phase === 'live' || phase === 'connecting' || phase === 'requesting'
+}
+
+/**
+ * Detecta flanco de subida de llegada de vehículo en Torre (`J1` o inicio de nueva sesión viva)
+ * para encender el indicador pulsante de `6 s`.
+ */
+export function shouldTriggerNewCarArrivalPulse(params: {
+    prevVehiclePresent: boolean | null
+    nextVehiclePresent: boolean | null
+    prevPhase: KoreLiveBroadcastPhase
+    nextPhase: KoreLiveBroadcastPhase
+    prevResetToken: string | null
+    nextResetToken: string | null
+}): boolean {
+    if (params.prevVehiclePresent !== true && params.nextVehiclePresent === true) {
+        return true
+    }
+    if (!isLiveActiveBroadcastPhase(params.prevPhase) && isLiveActiveBroadcastPhase(params.nextPhase)) {
+        return true
+    }
+    if (
+        params.prevResetToken !== null &&
+        params.nextResetToken !== null &&
+        params.prevResetToken !== params.nextResetToken &&
+        (isLiveActiveBroadcastPhase(params.nextPhase) || params.nextVehiclePresent === true)
+    ) {
+        return true
+    }
+    return false
+}
+
+export const COFFEE_CONDIMENT_OVERFLOW_NOTE_RE =
+    /\b(\d+)x\s+(?:Sugar(?:\s+in\s+the\s+Raw)?|Liquid\s+Creamer|Coffee\s*Mate|Splenda|Stevia|Equal|Sweet'?N\s*Low|Half\s*(?:&|and)\s*Half)\b/i
+
+export const SEPARATE_PACKAGING_NOTE_RE =
+    /(?:separad|\bbolsas?\b|\bsplit\b|plato\s+aparte|charola\s+aparte|empacar\s+aparte|\borden\s*#?\s*\d+\b)/i
+
+export interface CashierLineNoteAlerts {
+    hasCondimentExactQtyOverride: boolean
+    hasSeparatePackaging: boolean
+}
+
+/**
+ * Analiza `line.notes` para detectar:
+ * 1) Cantidades reales de azúcar/crema que superaron el tope `maxSelections = 7` de Toast POS.
+ * 2) Instrucciones de empaque separado (`Separados 3 y 5`, `En otra bolsa`, `Split`, `Plato aparte`),
+ *    evitando falsos positivos con `"crema aparte"` o `"salsa aparte"`.
+ */
+export function analyzeCashierLineNotes(notes: string | null | undefined): CashierLineNoteAlerts {
+    const raw = String(notes ?? '').trim()
+    if (!raw) {
+        return { hasCondimentExactQtyOverride: false, hasSeparatePackaging: false }
+    }
+    const accentFree = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    return {
+        hasCondimentExactQtyOverride: COFFEE_CONDIMENT_OVERFLOW_NOTE_RE.test(raw),
+        hasSeparatePackaging: SEPARATE_PACKAGING_NOTE_RE.test(accentFree),
+    }
+}
+
+/**
+ * Formatea un chip de línea eliminada incluyendo sus modificadores y notas entre paréntesis
+ * (`2× Taco Asada (Sin Cebolla)`) para desambiguar líneas homónimas en Toast POS.
+ */
+export function formatCashierRemovedLineChip(
+    line: Pick<KoreOrderLine, 'quantity' | 'name' | 'modifiers' | 'notes'>
+): string {
+    const base = `${line.quantity}× ${String(line.name || '').trim()}`
+    const details: string[] = []
+    if (Array.isArray(line.modifiers)) {
+        for (const m of line.modifiers) {
+            const mName = String(m?.name || '').trim()
+            if (!mName) continue
+            const qty = Number.isInteger(m.quantity) && m.quantity > 1 ? `${m.quantity}× ` : ''
+            details.push(`${qty}${mName}`)
+        }
+    }
+    const cleanNote = String(line.notes || '').trim()
+    if (cleanNote) {
+        details.push(cleanNote.length > 48 ? `${cleanNote.slice(0, 45).trimEnd()}…` : cleanNote)
+    }
+    if (details.length === 0) return base
+    return `${base} (${details.join(', ')})`
 }

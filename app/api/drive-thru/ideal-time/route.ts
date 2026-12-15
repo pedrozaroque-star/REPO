@@ -21,12 +21,14 @@
  * @notes
  * - storeId es opcional — si no se provee, calcula para todas las tiendas DT.
  * - Requiere sesión autenticada de personal vía `verifyStaffAuth` (con soporte `CRON_SECRET`).
+ * - Protección `server-db-protection.md`: caché Single-Flight + TTL 30s, `maxDuration = 60` y bloqueo de `skipCache` masivo.
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getIdealTime } from '@/lib/drive-thru-api'
+import { getIdealTime, isMassSkipCacheRequested } from '@/lib/drive-thru-api'
 import { verifyStaffAuth } from '@/lib/auth-server'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 export async function GET(request: NextRequest) {
     const auth = await verifyStaffAuth(request)
@@ -36,7 +38,15 @@ export async function GET(request: NextRequest) {
         const searchParams = request.nextUrl.searchParams
 
         // ─── Parámetros ───
-        const storeId = searchParams.get('storeId') || undefined
+        const rawStoreId = (searchParams.get('storeId') || '').trim()
+        const storeId = rawStoreId && rawStoreId !== 'all' ? rawStoreId : undefined
+
+        if (isMassSkipCacheRequested(searchParams, { isMultiDay: true, isAllStores: !storeId })) {
+            return NextResponse.json(
+                { error: 'skipCache is blocked on 30-day historical percentile queries to protect database RAM.' },
+                { status: 400 }
+            )
+        }
 
         // ─── Obtener ideal time ───
         const result = await getIdealTime(storeId)

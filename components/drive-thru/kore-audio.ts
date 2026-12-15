@@ -91,6 +91,12 @@
  *   desde `0.0022` con refuerzo de hasta `8.5×` (`+18.6 dB`) hacia `targetRms = 0.13`, evitando que voces suaves del
  *   poste HME `0.0023–0.0074` sean aplastadas `0.55×`; en tráfico constante eleva suavemente el umbral hasta `0.0065/0.012`
  *   y acota la ganancia a `3.8×`, con limitador `Math.tanh(x * 1.05) * 0.88` sin clipping y silencio `0.0` exacto).
+ * - Blindaje Forense DSP & Mini PC 24/7 (`2026-12-15`): separación estricta `rawBandRms` (pre-AGC) vs `pcm`/`rms` (post-AGC)
+ *   con congelamiento `freezeAdaptation` durante eco de Kore; detector de estacionariedad (`relDiff <= 0.16` por `>= 28` bloques
+ *   con `bandRms <= 0.012`) + rodilla Hermite C1 continua (`agcFloorAttenuation = 0.65` -> `onsetGain`, `< 0.1 dB`);
+ *   `KoreNoiseGate.process()` ejecuta siempre el seguidor `ambientFloorRms`, histéresis Schmitt-Trigger y hangover de `19` bloques
+ *   (`608 ms` para deletreo DoorDash) aun con `enabled = false` (cero blanking, `[pcm]` íntegro); reset de `outIdx/sumSquares`
+ *   en cambio caliente de `channelMode`; y latido `BroadcastChannel` cada `2,000 ms` con expiración de lease a `5,000 ms` en `COM3`.
  */
 
 /** Nombre registrado del procesador AudioWorklet. */
@@ -135,8 +141,8 @@ export const KORE_NOISE_GATE_PREROLL_CHUNKS = 6
 /** Bloques consecutivos sobre el umbral requeridos para ABRIR el Noise Gate (2 × 32 ms = 64 ms) bloqueando clics/hiss aislados sin recortar "Sí"/"No". */
 export const KORE_NOISE_GATE_ATTACK_CHUNKS = 2
 
-/** Bloques de retención (hangover) al bajar del umbral (16 × 32 ms = 512 ms) equilibrando pausas naturales y baja latencia fin de turno. */
-export const KORE_NOISE_GATE_HOLD_CHUNKS = 16
+/** Bloques de retención (hangover) al bajar del umbral (19 × 32 ms = 608 ms) protegiendo deletreo pausado de códigos DoorDash ("0 E de elefante y B") con baja latencia fin de turno. */
+export const KORE_NOISE_GATE_HOLD_CHUNKS = 19
 
 /** Factor de histéresis Schmitt-Trigger para mantener abierto el Noise Gate una vez iniciada la frase del cliente. */
 export const KORE_NOISE_GATE_SUSTAIN_RATIO = 0.40
@@ -183,8 +189,8 @@ export const KORE_VOICE_AGC_FLOOR_EXPAND_RMS = 0.0012
 /** Techo máximo del expansor adaptativo cuando hay tráfico/motor constante en avenida diurna (`0.0065`). */
 export const KORE_VOICE_AGC_MAX_ADAPTIVE_EXPAND_RMS = 0.0065
 
-/** Factor de atenuación suave (`0.55×`, `~-5.2 dB`) aplicado a bloques estacionarios por debajo del umbral de expansor efectivo. */
-export const KORE_VOICE_AGC_FLOOR_ATTENUATION = 0.55
+/** Factor de atenuación suave (`0.65×`, `~-3.7 dB`) aplicado a bloques estacionarios por debajo del umbral de expansor efectivo. */
+export const KORE_VOICE_AGC_FLOOR_ATTENUATION = 0.65
 
 /** Umbral RMS base de inicio de energía vocal en banda `110–3800 Hz` a partir del cual opera el AGC en línea limpia (`0.0022`). */
 export const KORE_VOICE_AGC_VOCAL_ONSET_RMS = 0.0022
@@ -210,6 +216,12 @@ export const KORE_VOICE_AGC_LIMITER_CEILING = 0.88
 
 /** Canal BroadcastChannel para replicar señales físicas `Sabrent COM3` (`/A1 Talk` `CTS` + presencia Carril 1 `DSR` y Carril 2 `DCD/RI`) entre pestañas `?lane=1` y `?lane=2`. */
 export const KORE_SERIAL_BROADCAST_CHANNEL = 'teg-kore-serial-signals-v1'
+
+/** Intervalo máximo (ms) entre latidos `serial_state` emitidos por la pestaña dueña física de `Sabrent COM3`. */
+export const KORE_SERIAL_HEARTBEAT_INTERVAL_MS = 2000
+
+/** Tiempo máximo (ms) sin latido `serial_state` tras el cual la pestaña hermana expira `remoteSerialConnected` y rescata `COM3`. */
+export const KORE_SERIAL_REMOTE_LEASE_TIMEOUT_MS = 5000
 
 /** Bloques mínimos con voz activa en un turno antes de armar el envío determinista de `audioStreamEnd: true`. */
 export const KORE_TURN_END_MIN_VOICED_CHUNKS = 5
@@ -238,8 +250,8 @@ export const KORE_CASHIER_VAD_HANGOVER_MS = 600
 /** Intervalo de sondeo (ms) de señales EIA-232 (`CTS` / `DSR`) sobre Web Serial para respuesta <15 ms. */
 export const KORE_SERIAL_POLL_MS = 15
 
-/** Debounce (ms) de llegada de vehículo en `J1,3–4` (`Relay 1` / `DSR`). */
-export const KORE_VEHICLE_ARRIVE_DEBOUNCE_MS = 400
+/** Debounce (ms) de llegada de vehículo en `J1,3–4` (`Relay 1` / `DSR`) — `1100 ms` da tiempo a frenar, bajar el vidrio y abrir enlace HME antes del saludo (Incidente Orden 1257). */
+export const KORE_VEHICLE_ARRIVE_DEBOUNCE_MS = 1100
 
 /** Debounce (ms) de salida de vehículo en `J1,3–4` (`Relay 1` / `DSR`). */
 export const KORE_VEHICLE_DEPART_DEBOUNCE_MS = 1500
@@ -368,6 +380,8 @@ export class KoreVoiceBandFilter {
     private agcGain = 1.0
     private agcVocalEnvRms = 0
     private agcNoiseFloorRms = 0
+    private agcStationaryCandidateRms = 0
+    private agcStationaryStreak = 0
     private agcInitialized = false
     private pcmScratchFloat = new Float32Array(KORE_CHUNK_SAMPLES)
 
@@ -437,7 +451,84 @@ export class KoreVoiceBandFilter {
             this.agcGain = 1.0
             this.agcVocalEnvRms = 0
             this.agcNoiseFloorRms = 0
+            this.agcStationaryCandidateRms = 0
+            this.agcStationaryStreak = 0
             this.agcInitialized = false
+        }
+    }
+
+    /** Captura instantánea del estado adaptativo del AGC para restaurarlo si un bloque resultó ser eco suprimido de Kore. */
+    snapshotAgcState(): {
+        agcGain: number
+        agcVocalEnvRms: number
+        agcNoiseFloorRms: number
+        agcStationaryCandidateRms: number
+        agcStationaryStreak: number
+        agcInitialized: boolean
+    } {
+        return {
+            agcGain: this.agcGain,
+            agcVocalEnvRms: this.agcVocalEnvRms,
+            agcNoiseFloorRms: this.agcNoiseFloorRms,
+            agcStationaryCandidateRms: this.agcStationaryCandidateRms,
+            agcStationaryStreak: this.agcStationaryStreak,
+            agcInitialized: this.agcInitialized,
+        }
+    }
+
+    /** Restaura el estado adaptativo del AGC sin alterar los registros IIR de los biquads de banda vocal. */
+    restoreAgcState(snap: {
+        agcGain: number
+        agcVocalEnvRms: number
+        agcNoiseFloorRms: number
+        agcStationaryCandidateRms: number
+        agcStationaryStreak: number
+        agcInitialized: boolean
+    }): void {
+        this.agcGain = snap.agcGain
+        this.agcVocalEnvRms = snap.agcVocalEnvRms
+        this.agcNoiseFloorRms = snap.agcNoiseFloorRms
+        this.agcStationaryCandidateRms = snap.agcStationaryCandidateRms
+        this.agcStationaryStreak = snap.agcStationaryStreak
+        this.agcInitialized = snap.agcInitialized
+    }
+
+    /** Mide el RMS pre-AGC de un bloque PCM16 ya filtrado en banda vocal sin mutar estado interno. */
+    measureBandOnlyRms(pcm: ArrayBuffer): number {
+        const sampleCount = Math.floor(pcm.byteLength / 2)
+        if (sampleCount <= 0) return 0
+        const inView = new DataView(pcm, 0, sampleCount * 2)
+        let sumSq = 0
+        for (let i = 0; i < sampleCount; i++) {
+            const v = inView.getInt16(i * 2, true) / 32768
+            sumSq += v * v
+        }
+        return Math.sqrt(sumSq / sampleCount)
+    }
+
+    /** Aplica únicamente los biquads Butterworth 110–3800 Hz (sin AGC) devolviendo el bloque PCM16 filtrado y su `rawBandRms`. */
+    filterBandOnlyPcm16Chunk(pcm: ArrayBuffer, outBuffer?: ArrayBuffer): { pcm: ArrayBuffer; rawBandRms: number } {
+        const sampleCount = Math.floor(pcm.byteLength / 2)
+        if (sampleCount <= 0) {
+            return { pcm: outBuffer && outBuffer.byteLength === 0 ? outBuffer : new ArrayBuffer(0), rawBandRms: 0 }
+        }
+        const targetBuf =
+            outBuffer && outBuffer.byteLength === sampleCount * 2 ? outBuffer : new ArrayBuffer(sampleCount * 2)
+        const inView = new DataView(pcm, 0, sampleCount * 2)
+        const outView = new DataView(targetBuf, 0, sampleCount * 2)
+        let bandSumSq = 0
+        for (let i = 0; i < sampleCount; i++) {
+            const rawFloat = inView.getInt16(i * 2, true) / 32768
+            const y = this.processSample(rawFloat)
+            const clamped = y > 1 ? 1 : y < -1 ? -1 : y
+            const int16 = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767)
+            outView.setInt16(i * 2, int16, true)
+            const q = int16 / 32768
+            bandSumSq += q * q
+        }
+        return {
+            pcm: targetBuf,
+            rawBandRms: Math.sqrt(bandSumSq / sampleCount),
         }
     }
 
@@ -449,6 +540,8 @@ export class KoreVoiceBandFilter {
         this.agcGain = 1.0
         this.agcVocalEnvRms = 0
         this.agcNoiseFloorRms = 0
+        this.agcStationaryCandidateRms = 0
+        this.agcStationaryStreak = 0
         this.agcInitialized = false
     }
 
@@ -487,9 +580,14 @@ export class KoreVoiceBandFilter {
      * Aplica in-place el AGC Vocal Suave con Expansor de Piso + limitador suave `Math.tanh(x * 1.05) * 0.88`
      * sobre un bloque ya filtrado en banda vocal, preservando silencio digital exacto `0.0` (`-∞ dB`).
      */
-    applyAgcFloat32InPlace(samples: Float32Array, precomputedBandRms?: number): number {
+    applyAgcFloat32InPlace(
+        samples: Float32Array,
+        precomputedBandRms?: number,
+        opts?: { freezeAdaptation?: boolean }
+    ): number {
         const len = samples.length
         if (len === 0) return 0
+        const freezeAdaptation = opts?.freezeAdaptation === true
 
         let bandRms = precomputedBandRms
         if (typeof bandRms !== 'number' || !Number.isFinite(bandRms) || bandRms < 0) {
@@ -518,24 +616,51 @@ export class KoreVoiceBandFilter {
             for (let i = 0; i < len; i++) {
                 samples[i] = 0
             }
-            this.agcVocalEnvRms *= 0.85
-            if (this.agcVocalEnvRms < 0.001) this.agcVocalEnvRms = 0
-            this.agcNoiseFloorRms *= 0.90
-            if (this.agcNoiseFloorRms < 1e-6) this.agcNoiseFloorRms = 0
-            if (this.agcInitialized) {
-                this.agcGain = this.agcGain * 0.72 + 0.28
-                if (Math.abs(this.agcGain - 1.0) < 1e-4) this.agcGain = 1.0
+            if (!freezeAdaptation) {
+                this.agcVocalEnvRms *= 0.85
+                if (this.agcVocalEnvRms < 0.001) this.agcVocalEnvRms = 0
+                this.agcNoiseFloorRms *= 0.90
+                if (this.agcNoiseFloorRms < 1e-6) this.agcNoiseFloorRms = 0
+                this.agcStationaryCandidateRms = 0
+                this.agcStationaryStreak = 0
+                if (this.agcInitialized) {
+                    this.agcGain = this.agcGain * 0.72 + 0.28
+                    if (Math.abs(this.agcGain - 1.0) < 1e-4) this.agcGain = 1.0
+                }
             }
             return 0
         }
 
-        // Seguimiento asimétrico del piso de ruido real (baja rápido en silencio HME 0.0001–0.0005; sube muy lento solo ante tráfico constante <= 0.010)
-        if (this.agcNoiseFloorRms === 0) {
-            this.agcNoiseFloorRms = Math.min(0.004, bandRms)
-        } else if (bandRms < this.agcNoiseFloorRms) {
-            this.agcNoiseFloorRms = this.agcNoiseFloorRms * 0.82 + bandRms * 0.18
-        } else if (bandRms <= 0.010 && bandRms <= this.agcNoiseFloorRms * 2.5) {
-            this.agcNoiseFloorRms = this.agcNoiseFloorRms * 0.985 + bandRms * 0.015
+        // Detector de estacionariedad (DSP-03): desbloquea convergencia ascendente de agcNoiseFloorRms cuando llega
+        // un motor en ralentí / tráfico estable (bandRms <= 0.012, relDiff <= 0.16 por >= 28 bloques ~900 ms) tras línea silenciosa,
+        // sin adaptarse jamás a sílabas humanas moduladas ni al eco suprimido de Kore (freezeAdaptation).
+        if (!freezeAdaptation) {
+            const relDiff =
+                this.agcStationaryCandidateRms > 0
+                    ? Math.abs(bandRms - this.agcStationaryCandidateRms) / this.agcStationaryCandidateRms
+                    : 0
+            if (bandRms <= 0.012 && relDiff <= 0.16) {
+                this.agcStationaryStreak = Math.min(120, this.agcStationaryStreak + 1)
+                this.agcStationaryCandidateRms =
+                    this.agcStationaryCandidateRms <= 0
+                        ? bandRms
+                        : this.agcStationaryCandidateRms * 0.88 + bandRms * 0.12
+            } else {
+                this.agcStationaryStreak = Math.max(0, this.agcStationaryStreak - 4)
+                this.agcStationaryCandidateRms = bandRms
+            }
+
+            if (this.agcNoiseFloorRms === 0) {
+                this.agcNoiseFloorRms = Math.min(0.004, bandRms)
+            } else if (bandRms < this.agcNoiseFloorRms) {
+                this.agcNoiseFloorRms = this.agcNoiseFloorRms * 0.82 + bandRms * 0.18
+            } else if (
+                (bandRms <= 0.010 && bandRms <= this.agcNoiseFloorRms * 2.5) ||
+                (bandRms <= 0.012 && this.agcStationaryStreak >= 28)
+            ) {
+                const upAlpha = this.agcStationaryStreak >= 28 ? 0.10 : 0.015
+                this.agcNoiseFloorRms = this.agcNoiseFloorRms * (1 - upAlpha) + bandRms * upAlpha
+            }
         }
 
         // Umbrales y techo de ganancia adaptativos al piso de ruido real:
@@ -560,43 +685,56 @@ export class KoreVoiceBandFilter {
                       )
                   )
 
-        let desiredGain = 1.0
-        if (bandRms < effExpandRms) {
-            // Ruido estacionario real (< effExpandRms): expansor suave 0.55×
-            this.agcVocalEnvRms *= 0.86
-            if (this.agcVocalEnvRms < 0.001) this.agcVocalEnvRms = 0
-            desiredGain = this.agcFloorAttenuation
-        } else if (bandRms >= effVocalOnsetRms) {
-            // Energía vocal (>= effVocalOnsetRms): envolvente suave hacia targetRms = 0.13 con techo adaptativo effMaxGain
-            if (this.agcVocalEnvRms <= 0) {
-                this.agcVocalEnvRms = bandRms
-            } else if (bandRms > this.agcVocalEnvRms) {
-                this.agcVocalEnvRms = this.agcVocalEnvRms * 0.50 + bandRms * 0.50
-            } else {
-                this.agcVocalEnvRms = this.agcVocalEnvRms * 0.82 + bandRms * 0.18
-            }
-            const refRms = Math.max(this.agcVocalEnvRms, bandRms * 0.90)
-            const rawGain = this.agcTargetRms / Math.max(1e-6, refRms)
-            desiredGain = Math.min(effMaxGain, Math.max(KORE_VOICE_AGC_MIN_VOCAL_GAIN, rawGain))
-        } else {
-            // Rodilla suave [effExpandRms, effVocalOnsetRms): interpolación Hermite C1 entre 0.55× y 1.35× para no cortar sílabas suaves iniciales
-            this.agcVocalEnvRms *= 0.90
-            if (this.agcVocalEnvRms < 0.001) this.agcVocalEnvRms = 0
-            const span = Math.max(1e-6, effVocalOnsetRms - effExpandRms)
-            const t = (bandRms - effExpandRms) / span
-            const smoothT = t * t * (3 - 2 * t)
-            desiredGain = this.agcFloorAttenuation + (1.0 - this.agcFloorAttenuation) * smoothT
-        }
-
-        // Protección instantánea ante transitorio fuerte (ej. grito repentino 0.35 RMS tras voz suave con ganancia 8×):
-        // evita que startGain viejo empuje el bloque al limitador tanh mientras conserva rampa suave en voz normal.
-        const rawStartGain = this.agcInitialized ? this.agcGain : desiredGain
         const peakSafeCap = bandRms > 0.08 ? Math.max(KORE_VOICE_AGC_MIN_VOCAL_GAIN, 0.32 / bandRms) : effMaxGain
-        const startGain = Math.min(rawStartGain, peakSafeCap)
-        const alpha = desiredGain < startGain ? 0.88 : 0.78
-        const endGain = this.agcInitialized ? startGain + (desiredGain - startGain) * alpha : desiredGain
-        this.agcGain = endGain
-        this.agcInitialized = true
+        let startGain: number
+        let endGain: number
+
+        if (freezeAdaptation) {
+            const frozenGain = Math.min(this.agcInitialized ? this.agcGain : 1.0, peakSafeCap)
+            startGain = frozenGain
+            endGain = frozenGain
+        } else {
+            let desiredGain = 1.0
+            if (bandRms < effExpandRms) {
+                // Ruido estacionario real (< effExpandRms): expansor suave 0.65×
+                this.agcVocalEnvRms *= 0.86
+                if (this.agcVocalEnvRms < 0.001) this.agcVocalEnvRms = 0
+                desiredGain = this.agcFloorAttenuation
+            } else if (bandRms >= effVocalOnsetRms) {
+                // Energía vocal (>= effVocalOnsetRms): envolvente suave hacia targetRms = 0.13 con techo adaptativo effMaxGain
+                if (this.agcVocalEnvRms <= 0) {
+                    this.agcVocalEnvRms = bandRms
+                } else if (bandRms > this.agcVocalEnvRms) {
+                    this.agcVocalEnvRms = this.agcVocalEnvRms * 0.50 + bandRms * 0.50
+                } else {
+                    this.agcVocalEnvRms = this.agcVocalEnvRms * 0.82 + bandRms * 0.18
+                }
+                const refRms = Math.max(this.agcVocalEnvRms, bandRms * 0.90)
+                const rawGain = this.agcTargetRms / Math.max(1e-6, refRms)
+                desiredGain = Math.min(effMaxGain, Math.max(KORE_VOICE_AGC_MIN_VOCAL_GAIN, rawGain))
+            } else {
+                // Rodilla suave Hermite C1 continua [effExpandRms, effVocalOnsetRms) (DSP-06):
+                // interpola desde agcFloorAttenuation (0.65×) hacia onsetGain, eliminando el escalón de +18.6 dB a < 0.1 dB
+                this.agcVocalEnvRms *= 0.90
+                if (this.agcVocalEnvRms < 0.001) this.agcVocalEnvRms = 0
+                const onsetGain = Math.min(
+                    effMaxGain,
+                    Math.max(1.0, this.agcTargetRms / Math.max(1e-6, effVocalOnsetRms))
+                )
+                const span = Math.max(1e-6, effVocalOnsetRms - effExpandRms)
+                const t = (bandRms - effExpandRms) / span
+                const smoothT = t * t * (3 - 2 * t)
+                desiredGain = this.agcFloorAttenuation + (onsetGain - this.agcFloorAttenuation) * smoothT
+            }
+
+            // Protección instantánea ante transitorio fuerte (ej. grito repentino 0.35 RMS tras voz suave con ganancia 8×)
+            const rawStartGain = this.agcInitialized ? this.agcGain : desiredGain
+            startGain = Math.min(rawStartGain, peakSafeCap)
+            const alpha = desiredGain < startGain ? 0.88 : 0.78
+            endGain = this.agcInitialized ? startGain + (desiredGain - startGain) * alpha : desiredGain
+            this.agcGain = endGain
+            this.agcInitialized = true
+        }
 
         const gainDelta = endGain - startGain
         const invLen = 1 / len
@@ -626,10 +764,18 @@ export class KoreVoiceBandFilter {
      * Aplica únicamente el AGC Vocal Suave + Expansor de Piso sobre un bloque PCM16 que ya fue filtrado por los biquads
      * `110–3800 Hz` dentro del `AudioWorklet` (`voiceBandFiltered === true`), evitando doble filtrado IIR.
      */
-    applyAgcPcm16Chunk(pcm: ArrayBuffer, outBuffer?: ArrayBuffer): { pcm: ArrayBuffer; rms: number } {
+    applyAgcPcm16Chunk(
+        pcm: ArrayBuffer,
+        outBuffer?: ArrayBuffer,
+        opts?: { freezeAdaptation?: boolean }
+    ): { pcm: ArrayBuffer; rms: number; rawBandRms: number } {
         const sampleCount = Math.floor(pcm.byteLength / 2)
         if (sampleCount <= 0) {
-            return { pcm: outBuffer && outBuffer.byteLength === 0 ? outBuffer : new ArrayBuffer(0), rms: 0 }
+            return {
+                pcm: outBuffer && outBuffer.byteLength === 0 ? outBuffer : new ArrayBuffer(0),
+                rms: 0,
+                rawBandRms: 0,
+            }
         }
         const targetBuf =
             outBuffer && outBuffer.byteLength === sampleCount * 2 ? outBuffer : new ArrayBuffer(sampleCount * 2)
@@ -645,17 +791,18 @@ export class KoreVoiceBandFilter {
             scratch[i] = v
             bandSumSq += v * v
         }
-        const rms = this.applyAgcFloat32InPlace(scratch, Math.sqrt(bandSumSq / sampleCount))
+        const rawBandRms = Math.sqrt(bandSumSq / sampleCount)
+        const rms = this.applyAgcFloat32InPlace(scratch, rawBandRms, opts)
         for (let i = 0; i < sampleCount; i++) {
             const s = scratch[i]
             const int16 = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767)
             outView.setInt16(i * 2, int16, true)
         }
-        return { pcm: targetBuf, rms }
+        return { pcm: targetBuf, rms, rawBandRms }
     }
 
     /** Filtra un buffer `Float32Array` in-place (Biquads 110–3800 Hz + AGC Vocal Suave si `enableAgc`) y devuelve el RMS resultante. */
-    processFloat32InPlace(samples: Float32Array): number {
+    processFloat32InPlace(samples: Float32Array, opts?: { freezeAdaptation?: boolean }): number {
         const len = samples.length
         if (len === 0) return 0
         let bandSumSq = 0
@@ -664,14 +811,22 @@ export class KoreVoiceBandFilter {
             samples[i] = y
             bandSumSq += y * y
         }
-        return this.applyAgcFloat32InPlace(samples, Math.sqrt(bandSumSq / len))
+        return this.applyAgcFloat32InPlace(samples, Math.sqrt(bandSumSq / len), opts)
     }
 
-    /** Filtra un bloque PCM16 little-endian (`Int16`) en banda vocal + AGC Vocal Suave y devuelve el `ArrayBuffer` resultante + su `rms`. */
-    processPcm16Chunk(pcm: ArrayBuffer, outBuffer?: ArrayBuffer): { pcm: ArrayBuffer; rms: number } {
+    /** Filtra un bloque PCM16 little-endian (`Int16`) en banda vocal + AGC Vocal Suave y devuelve el `ArrayBuffer` resultante + `rms` post-AGC + `rawBandRms` pre-AGC. */
+    processPcm16Chunk(
+        pcm: ArrayBuffer,
+        outBuffer?: ArrayBuffer,
+        opts?: { freezeAdaptation?: boolean }
+    ): { pcm: ArrayBuffer; rms: number; rawBandRms: number } {
         const sampleCount = Math.floor(pcm.byteLength / 2)
         if (sampleCount <= 0) {
-            return { pcm: outBuffer && outBuffer.byteLength === 0 ? outBuffer : new ArrayBuffer(0), rms: 0 }
+            return {
+                pcm: outBuffer && outBuffer.byteLength === 0 ? outBuffer : new ArrayBuffer(0),
+                rms: 0,
+                rawBandRms: 0,
+            }
         }
         const targetBuf =
             outBuffer && outBuffer.byteLength === sampleCount * 2 ? outBuffer : new ArrayBuffer(sampleCount * 2)
@@ -688,7 +843,8 @@ export class KoreVoiceBandFilter {
             scratch[i] = y
             bandSumSq += y * y
         }
-        const rms = this.applyAgcFloat32InPlace(scratch, Math.sqrt(bandSumSq / sampleCount))
+        const rawBandRms = Math.sqrt(bandSumSq / sampleCount)
+        const rms = this.applyAgcFloat32InPlace(scratch, rawBandRms, opts)
         for (let i = 0; i < sampleCount; i++) {
             const s = scratch[i]
             const int16 = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767)
@@ -697,6 +853,7 @@ export class KoreVoiceBandFilter {
         return {
             pcm: targetBuf,
             rms,
+            rawBandRms,
         }
     }
 }
@@ -952,6 +1109,10 @@ class KorePcm16Capture extends AudioWorkletProcessor {
             this.dcPrevIn = 0;
             this.dcPrevOut = 0;
             this.vbMain.fill(0);
+            this.outIdx = 0;
+            this.sumSquares = 0;
+            this.leftSumSquares = 0;
+            this.rightSumSquares = 0;
           }
         }
       };
@@ -1160,9 +1321,10 @@ export function decodePcm16ToFloat32(bytes: Uint8Array): Float32Array {
  * Mezcla dos bloques PCM16 little-endian a 16 kHz muestra por muestra con saturación suave
  * (`[-32768, 32767]`), manteniendo intacta la cadencia de reloj de `realtimeInput.audio`.
  */
-export function mixPcm16Buffers(primary: ArrayBuffer, secondary: ArrayBuffer): ArrayBuffer {
+export function mixPcm16Buffers(primary: ArrayBuffer, secondary: ArrayBuffer, secondaryGain = 1): ArrayBuffer {
     if (secondary.byteLength === 0) return primary
-    if (primary.byteLength === 0) return secondary
+    const safeSecGain = Number.isFinite(secondaryGain) && secondaryGain > 0 ? secondaryGain : 1
+    if (primary.byteLength === 0 && safeSecGain === 1) return secondary
     const samples = Math.floor(Math.max(primary.byteLength, secondary.byteLength) / 2)
     const pSamples = Math.floor(primary.byteLength / 2)
     const sSamples = Math.floor(secondary.byteLength / 2)
@@ -1172,7 +1334,8 @@ export function mixPcm16Buffers(primary: ArrayBuffer, secondary: ArrayBuffer): A
     const oView = new DataView(out)
     for (let i = 0; i < samples; i++) {
         const a = i < pSamples ? pView.getInt16(i * 2, true) : 0
-        const b = i < sSamples ? sView.getInt16(i * 2, true) : 0
+        const rawB = i < sSamples ? sView.getInt16(i * 2, true) : 0
+        const b = safeSecGain === 1 ? rawB : Math.round(rawB * safeSecGain)
         const sum = a + b
         const clamped = sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum
         oView.setInt16(i * 2, clamped, true)
@@ -1634,9 +1797,12 @@ export class KoreNoiseGate {
         return Math.min(0.025, Math.max(0.013, this.primarySpeakerPeakRms * 0.24))
     }
 
-    /** Umbral dinámico efectivo de APERTURA considerando el piso adaptativo de TV/fondo (`ambientFloorRms`). */
+    private stationaryMotorCandidateRms = 0
+    private stationaryMotorStreak = 0
+
+    /** Umbral dinámico efectivo de APERTURA considerando el piso adaptativo de TV/motor (`ambientFloorRms`), activo aun con `enabled = false`. */
     get effectiveThresholdRms(): number {
-        if (!this.enabled || this.threshold <= 0) return this.threshold
+        if (this.threshold <= 0) return 0
         const dynamic = Math.max(this.threshold, this.ambientFloorRms * KORE_NOISE_GATE_FLOOR_MULTIPLIER)
         return Math.min(KORE_NOISE_GATE_MAX_EFFECTIVE_RMS, Math.max(this.threshold, dynamic))
     }
@@ -1644,11 +1810,11 @@ export class KoreNoiseGate {
     /**
      * Umbral de SOSTENIMIENTO (histéresis Schmitt-Trigger) una vez que el cliente ya abrió el gate.
      * Cuando `ambientFloorRms > 0` (motor ralentí / tráfico en poste HME sin DSP), escala sobre
-     * `ambientFloorRms * 1.18` (tope `0.028` y `<= openThr * 0.82`) para cerrar limpiamente en `512 ms`
-     * en lugar de quedar pegado `3.68 s` hasta `forcedTvCut`.
+     * `ambientFloorRms * 1.18` (tope `0.028` y `<= openThr * 0.82`) para cerrar limpiamente tras el hangover
+     * tanto con `enabled = true` como con `enabled = false` (cero blanking).
      */
     get sustainThresholdRms(): number {
-        if (!this.enabled || this.threshold <= 0) return this.threshold
+        if (this.threshold <= 0) return 0
         const openThr = this.effectiveThresholdRms
         const quietSustain = Math.min(
             KORE_NOISE_GATE_MAX_SUSTAIN_RMS,
@@ -1667,6 +1833,7 @@ export class KoreNoiseGate {
     setEnabled(enabled: boolean): void {
         this.enabled = Boolean(enabled)
         if (!this.enabled) {
+            this.open = false
             this.preRollQueue = []
             this.holdRemaining = 0
             this.attackConsecutiveChunks = 0
@@ -1680,6 +1847,10 @@ export class KoreNoiseGate {
             this.closedStreakChunks = 0
             this.continuousOpenWithoutNearPeakChunks = 0
             this.recentOpenAvgRms = 0
+            this.postSpeechSilenceChunks = 0
+            this.idleKeepaliveCounter = 0
+            this.stationaryMotorCandidateRms = 0
+            this.stationaryMotorStreak = 0
             this.primarySpeakerPeakRms = 0
             this.primarySpeakerSamples = 0
         }
@@ -1762,6 +1933,8 @@ export class KoreNoiseGate {
         this.recentOpenAvgRms = 0
         this.postSpeechSilenceChunks = 0
         this.idleKeepaliveCounter = 0
+        this.stationaryMotorCandidateRms = 0
+        this.stationaryMotorStreak = 0
         this.primarySpeakerPeakRms = 0
         this.primarySpeakerSamples = 0
     }
@@ -1785,7 +1958,7 @@ export class KoreNoiseGate {
 
     process(pcm: ArrayBuffer, rms: number): KoreNoiseGateResult {
         const safeRms = Number.isFinite(rms) && rms >= 0 ? rms : 0
-        if (!this.enabled || this.threshold <= 0) {
+        if (this.threshold <= 0) {
             const active = safeRms >= KORE_DEFAULT_NOISE_GATE_RMS
             const speechJustEnded = this.open && !active
             this.open = active
@@ -1793,7 +1966,7 @@ export class KoreNoiseGate {
             return {
                 chunksToSend: [pcm],
                 effectiveRms: safeRms,
-                effectiveThresholdRms: this.threshold,
+                effectiveThresholdRms: 0,
                 ambientFloorRms: 0,
                 gated: false,
                 speechActive: active,
@@ -1802,6 +1975,9 @@ export class KoreNoiseGate {
             }
         }
 
+        // DSP-03: Aun con this.enabled === false (passthrough sin blanking por orden de Carlos),
+        // ejecutamos SIEMPRE el rastreador adaptativo ambientFloorRms, histéresis Schmitt-Trigger y hangover!
+        const passthroughAllAudio = !this.enabled
         const maxFloor = KORE_NOISE_GATE_MAX_EFFECTIVE_RMS / KORE_NOISE_GATE_FLOOR_MULTIPLIER
         const priorRolling = this.rollingOpenRms > 0 ? this.rollingOpenRms : safeRms
         // Línea base acotada al rango far-field (`maxFloor`): así un cliente cercano hablando fuerte y estable
@@ -1810,6 +1986,32 @@ export class KoreNoiseGate {
         const farFieldBaseline = Math.min(priorRolling, maxFloor)
         const hasCrestPeak =
             safeRms >= Math.max(KORE_NOISE_GATE_MIN_CREST_PEAK_RMS, farFieldBaseline * KORE_NOISE_GATE_CREST_MULTIPLIER)
+
+        // Detector rápido de motor/ventilador estacionario (safeRms <= 0.014, varianza <= 16% por >= 16 bloques ~512 ms sin cresta vocal):
+        // eleva ambientFloorRms aunque el motor esté justo en >= 0.0080 para que speechActive jamás quede pegado en true
+        const motorRelDiff =
+            this.stationaryMotorCandidateRms > 0
+                ? Math.abs(safeRms - this.stationaryMotorCandidateRms) / this.stationaryMotorCandidateRms
+                : 0
+        if (!hasCrestPeak && safeRms >= this.threshold * 0.55 && safeRms <= 0.014 && motorRelDiff <= 0.16) {
+            this.stationaryMotorStreak = Math.min(120, this.stationaryMotorStreak + 1)
+            this.stationaryMotorCandidateRms =
+                this.stationaryMotorCandidateRms <= 0
+                    ? safeRms
+                    : this.stationaryMotorCandidateRms * 0.86 + safeRms * 0.14
+            if (this.stationaryMotorStreak >= 16) {
+                const targetFloor = Math.min(maxFloor, this.stationaryMotorCandidateRms * 0.94)
+                if (targetFloor > this.ambientFloorRms) {
+                    this.ambientFloorRms =
+                        this.ambientFloorRms === 0
+                            ? targetFloor * 0.85
+                            : this.ambientFloorRms * 0.84 + targetFloor * 0.16
+                }
+            }
+        } else {
+            this.stationaryMotorStreak = Math.max(0, this.stationaryMotorStreak - 4)
+            this.stationaryMotorCandidateRms = safeRms
+        }
 
         if (safeRms < this.threshold * 0.85) {
             this.quietStreakChunks += 1
@@ -1856,6 +2058,19 @@ export class KoreNoiseGate {
             this.attackConsecutiveChunks += 1
             this.attackValleyGrace = 1
             if (this.attackConsecutiveChunks < this.attackChunks) {
+                if (passthroughAllAudio) {
+                    return {
+                        chunksToSend: [pcm],
+                        effectiveRms: safeRms,
+                        effectiveThresholdRms: baseOpenThreshold,
+                        openThresholdRms: openThreshold,
+                        ambientFloorRms: this.ambientFloorRms,
+                        gated: false,
+                        speechActive: false,
+                        speechJustEnded: false,
+                        forcedTvCut: false,
+                    }
+                }
                 this.pushPreRoll(pcm)
                 let pendingSilence: ArrayBuffer[] = []
                 if (this.postSpeechSilenceChunks > 0) {
@@ -1921,12 +2136,12 @@ export class KoreNoiseGate {
                 this.recentOpenAvgRms = 0
                 this.preRollQueue = []
                 return {
-                    chunksToSend: [this.getSilence(pcm.byteLength)],
-                    effectiveRms: 0,
+                    chunksToSend: passthroughAllAudio ? [pcm] : [this.getSilence(pcm.byteLength)],
+                    effectiveRms: passthroughAllAudio ? safeRms : 0,
                     effectiveThresholdRms: this.effectiveThresholdRms,
                     openThresholdRms: Math.max(this.effectiveThresholdRms, companionOpenFloor),
                     ambientFloorRms: this.ambientFloorRms,
-                    gated: true,
+                    gated: !passthroughAllAudio,
                     speechActive: false,
                     speechJustEnded: true,
                     forcedTvCut: true,
@@ -1935,7 +2150,10 @@ export class KoreNoiseGate {
         }
 
         if (safeRms >= activeThreshold) {
-            const chunksToSend = !this.open && this.preRollQueue.length > 0 ? [...this.preRollQueue, pcm] : [pcm]
+            const chunksToSend =
+                !passthroughAllAudio && !this.open && this.preRollQueue.length > 0
+                    ? [...this.preRollQueue, pcm]
+                    : [pcm]
             this.preRollQueue = []
             this.open = true
             this.attackConsecutiveChunks = 0
@@ -2010,6 +2228,22 @@ export class KoreNoiseGate {
                 }
             } else if (stationaryTarget > this.ambientFloorRms) {
                 this.ambientFloorRms = this.ambientFloorRms * 0.94 + stationaryTarget * 0.06
+            }
+        }
+        if (passthroughAllAudio) {
+            this.preRollQueue = []
+            this.postSpeechSilenceChunks = 0
+            this.idleKeepaliveCounter = 0
+            return {
+                chunksToSend: [pcm],
+                effectiveRms: safeRms,
+                effectiveThresholdRms: this.effectiveThresholdRms,
+                openThresholdRms: Math.max(this.effectiveThresholdRms, this.getCompanionBargeInFloorRms()),
+                ambientFloorRms: this.ambientFloorRms,
+                gated: false,
+                speechActive: false,
+                speechJustEnded,
+                forcedTvCut: false,
             }
         }
         this.pushPreRoll(pcm)
@@ -2699,6 +2933,10 @@ export interface KoreHeadsetSignalMonitorOptions {
     /** Nombre del canal BroadcastChannel (por defecto `KORE_SERIAL_BROADCAST_CHANNEL`). */
     broadcastChannelName?: string
     pollIntervalMs?: number
+    /** Intervalo (ms) de latido BroadcastChannel desde el dueño físico de COM3 (por defecto 2000 ms). */
+    heartbeatIntervalMs?: number
+    /** Expiración (ms) de remoteSerialConnected si el dueño físico muere sin cerrar COM3 (por defecto 5000 ms). */
+    remoteLeaseTimeoutMs?: number
     vehicleArriveDebounceMs?: number
     vehicleDepartDebounceMs?: number
     onHeadsetTalkChange?: (active: boolean, origin: KoreHeadsetSignalOrigin) => void
@@ -2738,8 +2976,12 @@ export class KoreHeadsetSignalMonitor {
     private broadcastChannel: BroadcastChannel | null = null
     private remoteOwnerId: string | null = null
     private remoteSerialConnected = false
+    private remoteLastSeenMs = 0
+    private lastBroadcastAtMs = 0
     private remoteTalkActive = false
     private pollTimer: ReturnType<typeof setInterval> | null = null
+    private ownerHeartbeatTimer: ReturnType<typeof setInterval> | null = null
+    private remoteLeaseTimer: ReturnType<typeof setInterval> | null = null
     private pollInFlight = false
     private stopped = false
     private consecutivePollErrors = 0
@@ -2767,6 +3009,7 @@ export class KoreHeadsetSignalMonitor {
     }
 
     get isSerialConnected(): boolean {
+        this.checkRemoteLeaseExpiration()
         return this.port !== null || this.remoteSerialConnected
     }
 
@@ -2775,7 +3018,52 @@ export class KoreHeadsetSignalMonitor {
     }
 
     get isRemoteSerialBridged(): boolean {
+        this.checkRemoteLeaseExpiration()
         return this.port === null && this.remoteSerialConnected
+    }
+
+    /**
+     * Expira `remoteSerialConnected` si pasaron `> 5,000 ms` (`remoteLeaseTimeoutMs`) sin latido `serial_state`
+     * de la pestaña hermana, permitiendo que esta pestaña reclame `Sabrent COM3` automáticamente si la otra crasheó.
+     */
+    checkRemoteLeaseExpiration(nowMs = Date.now()): boolean {
+        if (this.port !== null || !this.remoteSerialConnected) return false
+        const leaseTimeoutMs = Math.max(500, this.opts.remoteLeaseTimeoutMs ?? KORE_SERIAL_REMOTE_LEASE_TIMEOUT_MS)
+        if (this.remoteLastSeenMs > 0 && nowMs - this.remoteLastSeenMs > leaseTimeoutMs) {
+            this.clearRemoteLeaseWatchdog()
+            const hadRemoteTalk = this.remoteTalkActive
+            this.remoteOwnerId = null
+            this.remoteSerialConnected = false
+            this.remoteLastSeenMs = 0
+            this.remoteTalkActive = false
+            this.remoteCar1Present = null
+            this.remoteCar2Present = null
+            if (hadRemoteTalk) {
+                this.updateCombinedTalk('broadcast_cts')
+            }
+            this.opts.onSerialStatusChange?.(false)
+            return true
+        }
+        return false
+    }
+
+    private ensureRemoteLeaseWatchdog(): void {
+        if (this.remoteLeaseTimer !== null || this.stopped) return
+        const checkEveryMs = Math.min(1000, Math.max(250, Math.floor((this.opts.remoteLeaseTimeoutMs ?? KORE_SERIAL_REMOTE_LEASE_TIMEOUT_MS) / 4)))
+        this.remoteLeaseTimer = setInterval(() => {
+            if (this.stopped || this.port !== null || !this.remoteSerialConnected) {
+                this.clearRemoteLeaseWatchdog()
+                return
+            }
+            this.checkRemoteLeaseExpiration(Date.now())
+        }, checkEveryMs)
+    }
+
+    private clearRemoteLeaseWatchdog(): void {
+        if (this.remoteLeaseTimer !== null) {
+            clearInterval(this.remoteLeaseTimer)
+            this.remoteLeaseTimer = null
+        }
     }
 
     get isHeadsetTalkActive(): boolean {
@@ -2876,6 +3164,7 @@ export class KoreHeadsetSignalMonitor {
         if (!this.broadcastChannel) return
         try {
             const connected = !forceDisconnected && this.port !== null
+            this.lastBroadcastAtMs = nowMs
             this.broadcastChannel.postMessage({
                 type: 'serial_state',
                 senderId: this.instanceId,
@@ -2890,14 +3179,16 @@ export class KoreHeadsetSignalMonitor {
         }
     }
 
-    private applyRemoteBroadcastState(msg: KoreSerialBroadcastMessage): void {
+    private applyRemoteBroadcastState(msg: KoreSerialBroadcastMessage, nowMs = Date.now()): void {
         const nextConnected = Boolean(msg.serialConnected)
         if (!nextConnected) {
             if (this.remoteOwnerId && this.remoteOwnerId !== msg.senderId) return
+            this.clearRemoteLeaseWatchdog()
             const wasConnected = this.remoteSerialConnected
             const hadRemoteTalk = this.remoteTalkActive
             this.remoteOwnerId = null
             this.remoteSerialConnected = false
+            this.remoteLastSeenMs = 0
             this.remoteTalkActive = false
             this.remoteCar1Present = null
             this.remoteCar2Present = null
@@ -2911,8 +3202,10 @@ export class KoreHeadsetSignalMonitor {
         }
 
         this.remoteOwnerId = msg.senderId
+        this.remoteLastSeenMs = nowMs
         const wasConnected = this.remoteSerialConnected
         this.remoteSerialConnected = true
+        this.ensureRemoteLeaseWatchdog()
         if (!wasConnected) {
             this.opts.onSerialStatusChange?.(true)
         }
@@ -3037,9 +3330,11 @@ export class KoreHeadsetSignalMonitor {
             try { await selectedPort.close() } catch { /* noop */ }
             return
         }
+        this.clearRemoteLeaseWatchdog()
         this.port = selectedPort
         this.remoteOwnerId = null
         this.remoteSerialConnected = false
+        this.remoteLastSeenMs = 0
         this.remoteTalkActive = false
         this.consecutivePollErrors = 0
         this.vehiclePresent = null
@@ -3052,15 +3347,21 @@ export class KoreHeadsetSignalMonitor {
         this.broadcastSerialState(Date.now())
 
         const intervalMs = Math.max(8, this.opts.pollIntervalMs ?? KORE_SERIAL_POLL_MS)
+        const hbIntervalMs = Math.max(250, this.opts.heartbeatIntervalMs ?? KORE_SERIAL_HEARTBEAT_INTERVAL_MS)
         await this.pollSerialOnce(Date.now())
         if (this.stopped || !this.port) return
         this.pollTimer = setInterval(() => {
             void this.pollSerialOnce(Date.now())
         }, intervalMs)
+        this.ownerHeartbeatTimer = setInterval(() => {
+            if (this.stopped || !this.port) return
+            this.broadcastSerialState(Date.now())
+        }, hbIntervalMs)
     }
 
     /** Intenta reconectar silenciosamente un puerto Web Serial ya autorizado (`navigator.serial.getPorts()`) sin robar el bloqueo exclusivo de otra pestaña activa. */
-    async tryAutoReconnectSerialPort(): Promise<boolean> {
+    async tryAutoReconnectSerialPort(nowMs = Date.now()): Promise<boolean> {
+        this.checkRemoteLeaseExpiration(nowMs)
         if (this.port || this.remoteSerialConnected) return true
         if (typeof navigator === 'undefined') return false
         const nav = navigator as unknown as { serial?: { getPorts?: () => Promise<KoreSerialPortLike[]> } }
@@ -3179,7 +3480,8 @@ export class KoreHeadsetSignalMonitor {
             }
         }
 
-        if (broadcastDirty && this.port !== null) {
+        const hbIntervalMs = Math.max(250, this.opts.heartbeatIntervalMs ?? KORE_SERIAL_HEARTBEAT_INTERVAL_MS)
+        if (this.port !== null && (broadcastDirty || nowMs - this.lastBroadcastAtMs >= hbIntervalMs)) {
             this.broadcastSerialState(nowMs)
         }
     }
@@ -3188,6 +3490,10 @@ export class KoreHeadsetSignalMonitor {
         if (this.pollTimer !== null) {
             clearInterval(this.pollTimer)
             this.pollTimer = null
+        }
+        if (this.ownerHeartbeatTimer !== null) {
+            clearInterval(this.ownerHeartbeatTimer)
+            this.ownerHeartbeatTimer = null
         }
         const activePort = this.port
         this.port = null
@@ -3212,6 +3518,7 @@ export class KoreHeadsetSignalMonitor {
     /** Limpieza total síncrona/asíncrona al desmontar el simulador. */
     stop(): void {
         this.stopped = true
+        this.clearRemoteLeaseWatchdog()
         this.detachKeyboard()
         void this.disconnectSerialPort().finally(() => {
             this.closeBroadcastChannel()

@@ -74,12 +74,13 @@ async function handleRun(request: NextRequest) {
     const keyPool = await getGeminiKeyPoolWithRemote()
     const isSingleKey = keyPool.length <= 1
 
-    // Fase 1: Simulaciones Kore + llamadas telefónicas pendientes
+    // Fase 1: Simulaciones Kore + llamadas telefónicas pendientes (acotado a 20s / 12 sesiones para reservar >= 26s a Fase 2)
     const summary = await analyzeUnprocessedKoreSessions({
       storeId,
-      limit: 30,
+      limit: 12,
       includePhoneCalls: true,
-      triggerSource: 'cron_daily'
+      triggerSource: 'cron_daily',
+      deadlineMs: startedAtMs + 20_000
     })
 
     // Fase 2: Destilación segura por lotes del corpus real HME (exige >= 25s restantes para garantizar ventana completa >= 18s a Gemini 4)
@@ -104,7 +105,8 @@ async function handleRun(request: NextRequest) {
       fastClipsPrewarm = await prewarmAllKoreFastClips({
         storeIds: storeId ? [storeId] : undefined,
         concurrency: isSingleKey ? 1 : 2,
-        maxClipsToSynthesize: 15
+        maxClipsToSynthesize: 15,
+        deadlineMs: Math.max(Date.now() + 4_000, deadlineMs - 2_000)
       }).catch((e: any) => ({ error: String(e?.message || e).slice(0, 180) }))
     } else {
       fastClipsPrewarm = { skipped: 'time_budget_low' }

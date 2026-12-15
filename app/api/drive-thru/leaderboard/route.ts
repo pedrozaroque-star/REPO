@@ -19,13 +19,22 @@
  *
  * @notes
  * - Requiere sesión autenticada de personal vía `verifyStaffAuth` (con soporte `CRON_SECRET`).
- * - Si date no se provee, se usa la fecha de hoy según regla de las 6 AM.
+ * - Si date no se provee, se usa la fecha laboral de hoy según regla de las 6:00 AM (`America/Los_Angeles`).
+ * - Protección `server-db-protection.md`: candado `maxDays <= 95`, bloqueo de `skipCache` masivo y `maxDuration = 60`.
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getLeaderboard } from '@/lib/drive-thru-api'
+import {
+    DT_MAX_RANGE_DAYS,
+    HALF_HOUR_SLOTS,
+    getLABusinessDateForTimestamp,
+    getLeaderboard,
+    isMassSkipCacheRequested,
+    validateDateRangeMaxDays,
+} from '@/lib/drive-thru-api'
 import { verifyStaffAuth } from '@/lib/auth-server'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 export async function GET(request: NextRequest) {
     const auth = await verifyStaffAuth(request)
@@ -35,36 +44,48 @@ export async function GET(request: NextRequest) {
         const searchParams = request.nextUrl.searchParams
 
         // ─── Parámetros ───
-        // date / startDate: YYYY-MM-DD, default = hoy según regla 6 AM
-        let date = searchParams.get('startDate') || searchParams.get('date')
-        if (!date) {
-            const now = new Date()
-            const laNow = new Date(now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }))
-            const currentHour = laNow.getHours()
-            if (currentHour < 6) {
-                laNow.setDate(laNow.getDate() - 1)
-            }
-            const y = laNow.getFullYear()
-            const m = String(laNow.getMonth() + 1).padStart(2, '0')
-            const d = String(laNow.getDate()).padStart(2, '0')
-            date = `${y}-${m}-${d}`
+        // date / startDate: YYYY-MM-DD, default = hoy según regla 6 AM America/Los_Angeles
+        const date = (searchParams.get('startDate') || searchParams.get('date') || '').trim() || getLABusinessDateForTimestamp()
+        const rawEndDate = (searchParams.get('endDate') || '').trim()
+        const endDate = rawEndDate || undefined
+        const effectiveEnd = endDate || date
+
+        const rangeCheck = validateDateRangeMaxDays(date, effectiveEnd, DT_MAX_RANGE_DAYS.leaderboard)
+        if (!rangeCheck.ok) {
+            return NextResponse.json({ error: rangeCheck.error }, { status: 400 })
         }
 
-        const endDate = searchParams.get('endDate') || undefined
+        if (isMassSkipCacheRequested(searchParams, { isMultiDay: effectiveEnd !== date, isAllStores: true })) {
+            return NextResponse.json(
+                { error: 'skipCache is blocked on multi-store leaderboard queries to protect database stability.' },
+                { status: 400 }
+            )
+        }
 
         // slot: HH:MM (opcional), ej: "14:30"
-        const slot = searchParams.get('slot') || undefined
+        const rawSlot = (searchParams.get('slot') || '').trim()
+        const slot = rawSlot || undefined
+        if (slot && !HALF_HOUR_SLOTS.includes(slot)) {
+            return NextResponse.json(
+                { error: `Invalid slot format "${slot}". Expected half-hour HH:MM slot (e.g. "06:00", "14:30").` },
+                { status: 400 }
+            )
+        }
 
         // ─── Obtener leaderboard ───
         const entries = await getLeaderboard(date, slot, endDate)
 
-        // ─── Calcular globalAvg y totalCars ───
+        // ─── Calcular globalAvg y totalCars (con guardia anti-NaN / 0/0) ───
         let totalDuration = 0
         let totalCars = 0
 
         for (const entry of entries) {
-            totalCars += entry.order_count
-            totalDuration += entry.avg_duration_sec * entry.order_count
+            const count = Number(entry.order_count) || 0
+            const avgSec = Number(entry.avg_duration_sec) || 0
+            if (count > 0 && Number.isFinite(avgSec)) {
+                totalCars += count
+                totalDuration += avgSec * count
+            }
         }
 
         const globalAvg = totalCars > 0 ? Math.round(totalDuration / totalCars) : 0
@@ -74,7 +95,7 @@ export async function GET(request: NextRequest) {
             globalAvg,
             totalCars,
             date,
-            endDate: endDate || date,
+            endDate: effectiveEnd,
             slot: slot || null
         })
 

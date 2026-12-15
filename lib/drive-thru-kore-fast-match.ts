@@ -38,6 +38,16 @@
  *   suprime `item_ack` ante cierre simultáneo (`"es todo"`), `driverPickup` híbrido, órdenes separadas o modificadores no reflejados,
  *   suprime clips `ops` de `register_driver_pickup` si el conductor también pide comida/bebida o hace otra pregunta (`A20`),
  *   y en `end_session` devuelve `null` cuando `ebt_cancel_go_inside`/`ebt_not_accepted_city` ya sonó o `cancelReason` es EBT (`A19`).
+ * - Blindaje Forense Ola 2 (`2026-12-15`):
+ *   * Exporta `customerAskedOrderTotal` y alias `matchKoreFastClip`; suprime el 100% de clips (incluyendo `end_session` y `cancel_order`)
+ *     cuando el cliente pregunta el total/costo (`"¿Cuánto va a ser?"`, `"¿Cuánto es?"`, `"How much is that?"`) o formula preguntas abiertas
+ *     de horario/días (`Miércoles`/`Miercoles`, `Sábado`/`Sabado`), dirección/ubicación o menú (con o sin `¿?` ni apóstrofos STT).
+ *   * Aislamiento estricto Ventana 1 vs Ventana 2 en `end_session`: jamás devuelve `sendoff_window1*` a un `driver_pickup` puro
+ *     (ni por sobrecarga posicional ni con `reason` distinto a `driver_dispatched`) y jamás devuelve `sendoff_window2_driver`
+ *     a un cliente de comida (`customer_order` / líneas de comida).
+ *   * Bloquea cualquier `breakfast_closed_2pm`, `clarify_*` o `item_ack` ante referencias a `Tripa`, `Chilaquiles`, carnes no vendidas
+ *     o refrescos ajenos (`Pepsi`, `Dr Pepper`), exige familias homogéneas entre `Plato` y `Taco Plate`, y protege condimentos omitidos
+ *     en `Coffee` (`azúcar/crema/splenda`), `Sope` (`queso fresco/dorado`) y preparación especial.
  */
 
 import type { KoreOrderLine, KoreOrderState } from '@/lib/drive-thru-kore-order'
@@ -70,7 +80,7 @@ export interface KoreFastClipMatch {
 
 export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.freeze([
   // =========================================================================
-  // 1) ACLARACIONES INMEDIATAS POR FAMILIA (`clarify` — 18 situaciones)
+  // 1) ACLARACIONES INMEDIATAS POR FAMILIA (`clarify` — 17 situaciones)
   // =========================================================================
   {
     clipId: 'clarify_regular_or_super',
@@ -970,12 +980,59 @@ function normPlain(value: unknown): string {
     .trim()
 }
 
+/**
+ * Normaliza un turno hablado de cliente pasando primero por `normalizeKoreCustomerSpeech` (modo `drive_thru`),
+ * removiendo diacríticos (`Miércoles` -> `miercoles`, `Sábado` -> `sabado`, `Piña` -> `pina`) y convirtiendo apóstrofos
+ * (`what's`, `i'll`, `that's`) en espacios para que los límites `\b` sean 100% deterministas.
+ */
+function normTurnSpeech(raw: unknown): string {
+  const clean = String(raw ?? '').trim()
+  if (!clean) return ''
+  const speechNorm = normalizeKoreCustomerSpeech(clean, { mode: 'drive_thru' })
+  return normPlain(speechNorm)
+    .replace(/['’`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function hasCompoundUnresolvedTurnForFastMatch(rawTurn: string | undefined, addedItemsCount: number): boolean {
+  const clean = String(rawTurn ?? '').trim()
+  if (!clean) return false
+  // Evitar que "plato de tacos" / "combo de tacos" / "plate of tacos" (1 solo SKU = Taco Plate) cuente como 2 familias (plato + tacos)
+  const collapsed = clean.replace(
+    /\b(?:platos?|plates?|combos?)\s+(?:de|of|with|con)\s+(?:(?:\d+|tres|three)\s+)?tacos?\b/gi,
+    'Taco Plate'
+  )
+  return hasUnresolvedCompoundOrderItems(collapsed, addedItemsCount)
+}
+
 const SPECIFIC_MEAT_RE =
   /\b(?:asada|steak|pastor|adobada|pollo|chicken|cabeza|lengua|tongue|buche|chorizo|carnitas|pork|vegetarian[oa]?|veggie|frijol(?:es)?|beans?|queso|cheese|cubana|milanesa)\b/i
 
+/**
+ * Carnes descontinuadas/no manejadas (`Tripa` descontinuada permanentemente, `birria`, `suadero`, `pescado`, `camarón`, etc.),
+ * platillos fuera de menú (`Chilaquiles`, `menudo`, `pozole`, `tamales`, `enchiladas`, `papas/fries`, `churros`) y bebidas no vendidas
+ * (`Pepsi`, `Dr Pepper`, `Squirt`, `cerveza/beer`). Evaluado DESPUÉS de `normalizeKoreCustomerSpeech` para respetar colisiones STT
+ * legítimas (`"molida de asada" -> "mulita de asada"`, `"churros para tomar" -> "champurrado"`).
+ */
+const UNSOLD_OR_DISCONTINUED_DISH_OR_MEAT_RE =
+  /\b(?:tripas?|tripes?|tripitas?|chilaquiles?|suadero|asaderos?|cachetes?|trompas?|birria|barbacoa|chicharron(?:es)?|sesos?|mollejas?|cueritos?|costillas?|alambre|tinga|cochinita|pescado|fish|camaron(?:es)?|shrimp|mariscos?|picadillo|ground\s+beef|carne\s+molida|arrachera|cecina|machaca|panza|menudo|pozole|cabrito|borrego|chivo|pavo|turkey|moronga|longaniza|tamal(?:es)?|enchiladas?|flautas?|tostadas?|papas?\s+fritas?|french\s+fries?|fries|churros?|pancakes?|hot\s*cakes?|waffles?|pepsi|dr\.?\s*pepper|doctor\s+pepper|squirt|manzanita|seven\s*up|7\s*up|mountain\s+dew|root\s+beer|mirinda|sidral|cervezas?|beers?|margaritas?|micheladas?)\b/i
+
+function hasUnsoldOrDiscontinuedReference(...inputs: Array<unknown>): boolean {
+  for (const raw of inputs) {
+    const t = normTurnSpeech(raw)
+    if (t && UNSOLD_OR_DISCONTINUED_DISH_OR_MEAT_RE.test(t)) {
+      return true
+    }
+  }
+  return false
+}
+
 const AGUA_FLAVOR_RE = /\b(?:horchata|orchata|jamaica|hibiscus|pina|pineapple|tamarindo|tamarind)\b/i
 const SODA_FLAVOR_RE =
-  /\b(?:coke|coca|diet\s*coke|coke\s*zero|sprite|fanta|lemonade|limonada|iced?\s*tea)\b/i
+  /\b(?:coke|coca|coca\s*(?:de\s*dieta|zero|cero)|diet\s*coke|coke\s*zero|sprite|fanta|lemonade|limonada|iced?\s*tea|te\s+helado|fuze)\b/i
+const SINGLE_SIZE_BOTTLED_OR_HOT_DRINK_RE =
+  /\b(?:champurrado|coffee|cafe|bottled\s+water|agua\s+embotellada|mexican\s+coke|coca\s+mexicana|de\s+vidrio|medio\s+litro|jarritos?)\b/i
 
 export const TOP_SINGLE_LINE_ACKS: Readonly<Record<string, string>> = Object.freeze({
   // Tacos (30)
@@ -1154,8 +1211,10 @@ function hasSpecialPrepOrHalfMeatOrCafeNote(line: KoreOrderLine): boolean {
     return (
       /^half\s+(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas)$/.test(nm) ||
       /half\s*meat/.test(grp) ||
-      grp === 'prep options' ||
-      /\b(?:carne\s+dorada|tortilla\s+dorada|pan\s+dorado|sope\s+dorado|partido\s+(?:en\s+dos|4)|aparte|adentro|inside|on\s+(?:the\s+)?side)\b/.test(nm)
+      (grp === 'prep options' && !/^(?:no|sin|without)\s+(?:onions?|cebollas?|cilantro)$/.test(nm)) ||
+      /\b(?:carne\s+dorada|tortilla\s+dorada|pan\s+dorado|sope\s+dorado|tortilla\s+no\s+grasa|carne\s+no\s+grasa|1\s+tortilla|carne\s+picada|en\s+aluminio|no\s+plato|protein\s+style|no\s+partir|partido\s+(?:en\s+dos|4)|aparte|adentro|inside|on\s+(?:the\s+)?side)\b/.test(
+        nm
+      )
     )
   })
 }
@@ -1203,15 +1262,31 @@ function matchFailureClarification(
   itemField: string,
   messageField: string,
   rawOptions: unknown,
-  lang: 'es' | 'en'
+  lang: 'es' | 'en',
+  customerTurnText?: string,
+  selectedTacosCount?: unknown
 ): KoreFastClipMatch | null {
+  // Jamás emitir clips pregrabados (ni breakfast_closed_2pm ni clarify_*) si el cliente pidió Tripa, Chilaquiles, carnes no vendidas o bebidas ajenas
+  if (hasUnsoldOrDiscontinuedReference(rawQuery, itemField, customerTurnText)) {
+    return null
+  }
+
   if (errorCode === 'breakfast_closed') {
     return buildMatch('breakfast_closed_2pm', lang)
   }
 
+  const normTurn = normTurnSpeech(customerTurnText)
+
   if (errorCode === 'modifier_rules') {
     const combined = `${normPlain(itemField)} ${normPlain(messageField)}`
     if (/\btaco\s+plate\b|\btaco\s+choice\b/.test(combined)) {
+      // Bloquear ambigüedad "paquetes/packs" (Orden #46) para que Kore aclare tacos sueltos vs Taco Plate
+      if (/\b(?:paquetes?|packs?|packages?)\b/.test(normTurn) && !/\b(?:taco\s+plates?|combos?)\b/.test(normTurn)) {
+        return null
+      }
+      if (typeof selectedTacosCount === 'number' && Number.isFinite(selectedTacosCount) && selectedTacosCount !== 0) {
+        return null
+      }
       // Solo usar clip genérico de "incluye 3 tacos" cuando el cliente aún NO ha elegido ningún taco (0 seleccionados)
       const alreadyHasSomeTacos =
         /\b(?:has\s+[1-9]|have\s+[1-9]|got\s+[1-9]|selected\s+[1-9]|seleccionad[oa]s?\s+[1-9]|need\s+[12]\s+more|falta[n]?\s+[12]|too\s+many|at\s+most|excede)\b/i.test(
@@ -1243,10 +1318,19 @@ function matchFailureClarification(
           .map((o: any) => normPlain(typeof o === 'string' ? o : o?.name))
           .filter(Boolean)
       : []
-    const normQuery = normPlain(rawQuery)
+    const normQuery = normTurnSpeech(rawQuery) || normPlain(rawQuery)
+    const normItem = normTurnSpeech(itemField) || normPlain(itemField)
+    const normMsg = normPlain(messageField)
+    const askedSmallDrinkCue =
+      /there is no small size|no existe tamano chico/.test(normMsg) ||
+      /\b(?:chic[oa]s?|pequen[oa]s?|small)\b/.test(`${normQuery} ${normTurn}`)
 
     if (errorCode === 'clarify_regular_or_super') {
-      const fam = `${normQuery} ${normPlain(itemField)} ${optNames.join(' ')}`
+      const famQueryOnly = `${normQuery} ${normItem} ${normTurn}`
+      const fam = `${famQueryOnly} ${optNames.join(' ')}`
+      if (optNames.length > 2 && !SPECIFIC_MEAT_RE.test(famQueryOnly)) {
+        return buildMatch('clarify_regular_or_super_and_meat', lang)
+      }
       if (/\bburritos?\b/.test(fam)) return buildMatch('clarify_burrito_reg_or_super', lang)
       if (/\bquesadillas?\b/.test(fam)) return buildMatch('clarify_quesadilla_reg_or_super', lang)
       if (/\bmulitas?\b/.test(fam)) return buildMatch('clarify_mulita_reg_or_super', lang)
@@ -1254,10 +1338,10 @@ function matchFailureClarification(
     }
 
     if (errorCode === 'clarify_drink_size') {
-      const drinkCtx = `${normQuery} ${normPlain(itemField)} ${optNames.join(' ')}`
-      // Bebidas calientes (16 oz directo) o agua embotellada JAMÁS deben disparar "¿Mediana o grande?"
-      if (/\b(?:champurrado|coffee|cafe|bottled\s+water)\b/.test(drinkCtx)) return null
-      if (/there is no small size|no existe tama[nñ]o chico/i.test(messageField)) {
+      const drinkCtx = `${normQuery} ${normItem} ${optNames.join(' ')}`
+      // Bebidas calientes (16 oz directo) o botellas de tamaño único (Mexican Coke, Jarritos, Bottled Water) JAMÁS deben disparar "¿Mediana o grande?"
+      if (SINGLE_SIZE_BOTTLED_OR_HOT_DRINK_RE.test(drinkCtx)) return null
+      if (askedSmallDrinkCue) {
         return buildMatch('clarify_no_small_drink', lang)
       }
       if (/\b(?:horchata|orchata)\b/.test(drinkCtx)) return buildMatch('clarify_horchata_size', lang)
@@ -1275,32 +1359,33 @@ function matchFailureClarification(
     const isColdDrinkSet =
       hasMedium &&
       hasLarge &&
-      !optNames.some((n) => /\b(?:champurrado|coffee|cafe|burrito|taco|quesadilla|mulita|torta|sope|nachos|plato)\b/.test(n))
+      !optNames.some(
+        (n) =>
+          SINGLE_SIZE_BOTTLED_OR_HOT_DRINK_RE.test(n) ||
+          /\b(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plato)\b/.test(n)
+      )
 
     // Si el cliente pidió tamaño "chico/small" en bebida fría, contestar al instante (<10 ms) que el menor tamaño es Mediana (22 oz) o Grande (32 oz)
-    if (isColdDrinkSet && /there is no small size|no existe tama[nñ]o chico/i.test(messageField)) {
+    if (isColdDrinkSet && askedSmallDrinkCue) {
       return buildMatch('clarify_no_small_drink', lang)
     }
 
-    // A) Burrito / Quesadilla / Mulita: exigir SIEMPRE ambas variantes Regular y Super (jamás desayunos ni Beans/Cheese sin Super)
-    const breakfastCueRe = /\b(?:huevos?|eggs?|chilaquiles|desayunos?|breakfast|bacon|tocino|ham|jamon|sausage|salchicha|machaca)\b/
+    // A) Burrito / Quesadilla / Mulita: exigir SIEMPRE ambas variantes Regular y Super de una sola familia homogénea (jamás desayunos ni Beans/Cheese sin Super)
+    const breakfastCueRe = /\b(?:huevos?|eggs?|desayunos?|breakfast|bacon|tocino|ham|jamon|sausage|salchicha)\b/
     const hasEggOrBreakfastOpt = breakfastCueRe.test(normQuery) || optNames.some((n) => breakfastCueRe.test(n))
     const hasSuperVariant = optNames.some((n) => /\bsuper\s+(?:burrito|quesadilla|mulita)\b/.test(n))
     const hasRegularVariant = optNames.some(
       (n) => /\b(?:burrito|quesadilla|mulita)\b/.test(n) && !/\bsuper\b/.test(n)
     )
+    const allBurritoOpts = optNames.every((n) => /\bburritos?\b/.test(n))
+    const allQuesadillaOpts = optNames.every((n) => /\bquesadillas?\b/.test(n))
+    const allMulitaOpts = optNames.every((n) => /\bmulitas?\b/.test(n))
 
-    if (!hasEggOrBreakfastOpt && hasSuperVariant && hasRegularVariant) {
-      if (optNames.length === 2 || SPECIFIC_MEAT_RE.test(normQuery)) {
-        if (/\bburritos?\b/.test(normQuery) || optNames.every((n) => /\bburrito\b/.test(n))) {
-          return buildMatch('clarify_burrito_reg_or_super', lang)
-        }
-        if (/\bquesadillas?\b/.test(normQuery) || optNames.every((n) => /\bquesadilla\b/.test(n))) {
-          return buildMatch('clarify_quesadilla_reg_or_super', lang)
-        }
-        if (/\bmulitas?\b/.test(normQuery) || optNames.every((n) => /\bmulita\b/.test(n))) {
-          return buildMatch('clarify_mulita_reg_or_super', lang)
-        }
+    if (!hasEggOrBreakfastOpt && hasSuperVariant && hasRegularVariant && (allBurritoOpts || allQuesadillaOpts || allMulitaOpts)) {
+      if (optNames.length === 2 || SPECIFIC_MEAT_RE.test(`${normQuery} ${normTurn}`)) {
+        if (allBurritoOpts) return buildMatch('clarify_burrito_reg_or_super', lang)
+        if (allQuesadillaOpts) return buildMatch('clarify_quesadilla_reg_or_super', lang)
+        if (allMulitaOpts) return buildMatch('clarify_mulita_reg_or_super', lang)
         return buildMatch('clarify_regular_or_super', lang)
       }
       return buildMatch('clarify_regular_or_super_and_meat', lang)
@@ -1335,23 +1420,48 @@ function matchFailureClarification(
       }
     }
 
-    // D) Platillo de comida donde ya se sabe la familia y solo falta elegir la carne (jamás platos de huevo/desayunos)
+    // D) Platillo de comida de UNA SOLA familia homogénea donde solo falta elegir la carne (jamás mezclar Taco Plate con Plato ni familias cruzadas)
+    const hasAnyTacoPlateOpt = optNames.some((n) => /\btaco\s+plate\b/.test(n))
+    const queryMentionsTacoPlate =
+      /\btacos?\s+plates?\b|\b(?:platos?|plates?|combos?)\s+(?:de\s+|of\s+|con\s+)?(?:(?:3|tres|three)\s+)?tacos?\b/.test(
+        `${normQuery} ${normTurn}`
+      )
+    if (hasAnyTacoPlateOpt || queryMentionsTacoPlate) {
+      if (optNames.length === 1 && hasAnyTacoPlateOpt) {
+        return buildMatch('clarify_taco_plate_3', lang)
+      }
+      return null
+    }
+
+    const allTacosFamily = optNames.every((n) => /\btacos?\b/.test(n) && !/\bplate\b/.test(n))
+    const allTortasFamily = optNames.every((n) => /\btortas?\b/.test(n))
+    const allSopesFamily = optNames.every((n) => /\bsopes?\b/.test(n))
+    const allNachosFamily = optNames.every((n) => /\bnachos?\b/.test(n))
+    const allPlatosFamily = optNames.every((n) => /\bplatos?\b/.test(n) && !/\btaco\s+plate\b/.test(n))
+    const isHomogeneousMeatFamily =
+      allTacosFamily ||
+      allTortasFamily ||
+      allSopesFamily ||
+      allNachosFamily ||
+      allPlatosFamily ||
+      allBurritoOpts ||
+      allQuesadillaOpts ||
+      allMulitaOpts
+
     const isMeatChoiceFamily =
       !hasEggOrBreakfastOpt &&
       !SPECIFIC_MEAT_RE.test(normQuery) &&
       optNames.length >= 3 &&
-      optNames.every((n) =>
-        /\b(?:taco|burrito|quesadilla|mulita|torta|sope|nachos|plato)\b/.test(n)
-      ) &&
+      isHomogeneousMeatFamily &&
       optNames.some((n) => SPECIFIC_MEAT_RE.test(n))
     if (isMeatChoiceFamily) {
-      if (/\btacos?\b/.test(normQuery) && !/\bplate\b/.test(normQuery)) {
+      if (allTacosFamily) {
         return buildMatch('clarify_tacos_meat', lang)
       }
-      if (/\btortas?\b/.test(normQuery)) {
+      if (allTortasFamily) {
         return buildMatch('clarify_torta_meat', lang)
       }
-      if (/\bsopes?\b/.test(normQuery)) {
+      if (allSopesFamily) {
         return buildMatch('clarify_sope_meat', lang)
       }
       return buildMatch('clarify_meat', lang)
@@ -1394,8 +1504,8 @@ function matchUpdateItemFastClip(
   }
   if (
     customerTurnText &&
-    /\b(?:y\s+(?:ponme|ponle|dame|agrega(?:le|me)?|quiero|tambien|quitame|cambia)|en\s+vez|en\s+lugar|mejor\s+(?:un|una|dame|ponme|quiero)|instead|i\s*ll\s+take|let\s+me\s+get|and\s+(?:add|give|make|also|remove))\b/i.test(
-      normPlain(customerTurnText)
+    /\b(?:y\s+(?:ponme|ponle|dame|agrega(?:le|me)?|quiero|tambien|quitame|cambia)|en\s+vez|en\s+lugar|mejor\s+(?:un|una|dame|ponme|quiero)|instead|i\s+ll\s+take|let\s+me\s+get|and\s+(?:add|give|make|also|remove))\b/i.test(
+      normTurnSpeech(customerTurnText)
     )
   ) {
     return null
@@ -1479,17 +1589,83 @@ function matchUpdateItemFastClip(
 }
 
 /**
+ * Detecta de forma pura e isomórfica si el cliente preguntó cuánto cuesta o cuál es el total de su orden
+ * (ES/EN, tolerante a acentos, signos omitidos por STT y contracciones; excluye preguntas sobre el precio
+ * individual de un platillo como "¿cuánto cuesta un taco?" o preguntas de tiempo como "¿cuánto tarda?").
+ */
+export function customerAskedOrderTotal(text?: string | null): boolean {
+  const clean = String(text ?? '').trim()
+  if (!clean) return false
+  const norm = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!norm) return false
+
+  // Español: preguntas directas o coloquiales sobre el total / costo de la orden / cuenta
+  if (
+    /\b(?:en\s+)?cuanto\s+(?:es|son|seria|serian|fue)(?!\s+(?:un|una|unos|unas|el|la|los|las)\s+(?!total\b|costo\b|orden\b|pedido\b|cuenta\b))\b/.test(
+      norm
+    ) ||
+    /\b(?:en\s+)?cuanto\s+(?:va\s+a\s+(?:ser|salir)|me\s+va\s+a\s+(?:salir|cobrar)|me\s+(?:sale|salio|cobras?|cobran)|salio|queda|quedo|llevo|debo|le\s+debo|te\s+debo|hay\s+que\s+pagar|tengo\s+que\s+pagar|voy\s+a\s+pagar)\b/.test(
+      norm
+    ) ||
+    /\b(?:en\s+)?cuanto\s+va(?:\s+(?:mi\s+orden|la\s+orden|mi\s+pedido|el\s+pedido|la\s+cuenta|el\s+total|todo|ahorita|en\s+total|con\s+(?:tax|impuesto)))?(?=\s*$|\s*[?.!,]|\s+(?:mi|la|el|todo|ahorita|en|con)\b)/.test(
+      norm
+    ) ||
+    /\b(?:en\s+)?cuanto\s+(?:sale|salen|me\s+cuesta|cuesta)(?=\s*[?.!,]*$|\s+(?:mi\s+orden|la\s+orden|mi\s+pedido|el\s+pedido|la\s+cuenta|todo|esto|eso|en\s+total|por\s+todo|con\s+(?:tax|impuesto))\b)/.test(
+      norm
+    ) ||
+    /\b(?:cual\s+es|que\s+(?:es|sera|seria)|dime|digame|me\s+(?:puede(?:s)?\s+)?(?:dar|decir|das|dices|dice))\s+(?:el\s+|mi\s+|la\s+)?(?:total|cuenta|costo|precio\s+(?:total|de\s+(?:mi|la)\s+(?:orden|cuenta|pedido)))\b/.test(
+      norm
+    ) ||
+    /\b(?:costo|precio\s+total|total)\s+de\s+(?:mi|la)\s+(?:orden|cuenta|pedido)\b/.test(norm) ||
+    /\b(?:que|cual)\s+costo\s+tiene\s+(?:mi|la)\s+(?:orden|pedido)\b/.test(norm) ||
+    /\btotal\s+(?:a\s+pagar|con\s+(?:tax|impuesto)|por\s+todo)\b/.test(norm) ||
+    /^(?:y\s+)?(?:el|mi)\s+total\s*[?.!]*$/.test(norm)
+  ) {
+    return true
+  }
+
+  // Inglés: preguntas directas o indirectas de total / costo de la orden
+  if (
+    /\b(?:what(?:\s+s|\s+is|\s+would\s+be|\s+will\s+be)?|can\s+(?:i\s+get|you\s+(?:tell|give)\s+me)|tell\s+me|give\s+me)\s+(?:my|the)\s+(?:order\s+)?(?:total|total\s+cost|cost\s+of\s+(?:my|the)\s+order)\b/.test(
+      norm
+    ) ||
+    /\b(?:cost|price)\s+of\s+(?:my|the)\s+order\b/.test(norm) ||
+    /\bhow\s+much\s+(?:is\s+(?:it|that|my\s+order|the\s+order|everything|all\s+(?:of\s+)?(?:that|this)|the\s+total|my\s+total)|(?:my\s+order|the\s+order|it|that|everything|the\s+total|my\s+total)\s+(?:is|will\s+be|would\s+be|costs?|comes?\s+(?:out\s+)?to)|will\s+(?:it|that|everything)\s+be|would\s+(?:it|that|everything)\s+be|does\s+(?:it|that|my\s+order|the\s+order|everything)\s+(?:cost|come\s+(?:out\s+)?to)|for\s+(?:everything|all\s+(?:of\s+)?(?:that|this)|my\s+order|the\s+order)|total\b|do\s+i\s+owe|am\s+i\s+at|are\s+we\s+at|so\s+far)\b/.test(
+      norm
+    ) ||
+    /\bwhat\s+does\s+(?:it|that|my\s+order|the\s+order|everything)\s+come\s+(?:out\s+)?to\b/.test(norm) ||
+    /\bwhat\s+(?:do\s+i\s+owe|am\s+i\s+at)\b/.test(norm) ||
+    /^(?:and\s+)?(?:my|the)\s+total\s*[?.!]*$/.test(norm)
+  ) {
+    return true
+  }
+
+  return false
+}
+
+const OPEN_HOURS_OR_ADDRESS_QUESTION_RE =
+  /\b(?:(?:a\s+que|hasta\s+que|desde\s+que)\s+hora(?:s)?|que\s+horario(?:s)?|cual\s+es\s+(?:el|su)\s+horario|(?:a\s+que\s+hora(?:s)?\s+)?(?:abren|cierran)\s+(?:hoy|manana|temprano|tarde|(?:el|los)\s+(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?)|todos\s+los\s+dias|las\s+24|en\s+(?:navidad|ano\s+nuevo|thanksgiving|dias?\s+festivos?))|(?:estan|siguen)\s+abiert[oa]s?(?:\s+(?:hoy|manana|ahorita|las\s+24|(?:el|los)\s+(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?)))?|what\s+time\s+(?:do\s+you|are\s+you)(?:\s+guys)?\s+(?:close|closing|open|opening|stop)|when\s+do\s+you(?:\s+guys)?\s+(?:close|open)|what\s+are\s+your\s+hours|store\s+hours|how\s+late\s+(?:are\s+you|do\s+you)(?:\s+guys)?\s+(?:open|stay\s+open)|are\s+you(?:\s+guys)?\s+open\s+(?:on\s+|every\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|late|24\s*hours|christmas|thanksgiving)|(?:cual\s+es|me\s+(?:das?|dices?|da|dice))\s+(?:la|su)\s+(?:direccion|ubicacion)|donde\s+(?:estan|quedan|se\s+ubican|esta\s+ubicad[oa]|pago|recojo|recogo)|(?:en\s+que|entre\s+que)\s+calles?\s+(?:estan|queda|es)|(?:a\s+)?(?:cual|que)\s+ventan(?:a|illa)|what(?:\s+is|\s+s)\s+(?:your|the)\s+(?:address|location|cross\s+streets?)|where\s+are\s+you(?:\s+guys)?\s+located|what\s+street\s+(?:are\s+you|is\s+this)\s+on|which\s+window|cuanto\s+(?:tarda|se\s+tarda|tiempo)|how\s+long\s+(?:is\s+the\s+wait|does\s+it\s+take|will\s+it\s+take))\b/
+
+/**
  * Guardia pura de contexto conversacional: detecta si en el mismo turno el cliente pidió espera, consultó a un acompañante
- * o formuló una pregunta de precio/menú/receta/pagos/horario (CON o SIN signos `¿?`, ya que el STT en vivo suele omitirlos).
+ * o formuló una pregunta de total/precio/menú/receta/pagos/horario/dirección (CON o SIN signos `¿?`, tolerante a acentos
+ * como `Miércoles`/`Miercoles` y `Sábado`/`Sabado`, y a contracciones en inglés).
  */
 export function hasSimultaneousHoldCompanionOrQuestion(rawTurn: string | undefined): boolean {
   const cleanTurn = String(rawTurn ?? '').trim()
   if (!cleanTurn) return false
+  if (customerAskedOrderTotal(cleanTurn)) return true
   if (detectKoreCustomerHoldRequest(cleanTurn) || detectKoreInCarCompanionConsultation(cleanTurn)) {
     return true
   }
-  const speechNorm = normalizeKoreCustomerSpeech(cleanTurn, { mode: 'drive_thru' })
-  const turnPlain = normPlain(speechNorm)
+  const turnPlain = normTurnSpeech(cleanTurn)
+  if (!turnPlain) return false
   // 1) Pausa/espera o consulta embebida junto con un platillo ("Un taco de asada, espérame que le pregunto a mi esposa")
   if (
     /\b(?:espera(?:me|te)?|espere(?:me)?|permit[ae](?:me)?|un\s+(?:momento|momentito|segundo|minuto)|le\s+pregunto|hold\s+(?:on|up)|give\s+me\s+a\s+(?:second|minute)|one\s+(?:second|minute))\b/.test(
@@ -1498,18 +1674,22 @@ export function hasSimultaneousHoldCompanionOrQuestion(rawTurn: string | undefin
   ) {
     return true
   }
-  // 2) Patrones interrogativos claros en español o inglés (CON o SIN signos ¿?)
+  // 2) Preguntas abiertas de horario (incluyendo días con/sin tilde: miércoles/sábado), dirección/ubicación o ventanilla
+  if (OPEN_HOURS_OR_ADDRESS_QUESTION_RE.test(turnPlain)) {
+    return true
+  }
+  // 3) Patrones interrogativos claros de precio, menú, ingredientes, recomendaciones, pagos o gerente (CON o SIN signos ¿?)
   if (
-    /\b(?:a\s+como|cuanto\s+(?:cuesta|cuestan|vale|valen|sale|salen|es|son|seria|cobran)|tell\s+me\s+how\s+much|how\s+much\s+(?:is|are|does|do|for|would)|que\s+(?:carnes?|aguas?|sabores?|bebidas?|refrescos?|sodas?|postres?|desayunos?|platos?|precio|trae|traen|lleva|llevan|incluye|incluyen|tiene|tienen)|what\s+(?:kind\s+of\s+|types?\s+of\s+)?(?:meats?|drinks?|flavors?|sodas?|desserts?|comes?\s+(?:in|with|on)|is\s+(?:in|on))|(?:tienen|manejan|venden)\s+[a-z0-9]+|hay\s+(?!que\b)[a-z0-9]+|do\s+you\s+(?:guys\s+|all\s+|still\s+)?(?:have|sell|carry|take|accept|make|serve)|(?:aceptan|agarran|toman|reciben)\s+(?:la\s+|tarjeta\s+(?:de\s+)?)?(?:ebt|calfresh|cal\s*fresh|estampillas?|food\s*stamps?|tarjeta|apple\s*pay|google\s*pay|efectivo|cash)|(?:a\s+que|hasta\s+que)\s+hora(?:s)?|what\s+time\s+do\s+you\s+(?:guys\s+)?(?:close|open|stop)|hablar\s+con\s+(?:el|la|un)\s+(?:manager|gerente|encargad[oa])|speak\s+(?:to|with)\s+(?:a|the)\s+manager)\b/.test(
+    /\b(?:a\s+como|cuanto\s+(?:cuesta|cuestan|vale|valen|sale|salen|es|son|seria|serian|cobran|va\s+a\s+ser|llevo|debo)|tell\s+me\s+how\s+much|how\s+much\s+(?:is|are|does|do|for|would|will|am)|que\s+(?:mas\s+)?(?:carnes?|aguas?|sabores?|bebidas?|refrescos?|sodas?|postres?|desayunos?|platos?|precio|precios|trae|traen|lleva|llevan|incluye|incluyen|tiene|tienen|venden|manejan|hay(?:\s+de\s+comer|\s+en\s+el\s+menu)?|me\s+recomiendas?|recomienda)|(?:como|con\s+que)\s+viene(?:n)?\s+(?:el|la|los|las|un|una)|what(?:\s+s|\s+is)?\s+(?:kind\s+of\s+|types?\s+of\s+)?(?:meats?|drinks?|flavors?|sodas?|desserts?|on\s+the\s+menu|comes?\s+(?:in|with|on)|in\s+(?:a|an|the)\b|on\s+(?:a|an|the)\b)|what(?:\s+else)?\s+do\s+you\s+(?:guys\s+)?(?:have|sell|recommend|serve)|(?:tienen|manejan|venden)\s+[a-z0-9]+|hay\s+(?!que\b)[a-z0-9]+|do\s+you\s+(?:guys\s+|all\s+|still\s+)?(?:have|sell|carry|take|accept|make|serve)|(?:aceptan|agarran|toman|reciben)\s+(?:la\s+|tarjeta\s+(?:de\s+)?)?(?:ebt|calfresh|cal\s*fresh|estampillas?|food\s*stamps?|tarjeta|apple\s*pay|google\s*pay|efectivo|cash)|hablar\s+con\s+(?:el|la|un)\s+(?:manager|gerente|encargad[oa])|speak\s+(?:to|with)\s+(?:a|the)\s+manager)\b/.test(
       turnPlain
     )
   ) {
     return true
   }
-  // 3) Preguntas breves explícitas con signo ¿? sobre precio/horario/políticas
+  // 4) Preguntas breves explícitas con signo ¿? sobre precio/horario/dirección/menú/políticas
   if (
     /[?¿]/.test(cleanTurn) &&
-    /\b(?:ebt|calfresh|food\s*stamps?|cierran|abren|close|open|horario|hours|cuanto|how\s+much|precio|price|aceptan|take\s+ebt|tienen|do\s+you\s+(?:have|accept|take)|venden|lleva|comes\s+with|manager|gerente)\b/.test(
+    /\b(?:ebt|calfresh|cal\s*fresh|food\s*stamps?|cierran|abren|close|open|horario|hours|miercoles|sabados?|domingos?|wednesday|saturday|sunday|direccion|ubicacion|ubicados?|donde|calle|address|located|location|ventanilla|ventana|window|cuanto|how\s+much|total|precio|price|menu|recomiendas?|recommend|aceptan|take\s+ebt|tienen|do\s+you\s+(?:have|accept|take)|venden|lleva|comes\s+with|manager|gerente)\b/.test(
       turnPlain
     )
   ) {
@@ -1631,6 +1811,21 @@ function hasUnreflectedTurnModifierOrNegation(
   if (/\b(?:con\s+todo|all\s+the\s+way)\b/.test(turnPlain)) {
     if (!/\b(?:onions?\s+cilantro|con\s+todo|salsa\s+(?:verde|roja))\b/.test(capPlain)) return true
   }
+  // 5) Condimentos de Coffee (azúcar/crema/splenda/leche/coffee mate), Queso Fresco en Sope, Dorado/1 Tortilla/Aluminio/Mitad/Empaque separado y Salsa/Chile/Cebolla
+  if (/\bcoffee\b/.test(capPlain) && /\b(?:azucares?|azucar|sugars?|splenda|stevia|cremas?|creamers?|cream|coffee\s*mate|leche|milk)\b/.test(turnPlain)) {
+    if (!/\b(?:sugar|azucar|splenda|stevia|creamer|crema|coffee\s*mate|leche|milk)\b/.test(modNoteOnlyPlain)) return true
+  }
+  if (/\bqueso\s+fresco\b/.test(turnPlain)) {
+    if (!/\bqueso\s+fresco\b/.test(capPlain)) return true
+  }
+  if (/\b(?:dorad[oa]s?|crispy|well\s+done|(?:1|una)\s+(?:sola\s+)?tortilla|single\s+tortilla|en\s+aluminio|wrapped\s+in\s+foil|protein\s+style|carne\s+(?:bien\s+)?picada|mitad\s+(?:y\s+mitad|de\s+|asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)|half\s+(?:and\s+half|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)|separad[oa]s?|otra\s+bolsa|plato\s+aparte)\b/.test(turnPlain)) {
+    if (!/\b(?:dorad[oa]|crispy|1\s+tortilla|aluminio|foil|protein\s+style|picada|half|mitad|separad|bolsa|plato\s+aparte)\b/.test(modNoteOnlyPlain)) {
+      return true
+    }
+  }
+  if (/\b(?:con|with)\s+(?:chiles?(?!\s+(?:en\s+vinagre|curtidos?))|salsas?|picante|spicy|hot\s+sauce)\b/.test(turnPlain)) {
+    if (!/\b(?:salsa|verde|roja|chile|picante)\b/.test(modNoteOnlyPlain)) return true
+  }
 
   return false
 }
@@ -1705,8 +1900,12 @@ export function matchKoreFastClipForToolOutcome(
   // 1) Despedida final (`end_session`)
   if (tool === 'end_session') {
     if (res.ok !== true || res.should_end_session !== true) return null
-    const reasonText = `${params.stateAfter?.cancelReason || ''} ${String(res.reason || '')} ${String(args.reason || '')}`
-    const hasEbtReason = /\b(?:ebt|calfresh|food\s*stamps?|estampillas?|snap\s+(?:card|ebt|benefits?|tarjeta))\b/i.test(
+    // Si el cliente preguntó el total ("¿Cuánto va a ser?", "How much is that?"), horario, dirección o menú en su turno de cierre, dejar que Kore conteste en vivo
+    if (hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText)) {
+      return null
+    }
+    const reasonText = `${params.stateAfter?.cancelReason || ''} ${params.stateBefore?.cancelReason || ''} ${String(res.reason || '')} ${String(args.reason || '')}`
+    const hasEbtReason = /\b(?:ebt|cal\s*fresh|food\s*stamps?|estampillas?|snap\s+(?:card|ebt|benefits?|tarjeta))\b/i.test(
       reasonText
     )
     // A19: Jamás disparar sendoff_cancelled ni cortar a mitad ebt_cancel_go_inside / ebt_not_accepted_city cuando end_session llega 200 ms después
@@ -1714,6 +1913,7 @@ export function matchKoreFastClipForToolOutcome(
       alreadyPlayed?.has('ebt_cancel_go_inside') ||
       alreadyPlayed?.has('ebt_not_accepted_city') ||
       res.ebt_not_accepted_in_city === true ||
+      res.ebt_dining_room_only === true ||
       hasEbtReason
     ) {
       return null
@@ -1722,24 +1922,68 @@ export function matchKoreFastClipForToolOutcome(
     if (isCancelledStatus) {
       return buildMatch('sendoff_cancelled', lang, true)
     }
-    const hasPersonalFoodLines = (params.stateAfter?.lines?.length ?? 0) > 0
+
+    const resSessionKind =
+      res.session_kind === 'driver_pickup' || res.session_kind === 'customer_order'
+        ? (res.session_kind as 'driver_pickup' | 'customer_order')
+        : (res as Record<string, unknown>).sessionKind === 'driver_pickup' ||
+            (res as Record<string, unknown>).sessionKind === 'customer_order'
+          ? ((res as Record<string, unknown>).sessionKind as 'driver_pickup' | 'customer_order')
+          : undefined
+    const explicitSessionKind =
+      params.stateAfter?.sessionKind || params.stateBefore?.sessionKind || resSessionKind
+    const resDriverPickup =
+      res.driver_pickup && typeof res.driver_pickup === 'object'
+        ? (res.driver_pickup as Record<string, unknown>)
+        : null
+    const driverOrdersCount = Math.max(
+      params.stateAfter?.driverPickup?.orders?.length ?? 0,
+      params.stateBefore?.driverPickup?.orders?.length ?? 0,
+      Array.isArray(resDriverPickup?.orders)
+        ? resDriverPickup!.orders.length
+        : Number(resDriverPickup?.pickup_count) || 0
+    )
+    const playedDriverOpsClip = Boolean(
+      alreadyPlayed &&
+        (alreadyPlayed.has('driver_ready_win2_single') ||
+          alreadyPlayed.has('driver_ready_win2_multi') ||
+          alreadyPlayed.has('driver_preparing_win2') ||
+          alreadyPlayed.has('driver_preparing_win2_multi') ||
+          alreadyPlayed.has('driver_not_found_win2'))
+    )
+    const hasPersonalFoodLines =
+      (params.stateAfter?.lines?.length ?? 0) > 0 ||
+      (Array.isArray(res.ticket) && res.ticket.length > 0) ||
+      (Number(res.item_count) || 0) > 0 ||
+      (!params.stateAfter && (params.stateBefore?.lines?.length ?? 0) > 0)
     const hasDriverPickupContext =
-      params.stateAfter?.sessionKind === 'driver_pickup' ||
-      (params.stateAfter?.driverPickup?.orders?.length ?? 0) > 0 ||
-      res.reason === 'driver_dispatched'
+      explicitSessionKind === 'driver_pickup' ||
+      driverOrdersCount > 0 ||
+      playedDriverOpsClip ||
+      (!hasPersonalFoodLines && explicitSessionKind !== 'customer_order' && res.reason === 'driver_dispatched')
+
     // Repartidor Híbrido (pickup de app + comida personal por pagar): no disparar sendoff pregrabado de una sola ventana
-    if (hasPersonalFoodLines && hasDriverPickupContext) {
+    if (res.hybrid_driver_order === true || (hasPersonalFoodLines && hasDriverPickupContext)) {
       return null
     }
+    // Repartidor puro -> SIEMPRE Ventana 2 (jamás sendoff_window1*)
     if (hasDriverPickupContext) {
       return buildMatch('sendoff_window2_driver', lang, true)
     }
+    // Cliente de comida -> SIEMPRE Ventana 1 (jamás sendoff_window2_driver)
     const win1ClipId = WINDOW1_SENDOFF_VARIANTS[seed % WINDOW1_SENDOFF_VARIANTS.length]
     return buildMatch(win1ClipId, lang, true)
   }
 
   // 2) Cancelación por EBT (comedor vs ciudad sin EBT)
   if (tool === 'cancel_order') {
+    const cancelTurnPlain = normTurnSpeech(params.customerTurnText)
+    if (
+      customerAskedOrderTotal(params.customerTurnText) ||
+      (cancelTurnPlain && OPEN_HOURS_OR_ADDRESS_QUESTION_RE.test(cancelTurnPlain))
+    ) {
+      return null
+    }
     if (res.ok === true && res.ebt_not_accepted_in_city === true) {
       return buildMatch('ebt_not_accepted_city', lang, false)
     }
@@ -1799,8 +2043,8 @@ export function matchKoreFastClipForToolOutcome(
       (Array.isArray(res.unfulfilled_session_items) && res.unfulfilled_session_items.length > 0)
     const isCompoundReplaceTurn =
       Boolean(params.customerTurnText) &&
-      /\b(?:y\s+(?:ponme|ponle|dame|agrega(?:le|me)?|quiero|cambia)|en\s+vez|en\s+lugar|mejor\s+(?:un|una|dame|ponme|quiero)|instead|replace|swap|i\s*ll\s+take|let\s+me\s+get|and\s+(?:add|give|make))\b/i.test(
-        normPlain(params.customerTurnText)
+      /\b(?:y\s+(?:ponme|ponle|dame|agrega(?:le|me)?|quiero|cambia)|en\s+vez|en\s+lugar|mejor\s+(?:un|una|dame|ponme|quiero)|instead|replace|swap|i\s+ll\s+take|let\s+me\s+get|and\s+(?:add|give|make))\b/i.test(
+        normTurnSpeech(params.customerTurnText)
       )
     if (
       res.ok === true &&
@@ -1819,10 +2063,20 @@ export function matchKoreFastClipForToolOutcome(
 
   // 5) Actualizar modificadores o cantidad (`update_item`) limpio y sin cargos extra
   if (tool === 'update_item') {
-    if (Array.isArray(res.pending_salsa_choice) && res.pending_salsa_choice.length > 0) return null
+    if (
+      (Array.isArray(res.pending_salsa_choice) && res.pending_salsa_choice.length > 0) ||
+      res.needs_condiment_or_salsa_question === true ||
+      Boolean(res.salsa_choice_instruction)
+    ) {
+      return null
+    }
     const warnings = Array.isArray(res.warnings) ? res.warnings : []
     if (res.ok === true && warnings.length === 0) {
       if (
+        hasUnsoldOrDiscontinuedReference(
+          args.item_name ?? args.itemName ?? args.replace_item_name ?? args.new_item_name,
+          params.customerTurnText
+        ) ||
         hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText) ||
         shouldSuppressItemAckContext(params.customerTurnText, params.stateBefore, params.stateAfter)
       ) {
@@ -1833,7 +2087,7 @@ export function matchKoreFastClipForToolOutcome(
     if (res.ok === false) {
       if (
         hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText) ||
-        (params.customerTurnText && hasUnresolvedCompoundOrderItems(params.customerTurnText, 0))
+        hasCompoundUnresolvedTurnForFastMatch(params.customerTurnText, 0)
       ) {
         return null
       }
@@ -1843,7 +2097,9 @@ export function matchKoreFastClipForToolOutcome(
         String(res.item || ''),
         String(res.message || ''),
         res.options,
-        lang
+        lang,
+        params.customerTurnText,
+        res.selected_tacos
       )
     }
     return null
@@ -1854,7 +2110,7 @@ export function matchKoreFastClipForToolOutcome(
     if (res.ok === false) {
       if (
         hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText) ||
-        (params.customerTurnText && hasUnresolvedCompoundOrderItems(params.customerTurnText, 0))
+        hasCompoundUnresolvedTurnForFastMatch(params.customerTurnText, 0)
       ) {
         return null
       }
@@ -1865,7 +2121,9 @@ export function matchKoreFastClipForToolOutcome(
           String(res.item || ''),
           String(res.message || ''),
           res.options,
-          lang
+          lang,
+          params.customerTurnText,
+          res.selected_tacos
         )
       }
       // En `add_items`, solo usar clip rápido si falló exactamente 1 entrada y no se agregaron otras a medias
@@ -1879,7 +2137,9 @@ export function matchKoreFastClipForToolOutcome(
           String(f.item || f.item_name || ''),
           String(f.message || ''),
           f.options,
-          lang
+          lang,
+          params.customerTurnText,
+          f.selected_tacos
         )
       }
       return null
@@ -1893,7 +2153,13 @@ export function matchKoreFastClipForToolOutcome(
         res.promoted_to_super === true ||
         Boolean(res.cheaper_regular_alternative) ||
         Boolean(res.exact_free_sides_note) ||
-        res.needs_condiment_or_salsa_question === true
+        res.needs_condiment_or_salsa_question === true ||
+        Boolean(res.salsa_choice_instruction) ||
+        hasUnsoldOrDiscontinuedReference(
+          args.item_name ?? args.itemName ?? args.name,
+          res.item,
+          params.customerTurnText
+        )
       ) {
         return null
       }
@@ -1912,7 +2178,7 @@ export function matchKoreFastClipForToolOutcome(
       ) {
         return null
       }
-      if (params.customerTurnText && hasUnresolvedCompoundOrderItems(params.customerTurnText, effectiveAddedCount)) {
+      if (hasCompoundUnresolvedTurnForFastMatch(params.customerTurnText, effectiveAddedCount)) {
         return null
       }
       if (hasUnreflectedTurnModifierOrNegation(params.customerTurnText, newlyAdded)) {
@@ -1971,6 +2237,29 @@ export function matchKoreFastClipForToolOutcome(
         }
       }
 
+      if (newlyAdded.length === 0) {
+        const hasPositionalModsOrNotes =
+          (Array.isArray(args.modifiers) && args.modifiers.length > 0) ||
+          Boolean(typeof args.notes === 'string' && args.notes.trim()) ||
+          (Array.isArray(args.items) &&
+            args.items.some(
+              (it: any) =>
+                (Array.isArray(it?.modifiers) && it.modifiers.length > 0) ||
+                Boolean(typeof it?.notes === 'string' && it.notes.trim())
+            ))
+        if (hasPositionalModsOrNotes) {
+          return null
+        }
+        if (tool === 'add_item') {
+          const fallbackName = normPlain(res.item ?? args.item_name ?? args.itemName ?? args.name ?? '')
+          const fallbackQty = Number(res.quantity ?? args.quantity ?? 1) || 1
+          const fallbackClipId = TOP_SINGLE_LINE_ACKS[`${fallbackQty}|${fallbackName}`]
+          if (fallbackClipId) {
+            return buildMatch(fallbackClipId, lang)
+          }
+        }
+      }
+
       const ackClipId = UNIVERSAL_ADDED_ACKS[seed % UNIVERSAL_ADDED_ACKS.length]
       return buildMatch(ackClipId, lang)
     }
@@ -1978,3 +2267,6 @@ export function matchKoreFastClipForToolOutcome(
 
   return null
 }
+
+/** Alias semántico directo de `matchKoreFastClipForToolOutcome`. */
+export const matchKoreFastClip = matchKoreFastClipForToolOutcome

@@ -50,7 +50,7 @@
  * - Contabilidad Externa ERP (/admin/contabilidad-externa, /api/external-accounting, /api/external-accounting/reports, /api/cron/sync-external-accounting): ERP contable 100% puro enfocado en las 8 empresas de Raquel en external_accounting_companies (6 ACTIVE_QBO con sync bidireccional cada 15 min y 2 RETIRED_FROM_QBO_LOCAL_ACTIVE — Chicken Taco Catering LLC y Elveze LLC — con lectura/escritura completa local y qbo_sync_enabled=false), sin publicidad comercial ni add-ons de Intuit, acceso global exclusivo validado por ID y email con expiración estricta JWT (ignoreExpiration: false) para Raquel (45), Roberto (46) y Roque (47), aislamiento Zero-Trust service_role en las 24 tablas external_accounting_*, RPCs y Storage, OAuth QBO con HMAC-SHA256 + nonce cookie y lock distribuido fn_acquire_ext_acct_token_refresh_lock, updates QBO con sparse: true y worker FOR UPDATE SKIP LOCKED (fn_claim_ext_acct_outbox_batch), cobertura ACID PostgreSQL total, protección de transacciones Reconciled (permitiendo reclasificar cuenta de gasto/ingreso pero bloqueando monto/banco/fecha/VOID/DELETE) y conciliación 1:1 para Bancos y Tarjetas de Crédito (PayDownCreditCard, Expense, CreditCardCredit y reversión de cargos/intereses al reabrir/eliminar), paginación determinista fetchAllTableRows sin tope de 1,000 filas, subida directa firmada hasta 15 MB hacia Supabase Storage (create_attachment_upload_url + finalize_attachment_upload con validación MIME/SHA-256), sanitización HTML allowlist (lib/external-accounting-html-sanitize.ts), guardas AbortController contra condiciones de carrera al cambiar de empresa, y motor de reportes CPA con paridad $0.00 en Accrual y Cash Basis sobre balance_sheet, trial_balance, pnl y kpi_scorecard más controles comparePeriod, only1099, hideZeroRows y showCents (.xlsx / .pdf).
  * - Auditoría Semanal Automática de Correos de Empleados Activos (/api/cron/audit-employee-emails, lib/employee-email-auditor.ts, scripts/run-weekly-email-audit.ts): ejecutada todos los sábados por la tarde hora LA California (0 22 * * 6 UTC = 2:00 PM PST / 3:00 PM PDT, con pre-escaneo local puerto 25 a la 1:30 PM), sincroniza las 15 sucursales desde Toast POS (syncToastEmployees), audita todos los correos activos (placeholders @example.com, typos de dominio, reglas de proveedor, Microsoft GetCredentialType, SMTP RCPT TO puerto 25 y caché persistente en integrations employee_email_audit_state) y notifica automáticamente desde el Sistema de Monitoreo (noreply@tacosgavilan.com) a cada Store Manager involucrado (CC Supervisor) más resumen ejecutivo interno.
  * - Temporizador Digital Cooper TFS4 de Cocción de Frijoles (/inventory/preparador/bodega, components/BeanCookingTimerTFS4.tsx, lib/bean-timer.ts, /api/preparador/bean-timer): reemplaza el temporizador físico Cooper-Atkins TFS4 en la Tableta 2 de Cocina Trasera con 4 canales por color (T1 Azul, T2 Verde, T3 Amarillo, T4 Rojo), botón rojo superior de paro de alarma y únicamente 2 botones preconfigurados y bloqueados (Frijoles de la Olla = 11:00 min / 660s y Frijoles Enteros = 12:00 min / 720s en bean_timer_presets, editables solo por admin), registrando cada tanda, turno AM/PM (corte 5:00 PM) y segundos de sobrecocción (overtime_seconds) en bean_cooking_logs bajo la regla 6:00 AM America/Los_Angeles.
- * - Simulador Kore Drive-Thru (/drive-thru pestaña "Kore IA", lib/drive-thru-kore-order.ts, lib/drive-thru-kore.ts, lib/drive-thru-kore-fast-match.ts, lib/drive-thru-kore-fast-clips.ts, lib/drive-thru-kore-learning.ts, /api/drive-thru/kore/{session,sessions,fast-clips,driver-lookup,learning}): simulador de toma de orden por voz con Gemini Live API (gemini-3.8-live, voz Kore, tokens efímeros con bidiGenerateContentSetup bloqueado, banco pregrabado 4x de 288/288 clips Kore 3.8 por sucursal paginado bajo 4.5 MB de Vercel, menú real de app_menu_cache, Cebolla Asada/"cebollitas" y Frijol de la Olla gratis $0.00 con registro obligatorio en ticket, aceptación directa de "con todo" a $0.00, cruce en tiempo real de repartidores con fetchOffPremiseOrders de Blindaje Delivery hacia Ventana 2, auto-detección de línea Headset A1 de cajera con transcripción pasiva continua, centavos enteros USD, cero envío a Toast por falta de orders:write y doble motor de Aprendizaje Continuo Bidireccional vía after() post-sesión inmediato + cron diario 5:25 AM PT 25 13 * * *) persistido en dt_kore_sim_sessions y consultable en solo lectura mediante get_kore_drivethru_simulations.
+ * - Simulador Kore Drive-Thru y Centinela Mini PC (/drive-thru pestaña "Kore IA", lib/drive-thru-kore-order.ts, lib/drive-thru-kore.ts, lib/drive-thru-kore-fast-match.ts, lib/drive-thru-kore-fast-clips.ts, lib/drive-thru-kore-learning.ts, lib/minipc-health-sentinel.ts, /api/drive-thru/kore/{session,sessions,fast-clips,driver-lookup,learning}): toma de orden por voz con Gemini Live API (gemini-4-live con respaldo gemini-3.8-live, voz Kore, tokens efímeros con bidiGenerateContentSetup bloqueado, banco pregrabado 4x de 288/288 clips Kore por sucursal paginado bajo 4.5 MB de Vercel, matchKoreFastClip determinista con separación estricta Ventana 1 comida vs Ventana 2 driver_pickup y guarda cuando el cliente pregunta precio/total/horario, lectura hablada del total con impuesto estimado spoken_total_es/spoken_total_en vía get_order únicamente cuando el cliente lo solicita, lectura natural bilingüe y alerta visual en pantalla espejo de cajera para Coffee > 7 condimentos vs tope 7 de Toast y Empaque separado, menú real de app_menu_cache, Cebolla Asada/"cebollitas" y Frijol de la Olla gratis $0.00 con registro obligatorio en ticket, aceptación directa de "con todo" a $0.00, cruce en tiempo real de repartidores con fetchOffPremiseOrders hacia Ventana 2, doble carril Edge 50/50 + cable Sabrent FTDI COM3 con sensor DSR de auto y silencio físico <15ms /A1 Talk en CTS con transcripción pasiva continua, Centinela Mini PC 13 escenarios incluyendo diagnóstico informativo AUDIO_CAPTURE_CLIPPING_WARNING cuando peakL/peakR >= 0.88, centavos enteros USD, cero envío a Toast por falta de orders:write y doble motor de Aprendizaje Continuo Bidireccional vía after() post-sesión + cron diario 5:25 AM PT) persistido en dt_kore_sim_sessions y consultable mediante get_kore_drivethru_simulations y check_system_health.
  * - Registro Global de Dispositivos Conectados (/admin/dispositivos, public.system_devices, public.device_access_logs, RPC get_device_telemetry_summary): inventario de hardware/SO/navegador/IP/ubicación/confianza, estado de bloqueo (`is_blocked`) y revocación criptográfica (`force_logout_after` vía POST /api/admin/devices/revoke con protección automática de /clientes, /evaluacion/kiosk, /tv y PCs Watchdog), y bitácora cronológica de sesiones e inicios de sesión bajo corte 6:00 AM America/Los_Angeles (AM/PM 5:00 PM) para Tacos Gavilan; consultable en solo lectura exclusivamente por administradores activos mediante query_connected_devices (sin SELECT *, límite <= 25 filas y rango acotado 1..90 días).
  * @dataFlow
  * - Gemini Tool Calls -> executeTool() -> Database Select/Upsert / Local Forecasting Engine / AI Breaks Engine -> Formatted Markdown String Response.
@@ -58,6 +58,7 @@
  *   Party Tray guidance: selected water flavor consumes the listed gallons plus one Galón Vacío each; absent water flavor in Party Trays and Gallon Agua/Agua Fresca uses same-store history (eight matching weekdays, then 28 recent days, then equal split); 20 oz salsa without color uses 10 oz Roja + 10 oz Verde, and with explicit color uses 20 oz of that color. 20 oz salsa also consumes RC478, 709DO, and currently ELTSBALA pending channel-specific bag validation; official Party Tray Guidelines unified across kitchen, recipes, website, AI Phone Receptionist, and POS (15-20: 6 lb meat, 3 lb rice/beans, 3 gal agua, 10/5 dz corn/flour [2/5 pk]; 20-25: 7.5 lb meat, 4 lb rice/beans, 4 gal agua, 15/7 dz [3/7 pk]; 25-30: 10 lb meat, 6 lb rice/beans, 5 gal agua, 20/9 dz [4/9 pk]; 30-40: 12 lb meat, 10 lb rice/beans, 6 gal agua, 25/12 dz [5/12 pk], using 358_9604BT 8-in flour tortillas); corn/flour split 50/50 when both are selected; 60 tortillas consume one RC478 + 709DO pair; Party Tray jalapeños are bulk; every tray uses three food-pan/lid pairs sized 1/3 (15-20), 1/2 (20-30), or full (30-40), 12PR cups, one EL1CS2G to group white cutlery, and DX900GE napkin packs of 250 each. Ticket packaging reads preserved Toast channel metadata (dining option, source and delivery service) rather than guessing from API labels.
  * - [2026-12-02] P&L (`queryPnlConsolidatedTool`) y `storePerformanceAudit`: paginación `.range()` / keyset determinista (cero truncamiento a 1,000 filas y cero `SELECT *` en `store_operating_expenses`/`shared_brand_expenses`), salario mínimo CA `$20.00/hr`, guarda de cobertura de días en `food_cost_daily_cache` para Comida y Empaques (nunca dividir `N` días entre `M > N`), y Modo Corporativo Diferenciado (Decisión #4: carnes `~0.833×` / resto Bodega `0.90×` / empaque externo `1.00×`).
  * - [2026-12-14] Paridad 100% en herramientas consumidoras de Food Cost: (1) `query_menu_recipes` separa estrictamente `foodCost` puro (`food/raw/cooked`) de `packagingCost` por los 4 canales (`cogs_dine_in/takeout/drive_thru/delivery`, sin sumar los 4 canales juntos), agrupa por `guid` y soporta recetas virtuales de Party Trays (`buildPartyTrayVirtualIngredients`); (2) `query_food_cost` y `resolveStoreByName` soportan nombres de cara al cliente (`Los Ángeles (Central y Washington)`, `#6 LA Central`, etc.), `resolveCachedFoodCostDollars` y `validateDateRangeWithinMaxDays(<= 366d)`; (3) `query_pnl_consolidated` abre por defecto en `bodega_mode = 'store'` (paridad 1:1 con `/admin/pnl`) mostrando referencia simultánea del costo Corporativo/Bodega.
+ * - [2026-12-15] Blindaje `server-db-protection.md` en `execute_custom_sql` (`LIMIT <= 200` obligatorio + envoltura SQL `LIMIT 200`, `AbortSignal.timeout(8_000)`, cero reintentos ante timeouts/522/524/57014, y bloqueo de `SELECT *` / columnas TOAST JSONB pesadas sin filtro en `pmix_daily_cache`, `dt_orders`, `dt_halfhour_stats`, `punches`, `meat_consumption_history`, `delivery_platform_orders`, `sales_daily_cache`, `phone_calls`, etc.) + telemetría del Centinela Mini PC Drive-Thru integrada en `check_system_health`.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
@@ -408,11 +409,11 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'execute_custom_sql',
-    description: 'Run unrestricted custom PostgreSQL queries (SELECT, joins, aggregates, schema lookups) against any database table for dynamic insights and analysis.',
+    description: 'Run read-only PostgreSQL SELECT/WITH queries (aggregates, joins, filtered scalar lookups) with mandatory server-protection guardrails: LIMIT <= 200 max, 8s timeout, and zero SELECT * or unfiltered heavy JSONB/TOAST scans on large tables (pmix_daily_cache, dt_orders, dt_halfhour_stats, punches, meat_consumption_history, delivery_platform_orders, sales_daily_cache, phone_calls). Always project explicit scalar columns, filter by business_date/store_id, and include LIMIT <= 200.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        query_text: { type: 'STRING', description: 'The complete PostgreSQL raw query string to execute (e.g. SELECT * FROM stores LIMIT 5;)' }
+        query_text: { type: 'STRING', description: 'Read-only PostgreSQL SELECT/WITH query with explicit scalar columns and LIMIT <= 200 (e.g. SELECT id, name, code, has_drive_thru FROM stores WHERE is_active = true LIMIT 20)' }
       },
       required: ['query_text']
     }
@@ -528,7 +529,7 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'check_system_health',
-    description: 'Check live system health for Supabase (database latency, storage vs 8GB spend cap, active connections) and Vercel (frontend status, latency). Can send an alert/report email via the Monitoring System (Sistema de Monitoreo) if send_email is true.',
+    description: 'Check live system health for Supabase (database latency, storage vs 8GB spend cap, active connections), Vercel (frontend status, latency), and the Drive-Thru Audio Mini PC Sentinel (CPU/SSD thermal °C, RAM, Uptime, Behringer UFO202-BK, Sabrent FTDI COM3, Dual-Lane Edge 50/50, dt-shadow recorder and peakL/peakR >= 0.88 square-wave audio capture clipping diagnostics). Can send an alert/report email via the Monitoring System if send_email is true.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -740,7 +741,7 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'get_kore_drivethru_simulations',
-    description: 'Consultar en solo lectura el historial de simulaciones de voz del módulo Kore Drive-Thru (/drive-thru pestaña "Kore IA", dt_kore_sim_sessions, incluyendo estado analyzed_at e intervenciones de cajera por headset A1 order_json.cashierIntervention) y su Aprendizaje Continuo Bidireccional en Tiempo Real tras cada sesión vía after() + cron diario 5:25 AM PT con Llamadas (dt_kore_learning_items <-> phone_learning_items <-> phone_knowledge_base) para las sucursales con Drive-Thru (#3 West Covina, #6 LA Central, #10 La Puente, #12 Norwalk, #14 Lynwood y #15 South Gate): resultados, sesiones analizadas, intervenciones de cajera, duración, totales en USD, dudas pendientes y reglas sincronizadas con /admin/llamadas.',
+    description: 'Consultar en solo lectura el historial de simulaciones de voz de Kore Drive-Thru (/drive-thru pestaña "Kore IA", dt_kore_sim_sessions: Gemini Live gemini-4-live con respaldo gemini-3.8-live, voz Kore, estado analyzed_at, intervenciones de cajera por headset A1 / COM3 CTS order_json.cashierIntervention, ruteo Ventana 1 comida vs Ventana 2 repartidores driver_pickup, total hablado bajo solicitud del cliente spoken_total_es/spoken_total_en, alertas de Coffee > 7 condimentos y Empaque separado) y su Aprendizaje Continuo Bidireccional en Tiempo Real vía after() + cron diario 5:25 AM PT con Llamadas (dt_kore_learning_items <-> phone_learning_items <-> phone_knowledge_base) en las 6 sucursales con Drive-Thru (#3 West Covina, #6 LA Central, #10 La Puente, #12 Norwalk, #14 Lynwood y #15 South Gate).',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -1757,8 +1758,11 @@ async function queryTicketPackaging(args: { store_name: string; business_date: s
   const store = stores[0]
   const { data: snapshots, error } = await supabaseAdmin
     .from('toast_ticket_consumption_snapshots')
-    .select('toast_order_guid, dining_option_name, channel_metadata, selections')
-    .eq('store_id', store.id).eq('business_date', args.business_date)
+    .select('id, toast_order_guid, dining_option_name, channel_metadata, selections')
+    .eq('store_id', store.id)
+    .eq('business_date', args.business_date)
+    .order('id', { ascending: true })
+    .limit(1000)
   if (error) return `Error: ${error.message}`
   if (!snapshots?.length) return `No Toast ticket snapshots for ${clean(store.name)} on ${args.business_date}. Sync /api/inventory/sync-ticket-consumption first.`
 
@@ -2864,22 +2868,42 @@ const BLOCKED_SQL_MUTATION_RE =
 const BLOCKED_SQL_DANGEROUS_FUNCS_RE =
   /\b(query_to_xml|query_to_xmlschema|query_to_xml_and_xmlschema|table_to_xml|table_to_xmlschema|table_to_xml_and_xmlschema|cursor_to_xml|schema_to_xml|database_to_xml|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|dblink|dblink_exec|dblink_connect|lo_import|lo_export)\b/i
 
-async function executeCustomSql(args: any, viewerUser?: any): Promise<string> {
-  const viewerRole = String(viewerUser?.role || '').trim().toLowerCase()
+const HEAVY_SQL_TABLES_RE =
+  /\b(pmix_daily_cache|punches|meat_consumption_history|order_ready_announcements|dt_orders|delivery_platform_orders|sales_discounts_log|external_accounting_transactions|bc_todos|bc_attachment_cache|bc_comments|sales_daily_cache|inventory_counts|shifts|phone_calls|accounting_sales_packets|activity_logs|dt_halfhour_stats|toast_ticket_consumption_snapshots)\b/i
+
+const HEAVY_SQL_TOAST_COLS_RE =
+  /\b(raw_payload|raw_data|hourly_data|transcript)\b/i
+
+export const EXECUTE_SQL_MAX_LIMIT = 200
+export const EXECUTE_SQL_TIMEOUT_MS = 8_000
+
+/**
+ * Audita y normaliza cualquier consulta SQL de `execute_custom_sql` cumpliendo `server-db-protection.md` Ley 5:
+ * - Solo lectura `SELECT`/`WITH`, sin mutaciones ni tablas restringidas.
+ * - Bloqueo estricto de `LIMIT > 200` (o `FETCH FIRST > 200`) y envoltura garantizada `LIMIT 200`.
+ * - Bloqueo de `SELECT *` / `alias.*` y columnas TOAST/JSONB sin filtro ni límite estrecho en tablas pesadas.
+ */
+export function auditCustomSqlGuardrails(
+  rawQueryText: string,
+  viewerRoleRaw: string = 'admin'
+): { ok: true; cleanSql: string; boundedSql: string } | { ok: false; blockMessage: string } {
+  const viewerRole = String(viewerRoleRaw || '').trim().toLowerCase()
   if (viewerRole !== 'admin' && viewerRole !== 'supervisor') {
-    return 'Access Denied (INTERNAL ONLY): execute_custom_sql is strictly restricted to admin and supervisor roles. Use the dedicated structured tools (query_sales, query_schedules, query_employees, query_inventory, etc.) instead.'
+    return {
+      ok: false,
+      blockMessage:
+        'Access Denied (INTERNAL ONLY): execute_custom_sql is strictly restricted to admin and supervisor roles. Use the dedicated structured tools (query_sales, query_schedules, query_employees, query_inventory, etc.) instead.',
+    }
   }
 
-  const { query_text } = args
-  if (!query_text) return 'Error: query_text parameter is required.'
-
-  // Trim trailing semicolon to prevent PostgreSQL subquery syntax errors inside '(' || query_text || ')'
-  let sqlQuery = String(query_text).trim()
+  let sqlQuery = String(rawQueryText || '').trim()
+  if (!sqlQuery) {
+    return { ok: false, blockMessage: 'Error: query_text parameter is required.' }
+  }
   if (sqlQuery.endsWith(';')) {
     sqlQuery = sqlQuery.slice(0, -1).trim()
   }
 
-  // Strip SQL comments and identifier quotes before validating read-only & sensitive-table blocklist
   const normalizedForAudit = sqlQuery
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .replace(/--[^\r\n]*/g, ' ')
@@ -2895,50 +2919,140 @@ async function executeCustomSql(args: any, viewerUser?: any): Promise<string> {
     BLOCKED_SQL_MUTATION_RE.test(normalizedForAudit) ||
     BLOCKED_SQL_DANGEROUS_FUNCS_RE.test(normalizedForAudit)
   ) {
-    return 'Security Policy Block (INTERNAL ONLY): Only single read-only SELECT / WITH queries without dynamic XML/escape functions are allowed in execute_custom_sql.'
+    return {
+      ok: false,
+      blockMessage:
+        'Security Policy Block (INTERNAL ONLY): Only single read-only SELECT / WITH queries without dynamic XML/escape functions are allowed in execute_custom_sql.',
+    }
   }
 
   if (
     BLOCKED_SQL_TABLES_OR_IDENTIFIERS_RE.test(normalizedForAudit) ||
     BLOCKED_SQL_SENSITIVE_COLS_RE.test(normalizedForAudit)
   ) {
-    return 'Security Policy Block (INTERNAL ONLY): Direct SQL access to restricted accounting, credential, integration, OTP, or users tables is prohibited. Use dedicated authorized tools (e.g. query_employees, query_stores) when appropriate.'
+    return {
+      ok: false,
+      blockMessage:
+        'Security Policy Block (INTERNAL ONLY): Direct SQL access to restricted accounting, credential, integration, OTP, or users tables is prohibited. Use dedicated authorized tools (e.g. query_employees, query_stores) when appropriate.',
+    }
   }
 
   if (
     viewerRole !== 'admin' &&
     /\b(system_devices|device_access_logs|get_device_telemetry_summary)\b/i.test(normalizedForAudit)
   ) {
-    return 'Acceso denegado: El registro de Dispositivos Conectados y la bitácora de accesos son exclusivos para administradores de Tacos Gavilan.'
+    return {
+      ok: false,
+      blockMessage:
+        'Acceso denegado: El registro de Dispositivos Conectados y la bitácora de accesos son exclusivos para administradores de Tacos Gavilan.',
+    }
   }
+
+  // Enforce LIMIT <= 200 across every LIMIT / FETCH FIRST clause (server-db-protection.md Law 5)
+  const limitMatches = Array.from(normalizedForAudit.matchAll(/\blimit\s+(\d+)\b/gi))
+  for (const m of limitMatches) {
+    const lim = parseInt(m[1], 10)
+    if (Number.isFinite(lim) && lim > EXECUTE_SQL_MAX_LIMIT) {
+      return {
+        ok: false,
+        blockMessage: `Performance Shield Block (INTERNAL ONLY): LIMIT ${lim} exceeds maximum allowed LIMIT ${EXECUTE_SQL_MAX_LIMIT} in execute_custom_sql (server-db-protection.md). Reduce LIMIT to <= ${EXECUTE_SQL_MAX_LIMIT} or aggregate in SQL (COUNT, SUM, AVG, GROUP BY).`,
+      }
+    }
+  }
+  const fetchMatches = Array.from(normalizedForAudit.matchAll(/\bfetch\s+(?:first|next)\s+(\d+)\s+rows?\b/gi))
+  for (const m of fetchMatches) {
+    const lim = parseInt(m[1], 10)
+    if (Number.isFinite(lim) && lim > EXECUTE_SQL_MAX_LIMIT) {
+      return {
+        ok: false,
+        blockMessage: `Performance Shield Block (INTERNAL ONLY): FETCH ${lim} ROWS exceeds maximum allowed LIMIT ${EXECUTE_SQL_MAX_LIMIT} in execute_custom_sql.`,
+      }
+    }
+  }
+
+  // Detect SELECT * or alias.* without falsely matching COUNT(*) or arithmetic a * b
+  const hasSelectStar =
+    /\bselect\s+(?:distinct\s+)?\*/i.test(normalizedForAudit) ||
+    /\bselect\b[\s\S]*?(?:,\s*|\s)[a-z0-9_]+\.\*/i.test(normalizedForAudit)
+  const hasWhereFilter = /\bwhere\b/i.test(normalizedForAudit)
+  const hasTightToastLimit = /\blimit\s+([1-9]|1[0-5])\b/i.test(normalizedForAudit)
 
   // Blindaje RAM Supabase ci_small: bloquear escaneos masivos JSONB directos sobre pmix_daily_cache (411 MB TOAST)
   if (/\bpmix_daily_cache\b/i.test(normalizedForAudit)) {
     const touchesHeavyItems =
-      /\bselect\s+\*/i.test(normalizedForAudit) ||
+      hasSelectStar ||
       /\bitems\b/i.test(normalizedForAudit) ||
       /\bjsonb_array_elements\b/i.test(normalizedForAudit)
-    const hasTightLimit = /\blimit\s+([1-9]|1[0-5])\b/i.test(normalizedForAudit)
-    if (touchesHeavyItems && !hasTightLimit) {
-      return 'Performance Shield Block (INTERNAL ONLY): Direct unbounded SQL scans over pmix_daily_cache.items (~218 KB JSONB/row) are blocked to protect database RAM. Use the dedicated chunked tool `query_product_mix` instead, or restrict your SQL query to metadata columns (store_id, business_date, updated_at) or LIMIT <= 15.'
+    if (touchesHeavyItems && (!hasWhereFilter || !hasTightToastLimit)) {
+      return {
+        ok: false,
+        blockMessage:
+          'Performance Shield Block (INTERNAL ONLY): Direct unbounded SQL scans over pmix_daily_cache.items (~218 KB JSONB/row) are blocked to protect database RAM. Use the dedicated chunked tool `query_product_mix` instead, or restrict your SQL query to metadata columns (store_id, business_date, updated_at) or WHERE + LIMIT <= 15.',
+      }
     }
   }
 
-  // Pre-sanitize common store_id = stores.id join mismatches
-  sqlQuery = sanitizeSqlStoreJoins(sqlQuery)
+  // Blindaje general para todas las tablas pesadas (>30-413 MB): cero SELECT *, cero TOAST blobs sin filtro, y filtro/límite obligatorio
+  const heavyMatch = normalizedForAudit.match(HEAVY_SQL_TABLES_RE)
+  if (heavyMatch) {
+    const heavyTable = heavyMatch[1]
+    if (hasSelectStar) {
+      return {
+        ok: false,
+        blockMessage: `Performance Shield Block (INTERNAL ONLY): SELECT * on heavy table "${heavyTable}" is blocked to protect Supabase RAM (2 GB). Project explicit scalar columns and include a WHERE filter + LIMIT <= ${EXECUTE_SQL_MAX_LIMIT}.`,
+      }
+    }
+    if (HEAVY_SQL_TOAST_COLS_RE.test(normalizedForAudit) && (!hasWhereFilter || !hasTightToastLimit)) {
+      return {
+        ok: false,
+        blockMessage: `Performance Shield Block (INTERNAL ONLY): Reading heavy JSONB/TOAST columns (raw_payload, raw_data, hourly_data, transcript) on "${heavyTable}" requires an explicit WHERE filter and LIMIT <= 15.`,
+      }
+    }
+    const hasSqlAggregate = /\b(count|sum|avg|min|max)\s*\(/i.test(normalizedForAudit)
+    const hasExplicitLimit = limitMatches.length > 0 || fetchMatches.length > 0
+    if (!hasWhereFilter && !hasSqlAggregate && !hasExplicitLimit) {
+      return {
+        ok: false,
+        blockMessage: `Performance Shield Block (INTERNAL ONLY): Unbounded unfiltered scan on heavy table "${heavyTable}" is blocked. Add a WHERE date/store filter and LIMIT <= ${EXECUTE_SQL_MAX_LIMIT}.`,
+      }
+    }
+  }
+
+  const cleanSql = sanitizeSqlStoreJoins(sqlQuery)
+  const boundedSql = `SELECT * FROM (${cleanSql}) AS _teg_lim LIMIT ${EXECUTE_SQL_MAX_LIMIT}`
+  return { ok: true, cleanSql, boundedSql }
+}
+
+async function executeCustomSql(args: any, viewerUser?: any): Promise<string> {
+  const audit = auditCustomSqlGuardrails(args?.query_text, viewerUser?.role)
+  if (!audit.ok) {
+    return audit.blockMessage
+  }
+
+  const { cleanSql, boundedSql } = audit
 
   try {
-    let { data, error } = await supabaseAdmin.rpc('execute_sql', { query_text: sqlQuery })
+    let { data, error } = await supabaseAdmin
+      .rpc('execute_sql', { query_text: boundedSql })
+      .abortSignal(AbortSignal.timeout(EXECUTE_SQL_TIMEOUT_MS))
 
-    // Auto-heal retry if a type mismatch (e.g. text = bigint, uuid = text) still occurred
+    // Auto-heal retry ONLY for column type mismatches — NEVER retry on timeout / 57014 / 522 / 524 / 521 (Law 4)
     const rawErrMsg = error?.message || data?.error || ''
-    if (rawErrMsg && /operator does not exist:\s*(text|bigint|uuid|integer|varchar)\s*=\s*(text|bigint|uuid|integer|varchar)/i.test(rawErrMsg)) {
-      const healedSql = sqlQuery.replace(
+    const isTimeoutOrGatewayErr = /timeout|abort|57014|522|524|521|canceling statement/i.test(rawErrMsg)
+    if (
+      !isTimeoutOrGatewayErr &&
+      rawErrMsg &&
+      /operator does not exist:\s*(text|bigint|uuid|integer|varchar)\s*=\s*(text|bigint|uuid|integer|varchar)/i.test(rawErrMsg)
+    ) {
+      const healedClean = cleanSql.replace(
         /(\b[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+)\s*=\s*(\b[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+)/g,
         '$1::text = $2::text'
       )
-      if (healedSql !== sqlQuery) {
-        const retryRes = await supabaseAdmin.rpc('execute_sql', { query_text: healedSql })
+      if (healedClean !== cleanSql) {
+        const healedBounded = `SELECT * FROM (${healedClean}) AS _teg_lim LIMIT ${EXECUTE_SQL_MAX_LIMIT}`
+        const retryRes = await supabaseAdmin
+          .rpc('execute_sql', { query_text: healedBounded })
+          .abortSignal(AbortSignal.timeout(EXECUTE_SQL_TIMEOUT_MS))
         data = retryRes.data
         error = retryRes.error
       }
@@ -3745,6 +3859,27 @@ async function checkSystemHealthTool(args: any): Promise<string> {
     } else {
       msg += `> ✅ **Diagnóstico:** Los servidores cuentan con suficiente holgura de memoria, CPU y almacenamiento. No se requiere comprar recursos ni ejecutar acciones en este momento.\n`
     }
+
+    try {
+      const { runMiniPcHealthCheck } = await import('@/lib/minipc-health-sentinel')
+      const miniReport = await runMiniPcHealthCheck({ dryRun: true, skipNotify: true })
+      if (miniReport.devicesChecked > 0) {
+        msg += `\n### 🖥️ Centinela Mini PC Audio Drive-Thru (${miniReport.trafficWindow.laClockLabel} — ${miniReport.trafficWindow.labelEs})\n`
+        for (const item of miniReport.results) {
+          const ev = item.evaluation
+          const m = ev.metrics
+          const stIcon = ev.status === 'HEALTHY' ? '🟢' : ev.status === 'WARNING' ? '🟡' : '🔴'
+          const peakTxt =
+            m.shadowPeakL !== null || m.shadowPeakR !== null
+              ? ` | Peak250ms L=${m.shadowPeakL !== null ? m.shadowPeakL.toFixed(3) : 'N/A'} R=${m.shadowPeakR !== null ? m.shadowPeakR.toFixed(3) : 'N/A'}`
+              : ''
+          msg += `* **${ev.displayName} (${ev.storeCleanName}):** ${stIcon} **${ev.status}** | Latido: ${m.heartbeatAgeMin !== null ? `hace ${m.heartbeatAgeMin}m` : 'N/A'} | CPU ${m.cpuPackageC ?? '?'}°C (${m.cpuPct ?? '?'}%) | SSD ${m.ssdCompositeC ?? '?'}°C | RAM ${m.ramUsedPct ?? '?'}% | Uptime ${m.uptimeHours ?? '?'}h | UFO202=${m.ufo202Ok ?? 'N/A'} | COM3=${m.com3Ok ?? 'N/A'} | Edge=${m.edgeWindows ?? (m.browserRunning ? 'ON' : 'OFF')}${peakTxt}\n`
+          for (const inc of ev.incidents) {
+            msg += `  - ${inc.severity === 'CRITICAL' ? '🚨' : '⚠️'} ` + '`' + inc.code + '`' + `: ${inc.title}\n`
+          }
+        }
+      }
+    } catch {}
 
     msg += emailStatus
     return msg

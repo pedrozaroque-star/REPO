@@ -27,6 +27,10 @@
  *   3) Se protege `[2/5]` (`powercfg /h off` en Mini PCs Modern Standby S0) y `[3/5]` (`curl.exe -fsSL`) contra excepciones `NativeCommandError` bajo `$ErrorActionPreference = 'Stop'`.
  *   4) Se reemplazan nombres de grupo en inglés (`BUILTIN\Users` / `Administrators`) por SIDs universales (`*S-1-5-18`, `*S-1-5-32-544`, `*S-1-5-32-545`) en `icacls`, y la tarea programada `TEG-Remote-Agent` usa explícitamente `-UserId "$targetUser" -LogonType Interactive -RunLevel Highest` con disparo `AtLogOn` + repetición Watchdog cada `3 min` (evita el bug de Windows 11 donde `-GroupId Users -RunLevel Highest` no arranca tras un reinicio en frío).
  *   5) Se envuelve todo el instalador en `try/catch` con pausa obligatoria y verificación en vivo del primer `/poll` contra `tacosgavilan.vercel.app`.
+ * - [2026-12-15] Auditoría forense 24/7 para Mini PC Drive-Thru (PowerShell 5.1):
+ *   1) Liberación determinista de punteros COM (`Marshal.FinalReleaseComObject`) en `TegAudio.VolumeController` y tabla virtual `IAudioEndpointVolume` completa (slots #14–#17 `VolumeStepUp/Down`, `QueryHardwareSupport`, `GetVolumeRange`).
+ *   2) Cierre explícito en `finally` de `$agentMutex`, `Ping`, `UdpClient`, `TcpClient` + `$ar.AsyncWaitHandle` y `BaseResponse` HTTP en `Invoke-StoreNetworkDiscovery` (cero fugas de handles Win32).
+ *   3) Lectura pasiva sin bloqueo (`FileShare.ReadWrite | FileShare.Delete`) de `dt-shadow\status.json` (`peakL`, `peakR`, `rmsL`, `rmsR`) cuando existe en Mini PCs Drive-Thru, con CERO acceso a `COM3` para no interferir jamás con Microsoft Edge Web Serial.
  */
 
 import {
@@ -87,11 +91,12 @@ function Write-TegLog {
 $mutexCreated = $false
 $agentMutex = New-Object System.Threading.Mutex($true, 'Local\\TEGStoreRemoteAgentMutex', [ref]$mutexCreated)
 if (-not $mutexCreated) {
+    try { $agentMutex.Close() } catch {}
     Write-TegLog 'Otra instancia del agente ya esta corriendo. Saliendo limpiamente.' 'INFO'
     exit 0
 }
 
-# Cargar CoreAudio COM API en C# para leer/fijar Volumen Maestro y Mute reales de Windows
+# Cargar CoreAudio COM API en C# para leer/fijar Volumen Maestro y Mute reales de Windows (sin fuga de handles COM)
 $coreAudioCode = @"
 using System;
 using System.Runtime.InteropServices;
@@ -111,7 +116,12 @@ namespace TegAudio {
         int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
         int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
         int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
-        int GetMute(out bool pbMute);
+        int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+        int GetVolumeStepInfo(out uint pnStep, out uint pnStepCount);
+        int VolumeStepUp(Guid pguidEventContext);
+        int VolumeStepDown(Guid pguidEventContext);
+        int QueryHardwareSupport(out uint pdwHardwareSupportMask);
+        int GetVolumeRange(out float pfVolumeMindB, out float pfVolumeMaxdB, out float pfVolumeIncrementdB);
     }
 
     [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -129,40 +139,65 @@ namespace TegAudio {
     class MMDeviceEnumeratorComObject {}
 
     public static class VolumeController {
-        private static IAudioEndpointVolume GetVolumeInterface() {
-            var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
-            IMMDevice speakers;
-            enumerator.GetDefaultAudioEndpoint(0, 1, out speakers);
-            Guid iid = typeof(IAudioEndpointVolume).GUID;
-            object o;
-            speakers.Activate(ref iid, 23, IntPtr.Zero, out o);
-            return (IAudioEndpointVolume)o;
+        private static void ReleaseCom(object obj) {
+            if (obj != null && Marshal.IsComObject(obj)) {
+                try { Marshal.FinalReleaseComObject(obj); } catch {}
+            }
+        }
+
+        private static void WithDefaultRenderVolume(Action<IAudioEndpointVolume> action) {
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice speakers = null;
+            object volObj = null;
+            try {
+                enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+                int hr = enumerator.GetDefaultAudioEndpoint(0, 1, out speakers);
+                if (hr != 0 || speakers == null) {
+                    throw new InvalidOperationException("No active render audio endpoint (HRESULT=" + hr + ").");
+                }
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                int hrAct = speakers.Activate(ref iid, 23, IntPtr.Zero, out volObj);
+                if (hrAct != 0 || volObj == null) {
+                    throw new InvalidOperationException("Failed to activate IAudioEndpointVolume (HRESULT=" + hrAct + ").");
+                }
+                action((IAudioEndpointVolume)volObj);
+            } finally {
+                ReleaseCom(volObj);
+                ReleaseCom(speakers);
+                ReleaseCom(enumerator);
+            }
         }
 
         public static int GetVolumePercent() {
-            var vol = GetVolumeInterface();
-            float level;
-            vol.GetMasterVolumeLevelScalar(out level);
-            return (int)Math.Round(level * 100.0f);
+            int pct = 0;
+            WithDefaultRenderVolume(delegate(IAudioEndpointVolume vol) {
+                float level;
+                vol.GetMasterVolumeLevelScalar(out level);
+                pct = (int)Math.Round(level * 100.0f);
+            });
+            return pct;
         }
 
         public static bool GetMute() {
-            var vol = GetVolumeInterface();
-            bool mute;
-            vol.GetMute(out mute);
+            bool mute = false;
+            WithDefaultRenderVolume(delegate(IAudioEndpointVolume vol) {
+                vol.GetMute(out mute);
+            });
             return mute;
         }
 
         public static void SetVolumePercent(int pct) {
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
-            var vol = GetVolumeInterface();
-            vol.SetMasterVolumeLevelScalar(pct / 100.0f, Guid.Empty);
+            WithDefaultRenderVolume(delegate(IAudioEndpointVolume vol) {
+                vol.SetMasterVolumeLevelScalar(pct / 100.0f, Guid.Empty);
+            });
         }
 
         public static void SetMute(bool mute) {
-            var vol = GetVolumeInterface();
-            vol.SetMute(mute, Guid.Empty);
+            WithDefaultRenderVolume(delegate(IAudioEndpointVolume vol) {
+                vol.SetMute(mute, Guid.Empty);
+            });
         }
     }
 }
@@ -779,7 +814,47 @@ function Get-SystemTelemetry {
         }
     } catch {}
 
-    return @{
+    $dtShadowInfo = $null
+    try {
+        $shadowStatusPath = 'C:\\ProgramData\\TEG-RemoteAgent\\dt-shadow\\status.json'
+        if (Test-Path -LiteralPath $shadowStatusPath) {
+            $fs = $null
+            $sr = $null
+            $rawShadow = $null
+            try {
+                $shareMode = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+                $fs = New-Object System.IO.FileStream($shadowStatusPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $shareMode)
+                if ($fs.Length -gt 0 -and $fs.Length -le 32768) {
+                    $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                    $rawShadow = $sr.ReadToEnd()
+                }
+            } finally {
+                if ($null -ne $sr) { try { $sr.Dispose() } catch {} }
+                elseif ($null -ne $fs) { try { $fs.Dispose() } catch {} }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($rawShadow)) {
+                $stObj = $rawShadow | ConvertFrom-Json
+                if ($stObj) {
+                    $ageSec = $null
+                    try {
+                        $lwUtc = (Get-Item -LiteralPath $shadowStatusPath -ErrorAction Stop).LastWriteTimeUtc
+                        $ageSec = [int][math]::Max(0, [math]::Round(((Get-Date).ToUniversalTime() - $lwUtc).TotalSeconds))
+                    } catch {}
+                    $dtShadowInfo = @{
+                        running   = [bool]$stObj.running
+                        peakL     = $stObj.peakL
+                        peakR     = $stObj.peakR
+                        rmsL      = $stObj.rmsL
+                        rmsR      = $stObj.rmsR
+                        updatedAt = $stObj.updatedAt
+                        ageSec    = $ageSec
+                    }
+                }
+            }
+        }
+    } catch {}
+
+    $telOut = @{
         hostname           = $env:COMPUTERNAME
         osVersion          = $osVersion
         localIp            = $localIp
@@ -804,6 +879,10 @@ function Get-SystemTelemetry {
         lastAutoHealAt     = $script:LastAutoHealAt
         lastAutoHealAction = $script:LastAutoHealAction
     }
+    if ($null -ne $dtShadowInfo) {
+        $telOut['dtShadow'] = $dtShadowInfo
+    }
+    return $telOut
 }
 
 function Invoke-WatchdogCheck {
@@ -1154,10 +1233,13 @@ function Invoke-StoreNetworkDiscovery {
         $pingTasks = New-Object System.Collections.Generic.List[object]
         for ($i = 1; $i -le 254; $i++) {
             $tIp = "$prefix.$i"
+            $pObj = $null
             try {
                 $pObj = New-Object System.Net.NetworkInformation.Ping
                 $pingTasks.Add([PSCustomObject]@{ Ping = $pObj; Task = $pObj.SendPingAsync($tIp, 350) })
-            } catch {}
+            } catch {
+                if ($null -ne $pObj) { try { $pObj.Dispose() } catch {} }
+            }
         }
         try {
             $allTasks = @($pingTasks | ForEach-Object { $_.Task })
@@ -1169,6 +1251,7 @@ function Invoke-StoreNetworkDiscovery {
 
         # 2. Descubrimiento UDP SSDP/UPnP (Smart TVs Samsung/LG, impresoras, dispositivos red)
         $ssdpLocations = @{}
+        $udp = $null
         try {
             $udp = New-Object System.Net.Sockets.UdpClient
             $udp.Client.ReceiveTimeout = 400
@@ -1192,8 +1275,9 @@ function Invoke-StoreNetworkDiscovery {
                     }
                 } catch { break }
             }
-            $udp.Close()
-        } catch {}
+        } catch {} finally {
+            if ($null -ne $udp) { try { $udp.Close() } catch {} }
+        }
 
         # 3. Leer tabla ARP de vecinos activos (Get-NetNeighbor con respaldo arp -a)
         $arpEntries = New-Object System.Collections.Generic.List[object]
@@ -1236,6 +1320,8 @@ function Invoke-StoreNetworkDiscovery {
 
             $openPorts = New-Object System.Collections.Generic.List[string]
             foreach ($port in @(8001, 9100, 3389, 5555, 80)) {
+                $tcp = $null
+                $ar = $null
                 try {
                     $tcp = New-Object System.Net.Sockets.TcpClient
                     $ar = $tcp.BeginConnect($ip, $port, $null, $null)
@@ -1243,8 +1329,10 @@ function Invoke-StoreNetworkDiscovery {
                         $openPorts.Add([string]$port)
                         $tcp.EndConnect($ar)
                     }
-                    $tcp.Close()
-                } catch {}
+                } catch {} finally {
+                    if ($null -ne $ar) { try { $ar.AsyncWaitHandle.Close() } catch {} }
+                    if ($null -ne $tcp) { try { $tcp.Close() } catch {} }
+                }
             }
 
             $samsungTv = $null
@@ -1266,16 +1354,20 @@ function Invoke-StoreNetworkDiscovery {
 
             $httpTitle = $null
             if ($openPorts.Contains('80') -and (-not $samsungTv)) {
+                $webRes = $null
                 try {
                     $webRes = Invoke-WebRequest -Uri "http://$($ip)/" -UseBasicParsing -TimeoutSec 2 -MaximumRedirection 2 -ErrorAction Stop
                     if ($webRes -and $webRes.Content -and ($webRes.Content -match '(?is)<title[^>]*>([^<]{2,120})</title>')) {
                         $httpTitle = ([System.Net.WebUtility]::HtmlDecode($Matches[1]) -replace '\\s+', ' ').Trim()
                     }
-                } catch {}
+                } catch {} finally {
+                    if ($webRes -and $webRes.BaseResponse) { try { $webRes.BaseResponse.Close() } catch {} }
+                }
             }
 
             $upnpInfo = $null
             if ($ssdpLocations.ContainsKey($ip)) {
+                $xmlRes = $null
                 try {
                     $xmlRes = Invoke-WebRequest -Uri $ssdpLocations[$ip] -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
                     if ($xmlRes -and $xmlRes.Content) {
@@ -1291,7 +1383,9 @@ function Invoke-StoreNetworkDiscovery {
                             }
                         }
                     }
-                } catch {}
+                } catch {} finally {
+                    if ($xmlRes -and $xmlRes.BaseResponse) { try { $xmlRes.BaseResponse.Close() } catch {} }
+                }
             }
 
             $discovered.Add(@{

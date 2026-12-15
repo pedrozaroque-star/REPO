@@ -40,6 +40,20 @@
  * @notes
  * - Compatible con impresión limpia PDF (`window.print()`) ocultando controles interactivos secundarios.
  * - Incluye cruceta táctil (`onPointerDown` / `onPointerUp`) además de teclado `WASD` / Flechas para uso desde iPads en tienda.
+ * - **5 Descubrimientos Físicos Certificados en Campo (`#6 Los Ángeles — Central y Washington`)**:
+ *   a) `NOYITO PC817 (12V)` en modo interruptor óptico aislado de 2 hilos SIN jumper (`J6-4 +12VDC -> IN+`, `J1-2 /A1 Talk -> IN-`,
+ *      `PC817 OUT -> DB9 #7 RTS`, `PC817 GND -> DB9 #8 CTS`, dejando `V+` y `DB9 #5` VACÍOS para evitar el divisor `+2.33 V`
+ *      `10 kΩ / 5 kΩ` EIA-232 del cable `Sabrent FTDI` y silenciar a Kore en `< 15 ms`).
+ *   b) Gain Staging exacto `HME Line Out = 12–13` + Windows 11 `Microphone (USB Audio CODEC) = 73%–75% (+5.0 a +6.0 dB)`,
+ *      prohibiendo `100% (+30.0 dB = 31.62×)` digital sobre el chip `TI PCM2902` (sin PGA analógico) que causa clipping cuadrado.
+ *   c) Monitoreo de Kore en Cocina/Caja en 2 min por el jack frontal independiente `PHONES 3.5 mm` de la `Behringer UFO202-BK`
+ *      (`0.00 dB` de carga RCA) con bocinas activas estéreo `2.0` conectadas a cargador USB de pared `110V AC` (jamás USB de Mini PC
+ *      y jamás uniendo `L+R` pasivamente a mono).
+ *   d) Aislamiento `0.0` diafonía Torre 2 -> Torre 1 en `HME BS6200` (`Ceiling 1 = Solo Lane 1`, `Ceiling 2 = Solo Lane 2`,
+ *      `Vehicle Tones = 0`, `Operator Mode = Dedicated`, y `A channel = 0` una vez cableado `/A1 Talk`).
+ *   e) Eliminación de batería `BAT51` mediante *Dummy Battery* regulada a `3.85 V DC` (`LD1117ADJ 1.5A + 470 µF` sobre plaquita
+ *      original `BAT51` con termistor `NTC 10 kΩ` y micrófono desconectado) + arquitectura Fase 2 con Relevador *Fail-Safe* `DPDT`
+ *      (`Line In to: Inbound`).
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -83,6 +97,7 @@ type LaneMode = 'dual' | 'single'
 type StepIndex = 0 | 1 | 2 | 3 | 4 | 5
 type LoupeZoom = 1 | 1.4 | 1.8
 type GeniePhase = 'idle' | 'connecting' | 'live' | 'stopping' | 'ended' | 'timeout' | 'error'
+type FieldDiscoveryFilter = 'all' | 'a' | 'b' | 'c' | 'd' | 'e'
 
 interface StepPartRequirement {
   code: string
@@ -456,7 +471,7 @@ function StepVectorLoupe({
         <rect x="30" y="26" width="190" height="84" rx="10" fill="#FFFFFF" stroke="#334155" strokeWidth="2.5" />
         <rect x="40" y="36" width="170" height="54" rx="6" fill="#FEF2F2" stroke="#FECACA" strokeWidth="1.5" />
         <text x="125" y="60" textAnchor="middle" fill="#DC2626" fontSize="12" fontWeight="800">
-          ViewSonic · Ventana 1
+          {t('dtManual.svgViewsonicWin1')}
         </text>
         <text x="125" y="77" textAnchor="middle" fill="#475569" fontSize="10" fontWeight="600">
           Kore Live Ticket (HDMI)
@@ -642,28 +657,32 @@ function StepVectorLoupe({
           J1 Pin 4 (Loop -)
         </text>
         <text x="119" y="276" textAnchor="middle" fill="#475569" fontSize="10" fontWeight="700">
-          + Reloj Blanco HME ZOOM
+          {t('dtManual.svgWhiteZoomTimer')}
         </text>
 
-        {/* Columna central: NOYITO PC817 12V + 2× WAGO 221-413 */}
+        {/* Columna central: NOYITO PC817 12V (SIN JUMPER · 2 HILOS EN SECUNDARIO) + 2× WAGO 221-413 */}
         <line x1="216" y1="73" x2="274" y2="73" stroke="#DC2626" strokeWidth="3" />
         <line x1="216" y1="105" x2="274" y2="105" stroke="#2563EB" strokeWidth="3" />
 
-        <rect x="274" y="34" width="206" height="102" rx="12" fill="#ECFDF5" stroke="#0F766E" strokeWidth="2.5" />
-        <text x="377" y="58" textAnchor="middle" fill="#0F766E" fontSize="12.5" fontWeight="900">
+        <rect x="274" y="24" width="206" height="118" rx="12" fill="#ECFDF5" stroke="#0F766E" strokeWidth="2.5" />
+        <text x="377" y="45" textAnchor="middle" fill="#0F766E" fontSize="12" fontWeight="900">
           NOYITO PC817 (12V)
         </text>
-        <text x="316" y="82" fill="#B91C1C" fontSize="11" fontWeight="800">
+        <rect x="288" y="52" width="178" height="20" rx="5" fill="#FEF2F2" stroke="#FCA5A5" strokeWidth="1.2" />
+        <text x="377" y="66" textAnchor="middle" fill="#B91C1C" fontSize="10" fontWeight="900">
+          {t('dtManual.svgRemoveJumper')}
+        </text>
+        <text x="308" y="92" fill="#B91C1C" fontSize="11" fontWeight="800">
           IN+
         </text>
-        <text x="316" y="108" fill="#1D4ED8" fontSize="11" fontWeight="800">
+        <text x="308" y="116" fill="#1D4ED8" fontSize="11" fontWeight="800">
           IN-
         </text>
-        <text x="430" y="76" textAnchor="middle" fill="#065F46" fontSize="10.5" fontWeight="800">
-          OUT → 7, 8, 5
+        <text x="412" y="92" textAnchor="middle" fill="#065F46" fontSize="10.5" fontWeight="900">
+          OUT→#7 · GND→#8
         </text>
-        <text x="430" y="98" textAnchor="middle" fill="#047857" fontSize="10" fontWeight="700">
-          Optical Isolation
+        <text x="412" y="114" textAnchor="middle" fill="#047857" fontSize="9.5" fontWeight="700">
+          {t('dtManual.svgTwoWireSwitch')}
         </text>
 
         {/* 2 Pinzas WAGO 221-413 */}
@@ -695,23 +714,26 @@ function StepVectorLoupe({
           DB9 SCREWS → SABRENT USB 2
         </text>
 
-        <text x="554" y="96" fill="#0F766E" fontSize="11.5" fontWeight="800">
-          • Tornillo 7 (RTS) ← PC817 V+
+        <text x="546" y="88" fill="#64748B" fontSize="10" fontWeight="800">
+          {t('dtManual.svgPc817VplusEmpty')}
         </text>
-        <text x="554" y="122" fill="#0F766E" fontSize="11.5" fontWeight="800">
-          • Tornillo 8 (CTS) ← PC817 Signal
+        <text x="546" y="110" fill="#0F766E" fontSize="10.5" fontWeight="900">
+          {t('dtManual.svgDb9Pin7Out')}
         </text>
-        <text x="554" y="148" fill="#0F766E" fontSize="11.5" fontWeight="800">
-          • Tornillo 5 (GND) ← PC817 GND
+        <text x="546" y="132" fill="#0F766E" fontSize="10.5" fontWeight="900">
+          {t('dtManual.svgDb9Pin8Gnd')}
+        </text>
+        <text x="546" y="154" fill="#64748B" fontSize="10" fontWeight="800">
+          {t('dtManual.svgDb9Pin5Empty')}
         </text>
 
         <line x1="550" y1="170" x2="720" y2="170" stroke="#E2E8F0" strokeWidth="1.5" />
 
-        <text x="554" y="198" fill="#B45309" fontSize="11.5" fontWeight="800">
-          • Tornillo 4 (DTR) ← WAGO (J1-3)
+        <text x="546" y="196" fill="#B45309" fontSize="10.5" fontWeight="800">
+          {t('dtManual.svgDb9Pin4Wago')}
         </text>
-        <text x="554" y="224" fill="#B45309" fontSize="11.5" fontWeight="800">
-          • Tornillo 6 (DSR) ← WAGO (J1-4)
+        <text x="546" y="220" fill="#B45309" fontSize="10.5" fontWeight="800">
+          {t('dtManual.svgDb9Pin6Wago')}
         </text>
 
         <rect x="550" y="252" width="170" height="34" rx="8" fill="#EFF6FF" stroke="#BFDBFE" />
@@ -745,50 +767,390 @@ function StepVectorLoupe({
       </text>
 
       <rect x="256" y="88" width="182" height="58" rx="10" fill="#ECFDF5" stroke="#10B981" strokeWidth="2" />
-      <text x="347" y="110" textAnchor="middle" fill="#047857" fontSize="11" fontWeight="700">
-        Line Out
+      <text x="347" y="109" textAnchor="middle" fill="#047857" fontSize="10.5" fontWeight="700">
+        {t('dtManual.svgHmeLineOut1213')}
       </text>
-      <text x="347" y="133" textAnchor="middle" fill="#065F46" fontSize="16" fontWeight="900">
-        Ceiling
+      <text x="347" y="133" textAnchor="middle" fill="#065F46" fontSize="14.5" fontWeight="900">
+        Ceiling · Vol 12–13
       </text>
 
-      <rect x="58" y="160" width="380" height="84" rx="10" fill="#F8FAFC" stroke="#CBD5E1" strokeWidth="1.5" />
-      <text x="248" y="182" textAnchor="middle" fill="#334155" fontSize="11.5" fontWeight="800">
-        Ceiling Speaker Levels
+      <rect x="58" y="156" width="380" height="94" rx="10" fill="#F8FAFC" stroke="#CBD5E1" strokeWidth="1.5" />
+      <text x="248" y="176" textAnchor="middle" fill="#0F172A" fontSize="10.5" fontWeight="800">
+        {t('dtManual.svgHmeIsolationRow')}
       </text>
-      <text x="122" y="218" textAnchor="middle" fill="#059669" fontSize="15" fontWeight="900">
+      <text x="114" y="204" textAnchor="middle" fill="#059669" fontSize="13" fontWeight="900">
         Inbound = 10
       </text>
-      <text x="248" y="218" textAnchor="middle" fill="#059669" fontSize="15" fontWeight="900">
-        A channel = 10
+      <text x="248" y="204" textAnchor="middle" fill="#DC2626" fontSize="12" fontWeight="900">
+        {t('dtManual.svgHmeAchZero')}
       </text>
-      <text x="374" y="218" textAnchor="middle" fill="#DC2626" fontSize="15" fontWeight="900">
-        B channel = 0
+      <text x="386" y="204" textAnchor="middle" fill="#DC2626" fontSize="13" fontWeight="900">
+        B ch = 0
+      </text>
+      <text x="248" y="234" textAnchor="middle" fill="#0369A1" fontSize="11" fontWeight="800">
+        {t('dtManual.svgWinMic7375')}
       </text>
 
       {/* Prueba en vivo Ventana 1 */}
       <rect x="492" y="24" width="242" height="252" rx="16" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="2" />
       <rect x="508" y="42" width="210" height="70" rx="10" fill="#FEF2F2" stroke="#FECACA" strokeWidth="1.5" />
-      <text x="613" y="70" textAnchor="middle" fill="#DC2626" fontSize="13" fontWeight="800">
-        1. Kore Greets Car
+      <text x="613" y="70" textAnchor="middle" fill="#DC2626" fontSize="12" fontWeight="800">
+        {t('dtManual.svgTestStep1')}
       </text>
-      <text x="613" y="92" textAnchor="middle" fill="#7F1D1D" fontSize="11" fontWeight="600">
+      <text x="613" y="92" textAnchor="middle" fill="#7F1D1D" fontSize="10.5" fontWeight="600">
         ViewSonic Live Ticket (USD)
       </text>
 
       <rect x="508" y="128" width="210" height="70" rx="10" fill="#EFF6FF" stroke="#BFDBFE" strokeWidth="1.5" />
-      <text x="613" y="156" textAnchor="middle" fill="#1D4ED8" fontSize="13" fontWeight="800">
-        2. Headset Button A1
+      <text x="613" y="156" textAnchor="middle" fill="#1D4ED8" fontSize="12" fontWeight="800">
+        {t('dtManual.svgTestStep2')}
       </text>
-      <text x="613" y="178" textAnchor="middle" fill="#1E3A8A" fontSize="11" fontWeight="600">
-        &lt; 15 ms Instant Mute
+      <text x="613" y="178" textAnchor="middle" fill="#1E3A8A" fontSize="10.5" fontWeight="600">
+        PC817 OUT→#7 · GND→#8
       </text>
 
       <rect x="508" y="212" width="210" height="46" rx="10" fill="#ECFDF5" stroke="#A7F3D0" strokeWidth="1.5" />
-      <text x="613" y="240" textAnchor="middle" fill="#065F46" fontSize="12.5" fontWeight="900">
-        ✓ 100% READY · TACOS GAVILAN
+      <text x="613" y="240" textAnchor="middle" fill="#065F46" fontSize="11.5" fontWeight="900">
+        {t('dtManual.svgTestReady')}
       </text>
     </svg>
+  )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Panel Maestro: 5 Descubrimientos Físicos Certificados en Campo (#6 LA Central)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function FieldCertifiedEngineeringSection({
+  t,
+}: {
+  t: (key: string, options?: Record<string, unknown>) => string
+}) {
+  const [filter, setFilter] = useState<FieldDiscoveryFilter>('all')
+
+  const filterButtons: Array<{ id: FieldDiscoveryFilter; labelKey: string }> = [
+    { id: 'all', labelKey: 'dtManual.fieldFilterAll' },
+    { id: 'a', labelKey: 'dtManual.fieldFilterA' },
+    { id: 'b', labelKey: 'dtManual.fieldFilterB' },
+    { id: 'c', labelKey: 'dtManual.fieldFilterC' },
+    { id: 'd', labelKey: 'dtManual.fieldFilterD' },
+    { id: 'e', labelKey: 'dtManual.fieldFilterE' },
+  ]
+
+  const pc817Rows = [
+    {
+      orig: t('dtManual.fieldARow1Orig'),
+      wire: t('dtManual.fieldARow1Wire'),
+      dest: t('dtManual.fieldARow1Dest'),
+      elec: t('dtManual.fieldARow1Elec'),
+      badgeClass: 'bg-red-100 dark:bg-red-950/60 text-red-800 dark:text-red-300 border border-red-300 dark:border-red-800',
+    },
+    {
+      orig: t('dtManual.fieldARow2Orig'),
+      wire: t('dtManual.fieldARow2Wire'),
+      dest: t('dtManual.fieldARow2Dest'),
+      elec: t('dtManual.fieldARow2Elec'),
+      badgeClass: 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900',
+    },
+    {
+      orig: t('dtManual.fieldARow3Orig'),
+      wire: t('dtManual.fieldARow3Wire'),
+      dest: t('dtManual.fieldARow3Dest'),
+      elec: t('dtManual.fieldARow3Elec'),
+      badgeClass: 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700',
+    },
+    {
+      orig: t('dtManual.fieldARow4Orig'),
+      wire: t('dtManual.fieldARow4Wire'),
+      dest: t('dtManual.fieldARow4Dest'),
+      elec: t('dtManual.fieldARow4Elec'),
+      badgeClass: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800',
+    },
+    {
+      orig: t('dtManual.fieldARow5Orig'),
+      wire: t('dtManual.fieldARow5Wire'),
+      dest: t('dtManual.fieldARow5Dest'),
+      elec: t('dtManual.fieldARow5Elec'),
+      badgeClass: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800',
+    },
+    {
+      orig: t('dtManual.fieldARow6Orig'),
+      wire: t('dtManual.fieldARow6Wire'),
+      dest: t('dtManual.fieldARow6Dest'),
+      elec: t('dtManual.fieldARow6Elec'),
+      badgeClass: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800',
+    },
+    {
+      orig: t('dtManual.fieldARow7Orig'),
+      wire: t('dtManual.fieldARow7Wire'),
+      dest: t('dtManual.fieldARow7Dest'),
+      elec: t('dtManual.fieldARow7Elec'),
+      badgeClass: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800',
+    },
+  ]
+
+  const gainStagingRows = [
+    { pct: '54%', db: '0.0 dB', mult: '1.00×', status: t('dtManual.fieldBRow1Status'), rowClass: '' },
+    { pct: '69%', db: '+3.0 dB', mult: '1.41×', status: t('dtManual.fieldBRow2Status'), rowClass: '' },
+    { pct: '71%', db: '+4.0 dB', mult: '1.58×', status: t('dtManual.fieldBRow3Status'), rowClass: '' },
+    {
+      pct: '73% – 75%',
+      db: '+5.0 a +6.0 dB',
+      mult: '1.78× – 2.00×',
+      status: t('dtManual.fieldBRow4Status'),
+      rowClass: 'bg-emerald-50/80 dark:bg-emerald-950/30 font-semibold',
+    },
+    { pct: '81%', db: '+10.0 dB', mult: '3.16×', status: t('dtManual.fieldBRow5Status'), rowClass: '' },
+    { pct: '83% – 84%', db: '+12.0 dB', mult: '3.98×', status: t('dtManual.fieldBRow6Status'), rowClass: '' },
+    { pct: '85%', db: '+13.3 dB', mult: '4.62×', status: t('dtManual.fieldBRow7Status'), rowClass: '' },
+    {
+      pct: '100%',
+      db: '+30.0 dB',
+      mult: '31.62×',
+      status: t('dtManual.fieldBRow8Status'),
+      rowClass: 'bg-red-50/80 dark:bg-red-950/30 text-red-900 dark:text-red-200 font-semibold',
+    },
+  ]
+
+  return (
+    <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600 p-4 sm:p-6 shadow-2xs space-y-5">
+      {/* Cabecera limpia SM TEG (cero gradiente oscuro tipo IA) */}
+      <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="flex items-start gap-3.5">
+          <span className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shrink-0 mt-0.5">
+            <ShieldCheck className="w-5 h-5" />
+          </span>
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-[11px] font-bold tracking-wide text-red-700 dark:text-red-300 mb-1.5">
+              {t('dtManual.fieldSectionBadge')}
+            </div>
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+              {t('dtManual.fieldSectionTitle')}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 max-w-4xl">
+              {t('dtManual.fieldSectionSubtitle')}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Barra de filtros sobria sobre fondo claro */}
+      <div className="flex flex-wrap items-center gap-2 print:hidden">
+        {filterButtons.map((btn) => {
+          const active = filter === btn.id
+          return (
+            <button
+              key={btn.id}
+              type="button"
+              onClick={() => setFilter(btn.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                active
+                  ? 'bg-red-600 border-red-600 text-white shadow-2xs'
+                  : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {t(btn.labelKey)}
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="space-y-5">
+        {/* (A) Conexión Exacta Salvavidas NOYITO PC817 (12V) -> Sabrent COM3 (< 15 ms) */}
+        {(filter === 'all' || filter === 'a') && (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 space-y-3.5">
+            <div>
+              <span className="inline-block px-2.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-[11px] font-extrabold text-red-700 dark:text-red-300 mb-1.5">
+                {t('dtManual.fieldABadge')}
+              </span>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {t('dtManual.fieldATitle')}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">
+                {t('dtManual.fieldAWhyTrap')}
+              </p>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white border-b-2 border-slate-300 dark:border-slate-700">
+                    <th className="py-2.5 px-3 font-extrabold">{t('dtManual.fieldATableColOrigin')}</th>
+                    <th className="py-2.5 px-3 font-extrabold">{t('dtManual.fieldATableColWire')}</th>
+                    <th className="py-2.5 px-3 font-extrabold">{t('dtManual.fieldATableColDest')}</th>
+                    <th className="py-2.5 px-3 font-extrabold">{t('dtManual.fieldATableColElec')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {pc817Rows.map((row) => (
+                    <tr key={row.orig} className="text-slate-800 dark:text-slate-200">
+                      <td className="py-2.5 px-3 font-bold whitespace-nowrap">{row.orig}</td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <span className={`inline-block px-2 py-0.5 rounded-md text-[11px] font-extrabold ${row.badgeClass}`}>
+                          {row.wire}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 font-bold whitespace-nowrap">{row.dest}</td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">{row.elec}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* (B) Tabla Exacta de Gain Staging (HME Line Out 12-13 + Behringer UFO202-BK TI PCM2902) */}
+        {(filter === 'all' || filter === 'b') && (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 space-y-3.5">
+            <div>
+              <span className="inline-block px-2.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-[11px] font-extrabold text-red-700 dark:text-red-300 mb-1.5">
+                {t('dtManual.fieldBBadge')}
+              </span>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {t('dtManual.fieldBTitle')}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">
+                {t('dtManual.fieldBWhyClip')}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 p-3.5 text-xs sm:text-sm font-semibold text-emerald-950 dark:text-emerald-200 leading-relaxed">
+              {t('dtManual.fieldBRecipeBox')}
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white border-b-2 border-slate-300 dark:border-slate-700">
+                    <th className="py-2.5 px-3 font-extrabold">{t('dtManual.fieldBColWinPct')}</th>
+                    <th className="py-2.5 px-3 font-extrabold">{t('dtManual.fieldBColDb')}</th>
+                    <th className="py-2.5 px-3 font-extrabold">{t('dtManual.fieldBColMult')}</th>
+                    <th className="py-2.5 px-3 font-extrabold">{t('dtManual.fieldBColStatus')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {gainStagingRows.map((row) => (
+                    <tr key={row.pct} className={`text-slate-800 dark:text-slate-200 ${row.rowClass}`}>
+                      <td className="py-2.5 px-3 font-extrabold whitespace-nowrap">{row.pct}</td>
+                      <td className="py-2.5 px-3 font-bold whitespace-nowrap">{row.db}</td>
+                      <td className="py-2.5 px-3 font-mono whitespace-nowrap">{row.mult}</td>
+                      <td className="py-2.5 px-3">{row.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              {t('dtManual.fieldBUfoWarrantyNote')}
+            </p>
+          </div>
+        )}
+
+        {/* (C) Audio de Kore en Cocina y Caja Hoy Mismo (PHONES 3.5 mm · 2 Minutos) + (D) Aislamiento 0.0 Torre 2 -> Torre 1 */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {(filter === 'all' || filter === 'c') && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 space-y-3">
+              <div>
+                <span className="inline-block px-2.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-[11px] font-extrabold text-red-700 dark:text-red-300 mb-1.5">
+                  {t('dtManual.fieldCBadge')}
+                </span>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  {t('dtManual.fieldCTitle')}
+                </h3>
+              </div>
+
+              <div className="space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                <p className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                  {t('dtManual.fieldCStep1')}
+                </p>
+                <p className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                  {t('dtManual.fieldCStep2')}
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-950 dark:text-amber-200 leading-relaxed font-medium">
+                  {t('dtManual.fieldCRule1')}
+                </div>
+                <div className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 p-3 text-xs text-red-950 dark:text-red-200 leading-relaxed font-medium">
+                  {t('dtManual.fieldCRule2')}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {(filter === 'all' || filter === 'd') && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 space-y-3">
+              <div>
+                <span className="inline-block px-2.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-[11px] font-extrabold text-red-700 dark:text-red-300 mb-1.5">
+                  {t('dtManual.fieldDBadge')}
+                </span>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  {t('dtManual.fieldDTitle')}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">
+                  {t('dtManual.fieldDRootCause')}
+                </p>
+              </div>
+
+              <ul className="space-y-2 text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                <li className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                  {t('dtManual.fieldDItem1')}
+                </li>
+                <li className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                  {t('dtManual.fieldDItem2')}
+                </li>
+                <li className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                  {t('dtManual.fieldDItem3')}
+                </li>
+                <li className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                  {t('dtManual.fieldDItem4')}
+                </li>
+              </ul>
+            </div>
+          )}
+        </div>
+
+        {/* (E) Eliminación de Batería BAT51 (Dummy Battery 3.85 V DC) + Caja Industrial Fase 2 (DPDT Fail-Safe Relay) */}
+        {(filter === 'all' || filter === 'e') && (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 space-y-3.5">
+            <div>
+              <span className="inline-block px-2.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-[11px] font-extrabold text-red-700 dark:text-red-300 mb-1.5">
+                {t('dtManual.fieldEBadge')}
+              </span>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {t('dtManual.fieldETitle')}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">
+                {t('dtManual.fieldEStep0')}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+                <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                  {t('dtManual.fieldEPhase1Title')}
+                </h4>
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {t('dtManual.fieldEPhase1Body')}
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+                <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                  {t('dtManual.fieldEPhase2Title')}
+                </h4>
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {t('dtManual.fieldEPhase2Body')}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -1657,7 +2019,7 @@ function DriveThruInstallManualContent() {
               </div>
             </div>
 
-            {/* Ajuste Windows 11 Estéreo 2 Canales + 2 Ventanas Lado a Lado (?lane=1 y ?lane=2) en Paso 2 y Paso 3 */}
+            {/* Ajuste Windows 11 Estéreo 2 Canales + Gain Staging 73%–75% + 2 Ventanas Edge 50/50 en Paso 2 y Paso 3 */}
             {(activeStep === 2 || activeStep === 3) && (
               <div className="rounded-xl border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 p-3.5 space-y-1.5">
                 <p className="text-xs font-extrabold uppercase tracking-wide text-sky-900 dark:text-sky-300 flex items-center gap-1.5">
@@ -1669,6 +2031,19 @@ function DriveThruInstallManualContent() {
                 </p>
                 <p className="text-xs text-sky-950 dark:text-sky-200 leading-relaxed">
                   2. {t('dtManual.manualWin11StereoStep2')}
+                </p>
+              </div>
+            )}
+
+            {/* Alerta Eléctrica Salvavidas en Paso 4: NOYITO PC817 de 2 Hilos Sin Jumper */}
+            {activeStep === 4 && (
+              <div className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 p-3.5 space-y-1.5">
+                <p className="text-xs font-extrabold uppercase tracking-wide text-red-800 dark:text-red-300 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                  {t('dtManual.step4Pc817AlertTitle')}
+                </p>
+                <p className="text-xs text-red-950 dark:text-red-200 leading-relaxed">
+                  {t('dtManual.step4Pc817AlertBody')}
                 </p>
               </div>
             )}
@@ -1752,6 +2127,9 @@ function DriveThruInstallManualContent() {
           </button>
         </div>
       </div>
+
+      {/* Panel Maestro de Ingeniería Eléctrica Certificada en Campo (5 Descubrimientos Verificados en #6 LA Central) */}
+      <FieldCertifiedEngineeringSection t={t} />
 
       {/* Modal Lightbox de Alta Resolución para las Láminas Nano Banana */}
       {lightboxOpen && !sheetError && (

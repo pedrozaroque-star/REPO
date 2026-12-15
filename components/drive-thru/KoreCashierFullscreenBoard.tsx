@@ -9,69 +9,112 @@
  * - **Modo Híbrido Automático (Anfitrión + Espejo en Vivo)**:
  *   1. Si el navegador actual tiene una sesión activa de Kore (ej. Mini PC o laptop probando), muestra
  *      el estado local con `0 ms` de latencia (sin interrumpir micrófono, WebSocket ni `COM3`).
- *   2. Si el navegador actual está en espera (ej. pantalla o tableta de la cajera en caja), se suscribe
- *      automáticamente al canal Supabase Realtime Broadcast `kore-dt-live:store-{storeId}:lane-{1|2}`
- *      y refleja en tiempo real (`< 150 ms`) todo lo que Kore está tomando en la Mini PC, con `0`
- *      consultas ni escrituras en PostgreSQL.
- * - **Palomeo inteligente por línea (`Capturado en Toast`)**: la cajera puede tocar cada tarjeta al
- *   capturarla en Toast POS; si el cliente modifica cantidad, modificadores o notas de una línea ya
- *   palomeada, el tablero la **desmarca automáticamente** y enciende la alerta ámbar
- *   `MODIFICADO · ACTUALIZAR EN TOAST`. Si el cliente quita una línea, aparece un aviso rojo visible
- *   durante `18 s` (o hasta tocar `Entendido`) para quitarla también de Toast.
+ *   2. Si el navegador actual está en espera (ej. pantalla o tableta de la cajera en caja `?cashier=1`),
+ *      se suscribe automáticamente al canal Supabase Realtime Broadcast
+ *      `kore-dt-live:store-{storeId}:lane-{1|2}` y refleja en tiempo real (`< 150 ms`) todo lo que
+ *      Kore está tomando en la Mini PC, con `0` consultas ni escrituras en PostgreSQL.
+ * - **Screen Wake Lock 24/7 (`[UI-1]`)**: mantiene encendida la tableta de caja durante todo el turno
+ *   mediante `useWakeLock(open)` (API nativa + fallback de video silencioso en iPadOS/Android con
+ *   ahorro de batería) y re-adquiere en toques del tablero y al entrar a pantalla completa.
+ * - **Auto-Reconexión Infalible + Preservación Total de Palomitas (`[UI-2 + UI-3]`)**:
+ *   * Ante `CHANNEL_ERROR | TIMED_OUT | CLOSED`, ejecuta `supabase.removeChannel(channel)` y re-suscribe
+ *     con backoff exponencial con jitter (`1.5s -> 3s -> 6s -> máx 15s`, pausado si `visibilityState !== 'visible'`).
+ *   * Re-solicita `request_snapshot` en `visibilitychange -> visible`, `window.online` y por watchdog
+ *     pasivo si pasan `> 22s` sin latido del Host mientras la pestaña es visible.
+ *   * Jamás limpia `remoteSnapshot` a `null` en reconexiones de la misma tienda y torre, preservando
+ *     intactas las palomitas `checkedLineIds` ya capturadas por la cajera en Toast POS.
+ * - **Claridad Total en Intervención de Cajera (`[UI-4]`)**: cuando `cashierTakeoverActive === true`,
+ *   muestra badge inequívoco `CAJERA ATENDIENDO · KORE SILENCIADA` y franja superior destacada con botón
+ *   rápido para devolver la voz a Kore.
+ * - **Fila Continua (`Bumper-to-Bumper`, `90 s`), Café `>7` Condimentos y Paridad Delivery (`[UI-5]`)**:
+ *   * Guarda durante `90 s` la orden del carro saliente en un cajón colapsable superior
+ *     (`📋 Carro anterior ({capturadas}/{total})`), auto-expandido si quedaron líneas sin palomear.
+ *   * Indicador pulsante de `6 s` al llegar auto nuevo a Torre 1 / Torre 2.
+ *   * Alerta ámbar cuando `Coffee` rebasa el tope `7` de Toast POS (`10x Sugar, 10x Liquid Creamer`) y
+ *     etiqueta `📦 Empaque separado` cuando `line.notes` pide separación.
+ *   * Paridad completa con `KoreLiveTicket` en `driverPickup` (`#ticket` Toast, `LISTA`/`EN COCINA`,
+ *     piezas, sello y notas), `cancelReason` (ej. EBT comedor), `needsSalsaChoice` y modificadores en
+ *     chips rojos de `removedAlerts`.
  * - **Diseño Nativo SM TEG + Cero Audio Local**: interfaz clara limpia sin banners oscuros "tipo IA",
  *   100% bilingüe ES/EN (`useLanguage`) y sin emitir sonidos locales para jamás colarse en la salida
  *   de audio de la Mini PC hacia el poste exterior.
  *
  * @dataFlow
- * - Props locales desde `KoreDriveThruSimulator` + suscripción opcional Supabase Realtime Broadcast
+ * - Props locales desde `KoreDriveThruSimulator` + suscripción Supabase Realtime Broadcast
  *   (`createClient().channel(buildKoreLiveLaneChannelName(storeId, watchLane))`) -> diff reactivo
- *   (`computeCashierLineChanges`) -> tarjetas gigantes de captura POS + panel en vivo de voz del cliente.
+ *   (`computeCashierLineChanges`) -> cajón de carro anterior (`90 s`) + tarjetas gigantes de captura POS
+ *   + panel en vivo de voz del cliente.
  *
  * @notes
- * - Usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) para pantalla completa nativa confiable y
- *   soporte de tecla `Escape` para cerrar la vista.
+ * - Usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) acoplado con `useWakeLock` (`lib/use-wake-lock.ts`).
+ * - Cumple `.agents/rules/mandatory-surprise-loader.md` y `.agents/rules/ui-design-native-teg.md`.
  */
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+    AlertTriangle,
     Bot,
     Car,
     Check,
     CheckCircle2,
+    ChevronDown,
+    ChevronUp,
+    ClipboardList,
+    Hash,
     Headphones,
+    Loader2,
+    MapPin,
     Maximize,
     Minimize,
+    Package,
+    PhoneCall,
+    PhoneOff,
+    Plus,
     Radio,
     RotateCcw,
+    ShieldCheck,
     ShoppingBag,
+    Sun,
     Trash2,
     Truck,
     User,
     Volume2,
+    VolumeX,
     X,
     XCircle,
-    MapPin,
-    AlertTriangle,
-    Plus,
-    PhoneCall,
-    PhoneOff,
-    Loader2,
-    VolumeX,
 } from 'lucide-react'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName } from '@/lib/store-display'
 import { createClient } from '@/lib/supabase-client'
 import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
+import { useWakeLock } from '@/lib/use-wake-lock'
 import { formatUsdCents } from '@/components/drive-thru/KoreLiveTicket'
-import type { KoreOrderLine, KoreOrderState, KoreOrderTotals } from '@/lib/drive-thru-kore-order'
+import type {
+    KoreDriverOrderLookupStatus,
+    KoreDriverPickup,
+    KoreDriverPickupOrder,
+    KoreOrderLine,
+    KoreOrderState,
+    KoreOrderTotals,
+} from '@/lib/drive-thru-kore-order'
 import {
+    analyzeCashierLineNotes,
+    buildArchivedPreviousCarOrder,
     buildKoreLiveLaneChannelName,
     classifyCashierModifierTone,
     computeCashierLineChanges,
+    computeKoreBroadcastReconnectDelayMs,
+    formatCashierRemovedLineChip,
     KORE_LIVE_BROADCAST_EVENT_CONTROL,
     KORE_LIVE_BROADCAST_EVENT_REQUEST,
     KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
+    KORE_LIVE_HOST_HEARTBEAT_WATCHDOG_MS,
+    KORE_NEW_CAR_PULSE_MS,
+    resolveCashierResetToken,
+    shouldTriggerNewCarArrivalPulse,
+    type CashierArchivedCarOrder,
     type KoreLiveBroadcastPhase,
     type KoreLiveBroadcastSnapshot,
     type KoreLiveControlAction,
@@ -82,6 +125,14 @@ import {
 interface RemovedAlertEntry {
     line: KoreOrderLine
     removedAtMs: number
+}
+
+interface OutgoingCarTracker {
+    resetToken: string | null
+    laneNum: KoreLiveLaneNumber | null
+    order: KoreOrderState | null
+    totals: KoreOrderTotals | null
+    checkedLineIds: Record<string, boolean>
 }
 
 export interface KoreCashierFullscreenBoardProps {
@@ -121,6 +172,66 @@ function formatElapsedMmSs(sec: number): string {
     return `${m}:${String(s).padStart(2, '0')}`
 }
 
+function platformBadgeLightDarkClasses(platform: string): string {
+    const norm = platform.trim().toLowerCase()
+    if (norm.includes('doordash')) return 'bg-rose-600 text-white'
+    if (norm.includes('uber')) return 'bg-emerald-600 text-white'
+    if (norm.includes('grubhub')) return 'bg-orange-600 text-white'
+    if (norm.includes('postmates') || norm.includes('caviar')) return 'bg-indigo-600 text-white'
+    if (norm.includes('gavilan')) return 'bg-amber-400 text-slate-950'
+    return 'bg-sky-600 text-white'
+}
+
+function driverLookupNativeBadgeSpec(
+    lookupStatus: KoreDriverOrderLookupStatus | string | null | undefined
+): { i18nKey: string; classes: string } | null {
+    switch (lookupStatus) {
+        case 'ready':
+            return {
+                i18nKey: 'drive_thru.kore_driver_status_ready',
+                classes:
+                    'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700',
+            }
+        case 'preparing':
+            return {
+                i18nKey: 'drive_thru.kore_driver_status_preparing',
+                classes:
+                    'bg-amber-100 dark:bg-amber-950/60 text-amber-950 dark:text-amber-200 border-amber-300 dark:border-amber-700',
+            }
+        case 'already_handed':
+            return {
+                i18nKey: 'drive_thru.kore_driver_status_handed',
+                classes:
+                    'bg-orange-100 dark:bg-orange-950/60 text-orange-950 dark:text-orange-200 border-orange-300 dark:border-orange-700',
+            }
+        case 'ambiguous':
+        case 'not_found':
+            return {
+                i18nKey: 'drive_thru.kore_driver_status_verify',
+                classes:
+                    'bg-rose-100 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 border-rose-300 dark:border-rose-700',
+            }
+        default:
+            return null
+    }
+}
+
+const EMPTY_ORDER_STATE: KoreOrderState = {
+    lines: [],
+    status: 'building',
+    version: 0,
+    nextLineNumber: 1,
+}
+
+const EMPTY_TOTALS_STATE: KoreOrderTotals = {
+    lineCount: 0,
+    itemCount: 0,
+    subtotalCents: 0,
+    taxRatePct: 0,
+    taxCents: 0,
+    totalCents: 0,
+}
+
 export default function KoreCashierFullscreenBoard({
     open,
     onClose,
@@ -151,11 +262,27 @@ export default function KoreCashierFullscreenBoard({
     const containerRef = useRef<HTMLDivElement | null>(null)
     const speechScrollRef = useRef<HTMLDivElement | null>(null)
     const mirrorChannelRef = useRef<ReturnType<ReturnType<typeof createClient>['channel']> | null>(null)
-    const { isFullscreen: isNativeFullscreen, toggleFullscreen: toggleNativeFullscreen } = useTabletFullscreen({ containerRef })
+
+    // [UI-1] Screen Wake Lock 24/7 para tableta de cajera durante todo el turno
+    const wakeLock = useWakeLock(open)
+    const nudgeWakeLock = useCallback(() => {
+        if (open && !wakeLock.isActive) {
+            void wakeLock.requestNow()
+        }
+    }, [open, wakeLock])
+
+    const { isFullscreen: isNativeFullscreen, toggleFullscreen: toggleNativeFullscreen } = useTabletFullscreen({
+        containerRef,
+        onBeforeEnter: () => {
+            void wakeLock.requestNow()
+        },
+    })
 
     const [watchLane, setWatchLane] = useState<KoreLiveLaneNumber>(defaultLaneNum)
     const [remoteSnapshot, setRemoteSnapshot] = useState<KoreLiveBroadcastSnapshot | null>(null)
     const [mirrorConnected, setMirrorConnected] = useState(false)
+    const [mirrorReconnecting, setMirrorReconnecting] = useState(false)
+    const [reconnectEpoch, setReconnectEpoch] = useState(0)
     const [remoteCmdPending, setRemoteCmdPending] = useState<KoreLiveControlAction | null>(null)
 
     // Estado de captura de la cajera en Toast POS
@@ -164,9 +291,45 @@ export default function KoreCashierFullscreenBoard({
     const [newLineIds, setNewLineIds] = useState<Record<string, boolean>>({})
     const [removedAlerts, setRemovedAlerts] = useState<RemovedAlertEntry[]>([])
 
+    // [UI-5] Cajón "Orden del carro anterior" (90 s) para fila continua Bumper-to-Bumper
+    const [previousCar, setPreviousCar] = useState<CashierArchivedCarOrder | null>(null)
+    const [previousCarExpanded, setPreviousCarExpanded] = useState<boolean>(false)
+    const [previousCarSecLeft, setPreviousCarSecLeft] = useState<number>(0)
+
+    // [UI-5] Indicador pulsante de llegada de vehículo (6 s)
+    const [newCarArrivalPulse, setNewCarArrivalPulse] = useState<boolean>(false)
+
+    const mirrorConnectedRef = useRef<boolean>(false)
+    const remoteSnapshotRef = useRef<KoreLiveBroadcastSnapshot | null>(null)
+    remoteSnapshotRef.current = remoteSnapshot
+    const remoteScopeKeyRef = useRef<string>('')
+    const lastHostHeartbeatAtRef = useRef<number>(0)
+    const reconnectAttemptRef = useRef<number>(0)
+    const needsReconnectOnVisibleRef = useRef<boolean>(false)
+
     const prevLinesRef = useRef<KoreOrderLine[]>([])
     const prevSigsRef = useRef<Record<string, string>>({})
     const lastResetKeyRef = useRef<string>('')
+    const savedChecksByTokenRef = useRef<Record<string, Record<string, boolean>>>({})
+    const outgoingCarRef = useRef<OutgoingCarTracker>({
+        resetToken: null,
+        laneNum: null,
+        order: null,
+        totals: null,
+        checkedLineIds: {},
+    })
+    const arrivalTrackerRef = useRef<{
+        initialized: boolean
+        vehiclePresent: boolean | null
+        phase: KoreLiveBroadcastPhase
+        resetToken: string | null
+    }>({
+        initialized: false,
+        vehiclePresent: null,
+        phase: 'idle',
+        resetToken: null,
+    })
+    const arrivalPulseTimerRef = useRef<number | null>(null)
     const timersRef = useRef<number[]>([])
 
     useEffect(() => {
@@ -176,13 +339,34 @@ export default function KoreCashierFullscreenBoard({
     // Determina si mostramos el estado local directo o el espejo Realtime desde la Mini PC
     const useLocalFeed = isLocalHostActive && watchLane === defaultLaneNum
 
-    // Suscripción Supabase Realtime Broadcast cuando actúa en modo Espejo (otra PC/tableta o viendo la otra torre)
+    // [UI-3] Solo limpiar remoteSnapshot cuando cambia realmente la tienda o el carril vigilado (JAMÁS en reconexiones del mismo carril)
+    useEffect(() => {
+        const nextScopeKey = `${storeId}:${watchLane}`
+        if (remoteScopeKeyRef.current !== nextScopeKey) {
+            remoteScopeKeyRef.current = nextScopeKey
+            lastHostHeartbeatAtRef.current = 0
+            reconnectAttemptRef.current = 0
+            needsReconnectOnVisibleRef.current = false
+            setRemoteSnapshot(null)
+            setMirrorReconnecting(false)
+        }
+    }, [storeId, watchLane])
+
+    // [UI-2 + UI-3] Suscripción Supabase Realtime Broadcast con Auto-Reconexión Exponencial + Watchdog 22s + Preservación de Snapshot
     useEffect(() => {
         if (!open || useLocalFeed || !storeId) {
+            mirrorConnectedRef.current = false
             setMirrorConnected(false)
+            setMirrorReconnecting(false)
             return
         }
+
         let cancelled = false
+        let reconnectScheduled = false
+        let reconnectTimerId: number | null = null
+        let healthyResetTimerId: number | null = null
+        let wakeVerifyTimerId: number | null = null
+
         const supabase = createClient()
         const channelName = buildKoreLiveLaneChannelName(storeId, watchLane)
         const channel = supabase.channel(channelName, {
@@ -190,64 +374,205 @@ export default function KoreCashierFullscreenBoard({
         })
         mirrorChannelRef.current = channel
 
-        let hasReceivedSnapshot = false
-        let reqRetryId: number | null = null
         const sendSnapshotRequest = () => {
-            if (cancelled) return
-            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+            if (cancelled || !mirrorConnectedRef.current) return
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
             void channel.send({
                 type: 'broadcast',
                 event: KORE_LIVE_BROADCAST_EVENT_REQUEST,
                 payload: { storeId, laneNum: watchLane, requestedAtMs: Date.now() },
             })
         }
-        setRemoteSnapshot(null)
+
+        const scheduleReconnect = (immediate = false) => {
+            if (cancelled || reconnectScheduled) return
+            reconnectScheduled = true
+            mirrorConnectedRef.current = false
+            setMirrorConnected(false)
+            setMirrorReconnecting(true)
+            if (healthyResetTimerId !== null) {
+                window.clearTimeout(healthyResetTimerId)
+                healthyResetTimerId = null
+            }
+            if (mirrorChannelRef.current === channel) {
+                mirrorChannelRef.current = null
+            }
+            void supabase.removeChannel(channel)
+
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+                needsReconnectOnVisibleRef.current = true
+                return
+            }
+
+            const delayMs = immediate
+                ? 120
+                : computeKoreBroadcastReconnectDelayMs(reconnectAttemptRef.current)
+            if (!immediate) {
+                reconnectAttemptRef.current = Math.min(10, reconnectAttemptRef.current + 1)
+            }
+            reconnectTimerId = window.setTimeout(() => {
+                reconnectTimerId = null
+                if (!cancelled) {
+                    setReconnectEpoch(prev => prev + 1)
+                }
+            }, delayMs)
+        }
 
         channel
             .on('broadcast', { event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT }, (msg: { payload?: unknown }) => {
                 if (cancelled) return
                 const payload = msg?.payload as KoreLiveBroadcastSnapshot | undefined
-                if (!payload || payload.v !== 1 || payload.storeId !== storeId || payload.laneNum !== watchLane) return
-                hasReceivedSnapshot = true
-                if (reqRetryId !== null) {
-                    window.clearInterval(reqRetryId)
-                    reqRetryId = null
+                if (!payload || payload.v !== 1 || payload.storeId !== storeId || payload.laneNum !== watchLane) {
+                    return
                 }
+                lastHostHeartbeatAtRef.current = Date.now()
+                reconnectAttemptRef.current = 0
+                needsReconnectOnVisibleRef.current = false
+                if (wakeVerifyTimerId !== null) {
+                    window.clearTimeout(wakeVerifyTimerId)
+                    wakeVerifyTimerId = null
+                }
+                setMirrorReconnecting(false)
                 setRemoteSnapshot(payload)
                 setRemoteCmdPending(null)
             })
             .subscribe(status => {
                 if (cancelled) return
                 if (status === 'SUBSCRIBED') {
+                    mirrorConnectedRef.current = true
+                    needsReconnectOnVisibleRef.current = false
                     setMirrorConnected(true)
+                    setMirrorReconnecting(false)
                     sendSnapshotRequest()
-                    if (!hasReceivedSnapshot && reqRetryId === null) {
-                        reqRetryId = window.setInterval(() => {
-                            if (!hasReceivedSnapshot) sendSnapshotRequest()
-                        }, 5000)
-                    }
+                    if (healthyResetTimerId !== null) window.clearTimeout(healthyResetTimerId)
+                    healthyResetTimerId = window.setTimeout(() => {
+                        healthyResetTimerId = null
+                        if (!cancelled && mirrorConnectedRef.current) {
+                            reconnectAttemptRef.current = 0
+                        }
+                    }, 4_500)
                 } else if (status === 'CHANNEL_ERROR' || status === 'CLOSED' || status === 'TIMED_OUT') {
-                    setMirrorConnected(false)
+                    scheduleReconnect(false)
                 }
             })
 
+        // Watchdog pasivo continuo (nunca muere tras el primer snapshot de la mañana):
+        // - Si aún no hay snapshot inicial, re-solicita cada 5 s mientras la pestaña esté visible.
+        // - Si ya había snapshot y pasan > 22 s sin latido del Host mientras está visible, re-envía request_snapshot.
+        const watchdogIntervalId = window.setInterval(() => {
+            if (cancelled) return
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+            if (!mirrorConnectedRef.current) return
+            const now = Date.now()
+            const hasSnap = remoteSnapshotRef.current !== null
+            if (!hasSnap) {
+                sendSnapshotRequest()
+                return
+            }
+            if (
+                lastHostHeartbeatAtRef.current > 0 &&
+                now - lastHostHeartbeatAtRef.current > KORE_LIVE_HOST_HEARTBEAT_WATCHDOG_MS
+            ) {
+                sendSnapshotRequest()
+            }
+        }, 5_500)
+
+        const onVisibilityChange = () => {
+            if (cancelled || typeof document === 'undefined') return
+            if (document.visibilityState !== 'visible') return
+
+            if (needsReconnectOnVisibleRef.current || !mirrorConnectedRef.current) {
+                needsReconnectOnVisibleRef.current = false
+                reconnectAttemptRef.current = 0
+                if (reconnectTimerId !== null) {
+                    window.clearTimeout(reconnectTimerId)
+                    reconnectTimerId = null
+                }
+                if (reconnectScheduled) {
+                    setReconnectEpoch(prev => prev + 1)
+                } else {
+                    scheduleReconnect(true)
+                }
+                return
+            }
+
+            const heartbeatBeforeWake = lastHostHeartbeatAtRef.current
+            const wasStaleBeforeWake =
+                heartbeatBeforeWake > 0 &&
+                Date.now() - heartbeatBeforeWake > KORE_LIVE_HOST_HEARTBEAT_WATCHDOG_MS
+            sendSnapshotRequest()
+
+            if (wasStaleBeforeWake) {
+                if (wakeVerifyTimerId !== null) window.clearTimeout(wakeVerifyTimerId)
+                wakeVerifyTimerId = window.setTimeout(() => {
+                    wakeVerifyTimerId = null
+                    if (cancelled || typeof document === 'undefined' || document.visibilityState !== 'visible') return
+                    if (lastHostHeartbeatAtRef.current === heartbeatBeforeWake) {
+                        reconnectAttemptRef.current = 0
+                        scheduleReconnect(true)
+                    }
+                }, 4_000)
+            }
+        }
+
+        const onWindowOnline = () => {
+            if (cancelled) return
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+                needsReconnectOnVisibleRef.current = true
+                return
+            }
+            reconnectAttemptRef.current = 0
+            if (!mirrorConnectedRef.current) {
+                if (reconnectTimerId !== null) {
+                    window.clearTimeout(reconnectTimerId)
+                    reconnectTimerId = null
+                }
+                if (reconnectScheduled) {
+                    setReconnectEpoch(prev => prev + 1)
+                } else {
+                    scheduleReconnect(true)
+                }
+                return
+            }
+            sendSnapshotRequest()
+        }
+
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', onVisibilityChange)
+        }
+        if (typeof window !== 'undefined') {
+            window.addEventListener('online', onWindowOnline)
+        }
+
         return () => {
             cancelled = true
-            if (reqRetryId !== null) window.clearInterval(reqRetryId)
+            window.clearInterval(watchdogIntervalId)
+            if (reconnectTimerId !== null) window.clearTimeout(reconnectTimerId)
+            if (healthyResetTimerId !== null) window.clearTimeout(healthyResetTimerId)
+            if (wakeVerifyTimerId !== null) window.clearTimeout(wakeVerifyTimerId)
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', onVisibilityChange)
+            }
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('online', onWindowOnline)
+            }
+            mirrorConnectedRef.current = false
             setMirrorConnected(false)
-            mirrorChannelRef.current = null
+            if (mirrorChannelRef.current === channel) {
+                mirrorChannelRef.current = null
+            }
             void supabase.removeChannel(channel)
         }
-    }, [open, useLocalFeed, storeId, watchLane])
+    }, [open, useLocalFeed, storeId, watchLane, reconnectEpoch])
 
     // Snapshot efectivo unificado (local 0 ms o espejo en vivo < 150 ms)
     const activePhase: KoreLiveBroadcastPhase = useLocalFeed ? localPhase : (remoteSnapshot?.phase ?? 'idle')
     const activeOrder: KoreOrderState = useLocalFeed
         ? localOrder
-        : (remoteSnapshot?.order ?? { lines: [], status: 'building', version: 0, nextLineNumber: 1 })
+        : (remoteSnapshot?.order ?? EMPTY_ORDER_STATE)
     const activeTotals: KoreOrderTotals = useLocalFeed
         ? localTotals
-        : (remoteSnapshot?.totals ?? { lineCount: 0, itemCount: 0, subtotalCents: 0, taxRatePct: 0, taxCents: 0, totalCents: 0 })
+        : (remoteSnapshot?.totals ?? EMPTY_TOTALS_STATE)
     const activeTaxRatePct = useLocalFeed ? localTaxRatePct : (remoteSnapshot?.taxRatePct ?? null)
     const activeTaxIsEstimate = useLocalFeed ? localTaxIsEstimate : (remoteSnapshot?.taxIsEstimate ?? true)
     const activeTranscript: readonly KoreLiveTranscriptItem[] = useLocalFeed
@@ -260,17 +585,25 @@ export default function KoreCashierFullscreenBoard({
         ? localCashierTakeoverActive
         : (remoteSnapshot?.cashierTakeoverActive === true)
     const activeElapsedSec = useLocalFeed ? localElapsedSec : (remoteSnapshot?.elapsedSec ?? 0)
-    const activeResetToken = useLocalFeed
-        ? `local:${watchLane}:${localResetKey}`
-        : `remote:${watchLane}:${remoteSnapshot?.resetKey ?? 0}`
+    const activeResetToken = resolveCashierResetToken({
+        useLocalFeed,
+        storeId,
+        watchLane,
+        localResetKey,
+        remoteSnapshot,
+    })
     const displayStoreName = formatStoreDisplayName(useLocalFeed ? storeName : (remoteSnapshot?.storeName || storeName))
     const displayCustomerStore = useLocalFeed ? customerStoreName : (remoteSnapshot?.customerStoreName ?? customerStoreName)
 
-    // Limpieza de timers
+    // Limpieza de timers al desmontar
     useEffect(() => {
         return () => {
             timersRef.current.forEach(id => window.clearTimeout(id))
             timersRef.current = []
+            if (arrivalPulseTimerRef.current !== null) {
+                window.clearTimeout(arrivalPulseTimerRef.current)
+                arrivalPulseTimerRef.current = null
+            }
         }
     }, [])
 
@@ -286,22 +619,147 @@ export default function KoreCashierFullscreenBoard({
         return () => window.removeEventListener('keydown', onKeyDown)
     }, [open, onClose])
 
-    // Detector inteligente de altas, ediciones (desmarca automáticamente líneas ya palomeadas!) y bajas
+    // [UI-5] Expiración automática (90 s) y contador visible del cajón "Carro anterior"
+    useEffect(() => {
+        if (!open || !previousCar) {
+            setPreviousCarSecLeft(0)
+            return
+        }
+        const updateCountdown = () => {
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+            const remainingMs = previousCar.expiresAtMs - Date.now()
+            if (remainingMs <= 0) {
+                setPreviousCar(null)
+                setPreviousCarSecLeft(0)
+                return
+            }
+            setPreviousCarSecLeft(Math.ceil(remainingMs / 1000))
+        }
+        updateCountdown()
+        const expireDelayMs = Math.max(50, previousCar.expiresAtMs - Date.now())
+        const expireId = window.setTimeout(() => {
+            setPreviousCar(null)
+            setPreviousCarSecLeft(0)
+        }, expireDelayMs)
+        const tickId = window.setInterval(updateCountdown, 1_000)
+        return () => {
+            window.clearTimeout(expireId)
+            window.clearInterval(tickId)
+        }
+    }, [open, previousCar?.resetToken, previousCar?.expiresAtMs])
+
+    // [UI-5] Detector de flanco de subida de llegada de auto (6 s pulsante)
+    useEffect(() => {
+        if (!open) {
+            arrivalTrackerRef.current.initialized = false
+            return
+        }
+        const prev = arrivalTrackerRef.current
+        if (!prev.initialized) {
+            arrivalTrackerRef.current = {
+                initialized: true,
+                vehiclePresent: activeVehiclePresent,
+                phase: activePhase,
+                resetToken: activeResetToken,
+            }
+            return
+        }
+
+        const triggered = shouldTriggerNewCarArrivalPulse({
+            prevVehiclePresent: prev.vehiclePresent,
+            nextVehiclePresent: activeVehiclePresent,
+            prevPhase: prev.phase,
+            nextPhase: activePhase,
+            prevResetToken: prev.resetToken,
+            nextResetToken: activeResetToken,
+        })
+
+        arrivalTrackerRef.current = {
+            initialized: true,
+            vehiclePresent: activeVehiclePresent,
+            phase: activePhase,
+            resetToken: activeResetToken,
+        }
+
+        if (triggered) {
+            setNewCarArrivalPulse(true)
+            if (arrivalPulseTimerRef.current !== null) {
+                window.clearTimeout(arrivalPulseTimerRef.current)
+            }
+            arrivalPulseTimerRef.current = window.setTimeout(() => {
+                arrivalPulseTimerRef.current = null
+                setNewCarArrivalPulse(false)
+            }, KORE_NEW_CAR_PULSE_MS)
+        }
+    }, [open, activeVehiclePresent, activePhase, activeResetToken])
+
+    // Mantener sincronizado el respaldo de palomitas del carro actual para restaurarlo tras cambios de torre o archivarlo al llegar el carro #2
+    useEffect(() => {
+        if (!activeResetToken || lastResetKeyRef.current !== activeResetToken) return
+        outgoingCarRef.current = {
+            resetToken: activeResetToken,
+            laneNum: watchLane,
+            order: activeOrder,
+            totals: activeTotals,
+            checkedLineIds,
+        }
+        const cache = savedChecksByTokenRef.current
+        cache[activeResetToken] = checkedLineIds
+        const keys = Object.keys(cache)
+        if (keys.length > 8) {
+            delete cache[keys[0]]
+        }
+    }, [activeResetToken, watchLane, activeOrder, activeTotals, checkedLineIds])
+
+    // Detector inteligente de altas, ediciones (desmarca automáticamente líneas ya palomeadas) y bajas + archivado de Carro Anterior (90 s)
     useEffect(() => {
         if (!open) return
+        // Si aún estamos esperando el primer snapshot remoto (activeResetToken === null), NO tocar lastResetKeyRef ni borrar palomitas
+        if (activeResetToken === null) return
+
         if (lastResetKeyRef.current !== activeResetToken) {
+            // [UI-5] Antes de limpiar la pantalla para el carro entrante, archivar durante 90 s la orden del carro saliente
+            const archived = buildArchivedPreviousCarOrder({
+                outgoingResetToken: outgoingCarRef.current.resetToken,
+                incomingResetToken: activeResetToken,
+                laneNum: watchLane,
+                outgoingLaneNum: outgoingCarRef.current.laneNum,
+                outgoingOrder: outgoingCarRef.current.order,
+                outgoingTotals: outgoingCarRef.current.totals,
+                outgoingCheckedLineIds: outgoingCarRef.current.checkedLineIds,
+            })
+            if (archived) {
+                setPreviousCar(archived)
+                setPreviousCarExpanded(archived.autoExpanded)
+            }
+
             lastResetKeyRef.current = activeResetToken
             timersRef.current.forEach(id => window.clearTimeout(id))
             timersRef.current = []
-            const initialSigs: Record<string, string> = {}
             const diffInit = computeCashierLineChanges([], {}, activeOrder.lines)
-            Object.assign(initialSigs, diffInit.nextSignatures)
             prevLinesRef.current = [...activeOrder.lines]
-            prevSigsRef.current = initialSigs
-            setCheckedLineIds({})
+            prevSigsRef.current = { ...diffInit.nextSignatures }
+
+            const restoredChecks = savedChecksByTokenRef.current[activeResetToken]
+            const validRestored: Record<string, boolean> = {}
+            if (restoredChecks) {
+                for (const line of activeOrder.lines) {
+                    if (restoredChecks[line.lineId]) {
+                        validRestored[line.lineId] = true
+                    }
+                }
+            }
+            setCheckedLineIds(validRestored)
             setModifiedAlertIds({})
             setNewLineIds({})
             setRemovedAlerts([])
+            outgoingCarRef.current = {
+                resetToken: activeResetToken,
+                laneNum: watchLane,
+                order: activeOrder,
+                totals: activeTotals,
+                checkedLineIds: validRestored,
+            }
             return
         }
 
@@ -361,7 +819,7 @@ export default function KoreCashierFullscreenBoard({
             }, 18_500)
             timersRef.current.push(tid)
         }
-    }, [open, activeOrder.lines, activeResetToken])
+    }, [open, activeOrder, activeTotals, activeResetToken, watchLane])
 
     // Auto-scroll suave del panel de voz del cliente
     const dialogueTurns = useMemo(
@@ -386,15 +844,21 @@ export default function KoreCashierFullscreenBoard({
     if (!open) return null
 
     const isDriverPickup = activeOrder.sessionKind === 'driver_pickup'
-    const pickup = activeOrder.driverPickup ?? null
-    const pickupOrders = Array.isArray(pickup?.orders) ? pickup.orders : []
+    const pickup: KoreDriverPickup | null = activeOrder.driverPickup ?? null
+    const pickupOrders: KoreDriverPickupOrder[] = Array.isArray(pickup?.orders) ? pickup.orders : []
+    const hasDriverCard = isDriverPickup || pickupOrders.length > 0
+    const rawPlatform = typeof pickup?.platform === 'string' && pickup.platform.trim() ? pickup.platform.trim() : 'Other'
+    const platformLabel = rawPlatform.toLowerCase() === 'other' ? t('drive_thru.kore_driver_platform_other') : rawPlatform
+
     const totalLinesCount = activeOrder.lines.length
     const checkedCount = activeOrder.lines.reduce((acc, l) => acc + (checkedLineIds[l.lineId] ? 1 : 0), 0)
     const allCaptured = totalLinesCount > 0 && checkedCount === totalLinesCount
     const isLiveNow = activePhase === 'live' || activePhase === 'connecting' || activePhase === 'requesting'
     const isConnectingNow = activePhase === 'connecting' || activePhase === 'requesting' || remoteCmdPending === 'start'
+    const isInitialMirrorLoading = !useLocalFeed && !mirrorConnected && remoteSnapshot === null
 
     const handleTriggerLiveInteraction = (action: KoreLiveControlAction) => {
+        nudgeWakeLock()
         // Solo corre Kore en este mismo dispositivo cuando ESTE dispositivo es el Anfitrión (Mini PC / simulador local activo).
         // En una tableta/pantalla de cajera (Espejo), JAMÁS abre el micrófono ni la voz en la tableta:
         // SIEMPRE envía el comando remoto por Broadcast a la Mini PC de Torre 1/Torre 2.
@@ -427,6 +891,7 @@ export default function KoreCashierFullscreenBoard({
     const canTriggerStart = useLocalFeed ? !localStartDisabled : mirrorConnected && remoteSnapshot !== null
 
     const toggleLineCaptured = (lineId: string) => {
+        nudgeWakeLock()
         setCheckedLineIds(prev => {
             const nextVal = !prev[lineId]
             return { ...prev, [lineId]: nextVal }
@@ -439,7 +904,31 @@ export default function KoreCashierFullscreenBoard({
         })
     }
 
+    const togglePreviousCarLineCaptured = (lineId: string) => {
+        nudgeWakeLock()
+        setPreviousCar(prev => {
+            if (!prev) return null
+            const nextChecked = {
+                ...prev.checkedLineIds,
+                [lineId]: !prev.checkedLineIds[lineId],
+            }
+            savedChecksByTokenRef.current[prev.resetToken] = nextChecked
+            return {
+                ...prev,
+                checkedLineIds: nextChecked,
+            }
+        })
+    }
+
+    // [UI-4] Claridad total en statusBadge cuando Kore está silenciada y la cajera atiende en vivo
     const statusBadge = (() => {
+        if (activeCashierTakeover && isLiveNow) {
+            return {
+                label: t('drive_thru.kore_cashier_board_takeover_badge'),
+                cls: 'bg-amber-400 dark:bg-amber-500 text-slate-950 border-amber-600 shadow-2xs',
+                icon: <Headphones size={16} className="shrink-0" />,
+            }
+        }
         if (activeOrder.status === 'confirmed') {
             return {
                 label: t('drive_thru.kore_cashier_fs_status_confirmed'),
@@ -468,10 +957,64 @@ export default function KoreCashierFullscreenBoard({
         }
     })()
 
+    const prevCarTotalLines = previousCar ? previousCar.order.lines.length : 0
+    const prevCarCheckedCount = previousCar
+        ? previousCar.order.lines.reduce((acc, l) => acc + (previousCar.checkedLineIds[l.lineId] ? 1 : 0), 0)
+        : 0
+    const prevCarPendingCount = Math.max(0, prevCarTotalLines - prevCarCheckedCount)
+    const prevCarDriverOrders = Array.isArray(previousCar?.order.driverPickup?.orders)
+        ? previousCar.order.driverPickup.orders
+        : []
+
+    const renderLineNotesAndAlerts = (line: KoreOrderLine) => {
+        const noteText = typeof line.notes === 'string' ? line.notes.trim() : ''
+        const noteAlerts = analyzeCashierLineNotes(noteText)
+        if (!noteText && !line.needsSalsaChoice) return null
+
+        return (
+            <div className="mt-2.5 flex flex-col items-start gap-1.5">
+                {(line.needsSalsaChoice || noteAlerts.hasSeparatePackaging || noteAlerts.hasCondimentExactQtyOverride) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {line.needsSalsaChoice && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-100 dark:bg-amber-950/70 border border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-200 text-xs sm:text-sm font-black">
+                                <AlertTriangle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                                <span>{t('drive_thru.kore_cashier_fs_needs_salsa_badge')}</span>
+                            </span>
+                        )}
+                        {noteAlerts.hasSeparatePackaging && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-100 dark:bg-amber-950/70 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100 text-xs sm:text-sm font-black">
+                                <span>{t('drive_thru.kore_cashier_fs_separate_pack_badge')}</span>
+                            </span>
+                        )}
+                        {noteAlerts.hasCondimentExactQtyOverride && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-400 dark:bg-amber-500 text-slate-950 border border-amber-600 text-xs sm:text-sm font-black shadow-2xs">
+                                <span>{t('drive_thru.kore_cashier_fs_exact_qty_note_alert')}</span>
+                            </span>
+                        )}
+                    </div>
+                )}
+
+                {noteText && (
+                    <div
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-base sm:text-lg font-extrabold ${
+                            noteAlerts.hasCondimentExactQtyOverride
+                                ? 'bg-amber-50 dark:bg-amber-950/60 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100'
+                                : 'bg-sky-50 dark:bg-sky-950/50 border-sky-300 dark:border-sky-700 text-sky-900 dark:text-sky-200'
+                        }`}
+                    >
+                        <span>{t('drive_thru.kore_note')}:</span>
+                        <span className="break-words">{noteText}</span>
+                    </div>
+                )}
+            </div>
+        )
+    }
+
     return (
         <div
             ref={containerRef}
             data-no-touch-booster="true"
+            onPointerDownCapture={nudgeWakeLock}
             className="fixed inset-0 z-[9999] h-dvh w-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-hidden"
         >
             {/* Cabecera limpia nativa SM TEG */}
@@ -490,30 +1033,59 @@ export default function KoreCashierFullscreenBoard({
                             </span>
                         </div>
                         <div className="flex items-center gap-2 flex-wrap mt-0.5 text-xs font-semibold">
+                            {/* Estado de enlace Local / Espejo / Reconexión sin pérdida */}
                             <span
                                 className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border ${
                                     useLocalFeed
                                         ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                                        : mirrorConnected
+                                        : mirrorConnected && remoteSnapshot
                                             ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800'
-                                            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700'
                                 }`}
                             >
-                                <Radio size={12} className={useLocalFeed || mirrorConnected ? 'animate-pulse' : ''} />
+                                <Radio size={12} className={useLocalFeed || mirrorConnected || mirrorReconnecting ? 'animate-pulse' : ''} />
                                 <span>
                                     {useLocalFeed
                                         ? t('drive_thru.kore_cashier_fs_subtitle_host')
                                         : mirrorConnected && remoteSnapshot
                                             ? t('drive_thru.kore_cashier_fs_subtitle_mirror_live', { lane: watchLane })
-                                            : t('drive_thru.kore_cashier_fs_subtitle_mirror_wait', { lane: watchLane })}
+                                            : mirrorReconnecting || remoteSnapshot !== null
+                                                ? t('drive_thru.kore_cashier_fs_subtitle_mirror_reconnecting', { lane: watchLane })
+                                                : t('drive_thru.kore_cashier_fs_subtitle_mirror_wait', { lane: watchLane })}
                                 </span>
                             </span>
-                            {activeVehiclePresent === true && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 font-bold">
-                                    <Car size={12} />
-                                    <span>{t('drive_thru.kore_cashier_fs_car_at_post', { lane: watchLane })}</span>
+
+                            {/* [UI-1] Indicador discreto de Screen Wake Lock 24/7 */}
+                            {wakeLock.isActive ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                    <Sun size={11} className="shrink-0" />
+                                    <span>{t('drive_thru.kore_cashier_fs_wakelock_on')}</span>
                                 </span>
+                            ) : (
+                                <button
+                                    type="button"
+                                    onClick={() => void wakeLock.requestNow()}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                                >
+                                    <Sun size={11} className="shrink-0 text-amber-500" />
+                                    <span>{t('drive_thru.kore_cashier_fs_wakelock_tap')}</span>
+                                </button>
                             )}
+
+                            {/* [UI-5] Indicador pulsante 6s de llegada de auto nuevo */}
+                            {newCarArrivalPulse ? (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white border border-emerald-700 font-black animate-pulse shadow-xs">
+                                    <span>{t('drive_thru.kore_cashier_fs_new_car_arrival', { lane: watchLane })}</span>
+                                </span>
+                            ) : (
+                                activeVehiclePresent === true && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 font-bold">
+                                        <Car size={12} />
+                                        <span>{t('drive_thru.kore_cashier_fs_car_at_post', { lane: watchLane })}</span>
+                                    </span>
+                                )
+                            )}
+
                             {isLiveNow && activeElapsedSec > 0 && (
                                 <span className="text-slate-500 dark:text-slate-400 tabular-nums font-bold">
                                     {formatElapsedMmSs(activeElapsedSec)}
@@ -530,7 +1102,6 @@ export default function KoreCashierFullscreenBoard({
 
                 {/* Selector Torre 1 / Torre 2 + Iniciar/Detener en vivo + Estado + Botones */}
                 <div className="flex items-center gap-2 flex-wrap shrink-0">
-                    {/* Botón prominente Iniciar / Detener interacción en tiempo real */}
                     {!isLiveNow ? (
                         <button
                             type="button"
@@ -602,7 +1173,10 @@ export default function KoreCashierFullscreenBoard({
                             <button
                                 key={ln}
                                 type="button"
-                                onClick={() => setWatchLane(ln)}
+                                onClick={() => {
+                                    nudgeWakeLock()
+                                    setWatchLane(ln)
+                                }}
                                 className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
                                     watchLane === ln
                                         ? 'bg-red-600 text-white shadow-xs'
@@ -622,7 +1196,10 @@ export default function KoreCashierFullscreenBoard({
                     {checkedCount > 0 && (
                         <button
                             type="button"
-                            onClick={() => setCheckedLineIds({})}
+                            onClick={() => {
+                                nudgeWakeLock()
+                                setCheckedLineIds({})
+                            }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                         >
                             <RotateCcw size={14} />
@@ -657,16 +1234,29 @@ export default function KoreCashierFullscreenBoard({
             {/* Cuerpo principal 12 columnas: 8 Comanda gigante POS + 4 Voz en vivo del cliente */}
             <main className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 sm:p-5 overflow-hidden">
                 {/* IZQUIERDA (8 cols): Comanda grande para captura en Toast */}
-                <section className="lg:col-span-8 min-h-0 flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden">
+                <section
+                    className={`lg:col-span-8 min-h-0 flex flex-col bg-white dark:bg-slate-900 rounded-2xl border shadow-2xs overflow-hidden transition-shadow ${
+                        newCarArrivalPulse
+                            ? 'border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-500/60'
+                            : 'border-slate-200 dark:border-slate-800'
+                    }`}
+                >
                     {/* Subcabecera de captura */}
                     <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 flex-wrap bg-slate-50/70 dark:bg-slate-900">
-                        <div>
-                            <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
-                                {t('drive_thru.kore_cashier_fs_board_heading')}
-                            </h2>
-                            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                                {t('drive_thru.kore_cashier_fs_tap_hint')}
-                            </p>
+                        <div className="flex items-center gap-3 flex-wrap">
+                            <div>
+                                <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                                    {t('drive_thru.kore_cashier_fs_board_heading')}
+                                </h2>
+                                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                                    {t('drive_thru.kore_cashier_fs_tap_hint')}
+                                </p>
+                            </div>
+                            {newCarArrivalPulse && (
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-black animate-pulse shadow-xs">
+                                    <span>{t('drive_thru.kore_cashier_fs_new_car_arrival', { lane: watchLane })}</span>
+                                </span>
+                            )}
                         </div>
                         <div className="flex items-center gap-2.5 flex-wrap">
                             {totalLinesCount > 0 && (
@@ -694,7 +1284,267 @@ export default function KoreCashierFullscreenBoard({
                         </div>
                     </div>
 
-                    {/* Aviso de líneas quitadas por el cliente */}
+                    {/* [UI-4] Franja destacada cuando Kore está silenciada y la cajera atiende por diadema */}
+                    {activeCashierTakeover && isLiveNow && (
+                        <div className="shrink-0 mx-4 mt-3 rounded-2xl border-2 border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/45 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <div className="p-2 rounded-xl bg-amber-500 text-white shrink-0">
+                                    <Headphones size={20} />
+                                </div>
+                                <div className="min-w-0">
+                                    <p className="text-sm sm:text-base font-black text-amber-950 dark:text-amber-100 leading-snug">
+                                        {t('drive_thru.kore_cashier_board_takeover_banner_title', { lane: watchLane })}
+                                    </p>
+                                    <p className="text-xs sm:text-sm font-semibold text-amber-800 dark:text-amber-300">
+                                        {t('drive_thru.kore_cashier_board_takeover_banner_desc')}
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={remoteCmdPending === 'release_takeover'}
+                                onClick={() => handleTriggerLiveInteraction('release_takeover')}
+                                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black shadow-xs transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                            >
+                                {remoteCmdPending === 'release_takeover' ? (
+                                    <Loader2 size={16} className="animate-spin shrink-0" />
+                                ) : (
+                                    <Headphones size={16} className="shrink-0" />
+                                )}
+                                <span>{t('drive_thru.kore_cashier_board_takeover_return_btn')}</span>
+                            </button>
+                        </div>
+                    )}
+
+                    {/* [UI-5] Cajón colapsable "Orden del carro anterior" (90 s) para fila continua Bumper-to-Bumper */}
+                    {previousCar && (
+                        <div
+                            className={`shrink-0 mx-4 mt-3 rounded-2xl border-2 overflow-hidden ${
+                                prevCarPendingCount > 0
+                                    ? 'border-amber-400 dark:border-amber-600 bg-amber-50/85 dark:bg-amber-950/35'
+                                    : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60'
+                            }`}
+                        >
+                            <div className="px-4 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        nudgeWakeLock()
+                                        setPreviousCarExpanded(prev => !prev)
+                                    }}
+                                    className="flex items-center gap-2.5 flex-wrap text-left cursor-pointer min-w-0 flex-1"
+                                >
+                                    <ClipboardList
+                                        size={18}
+                                        className={
+                                            prevCarPendingCount > 0
+                                                ? 'text-amber-700 dark:text-amber-300 shrink-0'
+                                                : 'text-slate-600 dark:text-slate-300 shrink-0'
+                                        }
+                                    />
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-extrabold">
+                                        {t('drive_thru.kore_cashier_fs_tower_label', { lane: previousCar.laneNum })}
+                                    </span>
+                                    <span className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                                        {prevCarTotalLines > 0
+                                            ? t('drive_thru.kore_cashier_fs_prev_car_title', {
+                                                  done: prevCarCheckedCount,
+                                                  total: prevCarTotalLines,
+                                              })
+                                            : t('drive_thru.kore_cashier_fs_prev_car_driver_title', {
+                                                  platform:
+                                                      previousCar.order.driverPickup?.platform &&
+                                                      previousCar.order.driverPickup.platform.trim().toLowerCase() !== 'other'
+                                                          ? previousCar.order.driverPickup.platform.trim()
+                                                          : t('drive_thru.kore_driver_platform_other'),
+                                                  count: prevCarDriverOrders.length,
+                                              })}
+                                    </span>
+                                    {prevCarTotalLines > 0 && (
+                                        <span
+                                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black border ${
+                                                prevCarPendingCount > 0
+                                                    ? 'bg-amber-400 text-slate-950 border-amber-500'
+                                                    : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+                                            }`}
+                                        >
+                                            {prevCarPendingCount > 0
+                                                ? t('drive_thru.kore_cashier_fs_prev_car_pending_badge', {
+                                                      pending: prevCarPendingCount,
+                                                  })
+                                                : t('drive_thru.kore_cashier_fs_prev_car_done_badge')}
+                                        </span>
+                                    )}
+                                    {previousCar.order.status === 'cancelled' && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-xs font-black">
+                                            <XCircle size={12} />
+                                            <span>{t('drive_thru.kore_order_cancelled')}</span>
+                                        </span>
+                                    )}
+                                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                                        · {formatUsdCents(previousCar.totals.totalCents)}
+                                    </span>
+                                </button>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                    {previousCarSecLeft > 0 && (
+                                        <span className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold tabular-nums text-slate-600 dark:text-slate-300">
+                                            {t('drive_thru.kore_cashier_fs_prev_car_ttl', { sec: previousCarSecLeft })}
+                                        </span>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            nudgeWakeLock()
+                                            setPreviousCarExpanded(prev => !prev)
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                    >
+                                        {previousCarExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                                        <span>
+                                            {previousCarExpanded
+                                                ? t('drive_thru.kore_cashier_fs_prev_car_collapse')
+                                                : t('drive_thru.kore_cashier_fs_prev_car_expand')}
+                                        </span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label={t('drive_thru.kore_cashier_fs_prev_car_dismiss')}
+                                        onClick={() => {
+                                            nudgeWakeLock()
+                                            setPreviousCar(null)
+                                        }}
+                                        className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                    >
+                                        <X size={14} />
+                                    </button>
+                                </div>
+                            </div>
+
+                            {previousCarExpanded && (
+                                <div className="border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 max-h-60 overflow-y-auto space-y-2">
+                                    {previousCar.order.lines.map(pLine => {
+                                        const pChecked = Boolean(previousCar.checkedLineIds[pLine.lineId])
+                                        return (
+                                            <button
+                                                key={`prev-${previousCar.resetToken}-${pLine.lineId}`}
+                                                type="button"
+                                                onClick={() => togglePreviousCarLineCaptured(pLine.lineId)}
+                                                className={`w-full text-left rounded-xl border p-3 flex items-start gap-3 transition-colors cursor-pointer ${
+                                                    pChecked
+                                                        ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800 opacity-75'
+                                                        : 'bg-white dark:bg-slate-900 border-amber-300 dark:border-amber-700 hover:bg-amber-50/40 dark:hover:bg-slate-800/70'
+                                                }`}
+                                            >
+                                                <span
+                                                    className={`shrink-0 w-8 h-8 rounded-lg border-2 flex items-center justify-center mt-0.5 ${
+                                                        pChecked
+                                                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                                                            : 'bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-transparent'
+                                                    }`}
+                                                >
+                                                    <Check size={18} strokeWidth={3} />
+                                                </span>
+                                                <span
+                                                    className={`shrink-0 min-w-[2.75rem] h-9 px-2 rounded-lg text-lg font-black flex items-center justify-center tabular-nums ${
+                                                        pChecked
+                                                            ? 'bg-emerald-600/20 text-emerald-800 dark:text-emerald-200'
+                                                            : 'bg-red-600 text-white'
+                                                    }`}
+                                                >
+                                                    {pLine.quantity}×
+                                                </span>
+                                                <div className="flex-1 min-w-0">
+                                                    <span
+                                                        className={`text-base sm:text-lg font-black leading-snug break-words ${
+                                                            pChecked
+                                                                ? 'line-through text-slate-500 dark:text-slate-400'
+                                                                : 'text-slate-900 dark:text-white'
+                                                        }`}
+                                                    >
+                                                        {pLine.name}
+                                                    </span>
+                                                    {pLine.modifiers && pLine.modifiers.length > 0 && (
+                                                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                                            {pLine.modifiers.map((m, idx) => {
+                                                                const tone = classifyCashierModifierTone(m.name)
+                                                                const modQty = Number.isInteger(m.quantity) && m.quantity > 1 ? m.quantity : 1
+                                                                const pillCls =
+                                                                    tone === 'exclusion'
+                                                                        ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+                                                                        : tone === 'prep'
+                                                                            ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700'
+                                                                            : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+                                                                return (
+                                                                    <span
+                                                                        key={`${m.guid || m.name}-${idx}`}
+                                                                        className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-xs sm:text-sm font-extrabold ${pillCls}`}
+                                                                    >
+                                                                        {modQty > 1 ? `${modQty}× ` : ''}
+                                                                        {m.name}
+                                                                    </span>
+                                                                )
+                                                            })}
+                                                        </div>
+                                                    )}
+                                                    {renderLineNotesAndAlerts(pLine)}
+                                                </div>
+                                                <span className="shrink-0 text-sm sm:text-base font-black tabular-nums text-slate-700 dark:text-slate-200">
+                                                    {formatUsdCents(pLine.lineTotalCents)}
+                                                </span>
+                                            </button>
+                                        )
+                                    })}
+
+                                    {prevCarDriverOrders.length > 0 && (
+                                        <div className="flex flex-wrap gap-2 pt-1">
+                                            {prevCarDriverOrders.map((po, idx) => {
+                                                const rawTicket =
+                                                    typeof po.matchedDisplayNumber === 'string'
+                                                        ? po.matchedDisplayNumber.replace(/^#+/, '').trim()
+                                                        : ''
+                                                return (
+                                                    <span
+                                                        key={`prev-drv-${po.customerName}-${idx}`}
+                                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs sm:text-sm font-black text-slate-900 dark:text-white"
+                                                    >
+                                                        <Truck size={14} className="text-sky-600 shrink-0" />
+                                                        <span>{po.customerName}</span>
+                                                        {rawTicket && (
+                                                            <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900 text-sky-800 dark:text-sky-200 text-xs">
+                                                                {t('drive_thru.kore_driver_ticket_num', { num: rawTicket })}
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                )
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* [UI-5] Aviso prominente de orden cancelada y motivo (ej. EBT: pasa al comedor) */}
+                    {(activeOrder.status === 'cancelled' || Boolean(activeOrder.cancelReason)) && (
+                        <div className="shrink-0 mx-4 mt-3 rounded-xl border-2 border-rose-400 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 px-4 py-3 flex items-center gap-3 flex-wrap">
+                            <XCircle size={20} className="text-rose-600 dark:text-rose-400 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                                <p className="text-sm sm:text-base font-black text-rose-900 dark:text-rose-100">
+                                    {t('drive_thru.kore_cashier_fs_cancelled_banner_title')}
+                                </p>
+                                {activeOrder.cancelReason && (
+                                    <p className="text-xs sm:text-sm font-bold text-rose-800 dark:text-rose-200 mt-0.5">
+                                        {t('drive_thru.kore_cashier_fs_cancel_reason_label', {
+                                            reason: activeOrder.cancelReason,
+                                        })}
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* [UI-5] Aviso de líneas quitadas por el cliente con modificadores/notas desambiguados */}
                     {removedAlerts.length > 0 && (
                         <div className="shrink-0 mx-4 mt-3 rounded-xl border-2 border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap">
                             <div className="flex items-center gap-2.5 flex-wrap min-w-0">
@@ -707,7 +1557,7 @@ export default function KoreCashierFullscreenBoard({
                                         key={`${r.line.lineId}-${r.removedAtMs}`}
                                         className="inline-flex items-center px-2.5 py-1 rounded-lg bg-white dark:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-sm font-black text-rose-800 dark:text-rose-100 line-through"
                                     >
-                                        {r.line.quantity}× {r.line.name}
+                                        {formatCashierRemovedLineChip(r.line)}
                                     </span>
                                 ))}
                             </div>
@@ -721,78 +1571,200 @@ export default function KoreCashierFullscreenBoard({
                         </div>
                     )}
 
-                    {/* Tarjeta Repartidor Delivery (si aplica, puro o híbrido) */}
-                    {pickup && pickupOrders.length > 0 && (
-                        <div className="shrink-0 mx-4 mt-3 rounded-2xl border-2 border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 p-4 space-y-2">
+                    {/* [UI-5] Tarjeta Repartidor Delivery con paridad completa de Blindaje Delivery (igual que KoreLiveTicket) */}
+                    {hasDriverCard && (
+                        <div className="shrink-0 mx-4 mt-3 rounded-2xl border-2 border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 p-4 space-y-2.5">
                             <div className="flex items-center justify-between gap-2 flex-wrap">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-sky-600 text-white text-sm font-black">
+                                    <span
+                                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-sm font-black shadow-2xs ${platformBadgeLightDarkClasses(rawPlatform)}`}
+                                    >
                                         <Truck size={16} />
-                                        <span>{pickup.platform}</span>
+                                        <span>{platformLabel}</span>
                                     </span>
                                     <span className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-amber-400 text-slate-950 text-sm font-black">
                                         <MapPin size={15} />
                                         <span>{t('drive_thru.kore_driver_window2_badge')}</span>
                                     </span>
+                                    <span className="text-sm font-bold text-sky-900 dark:text-sky-200">
+                                        {t('drive_thru.kore_driver_orders_count', { count: pickupOrders.length })}
+                                    </span>
                                 </div>
-                                <span className="text-sm font-bold text-sky-900 dark:text-sky-200">
-                                    {t('drive_thru.kore_driver_orders_count', { count: pickupOrders.length })}
+                                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                    {t('drive_thru.kore_driver_subtitle')}
                                 </span>
                             </div>
-                            <div className="flex flex-wrap gap-2">
-                                {pickupOrders.map((po, idx) => (
-                                    <div
-                                        key={`${po.customerName}-${idx}`}
-                                        className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 text-base font-black text-slate-900 dark:text-white flex items-center gap-2"
-                                    >
-                                        <span className="w-6 h-6 rounded-lg bg-sky-600 text-white text-xs flex items-center justify-center">
-                                            {idx + 1}
-                                        </span>
-                                        <span>{po.customerName}</span>
-                                        {po.orderCode && (
-                                            <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                                                #{po.orderCode}
-                                            </span>
-                                        )}
+
+                            {activeOrder.status !== 'cancelled' && (
+                                <div className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-3 py-1.5 text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                                    <ShieldCheck size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                                    <span>{t('drive_thru.kore_driver_window2_banner')}</span>
+                                </div>
+                            )}
+
+                            {pickupOrders.length === 0 ? (
+                                <div className="py-4 text-center text-sm font-semibold text-slate-500 dark:text-slate-400">
+                                    {t('drive_thru.kore_driver_empty')}
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                    {pickupOrders.map((po, idx) => {
+                                        const code = typeof po.orderCode === 'string' ? po.orderCode.trim() : ''
+                                        const badgeSpec = driverLookupNativeBadgeSpec(po.lookupStatus)
+                                        const rawTicket =
+                                            typeof po.matchedDisplayNumber === 'string'
+                                                ? po.matchedDisplayNumber.replace(/^#+/, '').trim()
+                                                : ''
+                                        const piecesCount =
+                                            typeof po.itemsCount === 'number' &&
+                                            Number.isFinite(po.itemsCount) &&
+                                            po.itemsCount > 0
+                                                ? Math.round(po.itemsCount)
+                                                : null
+                                        const matchedPlat =
+                                            typeof po.matchedPlatform === 'string' &&
+                                            po.matchedPlatform.trim() &&
+                                            po.matchedPlatform.trim().toLowerCase() !== rawPlatform.toLowerCase()
+                                                ? po.matchedPlatform.trim()
+                                                : null
+
+                                        return (
+                                            <div
+                                                key={`${po.customerName}-${code}-${idx}`}
+                                                className="px-3.5 py-3 rounded-xl bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 flex items-start gap-3"
+                                            >
+                                                <span className="shrink-0 w-8 h-8 rounded-lg bg-sky-600 text-white text-sm font-black flex items-center justify-center tabular-nums mt-0.5">
+                                                    {idx + 1}
+                                                </span>
+                                                <div className="flex-1 min-w-0">
+                                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                                        <span className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-snug break-words">
+                                                            {po.customerName}
+                                                        </span>
+                                                        {badgeSpec && (
+                                                            <span
+                                                                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-black tracking-wide ${badgeSpec.classes}`}
+                                                            >
+                                                                {t(badgeSpec.i18nKey)}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="mt-1.5 flex items-center gap-2 flex-wrap text-xs font-bold text-slate-600 dark:text-slate-300">
+                                                        <span className="inline-flex items-center gap-1">
+                                                            <Hash size={12} className="text-sky-600 dark:text-sky-400 shrink-0" />
+                                                            <span>
+                                                                {code
+                                                                    ? t('drive_thru.kore_driver_code', { code })
+                                                                    : t('drive_thru.kore_driver_no_code')}
+                                                            </span>
+                                                        </span>
+                                                        {rawTicket && (
+                                                            <span className="inline-flex items-center rounded-lg bg-sky-100 dark:bg-sky-950/70 border border-sky-300 dark:border-sky-700 px-2 py-0.5 text-sky-900 dark:text-sky-200 font-black tabular-nums">
+                                                                {t('drive_thru.kore_driver_ticket_num', { num: rawTicket })}
+                                                            </span>
+                                                        )}
+                                                        {piecesCount !== null && (
+                                                            <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2 py-0.5 text-slate-800 dark:text-slate-200 font-bold tabular-nums">
+                                                                <Package size={12} className="shrink-0" />
+                                                                <span>{t('drive_thru.kore_driver_pieces', { count: piecesCount })}</span>
+                                                            </span>
+                                                        )}
+                                                        {po.packedAndSealed === true && (
+                                                            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 px-2 py-0.5 text-emerald-900 dark:text-emerald-200 font-bold">
+                                                                <ShieldCheck size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                                                <span>{t('drive_thru.kore_driver_sealed')}</span>
+                                                            </span>
+                                                        )}
+                                                        {matchedPlat && (
+                                                            <span className="inline-flex items-center rounded-lg bg-indigo-100 dark:bg-indigo-950/60 border border-indigo-300 dark:border-indigo-700 px-2 py-0.5 text-indigo-900 dark:text-indigo-200 font-bold">
+                                                                {matchedPlat}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )
+                                    })}
+                                </div>
+                            )}
+
+                            {pickup?.notes && (
+                                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200 text-sm font-extrabold">
+                                    <span>{t('drive_thru.kore_note')}:</span>
+                                    <span className="break-words">{pickup.notes}</span>
+                                </div>
+                            )}
+
+                            {activeOrder.status === 'confirmed' && pickupOrders.length > 0 && (
+                                <div className="rounded-xl bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 px-3.5 py-2 text-sm font-black text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2 flex-wrap">
+                                    <div className="flex items-center gap-2">
+                                        <CheckCircle2 size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                        <span>{t('drive_thru.kore_driver_pull_forward')}</span>
                                     </div>
-                                ))}
-                            </div>
+                                    <span className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-0.5 text-xs font-black text-slate-950">
+                                        <MapPin size={13} />
+                                        <span>{t('drive_thru.kore_driver_window2_badge')}</span>
+                                    </span>
+                                </div>
+                            )}
                         </div>
                     )}
 
                     {/* Lista gigante de artículos */}
                     <div className={`flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3 ${activeOrder.status === 'cancelled' ? 'opacity-55' : ''}`}>
-                        {!isDriverPickup && activeOrder.lines.length === 0 ? (
-                            <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center px-6">
-                                <div className="w-20 h-20 rounded-3xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center mb-4">
-                                    <Car size={40} className={activeVehiclePresent ? 'text-emerald-600' : 'text-slate-400'} />
+                        {!hasDriverCard && activeOrder.lines.length === 0 ? (
+                            isInitialMirrorLoading ? (
+                                <div className="h-full min-h-[260px] flex items-center justify-center">
+                                    <SurpriseLoader
+                                        size="sm"
+                                        message={t('drive_thru.kore_cashier_fs_connecting_feed', { lane: watchLane })}
+                                    />
                                 </div>
-                                <h3 className="text-2xl font-black text-slate-800 dark:text-slate-100">
-                                    {t('drive_thru.kore_cashier_fs_empty_title', { lane: watchLane })}
-                                </h3>
-                                <p className="mt-2 text-base text-slate-500 dark:text-slate-400 max-w-lg">
-                                    {t('drive_thru.kore_cashier_fs_empty_desc')}
-                                </p>
-                                {!isLiveNow && (
-                                    <button
-                                        type="button"
-                                        disabled={!canTriggerStart || isConnectingNow}
-                                        onClick={() => handleTriggerLiveInteraction('start')}
-                                        className="mt-6 inline-flex items-center gap-2.5 px-6 py-3.5 rounded-2xl text-base sm:text-lg font-black bg-red-600 hover:bg-red-700 text-white shadow-md transition-colors disabled:opacity-50 cursor-pointer"
+                            ) : (
+                                <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6">
+                                    <div
+                                        className={`w-20 h-20 rounded-3xl border flex items-center justify-center mb-4 ${
+                                            newCarArrivalPulse
+                                                ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-400 dark:border-emerald-600 animate-pulse'
+                                                : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                                        }`}
                                     >
-                                        {isConnectingNow ? (
-                                            <Loader2 size={20} className="animate-spin shrink-0" />
-                                        ) : (
-                                            <PhoneCall size={20} className="shrink-0" />
-                                        )}
-                                        <span>
-                                            {isConnectingNow
-                                                ? t('drive_thru.kore_cashier_fs_starting_btn')
-                                                : t('drive_thru.kore_cashier_fs_start_btn')}
-                                        </span>
-                                    </button>
-                                )}
-                            </div>
+                                        <Car
+                                            size={40}
+                                            className={
+                                                activeVehiclePresent || newCarArrivalPulse
+                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                    : 'text-slate-400'
+                                            }
+                                        />
+                                    </div>
+                                    <h3 className="text-2xl font-black text-slate-800 dark:text-slate-100">
+                                        {t('drive_thru.kore_cashier_fs_empty_title', { lane: watchLane })}
+                                    </h3>
+                                    <p className="mt-2 text-base text-slate-500 dark:text-slate-400 max-w-lg">
+                                        {t('drive_thru.kore_cashier_fs_empty_desc')}
+                                    </p>
+                                    {!isLiveNow && (
+                                        <button
+                                            type="button"
+                                            disabled={!canTriggerStart || isConnectingNow}
+                                            onClick={() => handleTriggerLiveInteraction('start')}
+                                            className="mt-6 inline-flex items-center gap-2.5 px-6 py-3.5 rounded-2xl text-base sm:text-lg font-black bg-red-600 hover:bg-red-700 text-white shadow-md transition-colors disabled:opacity-50 cursor-pointer"
+                                        >
+                                            {isConnectingNow ? (
+                                                <Loader2 size={20} className="animate-spin shrink-0" />
+                                            ) : (
+                                                <PhoneCall size={20} className="shrink-0" />
+                                            )}
+                                            <span>
+                                                {isConnectingNow
+                                                    ? t('drive_thru.kore_cashier_fs_starting_btn')
+                                                    : t('drive_thru.kore_cashier_fs_start_btn')}
+                                            </span>
+                                        </button>
+                                    )}
+                                </div>
+                            )
                         ) : (
                             activeOrder.lines.map(line => {
                                 const isChecked = Boolean(checkedLineIds[line.lineId])
@@ -803,7 +1775,7 @@ export default function KoreCashierFullscreenBoard({
                                         key={line.lineId}
                                         type="button"
                                         onClick={() => toggleLineCaptured(line.lineId)}
-                                        className={`w-full text-left rounded-2xl border-2 p-4 sm:p-5 transition-all cursor-pointer flex items-start gap-4 ${
+                                        className={`w-full text-left rounded-2xl border-2 p-4 sm:p-5 transition-colors cursor-pointer flex items-start gap-4 ${
                                             isChecked
                                                 ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800 opacity-75'
                                                 : isModified
@@ -835,7 +1807,7 @@ export default function KoreCashierFullscreenBoard({
                                             {line.quantity}×
                                         </span>
 
-                                        {/* Nombre + Modificadores por color + Notas */}
+                                        {/* Nombre + Modificadores por color + Notas y Alertas */}
                                         <div className="flex-1 min-w-0">
                                             <div className="flex items-center gap-2 flex-wrap">
                                                 <span
@@ -892,13 +1864,8 @@ export default function KoreCashierFullscreenBoard({
                                                 </div>
                                             )}
 
-                                            {/* Notas especiales (empaque, orden separada, hielo, etc.) */}
-                                            {line.notes && (
-                                                <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-300 dark:border-sky-700 text-sky-900 dark:text-sky-200 text-base sm:text-lg font-extrabold">
-                                                    <span>{t('drive_thru.kore_note')}:</span>
-                                                    <span className="break-words">{line.notes}</span>
-                                                </div>
-                                            )}
+                                            {/* Notas especiales, alerta Café >7 condimentos, empaque separado y salsa pendiente */}
+                                            {renderLineNotesAndAlerts(line)}
                                         </div>
 
                                         {/* Precio de referencia */}
@@ -954,8 +1921,12 @@ export default function KoreCashierFullscreenBoard({
                             <User size={18} className="text-red-600 shrink-0" />
                             <span>{t('drive_thru.kore_cashier_fs_customer_live_title')}</span>
                         </h2>
-                        {isLiveNow && activeKoreSpeaking && (
-                            <Volume2 size={18} className="text-red-600 animate-pulse shrink-0" />
+                        {isLiveNow && activeCashierTakeover ? (
+                            <Headphones size={18} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                        ) : (
+                            isLiveNow && activeKoreSpeaking && (
+                                <Volume2 size={18} className="text-red-600 animate-pulse shrink-0" />
+                            )
                         )}
                     </div>
 

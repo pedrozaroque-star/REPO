@@ -31,11 +31,15 @@
  *   -> `POST /api/remote-control/agent/heartbeat` -> `public.remote_fleet_devices.telemetry` (`driveThruHealth`).
  * - Vercel Cron (`/api/cron/monitor-minipc-health`, cada ~10 min en horas pico y ~30 min en valle)
  *   -> `runMiniPcHealthCheck()` -> lee 2 filas de `remote_fleet_devices` + estado en `integrations` (`minipc_health_sentinel`)
- *   + última sesión en `dt_kore_sim_sessions` -> evalúa 12 escenarios -> despacha Email + Push + Campana si corresponde.
+ *   + última sesión en `dt_kore_sim_sessions` -> evalúa 13 escenarios (incluyendo diagnóstico informativo no disruptivo
+ *   de saturación/clipping cuadrado de captura `peakL/peakR >= 0.88` en `dt-shadow`) -> despacha Email + Push + Campana si corresponde.
  *
  * @notes
  * - Protección de servidores (`server-db-protection.md`): proyección estricta de columnas escalares, cero `SELECT *`,
  *   cero escrituras masivas, concurrencia acotada, `AbortSignal.timeout`, reutilización de `supabaseAdmin`.
+ * - [2026-12-15] Añadido diagnóstico informativo seguro `AUDIO_CAPTURE_CLIPPING_WARNING` (`peakL >= 0.88` / `peakR >= 0.88`
+ *   RMS de bloque 250ms > límite senoidal `0.707`, onda cuadrada por boost digital `+30 dB` en Windows `USB Audio CODEC`),
+ *   100% compatible con telemetría existente y sin disparar auto-remediaciones destructivas ni reinicios a ciegas.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
@@ -63,6 +67,16 @@ export interface DriveThruHealthSnapshot {
   shadowScheduledToday?: boolean | null
   shadowPendingWavs?: number | null
   shadowLastStatusAgeSec?: number | null
+  peakL?: number | null
+  peakR?: number | null
+  shadowPeakL?: number | null
+  shadowPeakR?: number | null
+  rmsL?: number | null
+  rmsR?: number | null
+  shadowRmsL?: number | null
+  shadowRmsR?: number | null
+  captureVolumePct?: number | null
+  captureGainDb?: number | null
   ufo202Ok?: boolean | null
   com3Ok?: boolean | null
   pingMs?: number | null
@@ -183,6 +197,12 @@ export interface MiniPcEvaluationResult {
     shadowRecorderRunning: boolean | null
     shadowUploaderRunning: boolean | null
     shadowPendingWavs: number | null
+    shadowPeakL: number | null
+    shadowPeakR: number | null
+    shadowRmsL: number | null
+    shadowRmsR: number | null
+    captureVolumePct: number | null
+    captureGainDb: number | null
     thermalAgeMin: number | null
     lastDriveThruAudioAgeMin: number | null
     cpuTempDeltaPerHr: number | null
@@ -227,6 +247,13 @@ const ALERT_EMAIL_TO = 'carlos@tacosgavilan.com'
 const ALERT_USER_IDS = [47] // Roque / Carlos (2 suscripciones Web Push activas + Campana SM TEG)
 const CONTROL_REMOTO_URL = 'https://tacosgavilan.vercel.app/admin/control-remoto'
 const MAX_TREND_SAMPLES = 24
+
+/**
+ * Umbral físico de recorte cuadrado severo en bloques de 250 ms (`dt-shadow` `PeakRms`).
+ * Una onda senoidal pura a 0 dBFS tiene RMS = 1/sqrt(2) ≈ 0.7071; valores >= 0.88 implican
+ * onda cuadrada recortada (>75% de muestras planas), destruyendo formantes vocálicos en ASR.
+ */
+export const AUDIO_CLIPPING_PEAK_RMS_THRESHOLD = 0.88
 
 function numOrNull(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null
@@ -544,6 +571,40 @@ export function evaluateMiniPcHealth(params: {
   const shadowPendingWavs = numOrNull(dt.shadowPendingWavs)
   const thermalEventsLast2h = numOrNull(dt.thermalEventsLast2h)
 
+  // Compatibilidad 100% con telemetría existente y status.json de dt-shadow (driveThruHealth / dtShadow / shadowStatus / root)
+  const dtShadowObj =
+    tel.dtShadow && typeof tel.dtShadow === 'object'
+      ? (tel.dtShadow as Record<string, any>)
+      : tel.shadowStatus && typeof tel.shadowStatus === 'object'
+        ? (tel.shadowStatus as Record<string, any>)
+        : {}
+  const shadowLastStatusAgeSec =
+    numOrNull(dt.shadowLastStatusAgeSec) ?? numOrNull(dtShadowObj.ageSec)
+  const shadowPeakL =
+    numOrNull(dt.peakL) ??
+    numOrNull(dt.shadowPeakL) ??
+    numOrNull(dtShadowObj.peakL) ??
+    numOrNull(tel.peakL)
+  const shadowPeakR =
+    numOrNull(dt.peakR) ??
+    numOrNull(dt.shadowPeakR) ??
+    numOrNull(dtShadowObj.peakR) ??
+    numOrNull(tel.peakR)
+  const shadowRmsL =
+    numOrNull(dt.rmsL) ??
+    numOrNull(dt.shadowRmsL) ??
+    numOrNull(dtShadowObj.rmsL) ??
+    numOrNull(tel.rmsL)
+  const shadowRmsR =
+    numOrNull(dt.rmsR) ??
+    numOrNull(dt.shadowRmsR) ??
+    numOrNull(dtShadowObj.rmsR) ??
+    numOrNull(tel.rmsR)
+  const captureVolumePct =
+    numOrNull(dt.captureVolumePct) ?? numOrNull(tel.captureVolumePct)
+  const captureGainDb =
+    numOrNull(dt.captureGainDb) ?? numOrNull(tel.captureGainDb)
+
   const incidents: MiniPcIncident[] = []
 
   // --- ESCENARIO 1: Conectividad / Caída + Diagnóstico Cruzado contra PC Oficina ---
@@ -809,6 +870,38 @@ export function evaluateMiniPcHealth(params: {
       })
     }
 
+    // --- ESCENARIO 7B: Diagnóstico Informativo Seguro — Saturación Severa / Clipping Cuadrado de Captura ---
+    // NOTA DE SEGURIDAD: 100% informativo (cero auto-remediación destructiva, no mata ni reinicia Edge/dt-shadow).
+    const isShadowPeakFresh = shadowLastStatusAgeSec === null || shadowLastStatusAgeSec <= 1800
+    const clipL = isShadowPeakFresh && shadowPeakL !== null && shadowPeakL >= AUDIO_CLIPPING_PEAK_RMS_THRESHOLD
+    const clipR = isShadowPeakFresh && shadowPeakR !== null && shadowPeakR >= AUDIO_CLIPPING_PEAK_RMS_THRESHOLD
+    if (clipL || clipR) {
+      const clippedLanes =
+        clipL && clipR
+          ? 'Carril 1 (peakL) y Carril 2 (peakR)'
+          : clipL
+            ? 'Carril 1 (peakL)'
+            : 'Carril 2 (peakR)'
+      const maxPeak = Math.max(
+        clipL && shadowPeakL !== null ? shadowPeakL : 0,
+        clipR && shadowPeakR !== null ? shadowPeakR : 0
+      )
+      const captureGainNote =
+        captureGainDb !== null || captureVolumePct !== null
+          ? ` (captura Windows=${captureVolumePct !== null ? `${captureVolumePct}%` : 'N/A'}${captureGainDb !== null ? ` / ${captureGainDb >= 0 ? '+' : ''}${captureGainDb} dB` : ''})`
+          : ''
+      incidents.push({
+        code: 'AUDIO_CAPTURE_CLIPPING_WARNING',
+        severity: 'WARNING',
+        category: 'audio_hardware',
+        title: `Saturación severa de captura de audio (${clippedLanes}: peakRMS=${maxPeak.toFixed(3)} >= ${AUDIO_CLIPPING_PEAK_RMS_THRESHOLD} — clipping cuadrado)`,
+        detail: `dt-shadow reporta peakL=${shadowPeakL !== null ? shadowPeakL.toFixed(4) : 'N/A'}, peakR=${shadowPeakR !== null ? shadowPeakR.toFixed(4) : 'N/A'} (rmsL=${shadowRmsL !== null ? shadowRmsL.toFixed(4) : 'N/A'}, rmsR=${shadowRmsR !== null ? shadowRmsR.toFixed(4) : 'N/A'})${captureGainNote}. Un RMS de bloque de 250 ms >= ${AUDIO_CLIPPING_PEAK_RMS_THRESHOLD} (por encima del máximo senoidal 0.7071) indica onda cuadrada con recorte digital severo en Microphone (USB Audio CODEC), degradando formantes vocálicos para Gemini Live. Diagnóstico informativo seguro (sin auto-remediación ni reinicio de procesos).`,
+        recommendedAction:
+          'Calibrar ganancia escalonada manualmente en pausa sin fila: bajar Microphone (USB Audio CODEC) en Windows 11 a +5.0..+6.0 dB (~73%–75%) y subir HME EOS|HD BS6200 Line Out a 12–13 (sin reiniciar Edge ni detener procesos en vivo).',
+        predictive: true,
+      })
+    }
+
     // --- ESCENARIO 8: Cable USB-Serial FTDI (COM3 Relés HME J1) ---
     if (com3Ok === false) {
       incidents.push({
@@ -991,6 +1084,12 @@ export function evaluateMiniPcHealth(params: {
       shadowRecorderRunning,
       shadowUploaderRunning,
       shadowPendingWavs,
+      shadowPeakL,
+      shadowPeakR,
+      shadowRmsL,
+      shadowRmsR,
+      captureVolumePct,
+      captureGainDb,
       thermalAgeMin,
       lastDriveThruAudioAgeMin,
       cpuTempDeltaPerHr: cpuTrend?.perHour ?? null,
@@ -1163,7 +1262,7 @@ function buildMiniPcAlertEmail(
         </tr>
         <tr>
           <td style="padding:7px 10px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Grabador Shadow</strong></td>
-          <td style="padding:7px 10px;border:1px solid #e2e8f0;">Recorder: ${m.shadowRecorderRunning === true ? 'ON' : m.shadowRecorderRunning === false ? 'OFF' : 'N/A'} · Uploader: ${m.shadowUploaderRunning === true ? 'ON' : m.shadowUploaderRunning === false ? 'OFF' : 'N/A'} · Pendientes: ${m.shadowPendingWavs ?? 'N/A'}</td>
+          <td style="padding:7px 10px;border:1px solid #e2e8f0;">Recorder: ${m.shadowRecorderRunning === true ? 'ON' : m.shadowRecorderRunning === false ? 'OFF' : 'N/A'} · Uploader: ${m.shadowUploaderRunning === true ? 'ON' : m.shadowUploaderRunning === false ? 'OFF' : 'N/A'} · Pendientes: ${m.shadowPendingWavs ?? 'N/A'}${m.shadowPeakL !== null || m.shadowPeakR !== null ? ` · Peak250ms: L=${m.shadowPeakL !== null ? m.shadowPeakL.toFixed(3) : 'N/A'} / R=${m.shadowPeakR !== null ? m.shadowPeakR.toFixed(3) : 'N/A'}` : ''}</td>
         </tr>
       </table>
 
