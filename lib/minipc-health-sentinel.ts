@@ -144,6 +144,9 @@ export interface PersistedDeviceSentinelState {
 export interface PersistedMiniPcSentinelRoot {
   version: number
   updatedAt: string
+  paused?: boolean
+  pausedAt?: string | null
+  pausedReason?: string | null
   devices: Record<string, PersistedDeviceSentinelState>
 }
 
@@ -229,6 +232,9 @@ export interface RunMiniPcHealthCheckReport {
   checkedAt: string
   trafficWindow: TrafficWindowInfo
   dryRun: boolean
+  paused?: boolean
+  pausedAt?: string | null
+  pausedReason?: string | null
   overallStatus: MiniPcHealthSeverity
   devicesChecked: number
   results: Array<{
@@ -1285,6 +1291,37 @@ function buildMiniPcAlertEmail(
 }
 
 /**
+ * Pausa o reactiva el Centinela Predictivo de la Mini PC en `public.integrations` (`minipc_health_sentinel`).
+ * Al reactivar (`paused = false`), reinicia incidentes y cooldowns previos para arrancar limpio sin falsas alarmas.
+ */
+export async function setMiniPcSentinelPaused(
+  paused: boolean,
+  reason?: string | null
+): Promise<{ paused: boolean; pausedAt: string | null; pausedReason: string | null }> {
+  const nowIso = new Date().toISOString()
+  const root = await loadSentinelRootState()
+  root.paused = paused
+  root.pausedAt = paused ? nowIso : null
+  root.pausedReason = paused ? (reason || 'Pausado manualmente por administrador').slice(0, 300) : null
+
+  if (!paused) {
+    for (const devId of Object.keys(root.devices || {})) {
+      root.devices[devId] = {
+        ...createEmptyDeviceState(),
+        lastCheckedAt: nowIso,
+      }
+    }
+  }
+
+  await saveSentinelRootState(root)
+  return {
+    paused: Boolean(root.paused),
+    pausedAt: root.pausedAt ?? null,
+    pausedReason: root.pausedReason ?? null,
+  }
+}
+
+/**
  * Ejecuta el chequeo completo en producción contra Supabase (`remote_fleet_devices` + `integrations` + `dt_kore_sim_sessions`).
  */
 export async function runMiniPcHealthCheck(
@@ -1295,6 +1332,22 @@ export async function runMiniPcHealthCheck(
   const dryRun = Boolean(options.dryRun)
   const forceAlert = Boolean(options.forceAlert)
   const skipNotify = Boolean(options.skipNotify)
+
+  // 0) Cargar estado persistido primero: si el centinela está en pausa, salir de inmediato sin consultas ni alertas
+  const rootState = await loadSentinelRootState()
+  if (rootState.paused === true && !forceAlert) {
+    return {
+      checkedAt: nowIso,
+      trafficWindow: classifyTrafficWindow(now),
+      dryRun,
+      paused: true,
+      pausedAt: rootState.pausedAt ?? null,
+      pausedReason: rootState.pausedReason ?? null,
+      overallStatus: 'HEALTHY',
+      devicesChecked: 0,
+      results: [],
+    }
+  }
 
   // 1) Leer solo columnas escalares + telemetry de Mini PCs Drive-Thru y PCs Oficina de esas mismas tiendas
   let q = supabaseAdmin
@@ -1380,8 +1433,7 @@ export async function runMiniPcHealthCheck(
     action1Url = null
   }
 
-  // 6) Estado previo persistido (cooldown + ring buffer de tendencias predictivas)
-  const rootState = await loadSentinelRootState()
+  // 6) Evaluar cada Mini PC contra su estado previo persistido (ya cargado en paso 0)
   const results: RunMiniPcHealthCheckReport['results'] = []
   let overallStatus: MiniPcHealthSeverity = 'HEALTHY'
 

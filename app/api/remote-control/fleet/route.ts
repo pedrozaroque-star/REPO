@@ -29,7 +29,7 @@ import {
 } from '@/lib/remote-control'
 import {
   expireStaleCommands,
-  requireActiveAdmin,
+  resolveRemoteControlAccess,
   stripDeviceSecrets,
 } from '@/lib/remote-control-server'
 
@@ -38,8 +38,40 @@ export const dynamic = 'force-dynamic'
 const SPEAKER_ONLINE_WINDOW_MS = 660_000
 
 export async function GET(request: Request) {
-  const auth = await requireActiveAdmin(request)
+  const auth = await resolveRemoteControlAccess(request)
   if (!auth.authorized) return auth.response!
+
+  // Modo Manager Temporal: devolver ÚNICAMENTE la PC de Oficina de SU sucursal (0 datos de otras tiendas, 0 comandos, 0 Action1)
+  if (auth.mode === 'manager_install' && auth.targetDevice) {
+    const soloPc = {
+      ...auth.targetDevice,
+      storeName: auth.storeName || getRemoteStoreDisplayName(auth.targetDevice.store_code),
+      online: false,
+      linkedOrderReady: null,
+    }
+    return NextResponse.json({
+      success: true,
+      mode: 'manager_install',
+      storeCode: auth.storeCode,
+      storeName: auth.storeName,
+      devices: [soloPc],
+      commands: [],
+      lanDevices: [],
+      settings: null,
+      summary: {
+        totalDevices: 1,
+        onlineDevices: 0,
+        offlineDevices: 1,
+        pendingEnrollment: 1,
+        commandsLast24h: 0,
+        byType: {
+          windows_pc: { total: 1, online: 0, pending: 1 },
+          android_tablet: { total: 0, online: 0, pending: 0 },
+          tv_display: { total: 0, online: 0, pending: 0 },
+        },
+      },
+    })
+  }
 
   try {
     await expireStaleCommands()

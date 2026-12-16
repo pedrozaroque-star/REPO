@@ -23,7 +23,8 @@
 'use client'
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import ProtectedRoute from '@/components/ProtectedRoute'
+import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
+import ManagerPcInstallView from '@/components/remote-control/ManagerPcInstallView'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import {
@@ -1967,10 +1968,29 @@ function RemoteControlContent() {
   )
 }
 
+function RemoteControlRoleGate() {
+  const { user } = useAuth()
+  const role = String(user?.role || '').trim().toLowerCase()
+
+  if (role === 'admin') {
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search)
+      const previewStore = sp.get('previewManager')
+      if (previewStore) {
+        const previewCode = sp.get('previewCode') || previewStore.replace(/\s+/g, '').toUpperCase()
+        return <ManagerPcInstallView previewStoreName={previewStore} previewStoreCode={previewCode} />
+      }
+    }
+    return <RemoteControlContent />
+  }
+
+  return <ManagerPcInstallView />
+}
+
 export default function RemoteControlAdminPage() {
   return (
-    <ProtectedRoute allowedRoles={['admin']}>
-      <RemoteControlContent />
+    <ProtectedRoute allowedRoles={['admin', 'manager', 'general_manager', 'gerente', 'supervisor']}>
+      <RemoteControlRoleGate />
     </ProtectedRoute>
   )
 }

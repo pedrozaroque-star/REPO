@@ -23,6 +23,7 @@ import { checkRateLimit, getServerUser, safeTimingEqual, verifyAdminAuthAsync } 
 import {
   getRemoteBroadcastTopic,
   getRemoteScreenBroadcastTopic,
+  getRemoteStoreDisplayName,
   type RemoteFleetDevice,
 } from '@/lib/remote-control'
 
@@ -103,6 +104,199 @@ export async function requireActiveAdmin(request: Request): Promise<ActiveAdminA
     userId: String(serverUser.id),
     userName: serverUser.name || serverUser.email || 'Admin',
     email: serverUser.email,
+  }
+}
+
+export interface RemoteControlAccessResult {
+  authorized: boolean
+  mode: 'admin' | 'manager_install' | 'none'
+  userId?: string
+  userName?: string
+  email?: string
+  role?: string
+  storeId?: number | null
+  storeCode?: string | null
+  storeName?: string | null
+  targetDeviceId?: string | null
+  targetDevice?: RemoteFleetDevice | null
+  alreadyInstalled?: boolean
+  response?: NextResponse
+}
+
+const MANAGER_INSTALL_ROLES = new Set(['manager', 'general_manager', 'gerente'])
+
+/**
+ * Sucursales sin manager titular cubiertas temporalmente por su supervisor asignado
+ * para descargar e instalar la PC de oficina (auto-revocable al reportar primer heartbeat).
+ */
+const SUPERVISOR_VACANT_STORE_OVERRIDES: Record<string, string> = {
+  'willian@tacosgavilan.com': 'BELL',
+}
+
+/**
+ * Resuelve acceso al módulo Control Remoto PCs (`/admin/control-remoto`):
+ * - `admin`: acceso completo a las 15 sucursales y todos los equipos.
+ * - `manager` / `general_manager` / `gerente` (o supervisor cubriendo tienda sin manager como Bell):
+ *   acceso TEMPORAL restringido ÚNICAMENTE a la PC de Oficina (`office_speaker_pc`) de esa sucursal
+ *   mientras `last_heartbeat_at IS NULL`. En el instante en que la PC completa su instalación y envía
+ *   su primer heartbeat, el acceso se revoca automáticamente (`alreadyInstalled: true`, HTTP 403).
+ */
+export async function resolveRemoteControlAccess(request: Request): Promise<RemoteControlAccessResult> {
+  const serverUser = await getServerUser(request)
+  if (!serverUser) {
+    return {
+      authorized: false,
+      mode: 'none',
+      response: NextResponse.json({ error: 'No autorizado' }, { status: 401 }),
+    }
+  }
+
+  const normalizedRole = String(serverUser.role || '').trim().toLowerCase()
+  if (normalizedRole === 'admin') {
+    return {
+      authorized: true,
+      mode: 'admin',
+      userId: String(serverUser.id),
+      userName: serverUser.name || serverUser.email || 'Admin',
+      email: serverUser.email,
+      role: 'admin',
+    }
+  }
+
+  const normalizedEmail = String(serverUser.email || '').trim().toLowerCase()
+  const supervisorOverrideStoreCode =
+    normalizedRole === 'supervisor' ? SUPERVISOR_VACANT_STORE_OVERRIDES[normalizedEmail] || null : null
+
+  if (!MANAGER_INSTALL_ROLES.has(normalizedRole) && !supervisorOverrideStoreCode) {
+    return {
+      authorized: false,
+      mode: 'none',
+      role: normalizedRole,
+      response: NextResponse.json(
+        { error: 'Acceso denegado: este módulo está reservado para administración.' },
+        { status: 403 }
+      ),
+    }
+  }
+
+  let storeRow: { id: number; code: string | null; name: string | null; is_active: boolean | null } | null = null
+  let numericStoreId: number | null = null
+
+  if (supervisorOverrideStoreCode) {
+    const { data, error } = await supabaseAdmin
+      .from('stores')
+      .select('id, code, name, is_active')
+      .eq('code', supervisorOverrideStoreCode)
+      .maybeSingle()
+    if (!error && data && data.is_active !== false) {
+      storeRow = data as any
+      numericStoreId = Number(data.id)
+    }
+  } else {
+    numericStoreId = Number(serverUser.store_id)
+    if (!Number.isInteger(numericStoreId) || numericStoreId <= 0) {
+      return {
+        authorized: false,
+        mode: 'none',
+        role: normalizedRole,
+        response: NextResponse.json(
+          { error: 'Tu usuario no tiene una sucursal asignada para instalar la PC.' },
+          { status: 403 }
+        ),
+      }
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from('stores')
+      .select('id, code, name, is_active')
+      .eq('id', numericStoreId)
+      .maybeSingle()
+    if (!error && data && data.is_active !== false) {
+      storeRow = data as any
+    }
+  }
+
+  if (!storeRow || !storeRow.code) {
+    return {
+      authorized: false,
+      mode: 'none',
+      role: normalizedRole,
+      storeId: numericStoreId,
+      response: NextResponse.json(
+        { error: 'No se encontró la sucursal activa asociada a tu usuario.' },
+        { status: 403 }
+      ),
+    }
+  }
+
+  const storeCode = String(storeRow.code).trim().toUpperCase()
+  const storeName = getRemoteStoreDisplayName(storeCode) || String(storeRow.name || storeCode)
+
+  const { data: pcRow, error: pcErr } = await supabaseAdmin
+    .from('remote_fleet_devices')
+    .select(
+      'id, store_code, device_type, device_role, device_key, display_name, agent_token_prefix, enrollment_status, remote_tool_provider, desired_config, telemetry, agent_version, last_heartbeat_at, last_command_ack_at, last_ip, notes, hardware_brand, hardware_model, serial_number, mac_address, cpu_model, photo_url, photo_storage_path, created_at, updated_at'
+    )
+    .eq('store_code', storeCode)
+    .eq('device_type', 'windows_pc')
+    .eq('device_role', 'office_speaker_pc')
+    .maybeSingle()
+
+  if (pcErr || !pcRow) {
+    return {
+      authorized: false,
+      mode: 'none',
+      role: normalizedRole,
+      storeId: numericStoreId,
+      storeCode,
+      storeName,
+      response: NextResponse.json(
+        { error: `No existe una PC de Oficina registrada para ${storeName}.` },
+        { status: 403 }
+      ),
+    }
+  }
+
+  const cleanPc = stripDeviceSecrets(pcRow) as RemoteFleetDevice
+  if (cleanPc.last_heartbeat_at) {
+    return {
+      authorized: false,
+      mode: 'none',
+      userId: String(serverUser.id),
+      userName: serverUser.name || serverUser.email || 'Manager',
+      email: serverUser.email,
+      role: normalizedRole,
+      storeId: numericStoreId,
+      storeCode,
+      storeName,
+      targetDeviceId: cleanPc.id,
+      targetDevice: cleanPc,
+      alreadyInstalled: true,
+      response: NextResponse.json(
+        {
+          error: `La PC de ${storeName} ya está conectada. Tu acceso temporal a este módulo se cerró automáticamente.`,
+          alreadyInstalled: true,
+          storeCode,
+          storeName,
+        },
+        { status: 403 }
+      ),
+    }
+  }
+
+  return {
+    authorized: true,
+    mode: 'manager_install',
+    userId: String(serverUser.id),
+    userName: serverUser.name || serverUser.email || 'Manager',
+    email: serverUser.email,
+    role: normalizedRole,
+    storeId: numericStoreId,
+    storeCode,
+    storeName,
+    targetDeviceId: cleanPc.id,
+    targetDevice: cleanPc,
+    alreadyInstalled: false,
   }
 }
 

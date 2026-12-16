@@ -236,6 +236,33 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
     const isPlanificadorOnlyUser =
         (user?.email || '').trim().toLowerCase() === 'stephany@cingularhr.com' ||
         user?.role?.toLowerCase() === 'planificador'
+
+    // Acceso temporal al instalador de PC de Oficina para Managers con sucursal pendiente (se auto-revoca al conectar)
+    const [managerRemoteInstallAllowed, setManagerRemoteInstallAllowed] = useState(false)
+    useEffect(() => {
+        const role = String(user?.role || '').trim().toLowerCase()
+        if (!['manager', 'general_manager', 'gerente', 'supervisor'].includes(role)) {
+            setManagerRemoteInstallAllowed(false)
+            return
+        }
+        const rawLsToken = typeof window !== 'undefined' ? window.localStorage.getItem('teg_token') : null
+        const token =
+            getValidBrowserTegToken() ||
+            (rawLsToken && rawLsToken !== 'null' && rawLsToken !== 'undefined' ? rawLsToken : null)
+        if (!token) return
+        const controller = new AbortController()
+        fetch('/api/remote-control/manager-access', {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: 'no-store',
+            signal: controller.signal,
+        })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+                setManagerRemoteInstallAllowed(Boolean(data?.allowed && data?.mode === 'manager_install'))
+            })
+            .catch(() => {})
+        return () => controller.abort()
+    }, [user?.id, user?.role, pathname])
     const logoTargetHref = isBasecampOnly ? '/basecamp' : isPlanificadorOnlyUser ? '/planificador' : '/inicio'
 
     const [expandedSubItems, setExpandedSubItems] = useState<Record<string, boolean>>({})
@@ -829,7 +856,9 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                         : 'Monitoreo en tiempo real de infraestructura, almacenamiento vs Spend Cap y alertas automáticas por correo'
                 },
                 {
-                    name: t('items.remote_control'),
+                    name: managerRemoteInstallAllowed && user?.role?.toLowerCase() !== 'admin'
+                        ? t('remoteControl.mgr_sidebar_label')
+                        : t('items.remote_control'),
                     plainName: 'Control Remoto PCs',
                     path: '/admin/control-remoto',
                     icon: <Monitor size={20} />,
@@ -874,6 +903,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                 if (isPlanificadorOnly) return item.path === '/planificador'
                 if (isBasecampOnly) return item.path === '/basecamp'
                 if (isVikesh && (item.path === '/ventas' || item.path === '/ventas/reportes')) return false
+                if (item.path === '/admin/control-remoto' && managerRemoteInstallAllowed) return true
                 if (!item.roles || item.roles.length === 0) return true
                 const userRole = (user?.role || user?.user_type || '').trim().toLowerCase()
                 if (!userRole) return false
@@ -881,7 +911,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
             })
             return { ...group, items: validItems }
         }).filter(group => group.items.length > 0)
-    }, [user, language])
+    }, [user, language, managerRemoteInstallAllowed])
 
     const allMenuPaths = useMemo(
         () => filteredGroups.flatMap(g => g.items.map(i => i.path)),

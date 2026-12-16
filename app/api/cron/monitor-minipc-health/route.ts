@@ -24,7 +24,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
-import { runMiniPcHealthCheck } from '@/lib/minipc-health-sentinel'
+import { runMiniPcHealthCheck, setMiniPcSentinelPaused } from '@/lib/minipc-health-sentinel'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -50,6 +50,17 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url)
+    const action = (searchParams.get('action') || '').trim().toLowerCase()
+    if (action === 'pause' || action === 'resume') {
+      const reason = searchParams.get('reason') || null
+      const state = await setMiniPcSentinelPaused(action === 'pause', reason)
+      return NextResponse.json({
+        success: true,
+        action,
+        ...state,
+      })
+    }
+
     const dryRun = searchParams.get('dryRun') === 'true'
     const forceAlert = searchParams.get('forceAlert') === 'true'
     const skipNotify = searchParams.get('skipNotify') === 'true'
@@ -64,7 +75,8 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      status: report.overallStatus,
+      status: report.paused ? 'PAUSED' : report.overallStatus,
+      paused: Boolean(report.paused),
       report,
     })
   } catch (error: any) {

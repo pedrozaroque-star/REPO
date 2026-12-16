@@ -186,6 +186,10 @@
         {
             "path": "/api/cron/monitor-minipc-health",
             "schedule": "8,35 10-17 * * *"
+        },
+        {
+            "path": "/api/cron/remote-pc-install-followup",
+            "schedule": "29 16 */2 * *"
         }
     ]
 }

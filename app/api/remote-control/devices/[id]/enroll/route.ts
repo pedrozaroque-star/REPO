@@ -24,7 +24,7 @@ import {
 } from '@/lib/remote-control'
 import {
   generateDeviceAgentToken,
-  requireActiveAdmin,
+  resolveRemoteControlAccess,
   resolvePublicBaseUrl,
   stripDeviceSecrets,
 } from '@/lib/remote-control-server'
@@ -41,7 +41,7 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> | { id: string } }
 ) {
-  const auth = await requireActiveAdmin(request)
+  const auth = await resolveRemoteControlAccess(request)
   if (!auth.authorized) return auth.response!
 
   try {
@@ -53,6 +53,23 @@ export async function POST(
 
     const body = await request.json().catch(() => ({}))
     const action = String(body?.action || 'enroll').trim().toLowerCase()
+
+    // Candado estricto para Manager en modo instalación temporal:
+    // solo permite descargar el instalador ('enroll') de SU propia PC de Oficina y mientras siga sin conectarse.
+    if (auth.mode === 'manager_install') {
+      if (action !== 'enroll') {
+        return NextResponse.json(
+          { error: 'Acción no permitida para acceso temporal de instalación.' },
+          { status: 403 }
+        )
+      }
+      if (!auth.targetDeviceId || id !== auth.targetDeviceId) {
+        return NextResponse.json(
+          { error: 'Solo puedes descargar el instalador de la PC de Oficina de tu propia sucursal.' },
+          { status: 403 }
+        )
+      }
+    }
 
     const { data: device, error: devErr } = await supabaseAdmin
       .from('remote_fleet_devices')
@@ -90,6 +107,16 @@ export async function POST(
       return NextResponse.json(
         { error: 'El instalador de agente Windows solo aplica a equipos de tipo windows_pc.' },
         { status: 400 }
+      )
+    }
+
+    if (auth.mode === 'manager_install' && device.last_heartbeat_at) {
+      return NextResponse.json(
+        {
+          error: 'Tu PC ya está conectada. El acceso temporal de instalación se ha cerrado automáticamente.',
+          alreadyInstalled: true,
+        },
+        { status: 403 }
       )
     }
 
