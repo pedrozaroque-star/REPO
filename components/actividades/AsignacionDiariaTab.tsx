@@ -31,6 +31,7 @@
  *   - Fix: La clonación de semana completa compara `expected_revision` del destino dentro de la RPC; cambios concurrentes se rechazan sin reemplazar asignaciones recientes.
  *   - Fix: Al abrir una estación en el Tablero Operativo (`selectedSlotForCard`), el panel de actividades soporta Zoom táctil con 2 dedos (`pinch-to-zoom`), controles `- / 100% / +` (hasta 250% con reacomodo automático de columnas y tipografía fluida) y vista ampliada de tarjeta individual al tocar cualquier actividad (con navegación `< Anterior / Siguiente >`).
  *   - Fix [2026-11-25]: Hidratación unificada de nómina + turnos vía servidor autenticado (`GET /api/roles/employees?...&include_shifts=1` con `getTabletNoCacheHeaders`, auto-refresh 401 + reintento), partición completa de selectores en 3 grupos (`scheduledActiveEmployees`, `otherShiftEmployees`, `offDutyEmployees`) + fallback para asignados archivados, rastreo `isDirty` multi-turno (`AM`+`PM`) con guardado secuencial serializado (`savingLockRef`), blindaje contra trampa de medianoche (`00:00–05:59 AM`: auto-avance restringido a `showVisualBoard` + banner ámbar en fechas pasadas) y franja compacta interactiva de Liderazgo y Actividades Extra en `showVisualBoard`.
+ *   - Brand [2026-12-15]: Identidad visual oficial Tacos Gavilan en el Tablero de Posiciones (`BoardSlot`, `showVisualBoard`, franja Liderazgo/Extras, `selectedSlotForCard`, lightbox ampliado, panel `isReassigning` y barra de entrada): Pantone 485 C Rojo Gavilán (`#DA291C` / hover `#B01F15`), Pantone 123 C Oro Sombrero (`#FFC72C` / borde `#D99B00` / crema `#FFF7D6`), Pantone 021 C Naranja (`#FE5000`), Crema Cálida (`#FFFAF5`), Carbón (`#171614`), cinta dual oficial y logo `/logo.png`, replicando `app/descansos/page.tsx` y cumpliendo `ui-design-native-teg.md` con soporte `dark:*`.
  */
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
@@ -488,17 +489,34 @@ const BoardSlot: React.FC<BoardSlotProps> = ({
     : null;
 
   const sUpper = stationKey?.toUpperCase();
-  const isGreenGroup = sUpper === 'ENTREGA' || sUpper === 'TORTILLAS';
-  const isYellowGroup =
+  // Estaciones focales de piso resaltadas con los 2 colores emblemáticos del Brand Tacos Gavilan:
+  // Pantone 485 C Rojo Gavilán (#DA291C) y Pantone 123 C Oro Sombrero (#FFC72C).
+  const isBrandRedGroup = sUpper === 'ENTREGA' || sUpper === 'TORTILLAS';
+  const isBrandGoldGroup =
     sUpper === 'CAJA 2' ||
     sUpper === 'VENTANA 2' ||
     sUpper === 'VENTANILLA 2' ||
     sUpper === 'VENTANA 2 (B)';
 
-  const paddingClass = hasDriveThru ? 'p-[0.8vh] sm:p-[1.2vh]' : 'p-[1.4vh] sm:p-[2vh]';
-  const labelSizeClass = hasDriveThru ? 'text-[1.2vh] sm:text-[1.6vh]' : 'text-[1.6vh] sm:text-[2.2vh]';
-  const nameSizeClass = hasDriveThru ? 'text-[1.8vh] sm:text-[2.4vh]' : 'text-[2.6vh] sm:text-[3.6vh]';
-  const lastNameSizeClass = hasDriveThru ? 'text-[1vh] sm:text-[1.3vh]' : 'text-[1.3vh] sm:text-[1.8vh]';
+  const displayFirstName = emp ? (emp.chosen_name || emp.first_name || '').trim() : '';
+  const isLongFirstName = displayFirstName.length > 10;
+
+  const paddingClass = hasDriveThru
+    ? 'py-[0.45vh] px-[0.75vh]'
+    : 'py-[0.7vh] px-[1vh]';
+  const labelSizeClass = hasDriveThru
+    ? 'text-[1.1vh] sm:text-[1.3vh] leading-none'
+    : 'text-[1.45vh] sm:text-[1.65vh] leading-none';
+  const nameSizeClass = hasDriveThru
+    ? isLongFirstName
+      ? 'text-[1.3vh] sm:text-[1.55vh] leading-[1.05]'
+      : 'text-[1.65vh] sm:text-[2.05vh] leading-[1.05]'
+    : isLongFirstName
+    ? 'text-[1.7vh] sm:text-[2.05vh] leading-[1.05]'
+    : 'text-[2.2vh] sm:text-[2.75vh] leading-[1.05]';
+  const lastNameSizeClass = hasDriveThru
+    ? 'text-[1.05vh] sm:text-[1.2vh] leading-none'
+    : 'text-[1.2vh] sm:text-[1.4vh] leading-none';
 
   return (
     <div
@@ -512,52 +530,66 @@ const BoardSlot: React.FC<BoardSlotProps> = ({
       <div
         className={`w-full h-full ${paddingClass} rounded-[1.2vh] sm:rounded-[1.6vh] transition-all duration-300 overflow-hidden relative flex flex-col items-center justify-center border-[0.25vh] ${
           emp
-            ? isGreenGroup
-              ? 'bg-emerald-500 border-emerald-600 dark:bg-emerald-600 dark:border-emerald-700 shadow-md text-white'
-              : isYellowGroup
-              ? 'bg-yellow-400 border-yellow-500 dark:bg-yellow-500 dark:border-yellow-600 shadow-md text-black'
-              : 'bg-white border-slate-200 dark:bg-slate-800 dark:border-slate-700 shadow-md hover:border-slate-300 dark:hover:border-slate-600'
-            : isGreenGroup
-            ? 'bg-emerald-50 border-dashed border-emerald-300 dark:bg-emerald-950/20 dark:border-emerald-800/50'
-            : isYellowGroup
-            ? 'bg-yellow-50 border-dashed border-yellow-300 dark:bg-yellow-950/20 dark:border-yellow-800/50'
-            : 'bg-slate-50/50 border-dashed border-slate-200 dark:bg-slate-900/50 dark:border-slate-800 shadow-sm hover:border-slate-300 dark:hover:border-slate-700'
+            ? isBrandRedGroup
+              ? 'bg-[#DA291C] border-[#B01F15] hover:bg-[#C42317] dark:bg-[#DA291C] dark:border-[#FF5A4E]/60 shadow-md text-white'
+              : isBrandGoldGroup
+              ? 'bg-[#FFC72C] border-[#D99B00] hover:bg-[#FFD14F] dark:bg-[#F5BD1F] dark:border-[#FFC72C] shadow-md text-[#171614]'
+              : 'bg-white border-[#E5DDD0] dark:bg-[#1E1B18] dark:border-[#3A342F] shadow-sm hover:border-[#DA291C]/65 dark:hover:border-[#FFC72C]/65 hover:shadow-md'
+            : isBrandRedGroup
+            ? 'bg-[#FEF2F2]/90 border-dashed border-[#DA291C]/45 dark:bg-[#DA291C]/12 dark:border-[#DA291C]/50 hover:border-[#DA291C]/80'
+            : isBrandGoldGroup
+            ? 'bg-[#FFF7D6]/90 border-dashed border-[#D99B00]/55 dark:bg-[#FFC72C]/10 dark:border-[#FFC72C]/45 hover:border-[#D99B00]'
+            : 'bg-[#FAF3E8]/80 border-dashed border-[#D8D0C2] dark:bg-[#181513]/85 dark:border-[#3A342F] shadow-2xs hover:border-[#DA291C]/50 dark:hover:border-[#FFC72C]/50'
         }`}
       >
+        {emp && !isBrandRedGroup && !isBrandGoldGroup && (
+          <span
+            className="pointer-events-none absolute top-0 inset-x-0 h-[0.35vh] min-h-[2px] bg-[#DA291C]"
+            aria-hidden="true"
+          />
+        )}
         <span
-          className={`font-black uppercase tracking-wider mb-[0.2vh] text-center transition-colors ${labelSizeClass} ${
-            isGreenGroup || isYellowGroup
+          className={`font-black uppercase tracking-wider mb-[0.25vh] text-center truncate max-w-full transition-colors ${labelSizeClass} ${
+            isBrandRedGroup
               ? emp
-                ? isGreenGroup
-                  ? 'text-white'
-                  : 'text-black'
-                : 'text-slate-500 dark:text-slate-400'
+                ? 'text-[#FFFBEB]'
+                : 'text-[#B01F15] dark:text-[#FF8A80]'
+              : isBrandGoldGroup
+              ? emp
+                ? 'text-[#6B4400]'
+                : 'text-[#8A5300] dark:text-[#FFC72C]/85'
               : emp
-              ? 'text-indigo-600 dark:text-indigo-400'
-              : 'text-slate-400 dark:text-slate-500'
+              ? 'text-[#DA291C] dark:text-[#FF786E]'
+              : 'text-[#78716C] dark:text-[#A89F96]'
           }`}
         >
           {label}
         </span>
         <span
-          className={`font-black uppercase tracking-tight leading-none text-center transition-all ${nameSizeClass} ${
+          className={`font-black uppercase tracking-tight text-center max-w-full line-clamp-2 break-words transition-all ${nameSizeClass} ${
             emp
-              ? isGreenGroup
+              ? isBrandRedGroup
                 ? 'text-white'
-                : 'text-slate-900 dark:text-white'
-              : 'text-slate-300 dark:text-slate-600'
+                : isBrandGoldGroup
+                ? 'text-[#171614]'
+                : 'text-[#171614] dark:text-[#FFFAF5]'
+              : isBrandRedGroup
+              ? 'text-[#DA291C]/55 dark:text-[#FF8A80]/55'
+              : isBrandGoldGroup
+              ? 'text-[#92400E]/45 dark:text-[#FFC72C]/45'
+              : 'text-[#A89F96] dark:text-[#6B635B]'
           }`}
         >
-          {emp ? emp.chosen_name || emp.first_name : t('actividades.daily.vacant')}
+          {emp ? displayFirstName : t('actividades.daily.vacant')}
         </span>
         {emp && (
           <p
-            className={`font-bold uppercase tracking-widest truncate w-full text-center mt-[0.2vh] ${lastNameSizeClass} ${
-              isGreenGroup || isYellowGroup
-                ? isGreenGroup
-                  ? 'text-emerald-100'
-                  : 'text-yellow-900/60'
-                : 'text-slate-500 dark:text-slate-400'
+            className={`font-bold uppercase tracking-wider truncate w-full text-center mt-[0.25vh] ${lastNameSizeClass} ${
+              isBrandRedGroup
+                ? 'text-white'
+                : isBrandGoldGroup
+                ? 'text-[#3D2700]'
+                : 'text-[#57534E] dark:text-[#B8AFA6]'
             }`}
           >
             {emp.last_name}
@@ -2074,20 +2106,22 @@ export default function AsignacionDiariaTab() {
       <motion.div
         initial={{ opacity: 0, y: -20 }}
         animate={{ opacity: 1, y: 0 }}
-        className="mb-6 p-4 sm:p-6 rounded-2xl sm:rounded-3xl bg-white/40 dark:bg-slate-900/40 backdrop-blur-xl border border-white/20 dark:border-slate-800/50 shadow-xl relative overflow-hidden"
+        className="mb-6 p-4 sm:p-6 rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-[#E8DFD3] dark:border-slate-800 shadow-sm relative overflow-hidden"
       >
-        {/* Decorative blurs */}
-        <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/15 rounded-full blur-3xl -translate-y-1/2 translate-x-1/3" />
-        <div className="absolute bottom-0 left-0 w-64 h-64 bg-blue-500/15 rounded-full blur-3xl translate-y-1/2 -translate-x-1/3" />
+        {/* Cinta superior oficial Brand Tacos Gavilan */}
+        <div className="absolute top-0 inset-x-0 h-1 flex" aria-hidden="true">
+          <div className="w-1/2 bg-[#DA291C]" />
+          <div className="w-1/2 bg-[#FFC72C]" />
+        </div>
 
         <div className="relative z-10 space-y-4">
           {/* Row 1: Title + Store Selector + Save */}
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div>
-              <h1 className="text-xl sm:text-2xl font-extrabold bg-gradient-to-r from-indigo-600 to-blue-600 dark:from-indigo-400 dark:to-blue-400 bg-clip-text text-transparent">
+              <h1 className="text-xl sm:text-2xl font-black text-[#171614] dark:text-white tracking-tight">
                 {t('actividades.daily.title')}
               </h1>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+              <p className="text-xs sm:text-sm text-[#57534E] dark:text-slate-400 mt-0.5">
                 {t('actividades.daily.subtitle')}
               </p>
             </div>
@@ -2130,7 +2164,7 @@ export default function AsignacionDiariaTab() {
                   }}
                   className={`relative w-10 h-5 rounded-full transition-all duration-300 ${
                     hasDriveThru 
-                      ? 'bg-indigo-600 dark:bg-indigo-500 shadow-lg shadow-indigo-500/20' 
+                      ? 'bg-[#DA291C] shadow-sm shadow-[#DA291C]/25' 
                       : 'bg-slate-200 dark:bg-slate-700'
                   }`}
                 >
@@ -2149,12 +2183,12 @@ export default function AsignacionDiariaTab() {
                   whileTap={{ scale: 0.98 }}
                   onClick={handleCopyPreviousWeekAll}
                   disabled={copyingAll}
-                  className="px-4 py-2.5 rounded-xl text-sm font-bold bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50 shadow-sm transition-all flex items-center gap-2 disabled:opacity-60"
+                  className="px-4 py-2.5 rounded-xl text-sm font-bold bg-white dark:bg-slate-800 text-[#171614] dark:text-slate-200 border border-[#D8D0C2] dark:border-slate-700 hover:bg-[#FFFAF5] dark:hover:bg-slate-700/50 shadow-2xs transition-all flex items-center gap-2 disabled:opacity-60"
                 >
                   {copyingAll ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+                    <Loader2 className="w-4 h-4 animate-spin text-[#DA291C]" />
                   ) : (
-                    <Calendar className="w-4 h-4 text-indigo-500" />
+                    <Calendar className="w-4 h-4 text-[#DA291C]" />
                   )}
                   {copyingAll ? t('actividades.daily.copying_prev_week_all') : t('actividades.daily.copy_prev_week_all')}
                 </motion.button>
@@ -2167,12 +2201,12 @@ export default function AsignacionDiariaTab() {
                   whileTap={{ scale: 0.98 }}
                   onClick={handleCopyPreviousWeek}
                   disabled={copying}
-                  className="px-4 py-2.5 rounded-xl text-sm font-bold bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50 shadow-sm transition-all flex items-center gap-2 disabled:opacity-60"
+                  className="px-4 py-2.5 rounded-xl text-sm font-bold bg-white dark:bg-slate-800 text-[#171614] dark:text-slate-200 border border-[#D8D0C2] dark:border-slate-700 hover:bg-[#FFFAF5] dark:hover:bg-slate-700/50 shadow-2xs transition-all flex items-center gap-2 disabled:opacity-60"
                 >
                   {copying ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+                    <Loader2 className="w-4 h-4 animate-spin text-[#DA291C]" />
                   ) : (
-                    <Copy className="w-4 h-4 text-indigo-500" />
+                    <Copy className="w-4 h-4 text-[#DA291C]" />
                   )}
                   {copying ? t('actividades.daily.copying_prev_week') : t('actividades.daily.copy_prev_week')}
                 </motion.button>
@@ -2185,9 +2219,9 @@ export default function AsignacionDiariaTab() {
                   whileTap={{ scale: 0.98 }}
                   type="button"
                   onClick={handleOpenPublishPreview}
-                  className="px-4 py-2.5 rounded-xl text-sm font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 shadow-sm transition-all flex items-center gap-2"
+                  className="px-4 py-2.5 rounded-xl text-sm font-bold bg-white dark:bg-slate-800 text-[#171614] dark:text-slate-200 border border-[#D8D0C2] dark:border-slate-700 hover:bg-[#FFF7D6]/60 hover:border-[#FFC72C] dark:hover:bg-slate-700/60 shadow-2xs transition-all flex items-center gap-2"
                 >
-                  <Eye className="w-4 h-4 text-indigo-500" />
+                  <Eye className="w-4 h-4 text-[#DA291C]" />
                   <span>{t('actividades.daily.preview_publish_btn')}</span>
                 </motion.button>
               )}
@@ -2201,9 +2235,9 @@ export default function AsignacionDiariaTab() {
                   setShowVisualBoard(true);
                   enterFullscreen();
                 }}
-                className="px-5 py-2.5 rounded-xl text-sm font-bold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-black dark:hover:bg-white shadow-md transition-all flex items-center gap-2"
+                className="px-5 py-2.5 rounded-xl text-sm font-black bg-[#DA291C] hover:bg-[#B01F15] text-white border border-[#B01F15] shadow-md shadow-[#DA291C]/20 transition-all flex items-center gap-2"
               >
-                <LayoutTemplate className="w-4 h-4 text-indigo-400 dark:text-indigo-600" />
+                <LayoutTemplate className="w-4 h-4 text-[#FFC72C]" />
                 {t('actividades.daily.tablero')}
               </motion.button>
 
@@ -2287,15 +2321,15 @@ export default function AsignacionDiariaTab() {
                     }}
                     className={`relative shrink-0 whitespace-nowrap px-2 sm:px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all duration-200 ${
                       isSelected
-                        ? 'bg-gradient-to-r from-indigo-500 to-blue-500 text-white shadow-md'
+                        ? 'bg-[#DA291C] text-white shadow-sm'
                         : isToday
-                        ? 'bg-indigo-100 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/50'
+                        ? 'bg-[#FFF7D6] dark:bg-[#FFC72C]/20 text-[#8A5300] dark:text-[#FFC72C]'
+                        : 'text-[#57534E] dark:text-slate-300 hover:bg-[#F3ECE0] dark:hover:bg-slate-700/50'
                     }`}
                   >
                     {t(DAY_LABELS_KEYS[idx])}
                     {isToday && !isSelected && (
-                      <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 bg-indigo-500 rounded-full" />
+                      <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 bg-[#DA291C] rounded-full" />
                     )}
                   </button>
                 );
@@ -2303,7 +2337,7 @@ export default function AsignacionDiariaTab() {
             </div>
 
             {/* Shift toggle (cambiar AM <-> PM en el mismo día conserva el borrador de ambos turnos) */}
-            <div className="flex items-center bg-white/60 dark:bg-slate-800/60 rounded-xl p-1 border border-slate-200/50 dark:border-slate-700/50">
+            <div className="flex items-center bg-[#F3ECE0]/70 dark:bg-slate-800/60 rounded-xl p-1 border border-[#E5DDD0] dark:border-slate-700/50">
               {(['AM', 'PM'] as const).map((shift) => {
                 const shiftHasDraft = shift === 'AM' ? isAmDirty : isPmDirty;
                 return (
@@ -2312,12 +2346,12 @@ export default function AsignacionDiariaTab() {
                     onClick={() => {
                       setActiveShift(shift);
                     }}
-                    className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-bold transition-all duration-200 ${
+                    className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-black transition-all duration-200 ${
                       activeShift === shift
                         ? shift === 'AM'
-                          ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-white shadow-md'
-                          : 'bg-gradient-to-r from-indigo-600 to-purple-700 text-white shadow-md'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/50'
+                          ? 'bg-[#FFC72C] text-[#171614] shadow-xs'
+                          : 'bg-[#171614] dark:bg-[#DA291C] text-[#FFC72C] dark:text-white shadow-xs'
+                        : 'text-[#57534E] dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/50'
                     }`}
                   >
                     {shift === 'AM' ? (
@@ -2433,25 +2467,25 @@ export default function AsignacionDiariaTab() {
               {/* Available employees card */}
               <div className="rounded-2xl bg-white/60 dark:bg-slate-900/60 backdrop-blur-xl border border-white/20 dark:border-slate-800/50 shadow-lg overflow-hidden">
                 {/* Header */}
-                <div className="px-4 py-3 bg-gradient-to-r from-indigo-500/10 to-blue-500/10 dark:from-indigo-500/5 dark:to-blue-500/5 border-b border-slate-200/30 dark:border-slate-700/30">
+                <div className="px-4 py-3 bg-[#FFFAF5] dark:bg-slate-800/60 border-b border-[#E8DFD3] dark:border-slate-700/50">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                      <Users className="w-4 h-4 text-indigo-500" />
+                    <h3 className="text-sm font-bold text-[#171614] dark:text-slate-200 flex items-center gap-2">
+                      <Users className="w-4 h-4 text-[#DA291C]" />
                       {t('actividades.daily.available_today')}
                     </h3>
-                    <span className="text-xs font-bold bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-300 px-2 py-0.5 rounded-full">
+                    <span className="text-xs font-black bg-[#FEF2F2] dark:bg-[#DA291C]/20 text-[#DA291C] dark:text-[#FF8A80] border border-[#DA291C]/20 dark:border-[#DA291C]/40 px-2 py-0.5 rounded-full">
                       {availableRoster.length}
                     </span>
                   </div>
                   {/* Search */}
                   <div className="mt-2 relative">
-                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#78716C]" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder={t('actividades.daily.search_placeholder')}
-                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-white/70 dark:bg-slate-800/70 border border-slate-200/50 dark:border-slate-700/50 outline-none focus:ring-2 focus:ring-indigo-500/30 text-slate-700 dark:text-slate-200 placeholder:text-slate-400"
+                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800/80 border border-[#D8D0C2] dark:border-slate-700/60 outline-none focus:ring-2 focus:ring-[#DA291C]/30 text-[#171614] dark:text-slate-200 placeholder:text-[#78716C]"
                     />
                   </div>
                 </div>
@@ -2663,7 +2697,7 @@ export default function AsignacionDiariaTab() {
                                     isVacant
                                       ? 'bg-red-50 dark:bg-red-950/30 border-red-300 dark:border-red-700/50 text-red-600 dark:text-red-400'
                                       : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
-                                  } focus:ring-2 focus:ring-indigo-500/30 ${canEditAssignments ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'}`}
+                                  } focus:ring-2 focus:ring-[#DA291C]/30 ${canEditAssignments ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'}`}
                                 >
                                   <option value="">
                                     {isVacant
@@ -2803,57 +2837,78 @@ export default function AsignacionDiariaTab() {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-white dark:bg-slate-950 flex flex-col overflow-hidden text-slate-950 dark:text-white"
+                className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-[#FFFAF5] dark:bg-[#12100E] flex flex-col overflow-hidden text-[#171614] dark:text-[#FFFAF5] selection:bg-[#FFC72C]/40"
               >
-                {/* Header */}
-                <div className="bg-slate-50 dark:bg-slate-900 border-b-2 border-black/5 dark:border-white/5 px-[2vw] py-[1vh] flex items-center justify-between flex-shrink-0">
-                  <div className="flex items-center gap-4">
-                    <div className="bg-indigo-600 p-2 rounded-xl text-white">
-                      <LayoutTemplate size={20} />
-                    </div>
-                    <div>
-                      <h1 className="text-lg sm:text-xl font-black tracking-widest uppercase italic">
-                        {t('actividades.daily.tablero_title')}
-                        <span className="text-orange-500 not-italic ml-2 font-bold">{activeShift}</span>
+                {/* Cinta superior oficial Brand Tacos Gavilan (Pantone 485 C Rojo + Pantone 123 C Oro) */}
+                <div className="h-1 w-full flex flex-shrink-0" aria-hidden="true">
+                  <div className="w-1/2 bg-[#DA291C]" />
+                  <div className="w-1/2 bg-[#FFC72C]" />
+                </div>
+
+                {/* Header — 1 sola fila limpia (~56px) a 1280×800 */}
+                <div className="bg-white dark:bg-[#1A1816] border-b border-[#E8DFD3] dark:border-[#332E2A] px-3 sm:px-5 py-2 flex items-center justify-between gap-2 sm:gap-3 flex-nowrap flex-shrink-0 shadow-2xs">
+                  <div className="flex items-center gap-2.5 min-w-0 shrink">
+                    <img
+                      src="/logo.png"
+                      alt="Tacos Gavilan"
+                      className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0 select-none"
+                    />
+                    <div className="min-w-0">
+                      <h1 className="text-sm lg:text-base xl:text-lg font-black tracking-wide uppercase text-[#171614] dark:text-[#FFFAF5] flex items-center flex-nowrap gap-1.5 leading-none whitespace-nowrap">
+                        <span className="shrink-0">{t('actividades.daily.tablero_title')}</span>
+                        {selectedStore && (
+                          <span className="hidden md:inline text-[#DA291C] dark:text-[#FF786E] font-black truncate max-w-[140px] xl:max-w-[200px]">
+                            · {formatStoreName(selectedStore.name)}
+                          </span>
+                        )}
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] sm:text-xs font-black tracking-wider border shrink-0 ${
+                            activeShift === 'AM'
+                              ? 'bg-[#FFF7D6] text-[#8A5300] border-[#FFC72C] dark:bg-[#FFC72C]/20 dark:text-[#FFC72C] dark:border-[#FFC72C]/50'
+                              : 'bg-[#171614] text-[#FFC72C] border-[#171614] dark:bg-[#DA291C] dark:text-white dark:border-[#DA291C]'
+                          }`}
+                        >
+                          {activeShift}
+                        </span>
                       </h1>
                     </div>
 
                     {/* Wake Lock Active Indicator */}
                     {isScreenAwake && (
-                      <div 
-                        className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold shadow-sm"
-                        title="Screen Wake Lock activo: la pantalla permanecerá encendida"
+                      <div
+                        className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#ECFDF5] dark:bg-emerald-950/40 border border-[#BBF7D0] dark:border-emerald-800/60 text-[#15803D] dark:text-emerald-300 text-[11px] font-bold shadow-2xs shrink-0 whitespace-nowrap"
+                        title={t('actividades.daily.screen_awake')}
                       >
-                        <span className="relative flex h-2 w-2">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                        <span className="relative flex h-2 w-2 shrink-0">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#15803D] opacity-65"></span>
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-[#15803D]"></span>
                         </span>
                         <span>{t('actividades.daily.screen_awake')}</span>
                       </div>
                     )}
                   </div>
 
-                  {/* Date & Shift Selectors */}
-                  <div className="flex items-center gap-3 bg-white dark:bg-slate-800 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm flex-wrap">
-                    <div className="flex gap-1">
+                  {/* Date & Shift Selectors — Strictly single row (flex-nowrap) */}
+                  <div className="flex items-center flex-nowrap gap-2 bg-[#FFFAF5] dark:bg-[#231F1C] p-1 rounded-2xl border border-[#E5DDD0] dark:border-[#3A342F] shadow-2xs shrink-0">
+                    <div className="flex flex-nowrap gap-1 bg-[#F3ECE0] dark:bg-[#171614] p-0.5 rounded-xl shrink-0">
                       {(['AM', 'PM'] as const).map((sh) => (
                         <button
                           key={sh}
                           onClick={() => {
                             setActiveShift(sh);
                           }}
-                          className={`px-4 sm:px-6 py-2 rounded-xl text-xs sm:text-sm font-black transition-all uppercase tracking-wider ${
+                          className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all uppercase tracking-wider whitespace-nowrap ${
                             activeShift === sh
-                              ? 'bg-indigo-600 text-white shadow-sm'
-                              : 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700'
+                              ? 'bg-[#DA291C] text-white shadow-xs'
+                              : 'text-[#57534E] dark:text-[#B8AFA6] hover:text-[#171614] dark:hover:text-white hover:bg-white/70 dark:hover:bg-[#2E2925]'
                           }`}
                         >
                           {sh === 'AM' ? t('actividades.daily.shift_am') : t('actividades.daily.shift_pm')}
                         </button>
                       ))}
                     </div>
-                    <div className="w-px h-6 bg-slate-200 dark:bg-slate-700 hidden sm:block mx-1" />
-                    <div className="flex items-center gap-3 px-2 text-slate-800 dark:text-slate-200 font-black uppercase text-sm tracking-tight">
+                    <div className="w-px h-5 bg-[#E5DDD0] dark:bg-[#3A342F] shrink-0" />
+                    <div className="flex items-center flex-nowrap gap-1.5 px-1 text-[#171614] dark:text-[#FFFAF5] font-black uppercase text-xs sm:text-[13px] tracking-tight shrink-0">
                       <button
                         onClick={() => {
                           if (!confirmNavigateIfDirty()) return;
@@ -2861,11 +2916,11 @@ export default function AsignacionDiariaTab() {
                           setSelectedDay(prevD);
                           setCurrentWeekStart(startOfWeek(prevD, { weekStartsOn: 1 }));
                         }}
-                        className="w-8 h-8 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg flex items-center justify-center text-slate-400 hover:bg-indigo-50 dark:hover:bg-indigo-950 hover:text-indigo-600 transition-colors shadow-sm"
+                        className="w-7 h-7 bg-white dark:bg-[#1A1816] border border-[#D8D0C2] dark:border-[#3A342F] rounded-lg flex items-center justify-center text-[#57534E] dark:text-[#D6CEC5] hover:bg-[#FEF2F2] dark:hover:bg-[#DA291C]/20 hover:border-[#DA291C]/50 hover:text-[#DA291C] dark:hover:text-[#FFC72C] transition-colors shadow-2xs shrink-0"
                       >
-                        <ChevronLeft size={18} />
+                        <ChevronLeft size={16} />
                       </button>
-                      <span className="min-w-[120px] text-center font-bold">
+                      <span className="min-w-[100px] text-center font-black whitespace-nowrap">
                         {format(selectedDay, 'EEEE dd', { locale })}
                       </span>
                       <button
@@ -2875,22 +2930,22 @@ export default function AsignacionDiariaTab() {
                           setSelectedDay(nextD);
                           setCurrentWeekStart(startOfWeek(nextD, { weekStartsOn: 1 }));
                         }}
-                        className="w-8 h-8 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg flex items-center justify-center text-slate-400 hover:bg-indigo-50 dark:hover:bg-indigo-950 hover:text-indigo-600 transition-colors shadow-sm"
+                        className="w-7 h-7 bg-white dark:bg-[#1A1816] border border-[#D8D0C2] dark:border-[#3A342F] rounded-lg flex items-center justify-center text-[#57534E] dark:text-[#D6CEC5] hover:bg-[#FEF2F2] dark:hover:bg-[#DA291C]/20 hover:border-[#DA291C]/50 hover:text-[#DA291C] dark:hover:text-[#FFC72C] transition-colors shadow-2xs shrink-0"
                       >
-                        <ChevronRight size={18} />
+                        <ChevronRight size={16} />
                       </button>
                     </div>
                   </div>
 
                   {/* Close */}
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center shrink-0">
                     <button
                       data-testid="close-visual-board-btn"
                       onClick={() => {
                         setShowVisualBoard(false);
                         exitFullscreen();
                       }}
-                      className="bg-black dark:bg-white text-white dark:text-black px-6 py-2 rounded-full font-black text-xs uppercase tracking-widest transition-all hover:bg-slate-800 dark:hover:bg-slate-200 active:scale-95"
+                      className="bg-[#171614] hover:bg-[#2E2C28] text-white border border-[#171614] dark:bg-[#FFFAF5] dark:text-[#171614] dark:border-[#FFFAF5] dark:hover:bg-[#F3ECE0] px-4 sm:px-5 py-1.5 rounded-full font-black text-[11px] sm:text-xs uppercase tracking-widest whitespace-nowrap transition-all active:scale-95 shadow-2xs"
                     >
                       {t('actividades.daily.close_board')}
                     </button>
@@ -2899,7 +2954,7 @@ export default function AsignacionDiariaTab() {
 
                 {/* Auth Expired Warning in Visual Board */}
                 {authExpiredBanner && (
-                  <div className="bg-rose-600 text-white px-[2vw] py-[0.8vh] flex items-center justify-between gap-3 flex-shrink-0">
+                  <div className="bg-[#DA291C] text-white px-[2vw] py-[0.8vh] flex items-center justify-between gap-3 flex-shrink-0">
                     <div className="flex items-center gap-2 text-xs sm:text-sm font-black uppercase tracking-wider">
                       <AlertCircle size={18} />
                       <span>{t('actividades.daily.session_expired_banner')}</span>
@@ -2909,7 +2964,7 @@ export default function AsignacionDiariaTab() {
                       onClick={() => {
                         window.location.href = '/login';
                       }}
-                      className="px-4 py-1 rounded-full bg-white text-rose-700 text-xs font-black uppercase tracking-widest shadow-sm"
+                      className="px-4 py-1 rounded-full bg-white text-[#DA291C] hover:bg-[#FFF7D6] text-xs font-black uppercase tracking-widest shadow-sm transition-colors"
                     >
                       {t('actividades.daily.relogin_btn')}
                     </button>
@@ -2920,10 +2975,10 @@ export default function AsignacionDiariaTab() {
                 {hasExtraStrip && (
                   <div
                     data-testid="visual-board-leadership-extras-strip"
-                    className="w-full bg-slate-100/90 dark:bg-slate-900/90 border-b border-slate-200/80 dark:border-slate-800 px-[1.5vw] py-[0.55vh] flex items-center gap-[0.6vw] overflow-x-auto no-scrollbar flex-shrink-0"
+                    className="w-full bg-[#F6F1E9] dark:bg-[#1E1B18] border-b border-[#E5DDD0] dark:border-[#332E2A] px-[1.5vw] py-[0.55vh] flex items-center gap-[0.6vw] overflow-x-auto no-scrollbar flex-shrink-0"
                   >
-                    <span className="text-[1.1vh] sm:text-[1.25vh] font-black uppercase tracking-widest text-purple-600 dark:text-purple-400 whitespace-nowrap flex items-center gap-1 pr-1">
-                      <Crown className="w-[1.5vh] h-[1.5vh] min-w-[12px] min-h-[12px]" />
+                    <span className="text-[1.1vh] sm:text-[1.25vh] font-black uppercase tracking-widest text-[#B01F15] dark:text-[#FFC72C] whitespace-nowrap flex items-center gap-1 pr-1">
+                      <Crown className="w-[1.5vh] h-[1.5vh] min-w-[12px] min-h-[12px] text-[#DA291C] dark:text-[#FFC72C]" />
                       {t('actividades.daily.board_leadership_extras')}:
                     </span>
                     <div className="flex items-center gap-[0.45vw] flex-wrap">
@@ -2951,10 +3006,10 @@ export default function AsignacionDiariaTab() {
                                 item.assignee
                               )
                             }
-                            className={`px-[0.75vw] py-[0.35vh] rounded-lg border text-left flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-xs ${
+                            className={`px-[0.75vw] py-[0.35vh] rounded-lg border text-left flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-2xs ${
                               item.isLeadership
-                                ? 'bg-purple-50 dark:bg-purple-950/40 border-purple-300/80 dark:border-purple-700/70 text-purple-900 dark:text-purple-200 hover:border-purple-500'
-                                : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300/80 dark:border-amber-700/70 text-amber-900 dark:text-amber-200 hover:border-amber-500'
+                                ? 'bg-[#FEF2F2] dark:bg-[#DA291C]/20 border-[#DA291C]/35 dark:border-[#DA291C]/60 text-[#8F160E] dark:text-[#FFD6D2] hover:border-[#DA291C] hover:bg-[#FEE2E2]/80'
+                                : 'bg-[#FFF7D6] dark:bg-[#FFC72C]/15 border-[#D99B00]/50 dark:border-[#FFC72C]/50 text-[#6B4400] dark:text-[#FFE38A] hover:border-[#D99B00] hover:bg-[#FEF0B3]'
                             }`}
                           >
                             <span className="text-[1vh] sm:text-[1.15vh] font-extrabold uppercase opacity-75 whitespace-nowrap">
@@ -2973,14 +3028,17 @@ export default function AsignacionDiariaTab() {
                 {/* Layout Content — Physical Workstation Floor Map (Salón, Cocina, Drive-Thru) */}
                 <div
                   data-testid="visual-board-map"
-                  className={`flex-1 min-h-0 flex flex-col justify-center items-center bg-slate-100/40 dark:bg-slate-950 overflow-y-auto select-none relative w-full ${containerGapClass} ${containerPaddingClass}`}
+                  className={`flex-1 min-h-0 flex flex-col justify-center items-center bg-[#FFFAF5] dark:bg-[#12100E] overflow-y-auto select-none relative w-full ${containerGapClass} ${containerPaddingClass}`}
                 >
-                  {/* Dining Area section */}
+                  {/* Dining Area section — Pantone 123 C Oro Sombrero */}
                   <div className="flex flex-col gap-[0.3vh] relative z-10 w-full max-w-[98vw] mx-auto">
-                    <div className="flex items-center justify-center gap-[1vh] mb-[0.4vh]">
-                      <h2 className="text-[1.8vh] sm:text-[2.2vh] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-[0.4em] italic leading-none">
-                        {t('actividades.daily.section_salon')}
+                    <div className="flex items-center justify-center gap-[1.2vh] mb-[0.35vh] w-full">
+                      <div className="h-px flex-1 max-w-[14vw] bg-[#D99B00]/35 dark:bg-[#FFC72C]/30" />
+                      <h2 className="inline-flex items-center gap-[0.65vh] px-[1.3vh] py-[0.25vh] rounded-full bg-[#FFF7D6] dark:bg-[#FFC72C]/15 border border-[#FFC72C]/85 dark:border-[#FFC72C]/40 text-[1.45vh] sm:text-[1.7vh] font-black text-[#8A5300] dark:text-[#FFC72C] uppercase tracking-[0.28em] leading-none">
+                        <Users className="w-[1.5vh] h-[1.5vh] min-w-[12px] min-h-[12px] text-[#B45309] dark:text-[#FFC72C]" />
+                        <span>{t('actividades.daily.section_salon')}</span>
                       </h2>
+                      <div className="h-px flex-1 max-w-[14vw] bg-[#D99B00]/35 dark:bg-[#FFC72C]/30" />
                     </div>
                     <div className="flex flex-col items-center gap-[0.2vh] w-full">
                       <div className="grid grid-cols-2 gap-[0.5vh] w-full max-w-4xl mx-auto">
@@ -3008,12 +3066,15 @@ export default function AsignacionDiariaTab() {
                     </div>
                   </div>
 
-                  {/* Kitchen section */}
+                  {/* Kitchen section — Pantone 485 C Rojo Gavilán */}
                   <div className="flex flex-col gap-[0.3vh] relative z-10 w-full max-w-[98vw] mx-auto">
-                    <div className="flex items-center justify-center gap-[1vh] mb-[0.4vh]">
-                      <h2 className="text-[1.8vh] sm:text-[2.2vh] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-[0.4em] italic leading-none text-center">
-                        {t('actividades.daily.section_kitchen')}
+                    <div className="flex items-center justify-center gap-[1.2vh] mb-[0.35vh] w-full">
+                      <div className="h-px flex-1 max-w-[14vw] bg-[#DA291C]/30 dark:bg-[#DA291C]/45" />
+                      <h2 className="inline-flex items-center gap-[0.65vh] px-[1.3vh] py-[0.25vh] rounded-full bg-[#FEF2F2] dark:bg-[#DA291C]/20 border border-[#DA291C]/35 dark:border-[#DA291C]/55 text-[1.45vh] sm:text-[1.7vh] font-black text-[#DA291C] dark:text-[#FF786E] uppercase tracking-[0.28em] leading-none text-center">
+                        <ChefHat className="w-[1.5vh] h-[1.5vh] min-w-[12px] min-h-[12px] text-[#DA291C] dark:text-[#FF786E]" />
+                        <span>{t('actividades.daily.section_kitchen')}</span>
                       </h2>
+                      <div className="h-px flex-1 max-w-[14vw] bg-[#DA291C]/30 dark:bg-[#DA291C]/45" />
                     </div>
                     <div className="w-full flex flex-col items-center gap-[0.3vh]">
                       {/* Counter Line */}
@@ -3166,10 +3227,13 @@ export default function AsignacionDiariaTab() {
                       data-testid="visual-board-drive-thru-section"
                       className="flex flex-col gap-[0.3vh] relative z-10 w-full max-w-[98vw] mx-auto"
                     >
-                      <div className="flex items-center justify-center gap-[1vh] mb-[0.4vh] w-full">
-                        <h2 className="text-[1.8vh] sm:text-[2.2vh] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-[0.4em] italic leading-none">
-                          {t('actividades.daily.section_drive_thru')}
+                      <div className="flex items-center justify-center gap-[1.2vh] mb-[0.35vh] w-full">
+                        <div className="h-px flex-1 max-w-[14vw] bg-[#FE5000]/30 dark:bg-[#FE5000]/45" />
+                        <h2 className="inline-flex items-center gap-[0.65vh] px-[1.3vh] py-[0.25vh] rounded-full bg-[#FFF4ED] dark:bg-[#FE5000]/20 border border-[#FE5000]/35 dark:border-[#FE5000]/55 text-[1.45vh] sm:text-[1.7vh] font-black text-[#C2410C] dark:text-[#FF925C] uppercase tracking-[0.28em] leading-none">
+                          <Car className="w-[1.5vh] h-[1.5vh] min-w-[12px] min-h-[12px] text-[#FE5000] dark:text-[#FF925C]" />
+                          <span>{t('actividades.daily.section_drive_thru')}</span>
                         </h2>
+                        <div className="h-px flex-1 max-w-[14vw] bg-[#FE5000]/30 dark:bg-[#FE5000]/45" />
                       </div>
                       <div className="w-full grid grid-cols-2 sm:grid-cols-7 gap-[0.3vh] items-stretch">
                         <BoardSlot
@@ -3237,19 +3301,24 @@ export default function AsignacionDiariaTab() {
                   )}
                 </div>
                 {/* Clock Status in bottom right */}
-                <div className="absolute bottom-2 right-4 flex items-end gap-3 opacity-30 pointer-events-none transform scale-75 origin-bottom-right">
-                  <div className="text-right">
+                <div className="absolute bottom-2 right-4 flex items-center gap-2.5 opacity-60 pointer-events-none transform scale-75 origin-bottom-right">
+                  <div className="text-right flex items-center gap-1.5">
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        authExpiredBanner ? 'bg-[#DA291C]' : 'bg-[#15803D]'
+                      }`}
+                    />
                     <p
-                      className={`text-[8px] font-black uppercase tracking-[0.1em] font-mono ${
-                        authExpiredBanner ? 'text-rose-500' : 'text-zinc-400'
+                      className={`text-[9px] font-black uppercase tracking-[0.1em] font-mono ${
+                        authExpiredBanner ? 'text-[#DA291C]' : 'text-[#78716C] dark:text-[#A89F96]'
                       }`}
                     >
                       {authExpiredBanner ? 'SYS STATUS: AUTH REQUIRED' : 'SYS STATUS: OK'}
                     </p>
                   </div>
-                  <div className="w-px h-6 bg-zinc-300 dark:bg-zinc-700" />
+                  <div className="w-px h-6 bg-[#D8D0C2] dark:bg-[#3A342F]" />
                   <div className="flex flex-col">
-                    <span className="text-2xl font-black text-slate-800 dark:text-slate-200 tracking-tighter leading-none">
+                    <span className="text-2xl font-black text-[#171614] dark:text-[#FFFAF5] tracking-tighter leading-none tabular-nums">
                       {format(liveNow, 'HH:mm')}
                     </span>
                   </div>
@@ -3269,23 +3338,31 @@ export default function AsignacionDiariaTab() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 z-[10000] w-screen h-[100dvh] bg-slate-100 dark:bg-slate-950 flex flex-col overflow-hidden text-slate-900 dark:text-white cursor-default"
+              className="fixed inset-0 z-[10000] w-screen h-[100dvh] bg-[#FFFAF5] dark:bg-[#12100E] flex flex-col overflow-hidden text-[#171614] dark:text-[#FFFAF5] cursor-default selection:bg-[#FFC72C]/40"
             >
-              {/* Header — Viewport-Adaptive Full Screen Width */}
-              <div className="bg-indigo-600 px-[2vw] py-[1.4vh] text-white relative flex-shrink-0 shadow-md">
+              {/* Header — Brand Rojo Gavilán (#DA291C) + línea Oro Sombrero (#FFC72C) */}
+              <div className="bg-[#DA291C] border-b-[3px] border-[#FFC72C] px-[2vw] py-[1.3vh] text-white relative flex-shrink-0 shadow-md">
                 <button
                   onClick={() => setSelectedSlotForCard(null)}
-                  className="absolute top-1/2 -translate-y-1/2 right-[2vw] p-[1vh] bg-white/15 hover:bg-white/25 text-white rounded-xl transition-all z-30"
+                  className="absolute top-1/2 -translate-y-1/2 right-[2vw] p-[1vh] bg-white/15 hover:bg-white/25 border border-white/25 text-white rounded-xl transition-all z-30 active:scale-95"
                 >
                   <X className="w-[2.4vh] h-[2.4vh] min-w-[20px] min-h-[20px]" />
                 </button>
-                <div className="w-full max-w-none pr-14 flex items-center">
+                <div className="w-full max-w-none pr-14 flex items-center gap-3">
+                  <img
+                    src="/logo.png"
+                    alt="Tacos Gavilan"
+                    className="w-[4.2vh] h-[4.2vh] min-w-[30px] min-h-[30px] max-w-[46px] max-h-[46px] object-contain shrink-0 select-none drop-shadow-sm"
+                  />
                   <h3
-                    className="font-black uppercase tracking-tight leading-none"
+                    className="font-black uppercase tracking-tight leading-none truncate"
                     style={{ fontSize: 'clamp(22px, 3.6vh, 48px)' }}
                   >
                     {selectedSlotForCard.label}
                   </h3>
+                  <span className="hidden sm:inline-flex items-center px-3 py-1 rounded-full text-xs font-black tracking-widest uppercase bg-[#171614]/30 border border-[#FFC72C]/60 text-[#FFC72C] shrink-0">
+                    {activeShift}
+                  </span>
                 </div>
               </div>
 
@@ -3446,11 +3523,11 @@ export default function AsignacionDiariaTab() {
                           <div
                             className="w-full md:w-[18vw] md:min-w-[210px] md:max-w-[290px] flex flex-col h-auto md:h-full flex-shrink-0"
                           >
-                            <div className="bg-white dark:bg-slate-800 p-[2vh] rounded-[2vh] shadow-md border border-slate-200/80 dark:border-slate-800/80 flex flex-col justify-between h-full">
+                            <div className="bg-white dark:bg-[#1E1B18] p-[2vh] rounded-[2vh] shadow-sm border border-[#E8DFD3] dark:border-[#332E2A] flex flex-col justify-between h-full">
                               {/* Profile section */}
                               <div className="flex flex-col items-center text-center my-auto py-[1.5vh]">
                                 <div
-                                  className={`${currentEmp ? 'bg-indigo-600' : 'bg-slate-400 dark:bg-slate-700'} rounded-[2vh] flex items-center justify-center font-black text-white shadow-lg italic mb-[1.5vh]`}
+                                  className={`${currentEmp ? 'bg-[#DA291C] text-white ring-4 ring-[#FFC72C]/45' : 'bg-[#E5DDD0] dark:bg-[#2E2925] text-[#78716C] dark:text-[#A89F96]'} rounded-[2vh] flex items-center justify-center font-black shadow-md mb-[1.5vh]`}
                                   style={{
                                     width: 'clamp(56px, 8.5vh, 100px)',
                                     height: 'clamp(56px, 8.5vh, 100px)',
@@ -3460,13 +3537,13 @@ export default function AsignacionDiariaTab() {
                                   {currentEmp ? (currentEmp.chosen_name || currentEmp.first_name)?.[0]?.toUpperCase() : '—'}
                                 </div>
                                 <h4
-                                  className="font-black text-slate-900 dark:text-white uppercase leading-tight mb-[0.4vh] break-words w-full"
+                                  className="font-black text-[#171614] dark:text-[#FFFAF5] uppercase leading-tight mb-[0.4vh] break-words w-full"
                                   style={{ fontSize: 'clamp(18px, 2.5vh, 30px)' }}
                                 >
                                   {currentEmp ? (currentEmp.chosen_name || currentEmp.first_name) : t('actividades.daily.vacant')}
                                 </h4>
                                 <p
-                                  className="font-bold text-slate-400 uppercase tracking-widest truncate w-full"
+                                  className="font-bold text-[#78716C] dark:text-[#A89F96] uppercase tracking-widest truncate w-full"
                                   style={{ fontSize: 'clamp(11px, 1.35vh, 16px)' }}
                                 >
                                   {currentEmp ? currentEmp.last_name : selectedSlotForCard.label}
@@ -3489,7 +3566,7 @@ export default function AsignacionDiariaTab() {
                                         );
                                         setSelectedSlotForCard(null);
                                       }}
-                                      className="w-full flex items-center justify-center gap-2 py-[1.3vh] px-3 bg-red-500 hover:bg-red-600 text-white rounded-[1.2vh] font-black uppercase tracking-wider transition-all shadow-sm active:scale-95"
+                                      className="w-full flex items-center justify-center gap-2 py-[1.3vh] px-3 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B01F15] border-2 border-[#DA291C]/35 dark:bg-[#DA291C]/15 dark:hover:bg-[#DA291C]/25 dark:text-[#FF8A80] dark:border-[#DA291C]/50 rounded-[1.2vh] font-black uppercase tracking-wider transition-all shadow-2xs active:scale-95"
                                       style={{ fontSize: 'clamp(11px, 1.3vh, 15px)' }}
                                     >
                                       <UserMinus className="w-[1.8vh] h-[1.8vh] min-w-[15px] min-h-[15px] flex-shrink-0" />
@@ -3498,7 +3575,7 @@ export default function AsignacionDiariaTab() {
                                   )}
                                   <button
                                     onClick={() => setIsReassigning(true)}
-                                    className="w-full flex items-center justify-center gap-2 py-[1.3vh] px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-[1.2vh] font-black uppercase tracking-wider transition-all shadow-sm active:scale-95"
+                                    className="w-full flex items-center justify-center gap-2 py-[1.3vh] px-3 bg-[#DA291C] hover:bg-[#B01F15] text-white rounded-[1.2vh] font-black uppercase tracking-wider transition-all shadow-sm active:scale-95"
                                     style={{ fontSize: 'clamp(11px, 1.3vh, 15px)' }}
                                   >
                                     <RefreshCw className="w-[1.8vh] h-[1.8vh] min-w-[15px] min-h-[15px] flex-shrink-0" />
@@ -3511,25 +3588,25 @@ export default function AsignacionDiariaTab() {
 
                           {/* Activities checklist — Auto-fits 100% of remaining viewport width & height */}
                           <div className="flex-1 min-w-0 flex flex-col min-h-0 h-full">
-                            <div className="relative overflow-hidden bg-white dark:bg-slate-800 p-[1.8vh] sm:p-[2.2vh] rounded-[2vh] shadow-md border border-slate-200/80 dark:border-slate-800/80 h-full flex flex-col min-h-0">
-                              <div className="flex flex-wrap items-center justify-between gap-2 mb-[1.2vh] pb-[1vh] border-b border-slate-100 dark:border-slate-700 flex-shrink-0">
+                            <div className="relative overflow-hidden bg-white dark:bg-[#1E1B18] p-[1.8vh] sm:p-[2.2vh] rounded-[2vh] shadow-sm border border-[#E8DFD3] dark:border-[#332E2A] h-full flex flex-col min-h-0">
+                              <div className="flex flex-wrap items-center justify-between gap-2 mb-[1.2vh] pb-[1vh] border-b border-[#EFE8DC] dark:border-[#332E2A] flex-shrink-0">
                                 <div className="flex items-center gap-[1vh]">
-                                  <div className="p-[0.8vh] bg-indigo-600 text-white rounded-[0.9vh] shadow">
+                                  <div className="p-[0.8vh] bg-[#DA291C] text-white rounded-[0.9vh] shadow-sm">
                                     <ClipboardList className="w-[2vh] h-[2vh] min-w-[18px] min-h-[18px]" />
                                   </div>
                                   <h5
-                                    className="font-black text-slate-900 dark:text-white uppercase tracking-tight"
+                                    className="font-black text-[#171614] dark:text-[#FFFAF5] uppercase tracking-tight"
                                     style={{ fontSize: 'clamp(16px, 2.2vh, 26px)' }}
                                   >
                                     {t('actividades.daily.activities_label')}
                                   </h5>
-                                  <span className="hidden lg:inline-block text-[11px] font-bold text-slate-400 dark:text-slate-400 ml-2">
+                                  <span className="hidden lg:inline-block text-[11px] font-bold text-[#78716C] dark:text-[#A89F96] ml-2">
                                     ({t('actividades.daily.pinch_or_tap_hint')})
                                   </span>
                                 </div>
                                 <div className="flex items-center gap-2 sm:gap-3">
                                   {/* Zoom Controls (− / 100% / +) */}
-                                  <div className="flex items-center bg-slate-100 dark:bg-slate-700/80 rounded-full p-1 border border-slate-200/80 dark:border-slate-600 shadow-inner">
+                                  <div className="flex items-center bg-[#F6F1E9] dark:bg-[#292420] rounded-full p-1 border border-[#E5DDD0] dark:border-[#3A342F] shadow-inner">
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -3539,7 +3616,7 @@ export default function AsignacionDiariaTab() {
                                       }
                                       disabled={boardActivitiesZoom <= 1}
                                       title={t('actividades.daily.zoom_out')}
-                                      className="p-1.5 sm:px-2.5 sm:py-1 rounded-full text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-600 disabled:opacity-35 disabled:pointer-events-none transition-all active:scale-95 flex items-center gap-1 font-black text-xs"
+                                      className="p-1.5 sm:px-2.5 sm:py-1 rounded-full text-[#171614] dark:text-[#FFFAF5] hover:bg-white dark:hover:bg-[#3A342F] disabled:opacity-35 disabled:pointer-events-none transition-all active:scale-95 flex items-center gap-1 font-black text-xs"
                                     >
                                       <ZoomOut className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                                       <span className="hidden sm:inline">{t('actividades.daily.zoom_out')}</span>
@@ -3550,8 +3627,8 @@ export default function AsignacionDiariaTab() {
                                       title={t('actividades.daily.zoom_reset')}
                                       className={`px-2.5 py-1 rounded-full font-black text-xs tracking-wider transition-all ${
                                         boardActivitiesZoom > 1.02
-                                          ? 'bg-indigo-600 text-white shadow-sm'
-                                          : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-600/60'
+                                          ? 'bg-[#DA291C] text-white shadow-sm'
+                                          : 'text-[#57534E] dark:text-[#D6CEC5] hover:bg-white/80 dark:hover:bg-[#3A342F]'
                                       }`}
                                     >
                                       {Math.round(boardActivitiesZoom * 100)}%
@@ -3565,14 +3642,14 @@ export default function AsignacionDiariaTab() {
                                       }
                                       disabled={boardActivitiesZoom >= 2.5}
                                       title={t('actividades.daily.zoom_in')}
-                                      className="p-1.5 sm:px-2.5 sm:py-1 rounded-full text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-600 disabled:opacity-35 disabled:pointer-events-none transition-all active:scale-95 flex items-center gap-1 font-black text-xs"
+                                      className="p-1.5 sm:px-2.5 sm:py-1 rounded-full text-[#171614] dark:text-[#FFFAF5] hover:bg-white dark:hover:bg-[#3A342F] disabled:opacity-35 disabled:pointer-events-none transition-all active:scale-95 flex items-center gap-1 font-black text-xs"
                                     >
                                       <ZoomIn className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                                       <span className="hidden sm:inline">{t('actividades.daily.zoom_in')}</span>
                                     </button>
                                   </div>
                                   <span
-                                    className="bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 py-[0.5vh] px-[1.4vh] rounded-full font-black uppercase tracking-widest"
+                                    className="bg-[#FFF7D6] dark:bg-[#FFC72C]/15 text-[#8A5300] dark:text-[#FFC72C] border border-[#FFC72C]/75 dark:border-[#FFC72C]/40 py-[0.45vh] px-[1.4vh] rounded-full font-black uppercase tracking-widest"
                                     style={{ fontSize: 'clamp(10px, 1.25vh, 15px)' }}
                                   >
                                     {format(selectedDay, 'EEEE dd', { locale })}
@@ -3611,10 +3688,10 @@ export default function AsignacionDiariaTab() {
                                       const isCierre = category.includes('CIE') || category.includes('CLOSE');
                                       
                                       const badgeColor = isApertura
-                                        ? 'bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300/60'
+                                        ? 'bg-[#FFF7D6] dark:bg-[#FFC72C]/20 text-[#8A5300] dark:text-[#FFC72C] border-[#FFC72C]/80 dark:border-[#FFC72C]/45'
                                         : isCierre
-                                        ? 'bg-purple-100 dark:bg-purple-950/40 text-purple-800 dark:text-purple-300 border-purple-300/60'
-                                        : 'bg-blue-100 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 border-blue-300/60';
+                                        ? 'bg-[#171614] dark:bg-[#3A342F] text-[#FFC72C] dark:text-[#FFE38A] border-[#171614] dark:border-[#57534E]'
+                                        : 'bg-[#FEF2F2] dark:bg-[#DA291C]/20 text-[#B01F15] dark:text-[#FF8A80] border-[#DA291C]/35 dark:border-[#DA291C]/50';
 
                                       return (
                                         <div
@@ -3630,7 +3707,7 @@ export default function AsignacionDiariaTab() {
                                           }}
                                           title={t('actividades.daily.expand_activity')}
                                           style={{ padding: cardPaddingStyle }}
-                                          className="group cursor-pointer flex flex-col justify-between bg-slate-50/90 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-[1.4vh] hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 hover:border-indigo-300 dark:hover:border-indigo-700 active:scale-[0.99] transition-all shadow-sm h-full min-h-0 text-left"
+                                          className="group cursor-pointer flex flex-col justify-between bg-[#FFFAF5] dark:bg-[#171513] border border-[#E8DFD3] dark:border-[#332E2A] rounded-[1.4vh] hover:bg-[#FFF7D6]/45 dark:hover:bg-[#DA291C]/15 hover:border-[#DA291C]/55 dark:hover:border-[#FFC72C]/60 active:scale-[0.99] transition-all shadow-2xs h-full min-h-0 text-left"
                                         >
                                           <div className="mb-[0.6vh]">
                                             <div className="flex items-center justify-between gap-2 mb-[0.5vh]">
@@ -3640,30 +3717,30 @@ export default function AsignacionDiariaTab() {
                                               >
                                                 {proc.shift_type || 'REGULAR'}
                                               </span>
-                                              <Maximize2 className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-indigo-500 transition-colors flex-shrink-0" />
+                                              <Maximize2 className="w-3.5 h-3.5 text-[#A89F96] dark:text-[#6B635B] group-hover:text-[#DA291C] dark:group-hover:text-[#FFC72C] transition-colors flex-shrink-0" />
                                             </div>
                                             <span
                                               style={{ fontSize: titleFontStyle }}
-                                              className="block font-black text-slate-900 dark:text-slate-100 tracking-tight leading-snug"
+                                              className="block font-black text-[#171614] dark:text-[#FFFAF5] tracking-tight leading-snug"
                                             >
                                               {proc.activity}
                                             </span>
                                             {proc.description && (
                                               <span
                                                 style={{ fontSize: descFontStyle }}
-                                                className="block font-medium text-slate-600 dark:text-slate-300 leading-snug mt-[0.5vh]"
+                                                className="block font-medium text-[#57534E] dark:text-[#D6CEC5] leading-snug mt-[0.5vh]"
                                               >
                                                 {sanitizeUnsafeProcedureDescription(proc.description)}
                                               </span>
                                             )}
                                           </div>
-                                          <div className="flex items-center justify-between mt-[0.6vh] pt-[0.6vh] border-t border-slate-200/70 dark:border-slate-800 flex-shrink-0">
+                                          <div className="flex items-center justify-between mt-[0.6vh] pt-[0.6vh] border-t border-[#E8DFD3]/80 dark:border-[#332E2A] flex-shrink-0">
                                             {adjTime ? (
                                               <div className="flex items-center gap-[0.6vh]">
-                                                <Clock className="w-[1.6vh] h-[1.6vh] min-w-[13px] min-h-[13px] text-amber-500 flex-shrink-0" />
+                                                <Clock className="w-[1.6vh] h-[1.6vh] min-w-[13px] min-h-[13px] text-[#FE5000] dark:text-[#FFC72C] flex-shrink-0" />
                                                 <span
                                                   style={{ fontSize: clockFontStyle }}
-                                                  className="font-extrabold text-amber-600 dark:text-amber-400 uppercase tracking-wider"
+                                                  className="font-extrabold text-[#B45309] dark:text-[#FFC72C] uppercase tracking-wider"
                                                 >
                                                   {formatActivityTime(adjTime)}
                                                 </span>
@@ -3671,16 +3748,16 @@ export default function AsignacionDiariaTab() {
                                             ) : (
                                               <div />
                                             )}
-                                            <CheckCircle2 className="w-[2vh] h-[2vh] min-w-[16px] min-h-[16px] text-indigo-400 dark:text-indigo-600 flex-shrink-0" />
+                                            <CheckCircle2 className="w-[2vh] h-[2vh] min-w-[16px] min-h-[16px] text-[#DA291C]/50 dark:text-[#FFC72C]/60 group-hover:text-[#DA291C] dark:group-hover:text-[#FFC72C] transition-colors flex-shrink-0" />
                                           </div>
                                         </div>
                                       );
                                     })}
                                   </div>
                                 ) : (
-                                  <div className="py-16 flex flex-col items-center justify-center opacity-30 h-full">
+                                  <div className="py-16 flex flex-col items-center justify-center opacity-40 h-full text-[#78716C] dark:text-[#A89F96]">
                                     <ClipboardList size={48} className="mb-3" />
-                                    <p className="text-sm font-black text-slate-400 uppercase italic tracking-widest">
+                                    <p className="text-sm font-black uppercase tracking-widest">
                                       {t('actividades.daily.no_activities_assigned')}
                                     </p>
                                   </div>
@@ -3698,10 +3775,10 @@ export default function AsignacionDiariaTab() {
                                   const expApertura = expCategory.includes('APE') || expCategory.includes('OPEN');
                                   const expCierre = expCategory.includes('CIE') || expCategory.includes('CLOSE');
                                   const expBadgeColor = expApertura
-                                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300'
+                                    ? 'bg-[#FFF7D6] dark:bg-[#FFC72C]/20 text-[#8A5300] dark:text-[#FFC72C] border-[#FFC72C]/80 dark:border-[#FFC72C]/45'
                                     : expCierre
-                                    ? 'bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-300 border-purple-300'
-                                    : 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border-blue-300';
+                                    ? 'bg-[#171614] dark:bg-[#3A342F] text-[#FFC72C] dark:text-[#FFE38A] border-[#171614] dark:border-[#57534E]'
+                                    : 'bg-[#FEF2F2] dark:bg-[#DA291C]/20 text-[#B01F15] dark:text-[#FF8A80] border-[#DA291C]/35 dark:border-[#DA291C]/50';
 
                                   return (
                                     <motion.div
@@ -3709,27 +3786,27 @@ export default function AsignacionDiariaTab() {
                                       animate={{ opacity: 1, scale: 1 }}
                                       exit={{ opacity: 0, scale: 0.96 }}
                                       onClick={() => setExpandedBoardActivityIndex(null)}
-                                      className="absolute inset-0 z-30 bg-slate-900/75 backdrop-blur-sm p-3 sm:p-6 flex items-center justify-center"
+                                      className="absolute inset-0 z-30 bg-[#171614]/75 backdrop-blur-sm p-3 sm:p-6 flex items-center justify-center"
                                     >
                                       <div
                                         onClick={(e) => e.stopPropagation()}
-                                        className="w-full max-w-4xl max-h-full bg-white dark:bg-slate-900 border-2 border-indigo-500/40 dark:border-indigo-500/50 rounded-3xl shadow-2xl p-5 sm:p-8 flex flex-col justify-between overflow-y-auto"
+                                        className="w-full max-w-4xl max-h-full bg-white dark:bg-[#1E1B18] border-2 border-[#DA291C]/45 dark:border-[#FFC72C]/50 rounded-3xl shadow-2xl p-5 sm:p-8 flex flex-col justify-between overflow-y-auto"
                                       >
                                         <div>
-                                          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-slate-200 dark:border-slate-800">
+                                          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-[#E8DFD3] dark:border-[#332E2A]">
                                             <div className="flex items-center gap-3">
                                               <span className={`px-3.5 py-1.5 text-sm sm:text-base font-black rounded-xl border uppercase tracking-wider ${expBadgeColor}`}>
                                                 {expProc.shift_type || 'REGULAR'}
                                               </span>
-                                              <span className="text-sm sm:text-base font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">
+                                              <span className="text-sm sm:text-base font-black text-[#78716C] dark:text-[#A89F96] uppercase tracking-widest">
                                                 {expandedBoardActivityIndex + 1} / {sortedActivities.length}
                                               </span>
                                             </div>
                                             <div className="flex items-center gap-3">
                                               {expTime && (
-                                                <div className="flex items-center gap-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-3.5 py-1.5 rounded-xl">
-                                                  <Clock className="w-5 h-5 text-amber-500" />
-                                                  <span className="text-base sm:text-lg font-black text-amber-600 dark:text-amber-400 uppercase tracking-wider">
+                                                <div className="flex items-center gap-2 bg-[#FFF7D6] dark:bg-[#FFC72C]/15 border border-[#FFC72C] dark:border-[#FFC72C]/40 px-3.5 py-1.5 rounded-xl">
+                                                  <Clock className="w-5 h-5 text-[#FE5000] dark:text-[#FFC72C]" />
+                                                  <span className="text-base sm:text-lg font-black text-[#8A5300] dark:text-[#FFC72C] uppercase tracking-wider">
                                                     {formatActivityTime(expTime)}
                                                   </span>
                                                 </div>
@@ -3737,7 +3814,7 @@ export default function AsignacionDiariaTab() {
                                               <button
                                                 type="button"
                                                 onClick={() => setExpandedBoardActivityIndex(null)}
-                                                className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-all active:scale-95"
+                                                className="p-2.5 rounded-xl bg-[#F6F1E9] hover:bg-[#EDE4D6] dark:bg-[#292420] dark:hover:bg-[#3A342F] text-[#171614] dark:text-[#FFFAF5] transition-all active:scale-95"
                                                 title={t('actividades.daily.close_expanded')}
                                               >
                                                 <X className="w-6 h-6" />
@@ -3746,7 +3823,7 @@ export default function AsignacionDiariaTab() {
                                           </div>
 
                                           <h3
-                                            className="font-black text-slate-900 dark:text-white tracking-tight leading-tight mb-4"
+                                            className="font-black text-[#171614] dark:text-[#FFFAF5] tracking-tight leading-tight mb-4"
                                             style={{ fontSize: 'clamp(22px, 3.8vh, 42px)' }}
                                           >
                                             {expProc.activity}
@@ -3754,7 +3831,7 @@ export default function AsignacionDiariaTab() {
 
                                           {expProc.description && (
                                             <p
-                                              className="font-semibold text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line"
+                                              className="font-semibold text-[#3F3B37] dark:text-[#E5DDD0] leading-relaxed whitespace-pre-line"
                                               style={{ fontSize: 'clamp(17px, 2.7vh, 30px)' }}
                                             >
                                               {sanitizeUnsafeProcedureDescription(expProc.description)}
@@ -3762,7 +3839,7 @@ export default function AsignacionDiariaTab() {
                                           )}
                                         </div>
 
-                                        <div className="flex items-center justify-between gap-3 pt-5 mt-6 border-t border-slate-200 dark:border-slate-800">
+                                        <div className="flex items-center justify-between gap-3 pt-5 mt-6 border-t border-[#E8DFD3] dark:border-[#332E2A]">
                                           <button
                                             type="button"
                                             disabled={expandedBoardActivityIndex <= 0}
@@ -3771,7 +3848,7 @@ export default function AsignacionDiariaTab() {
                                                 prev !== null && prev > 0 ? prev - 1 : prev
                                               )
                                             }
-                                            className="flex items-center gap-2 px-5 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-black uppercase tracking-wider text-sm sm:text-base disabled:opacity-35 disabled:pointer-events-none transition-all active:scale-95"
+                                            className="flex items-center gap-2 px-5 py-3 rounded-2xl bg-[#F6F1E9] hover:bg-[#EDE4D6] dark:bg-[#292420] dark:hover:bg-[#3A342F] text-[#171614] dark:text-[#FFFAF5] border border-[#E5DDD0] dark:border-[#3A342F] font-black uppercase tracking-wider text-sm sm:text-base disabled:opacity-35 disabled:pointer-events-none transition-all active:scale-95"
                                           >
                                             <ChevronLeft className="w-5 h-5" />
                                             <span>{t('actividades.daily.prev_activity')}</span>
@@ -3780,7 +3857,7 @@ export default function AsignacionDiariaTab() {
                                           <button
                                             type="button"
                                             onClick={() => setExpandedBoardActivityIndex(null)}
-                                            className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase tracking-wider text-sm sm:text-base shadow-md transition-all active:scale-95"
+                                            className="px-6 py-3 rounded-2xl bg-[#DA291C] hover:bg-[#B01F15] text-white font-black uppercase tracking-wider text-sm sm:text-base shadow-md transition-all active:scale-95"
                                           >
                                             {t('actividades.daily.close_expanded')}
                                           </button>
@@ -3793,7 +3870,7 @@ export default function AsignacionDiariaTab() {
                                                 prev !== null && prev < sortedActivities.length - 1 ? prev + 1 : prev
                                               )
                                             }
-                                            className="flex items-center gap-2 px-5 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-black uppercase tracking-wider text-sm sm:text-base disabled:opacity-35 disabled:pointer-events-none transition-all active:scale-95"
+                                            className="flex items-center gap-2 px-5 py-3 rounded-2xl bg-[#F6F1E9] hover:bg-[#EDE4D6] dark:bg-[#292420] dark:hover:bg-[#3A342F] text-[#171614] dark:text-[#FFFAF5] border border-[#E5DDD0] dark:border-[#3A342F] font-black uppercase tracking-wider text-sm sm:text-base disabled:opacity-35 disabled:pointer-events-none transition-all active:scale-95"
                                           >
                                             <span>{t('actividades.daily.next_activity')}</span>
                                             <ChevronRight className="w-5 h-5" />
@@ -3809,7 +3886,7 @@ export default function AsignacionDiariaTab() {
                               <AnimatePresence>
                                 {canScrollDownActivities && (
                                   <>
-                                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-white via-white/85 to-transparent dark:from-slate-800 dark:via-slate-800/85 z-10" />
+                                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-white via-white/85 to-transparent dark:from-[#1E1B18] dark:via-[#1E1B18]/85 z-10" />
                                     <motion.button
                                       type="button"
                                       initial={{ opacity: 0, y: 12 }}
@@ -3824,7 +3901,7 @@ export default function AsignacionDiariaTab() {
                                           });
                                         }
                                       }}
-                                      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-5 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs sm:text-sm uppercase tracking-wider shadow-[0_8px_25px_rgba(79,70,229,0.45)] border-2 border-white/80 dark:border-slate-700 cursor-pointer active:scale-95 transition-all"
+                                      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#DA291C] hover:bg-[#B01F15] text-white font-black text-xs sm:text-sm uppercase tracking-wider shadow-[0_8px_25px_rgba(218,41,28,0.42)] border-2 border-[#FFC72C]/85 dark:border-[#FFC72C]/70 cursor-pointer active:scale-95 transition-all"
                                     >
                                       <ChevronDown className="w-5 h-5 animate-bounce stroke-[3]" />
                                       <span>{t('actividades.daily.scroll_more_activities')}</span>
@@ -3843,12 +3920,12 @@ export default function AsignacionDiariaTab() {
                     return (
                       <div className="space-y-5 w-full max-w-none flex-1 flex flex-col min-h-0">
                         <div className="flex items-center justify-between flex-shrink-0">
-                          <h4 className="text-xl sm:text-2xl font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest italic">
+                          <h4 className="text-xl sm:text-2xl font-black text-[#57534E] dark:text-[#B8AFA6] uppercase tracking-widest">
                             {t('actividades.daily.reassign_position')}
                           </h4>
                           <button
                             onClick={() => setIsReassigning(false)}
-                            className="text-sm font-bold text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950 px-4 py-2 rounded-xl transition-all border border-indigo-200 dark:border-indigo-800/50"
+                            className="text-sm font-black text-[#DA291C] dark:text-[#FFC72C] bg-white dark:bg-[#1E1B18] hover:bg-[#FEF2F2] dark:hover:bg-[#DA291C]/20 px-4 py-2 rounded-xl transition-all border border-[#DA291C]/35 dark:border-[#FFC72C]/40 shadow-2xs active:scale-95"
                           >
                             {t('actividades.daily.back_to_profile')}
                           </button>
@@ -3867,7 +3944,7 @@ export default function AsignacionDiariaTab() {
                               setSelectedEmployeeCard(null);
                               setIsReassigning(false);
                             }}
-                            className="w-full p-4 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 font-black uppercase tracking-widest text-sm sm:text-base hover:bg-white dark:hover:bg-slate-800/50 transition-all text-left flex items-center gap-4"
+                            className="w-full p-4 rounded-2xl border border-dashed border-[#D8D0C2] dark:border-[#3A342F] text-[#78716C] dark:text-[#B8AFA6] hover:text-[#DA291C] dark:hover:text-[#FF8A80] hover:border-[#DA291C]/50 font-black uppercase tracking-widest text-sm sm:text-base hover:bg-[#FEF2F2]/60 dark:hover:bg-[#DA291C]/10 transition-all text-left flex items-center gap-4"
                           >
                             <X size={20} />
                             <span>{t('actividades.daily.leave_vacant')}</span>
@@ -3904,21 +3981,21 @@ export default function AsignacionDiariaTab() {
                                     setSelectedEmployeeCard(e);
                                     setIsReassigning(false);
                                   }}
-                                  className="w-full p-4 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shadow-sm hover:border-indigo-500 dark:hover:border-indigo-500 hover:bg-indigo-50/30 dark:hover:bg-indigo-950/10 transition-all text-left flex items-center gap-4 group"
+                                  className="w-full p-4 rounded-2xl bg-white dark:bg-[#1E1B18] border border-[#E5DDD0] dark:border-[#332E2A] shadow-2xs hover:border-[#DA291C] dark:hover:border-[#FFC72C] hover:bg-[#FEF2F2]/35 dark:hover:bg-[#DA291C]/10 transition-all text-left flex items-center gap-4 group"
                                 >
-                                  <div className="w-12 h-12 bg-slate-100 dark:bg-slate-900 rounded-xl flex items-center justify-center text-lg font-black text-slate-500 group-hover:text-indigo-600 shadow-inner flex-shrink-0">
+                                  <div className="w-12 h-12 bg-[#F6F1E9] dark:bg-[#292420] rounded-xl flex items-center justify-center text-lg font-black text-[#57534E] dark:text-[#D6CEC5] group-hover:bg-[#DA291C] group-hover:text-white transition-colors shadow-inner flex-shrink-0">
                                     {(e.chosen_name || e.first_name)?.[0]?.toUpperCase()}
                                   </div>
                                   <div className="flex-1 min-w-0">
-                                    <p className="text-base sm:text-lg font-black text-slate-900 dark:text-white uppercase leading-tight mb-0.5 truncate">
+                                    <p className="text-base sm:text-lg font-black text-[#171614] dark:text-[#FFFAF5] uppercase leading-tight mb-0.5 truncate">
                                       {e.chosen_name || e.first_name}
                                     </p>
-                                    <p className="text-xs font-bold text-slate-400 uppercase tracking-widest truncate">
+                                    <p className="text-xs font-bold text-[#78716C] dark:text-[#A89F96] uppercase tracking-widest truncate">
                                       {e.last_name}
                                     </p>
                                   </div>
                                   {coveredStations.length > 0 && (
-                                    <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/60 dark:border-indigo-800/50 px-2.5 py-1 rounded-lg uppercase">
+                                    <span className="text-[11px] font-bold text-[#B01F15] dark:text-[#FF9E96] bg-[#FEF2F2] dark:bg-[#DA291C]/20 border border-[#DA291C]/30 dark:border-[#DA291C]/50 px-2.5 py-1 rounded-lg uppercase">
                                       {t('actividades.daily.already_covers')} {coveredStations.join(', ')}
                                     </span>
                                   )}
@@ -3926,15 +4003,15 @@ export default function AsignacionDiariaTab() {
                               );
                             });
 
-                            // Employees scheduled in the opposite shift today (AM vs PM)
+                            // Employees scheduled in the opposite shift today (AM vs PM) — Pantone 021 C Naranja suave
                             const otherShiftButtons = otherShiftEmployees.length > 0 ? (
                               <>
                                 <div className="col-span-full w-full flex items-center gap-3 py-2 mt-2">
-                                  <div className="flex-1 border-t border-dashed border-sky-300 dark:border-sky-800" />
-                                  <span className="text-xs font-bold text-sky-600 dark:text-sky-400 uppercase tracking-widest whitespace-nowrap">
+                                  <div className="flex-1 border-t border-dashed border-[#FE5000]/35 dark:border-[#FE5000]/45" />
+                                  <span className="text-xs font-bold text-[#C2410C] dark:text-[#FF925C] uppercase tracking-widest whitespace-nowrap">
                                     ⏱ {t('actividades.daily.other_shift_today')}
                                   </span>
-                                  <div className="flex-1 border-t border-dashed border-sky-300 dark:border-sky-800" />
+                                  <div className="flex-1 border-t border-dashed border-[#FE5000]/35 dark:border-[#FE5000]/45" />
                                 </div>
                                 {otherShiftEmployees.map((item) => {
                                   const e = item.employee;
@@ -3963,25 +4040,25 @@ export default function AsignacionDiariaTab() {
                                         setSelectedEmployeeCard(e);
                                         setIsReassigning(false);
                                       }}
-                                      className="w-full p-4 rounded-2xl bg-sky-50/50 dark:bg-sky-950/15 border border-dashed border-sky-200 dark:border-sky-800/50 shadow-sm hover:border-indigo-500 dark:hover:border-indigo-500 hover:bg-indigo-50/30 dark:hover:bg-indigo-950/10 transition-all text-left flex items-center gap-4 group"
+                                      className="w-full p-4 rounded-2xl bg-[#FFF4ED]/70 dark:bg-[#FE5000]/10 border border-dashed border-[#FE5000]/35 dark:border-[#FE5000]/45 shadow-2xs hover:border-[#DA291C] dark:hover:border-[#FFC72C] hover:bg-[#FEF2F2]/40 dark:hover:bg-[#DA291C]/15 transition-all text-left flex items-center gap-4 group"
                                     >
-                                      <div className="w-12 h-12 bg-sky-100/80 dark:bg-sky-900/30 rounded-xl flex items-center justify-center text-lg font-black text-sky-600 dark:text-sky-400 group-hover:text-indigo-600 shadow-inner flex-shrink-0">
+                                      <div className="w-12 h-12 bg-[#FFEDD5] dark:bg-[#FE5000]/20 rounded-xl flex items-center justify-center text-lg font-black text-[#C2410C] dark:text-[#FF925C] group-hover:bg-[#DA291C] group-hover:text-white transition-colors shadow-inner flex-shrink-0">
                                         {(e.chosen_name || e.first_name)?.[0]?.toUpperCase()}
                                       </div>
                                       <div className="flex-1 min-w-0">
-                                        <p className="text-base sm:text-lg font-black text-slate-900 dark:text-white uppercase leading-tight mb-0.5 truncate">
+                                        <p className="text-base sm:text-lg font-black text-[#171614] dark:text-[#FFFAF5] uppercase leading-tight mb-0.5 truncate">
                                           {e.chosen_name || e.first_name}
                                         </p>
-                                        <p className="text-xs font-bold text-slate-400 uppercase tracking-widest truncate">
+                                        <p className="text-xs font-bold text-[#78716C] dark:text-[#A89F96] uppercase tracking-widest truncate">
                                           {e.last_name}
                                         </p>
                                       </div>
                                       {coveredStations.length > 0 && (
-                                        <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/60 dark:border-indigo-800/50 px-2.5 py-1 rounded-lg uppercase">
+                                        <span className="text-[11px] font-bold text-[#B01F15] dark:text-[#FF9E96] bg-[#FEF2F2] dark:bg-[#DA291C]/20 border border-[#DA291C]/30 dark:border-[#DA291C]/50 px-2.5 py-1 rounded-lg uppercase">
                                           {t('actividades.daily.already_covers')} {coveredStations.join(', ')}
                                         </span>
                                       )}
-                                      <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300 bg-sky-100 dark:bg-sky-900/40 px-2.5 py-1 rounded-lg uppercase">
+                                      <span className="text-[10px] font-bold text-[#C2410C] dark:text-[#FF925C] bg-[#FFEDD5] dark:bg-[#FE5000]/25 border border-[#FE5000]/25 px-2.5 py-1 rounded-lg uppercase">
                                         {t('actividades.daily.other_shift_badge')}
                                       </span>
                                     </button>
@@ -3990,15 +4067,15 @@ export default function AsignacionDiariaTab() {
                               </>
                             ) : null;
 
-                            // Off-duty employees (day off / vacation)
+                            // Off-duty employees (day off / vacation) — Pantone 123 C Oro Sombrero suave
                             const offDutyButtons = offDutyEmployees.length > 0 ? (
                               <>
                                 <div className="col-span-full w-full flex items-center gap-3 py-2 mt-2">
-                                  <div className="flex-1 border-t border-dashed border-slate-300 dark:border-slate-700" />
-                                  <span className="text-xs font-bold text-slate-400 uppercase tracking-widest whitespace-nowrap">
+                                  <div className="flex-1 border-t border-dashed border-[#D8D0C2] dark:border-[#3A342F]" />
+                                  <span className="text-xs font-bold text-[#78716C] dark:text-[#A89F96] uppercase tracking-widest whitespace-nowrap">
                                     🌙 {t('actividades.daily.off_duty')}
                                   </span>
-                                  <div className="flex-1 border-t border-dashed border-slate-300 dark:border-slate-700" />
+                                  <div className="flex-1 border-t border-dashed border-[#D8D0C2] dark:border-[#3A342F]" />
                                 </div>
                                 {offDutyEmployees.map((e) => {
                                   const coveredStations = assignments
@@ -4026,25 +4103,25 @@ export default function AsignacionDiariaTab() {
                                         setSelectedEmployeeCard(e);
                                         setIsReassigning(false);
                                       }}
-                                      className="w-full p-4 rounded-2xl bg-amber-50/50 dark:bg-amber-950/10 border border-dashed border-amber-200 dark:border-amber-800/40 shadow-sm hover:border-indigo-500 dark:hover:border-indigo-500 hover:bg-indigo-50/30 dark:hover:bg-indigo-950/10 transition-all text-left flex items-center gap-4 group"
+                                      className="w-full p-4 rounded-2xl bg-[#FFF7D6]/55 dark:bg-[#FFC72C]/10 border border-dashed border-[#D99B00]/40 dark:border-[#FFC72C]/35 shadow-2xs hover:border-[#DA291C] dark:hover:border-[#FFC72C] hover:bg-[#FEF2F2]/40 dark:hover:bg-[#DA291C]/15 transition-all text-left flex items-center gap-4 group"
                                     >
-                                      <div className="w-12 h-12 bg-amber-50 dark:bg-amber-900/20 rounded-xl flex items-center justify-center text-lg font-black text-amber-500 group-hover:text-indigo-600 shadow-inner flex-shrink-0">
+                                      <div className="w-12 h-12 bg-[#FFF7D6] dark:bg-[#FFC72C]/20 rounded-xl flex items-center justify-center text-lg font-black text-[#8A5300] dark:text-[#FFC72C] group-hover:bg-[#DA291C] group-hover:text-white transition-colors shadow-inner flex-shrink-0">
                                         {(e.chosen_name || e.first_name)?.[0]?.toUpperCase()}
                                       </div>
                                       <div className="flex-1 min-w-0">
-                                        <p className="text-base sm:text-lg font-black text-slate-900 dark:text-white uppercase leading-tight mb-0.5 truncate">
+                                        <p className="text-base sm:text-lg font-black text-[#171614] dark:text-[#FFFAF5] uppercase leading-tight mb-0.5 truncate">
                                           {e.chosen_name || e.first_name}
                                         </p>
-                                        <p className="text-xs font-bold text-slate-400 uppercase tracking-widest truncate">
+                                        <p className="text-xs font-bold text-[#78716C] dark:text-[#A89F96] uppercase tracking-widest truncate">
                                           {e.last_name}
                                         </p>
                                       </div>
                                       {coveredStations.length > 0 && (
-                                        <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/60 dark:border-indigo-800/50 px-2.5 py-1 rounded-lg uppercase">
+                                        <span className="text-[11px] font-bold text-[#B01F15] dark:text-[#FF9E96] bg-[#FEF2F2] dark:bg-[#DA291C]/20 border border-[#DA291C]/30 dark:border-[#DA291C]/50 px-2.5 py-1 rounded-lg uppercase">
                                           {t('actividades.daily.already_covers')} {coveredStations.join(', ')}
                                         </span>
                                       )}
-                                      <span className="text-[10px] font-bold text-amber-600 bg-amber-100 dark:bg-amber-900/30 px-2.5 py-1 rounded-lg uppercase">
+                                      <span className="text-[10px] font-bold text-[#8A5300] dark:text-[#FFC72C] bg-[#FFF7D6] dark:bg-[#FFC72C]/20 border border-[#FFC72C]/70 dark:border-[#FFC72C]/35 px-2.5 py-1 rounded-lg uppercase">
                                         {t('actividades.daily.day_off_badge')}
                                       </span>
                                     </button>
@@ -4084,14 +4161,14 @@ export default function AsignacionDiariaTab() {
             className="w-full max-w-4xl max-h-[88vh] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
           >
             {/* Header */}
-            <div className="px-6 py-4 bg-gradient-to-r from-indigo-600 to-blue-600 text-white flex items-center justify-between">
+            <div className="px-6 py-4 bg-[#DA291C] border-b-2 border-[#FFC72C] text-white flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <Mail className="w-5 h-5" />
+                <Mail className="w-5 h-5 text-[#FFC72C]" />
                 <div>
                   <h3 className="text-base sm:text-lg font-extrabold">
                     {t('actividades.daily.preview_publish_title')}
                   </h3>
-                  <p className="text-xs text-indigo-100">
+                  <p className="text-xs text-[#FFF3C4]">
                     {selectedStore ? formatStoreName(selectedStore.name) : ''} • {weekRangeLabel}
                   </p>
                 </div>
@@ -4166,7 +4243,7 @@ export default function AsignacionDiariaTab() {
                         <p className="text-[10px] font-bold uppercase text-slate-400">
                           {language === 'es' ? 'Turnos Totales' : 'Total Shifts'}
                         </p>
-                        <p className="text-lg font-black text-indigo-600 dark:text-indigo-400">
+                        <p className="text-lg font-black text-[#DA291C] dark:text-[#FF786E]">
                           {publishPreviewData.summary.totalShifts ?? 0}
                         </p>
                       </div>
@@ -4193,7 +4270,7 @@ export default function AsignacionDiariaTab() {
                               )}
                             </p>
                           </div>
-                          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">
+                          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#FEF2F2] dark:bg-[#DA291C]/20 text-[#B01F15] dark:text-[#FF8A80] border border-[#DA291C]/25 dark:border-[#DA291C]/45">
                             {(empPrev.shifts || []).length} {language === 'es' ? 'turnos' : 'shifts'}
                           </span>
                         </div>
@@ -4208,7 +4285,7 @@ export default function AsignacionDiariaTab() {
                                 <span>{sh.date}</span>
                                 <span>{sh.startTime} - {sh.endTime}</span>
                               </div>
-                              <div className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                              <div className="text-[11px] font-semibold text-[#DA291C] dark:text-[#FF786E]">
                                 {sh.stations?.length > 0
                                   ? sh.stations.join(' + ')
                                   : sh.position || '—'}
@@ -4305,8 +4382,8 @@ export default function AsignacionDiariaTab() {
       <style dangerouslySetInnerHTML={{__html: `
         .custom-scrollbar::-webkit-scrollbar { height: 8px; width: 6px; }
         .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
-        .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #cbd5e1; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #D8D0C2; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #B8AEA0; }
       `}} />
     </div>
   );
