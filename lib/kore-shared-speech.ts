@@ -66,6 +66,9 @@
  *   de cancelación/reemplazo/post-nominales/pivotes/exclusividad y preserva `lastNonEmptyTurnCats` tras turnos de aclaración;
  *   `normalizeKoreCustomerSpeech` cubre singular `de hadas?`, `sepergurito`/`super gurito`, `san purrados`, vetos
  *   `What's the plan?`, `media <fría/dulce/...>` y `voy a / ir a Taco Bell`; `KORE_SELF_ECHO_SIGNATURE_RE` filtra `segunda ventana/ventanilla` y `Window 2`.
+ * - Calibrado v13 (`2026-12-17`, campo real `#6 LA Central` Torre 1 — sesiones `83741ab6` y `b93930b5`): elimina `olá` aislado
+ *   del disparador de Portugués en `detectKoreThirdLanguage` (evita falsos cambios a Portugués cuando `"Hola"` frente a motor
+ *   se transcribe `"Olá."`, conservando Portugués real ante frases/palabras inequívocas como `olá, tudo bem` / `eu quero` / `obrigado` / `bom dia`).
  */
 
 export type KoreSpeechChannelMode = 'phone' | 'drive_thru'
@@ -739,8 +742,8 @@ export function detectKoreThirdLanguage(rawText: string): KoreThirdLanguageMatch
   }
 
   if (
-    /(?:^|[^\p{L}])(?:olá|não|você|vocês|pão|feijão|então)(?![\p{L}])/iu.test(nfcLower) ||
-    /\b(?:obrigad[oa]s?|eu\s+(?:quero|gostaria|vou\s+querer)|gostaria\s+de|voce|voces|frango|queijo|abacate|esta\s+me\s+ouvindo|espera\s+um\s+pouco|so\s+um\s+minuto|deixa\s+pra\s+la|cancela(?:r)?\s+(?:o\s+)?meu\s+pedido|cancelar\s+o\s+pedido\s+todo|bom\s+dia|boa\s+tarde|boa\s+noite|por\s+gentileza)\b/i.test(
+    /(?:^|[^\p{L}])(?:não|você|vocês|pão|feijão|então)(?![\p{L}])/iu.test(nfcLower) ||
+    /\b(?:ola\s+(?:tudo\s+bem|bom\s+dia|boa\s+tarde|boa\s+noite|eu\s+quero|gostaria)|tudo\s+bem|obrigad[oa]s?|eu\s+(?:quero|gostaria|vou\s+querer)|gostaria\s+de|voce|voces|frango|queijo|abacate|esta\s+me\s+ouvindo|espera\s+um\s+pouco|so\s+um\s+minuto|deixa\s+pra\s+la|cancela(?:r)?\s+(?:o\s+)?meu\s+pedido|cancelar\s+o\s+pedido\s+todo|bom\s+dia|boa\s+tarde|boa\s+noite|por\s+gentileza)\b/i.test(
       asciiNorm
     )
   ) {

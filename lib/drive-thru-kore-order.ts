@@ -3280,9 +3280,10 @@ function resolveModifiers(
               !hasSavoryOnlyIngredientOnNonSavory &&
               (requestedOnTheSide ||
                 requestedInside ||
-                /\b(?:light|easy|little|poquit[oa]|poc[oa]|menos|liger[oa]|aparte|separad[oa]s?|on\s+(?:the\s+)?side|adentro|inside|solo|only|bien\s+cocinad[oa]s?|well\s+done|tortilla\s+seca|sin\s+grasa|sin\s+aceite|no\s+oil|no\s+grease|sin\s+sal|no\s+salt|poca\s+sal|tortilla\s+fria|tortilla\s+suave|soft\s+tortilla|una\s+tortilla|single\s+tortilla|bien\s+picad[ao]|picad[ao]|chopped|para\s+(?:el\s+)?ni[nñ]o|no\s+partir|sin\s+partir|entera|uncut|preparad[oa]s?|unsweetened|sin\s+azucar|no\s+spicy|sin\s+picante|extra\s+(?:beans?|frijol(?:es)?|rice|arroz|mayo|mayonesa|tomates?|jitomates?|tomato(?:es)?|lechugas?|lettuce|cebollas?|onions?|cilantro|salsa|jalape[nñ]os?|chiles?|limon(?:es)?|limes?|repollo|cabbage|verduras?|veggies?)|bean\s+juice|jugo\s+de\s+frijol|caldo\s+de\s+frijol|sin\s+hielo|no\s+ice|poco\s+hielo|light\s+ice|cut\s+in\s+half|partido|dry|wet|wrapped\s+in\s+foil|aluminio|en\s+aluminio|para\s+llevar|to\s+go|en\s+otro\s+plato|bolsas?\s+separadas?|veggies?|verdura|salad|ensalada|mild\s+salsa|everything\s+inside|todo\s+adentro)\b/.test(
+                /\b(?:light|easy|little|poquit[oa]|poc[oa]|menos|liger[oa]|aparte|separad[oa]s?|on\s+(?:the\s+)?side|adentro|inside|solo|only|bien\s+cocinad[oa]s?|well\s+done|tortilla\s+seca|sin\s+grasa|sin\s+aceite|no\s+oil|no\s+grease|sin\s+sal|no\s+salt|poca\s+sal|con\s+sal|bolsitas?\s+de\s+sal|paquetes?\s+de\s+sal|salt\s+packets?|extra\s+salt|servilletas?|napkins?|cubiertos?|utensils?|tenedor(?:es)?|forks?|cucharas?|spoons?|popotes?|straws?|ketchup|catsup|tortilla\s+fria|tortilla\s+suave|soft\s+tortilla|una\s+tortilla|single\s+tortilla|bien\s+picad[ao]|picad[ao]|chopped|para\s+(?:el\s+)?ni[nñ]o|no\s+partir|sin\s+partir|entera|uncut|preparad[oa]s?|unsweetened|sin\s+azucar|no\s+spicy|sin\s+picante|extra\s+(?:beans?|frijol(?:es)?|rice|arroz|mayo|mayonesa|tomates?|jitomates?|tomato(?:es)?|lechugas?|lettuce|cebollas?|onions?|cilantro|salsa|jalape[nñ]os?|chiles?|limon(?:es)?|limes?|repollo|cabbage|verduras?|veggies?)|bean\s+juice|jugo\s+de\s+frijol|caldo\s+de\s+frijol|sin\s+hielo|no\s+ice|poco\s+hielo|light\s+ice|cut\s+in\s+half|partido|dry|wet|wrapped\s+in\s+foil|aluminio|en\s+aluminio|para\s+llevar|to\s+go|en\s+otro\s+plato|bolsas?\s+separadas?|veggies?|verdura|salad|ensalada|mild\s+salsa|everything\s+inside|todo\s+adentro)\b/.test(
                   normRestPlain
                 ) ||
+                /^(?:sal|salt)$/.test(normRestPlain) ||
                 /^\d{1,2}\s*(?:y|and|&)\s*\d{1,2}$/.test(normRestPlain))
             if (isFreeKitchenPrepRequest) {
               pushPrepNote(raw.trim().slice(0, 80))
@@ -9089,7 +9090,7 @@ function toolSearchMenu(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
 }
 
 const DRIVER_PLATFORM_MAP: Array<[RegExp, string]> = [
-  [/\b(?:door\s*dash|dor\s*dash|dordash|ordash|(?:nas)?redor\s*da\w*|(?:de|por|para)\s+gordas|gordash)\b/i, 'DoorDash'],
+  [/\b(?:door\s*dash|dor\s*dash|dordash|dor\s*das|dordas|tordash|ordash|(?:nas)?redor\s*da\w*|(?:de|por|para)\s+gordas|gordash)\b/i, 'DoorDash'],
   [/\buber(?:\s*eats)?\b/i, 'Uber Eats'],
   [/\bgrub\s*hub\b/i, 'Grubhub'],
   [/\bcaviar\b/i, 'Caviar'],

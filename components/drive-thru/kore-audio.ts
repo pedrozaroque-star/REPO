@@ -97,6 +97,9 @@
  *   `KoreNoiseGate.process()` ejecuta siempre el seguidor `ambientFloorRms`, histéresis Schmitt-Trigger y hangover de `19` bloques
  *   (`608 ms` para deletreo DoorDash) aun con `enabled = false` (cero blanking, `[pcm]` íntegro); reset de `outIdx/sumSquares`
  *   en cambio caliente de `channelMode`; y latido `BroadcastChannel` cada `2,000 ms` con expiración de lease a `5,000 ms` en `COM3`.
+ * - Calibración fricativa `/sh/` en campo `#6 LA Central` (`2026-12-17`, sesión `336ceae0`): `KORE_VOICE_BAND_LP_HZ` elevado
+ *   de `3800 Hz` a `4600 Hz` para preservar la fricativa `/sh/` y `/s/` (`3.5–4.6 kHz`) y evitar confusión `"DoorDash" → "tortas"`
+ *   sobre el poste exterior HME manteniendo rechazo de siseo `> 4.6 kHz`.
  */
 
 /** Nombre registrado del procesador AudioWorklet. */
@@ -177,8 +180,8 @@ export const KORE_NOISE_GATE_MIN_CREST_PEAK_RMS = 0.036
 /** Frecuencia de corte High-Pass Butterworth 2.º orden (`110 Hz`) para eliminar retumbo grave `20–105 Hz` de motores diésel y tráfico exterior. */
 export const KORE_VOICE_BAND_HP_HZ = 110
 
-/** Frecuencia de corte Low-Pass Butterworth 2.º orden (`3800 Hz`) para limpiar siseo agudo de línea analógica HME preservando formantes `115–3800 Hz`. */
-export const KORE_VOICE_BAND_LP_HZ = 3800
+/** Frecuencia de corte Low-Pass Butterworth 2.º orden (`4600 Hz`) para limpiar siseo agudo `> 4.6 kHz` de línea analógica HME preservando formantes y fricativas `/sh/`, `/s/`, `/ch/` (`115–4600 Hz`, clave para distinguir `"DoorDash"` de `"tortas"`). */
+export const KORE_VOICE_BAND_LP_HZ = 4600
 
 /** Factor de calidad Butterworth 2.º orden máximamente plano (`1 / sqrt(2) ≈ 0.7071`). */
 export const KORE_VOICE_BAND_Q = Math.SQRT1_2
