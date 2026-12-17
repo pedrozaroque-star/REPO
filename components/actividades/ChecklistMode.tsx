@@ -35,10 +35,11 @@ import { useAuth } from '@/components/ProtectedRoute'
 import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { useWakeLock } from '@/lib/use-wake-lock'
-import { purgeTabletStaleCaches } from '@/lib/tablet-cache-cleaner'
+import { getTabletNoCacheHeaders, purgeTabletStaleCaches } from '@/lib/tablet-cache-cleaner'
 import { calculateStoreOffsetsForDate, type StoreOffsets } from '@/lib/store-time-offset'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import {
+  getBusinessDaySortMinutes,
   resolveStoreCatalogActivitiesForDay,
   resolveChecklistActivityResponsibility,
   resolveEffectiveChecklistCategory,
@@ -127,10 +128,17 @@ function getCurrentShift(): string {
   const hour = la.getHours()
   // Apertura: 6:00 AM – 11:59 AM
   if (hour >= 6 && hour < 12) return 'Apertura'
-  // Regular: 12:00 PM – 4:59 PM
+  // Regular (tarde): 12:00 PM – 4:59 PM
   if (hour >= 12 && hour < 17) return 'Regular'
-  // Cierre: 5:00 PM – 5:59 AM (turno PM)
-  return 'Cierre'
+  // Turno PM (5:00 PM – 5:59 AM): muestra tanto tareas Regular vespertinas/nocturnas (17:00–00:30) como Cierre
+  return 'PM'
+}
+
+function isDeadHoursLA(): boolean {
+  const la = getLATime()
+  const h = la.getHours()
+  const m = la.getMinutes()
+  return (h === 4 && m >= 15) || h === 5 || h === 6
 }
 
 function getDayName(): string {
@@ -209,7 +217,7 @@ function findCurrentTimeGroup(groups: { time: string }[]): string | null {
 
 // ─── Component ───────────────────────────────────────────────────────────────
 export default function ChecklistMode({ onClose }: ChecklistModeProps) {
-  const { user } = useAuth()
+  const { user, loading: authLoading } = useAuth()
   const { t } = useLanguage()
   const wakeLock = useWakeLock(true)
 
@@ -219,6 +227,8 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
     'admin',
     'supervisor',
     'manager',
+    'gerente',
+    'general_manager',
     'asistente',
     'assistant',
     'shift_leader',
@@ -285,9 +295,9 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
   }, [])
 
   useEffect(() => {
-    void purgeTabletStaleCaches()
+    void purgeTabletStaleCaches({ force: false })
     const cacheTimer = setInterval(() => {
-      void purgeTabletStaleCaches({ force: true })
+      void purgeTabletStaleCaches({ force: false })
     }, 15 * 60 * 1000)
     return () => clearInterval(cacheTimer)
   }, [])
@@ -310,7 +320,7 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
         isManualShiftSelectionRef.current = false
         setShiftFilter(currentShiftNow)
         setHasScrolled(false)
-        void purgeTabletStaleCaches({ force: true })
+        void purgeTabletStaleCaches({ force: false })
       } else if (lastAutoShiftRef.current !== currentShiftNow) {
         lastAutoShiftRef.current = currentShiftNow
         if (!isManualShiftSelectionRef.current) {
@@ -337,13 +347,16 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
     return () => document.removeEventListener('mousedown', handleClick)
   }, [])
 
-  // ─── Fetch stores ────────────────────────────────────────────────────────
+  // ─── Fetch active stores ONCE on mount (never re-fetch per user hydration) ───
   useEffect(() => {
+    let cancelled = false
     async function fetchStores() {
       const { data, error } = await supabase
         .from('stores')
         .select('id, name, external_id, opening_time, closing_time, weekly_hours, has_drive_thru')
+        .eq('is_active', true)
         .order('name')
+      if (cancelled) return
       if (error) {
         console.error('Error fetching stores:', error.message)
         setLoading(false)
@@ -355,28 +368,60 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
           (s) => s.name
         )
         setStores(sorted)
-        const userStoreId = user?.store_id
-        const savedStoreId = typeof window !== 'undefined' ? (localStorage.getItem('actividades_store_id') || localStorage.getItem('planner_store')) : null
-        const matchedUserStore = userStoreId
-          ? data.find((s: StoreInfo) => String(s.id) === String(userStoreId) || s.external_id === String(userStoreId))
-          : null
-        const matchedSavedStore = savedStoreId
-          ? data.find((s: StoreInfo) => String(s.id) === String(savedStoreId) || s.external_id === String(savedStoreId))
-          : null
-
-        if (matchedUserStore && !canChangeStore) {
-          setSelectedStoreId(String(matchedUserStore.id))
-        } else if (matchedSavedStore) {
-          setSelectedStoreId(String(matchedSavedStore.id))
-        } else if (matchedUserStore) {
-          setSelectedStoreId(String(matchedUserStore.id))
-        } else if (sorted.length > 0) {
-          setSelectedStoreId(String(sorted[0].id))
-        }
       }
     }
-    fetchStores()
-  }, [user, canChangeStore])
+    void fetchStores()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // ─── Hydrate selectedStoreId strictly AFTER auth + active stores resolve (prevents cross-store 403s) ───
+  useEffect(() => {
+    if (authLoading || stores.length === 0) return
+
+    const findMatchingStore = (candidate: string | number | null | undefined): StoreInfo | undefined => {
+      if (candidate === null || candidate === undefined) return undefined
+      const needle = String(candidate).trim()
+      if (!needle) return undefined
+      return stores.find((s) => String(s.id) === needle || s.external_id === needle)
+    }
+
+    const matchedUserStore =
+      findMatchingStore(user?.store_id) ||
+      (Array.isArray(user?.store_ids)
+        ? user!.store_ids.map((id) => findMatchingStore(id)).find(Boolean)
+        : undefined)
+
+    if (!canChangeStore) {
+      if (matchedUserStore && String(matchedUserStore.id) !== selectedStoreId) {
+        setSelectedStoreId(String(matchedUserStore.id))
+      }
+      return
+    }
+
+    // Global roles (admin, supervisor): keep valid current selection, else URL/localStorage/user store/first active
+    if (selectedStoreId && findMatchingStore(selectedStoreId)) return
+
+    let urlStoreId: string | null = null
+    let savedStoreId: string | null = null
+    if (typeof window !== 'undefined') {
+      try {
+        urlStoreId = new URLSearchParams(window.location.search).get('store_id')
+        savedStoreId = localStorage.getItem('actividades_store_id') || localStorage.getItem('planner_store')
+      } catch {}
+    }
+
+    const resolved =
+      findMatchingStore(urlStoreId) ||
+      findMatchingStore(savedStoreId) ||
+      matchedUserStore ||
+      stores[0]
+
+    if (resolved) {
+      setSelectedStoreId(String(resolved.id))
+    }
+  }, [authLoading, stores, user?.store_id, user?.store_ids, canChangeStore, selectedStoreId])
 
   // ─── Derived store info ──────────────────────────────────────────────────
   const selectedStore = useMemo(() => {
@@ -392,11 +437,17 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
   }, [selectedStore, businessDate])
 
   // ─── Fetch completions for today ─────────────────────────────────────────
-  const fetchCompletions = useCallback(async () => {
+  const fetchCompletions = useCallback(async (signal?: AbortSignal) => {
     if (!selectedStore) return
     try {
       const res = await fetch(
-        `/api/roles/checklist?store_id=${encodeURIComponent(selectedStore.external_id)}&checklist_date=${encodeURIComponent(businessDate)}`
+        `/api/roles/checklist?store_id=${encodeURIComponent(selectedStore.external_id)}&checklist_date=${encodeURIComponent(businessDate)}`,
+        {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: getTabletNoCacheHeaders(),
+          signal,
+        }
       )
       if (res.ok) {
         const rows = await res.json()
@@ -413,7 +464,8 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
         return
       }
       if (data) setCompletions(data)
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return
       console.warn('Error fetching completions (preserving existing state):', err)
     }
   }, [selectedStore, businessDate])
@@ -437,13 +489,25 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
     }
   }, [])
 
-  const fetchStoreAssignmentsAndEmployees = useCallback(async () => {
+  const fetchStoreAssignmentsAndEmployees = useCallback(async (signal?: AbortSignal) => {
     if (!selectedStore?.external_id) return
     try {
       const storeGuid = selectedStore.external_id
+      const reqInit: RequestInit = {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: getTabletNoCacheHeaders(),
+        signal,
+      }
       const [assignRes, empRes] = await Promise.all([
-        fetch(`/api/roles?store_id=${encodeURIComponent(storeGuid)}&start_date=${encodeURIComponent(businessDate)}&end_date=${encodeURIComponent(businessDate)}`),
-        fetch(`/api/roles/employees?store_id=${encodeURIComponent(storeGuid)}&reference_date=${encodeURIComponent(businessDate)}`),
+        fetch(
+          `/api/roles?store_id=${encodeURIComponent(storeGuid)}&start_date=${encodeURIComponent(businessDate)}&end_date=${encodeURIComponent(businessDate)}`,
+          reqInit
+        ),
+        fetch(
+          `/api/roles/employees?store_id=${encodeURIComponent(storeGuid)}&reference_date=${encodeURIComponent(businessDate)}`,
+          reqInit
+        ),
       ])
 
       if (assignRes.ok) {
@@ -464,7 +528,8 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
           setStoreEmployees(empData as EmployeeRow[])
         }
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return
       console.warn('Error fetching store station assignments for checklist:', err)
     }
   }, [selectedStore, businessDate])
@@ -481,56 +546,138 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
     }
   }, [selectedStore, fetchCompletions, fetchStoreAssignmentsAndEmployees])
 
-  // ─── Supabase Realtime Live Sync for Tablet Checklist ────────────────────
+  // ─── Supabase Realtime Live Sync for Tablet Checklist (Store-Filtered & Decoupled for ci_small) ───
   useEffect(() => {
-    let debounceTimer: NodeJS.Timeout | null = null
+    const storeGuid = selectedStore?.external_id
+    if (!storeGuid) return
 
-    const triggerRefresh = () => {
-      if (debounceTimer) clearTimeout(debounceTimer)
-      debounceTimer = setTimeout(() => {
-        fetchProcedures()
-        fetchCompletions()
-        fetchStoreAssignmentsAndEmployees()
-      }, 500)
+    let completionsTimer: ReturnType<typeof setTimeout> | null = null
+    let assignmentsTimer: ReturnType<typeof setTimeout> | null = null
+    let catalogTimer: ReturnType<typeof setTimeout> | null = null
+    let heartbeatTimer: ReturnType<typeof setTimeout> | null = null
+    let activeAbort: AbortController | null = null
+    let realtimeSubscribed = false
+    let disposed = false
+
+    const withJitter = (baseMs: number, spreadMs: number) =>
+      baseMs + Math.floor(Math.random() * spreadMs)
+
+    const scheduleCompletionsRefresh = () => {
+      if (completionsTimer) clearTimeout(completionsTimer)
+      completionsTimer = setTimeout(() => {
+        if (!disposed) void fetchCompletions()
+      }, withJitter(800, 1500))
     }
 
-    const storeGuid = selectedStore?.external_id || ''
+    const scheduleAssignmentsRefresh = () => {
+      if (assignmentsTimer) clearTimeout(assignmentsTimer)
+      assignmentsTimer = setTimeout(() => {
+        if (!disposed) void fetchStoreAssignmentsAndEmployees()
+      }, withJitter(1000, 2000))
+    }
+
+    const scheduleCatalogRefresh = () => {
+      if (catalogTimer) clearTimeout(catalogTimer)
+      catalogTimer = setTimeout(() => {
+        if (!disposed) void fetchProcedures()
+      }, withJitter(1500, 2500))
+    }
+
     const channel = supabase
-      .channel(`checklist-mode-realtime-${storeGuid || 'global'}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'operating_procedures',
-      }, triggerRefresh)
+      .channel(`checklist-mode-realtime-${storeGuid}`)
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
         table: 'checklist_completions',
-        ...(storeGuid ? { filter: `store_id=eq.${storeGuid}` } : {}),
-      }, triggerRefresh)
+        filter: `store_id=eq.${storeGuid}`,
+      }, scheduleCompletionsRefresh)
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
         table: 'station_assignments',
-        ...(storeGuid ? { filter: `store_id=eq.${storeGuid}` } : {}),
-      }, triggerRefresh)
-      .subscribe()
+        filter: `store_id=eq.${storeGuid}`,
+      }, scheduleAssignmentsRefresh)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'operating_procedures',
+      }, scheduleCatalogRefresh)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'position_activities',
+      }, scheduleCatalogRefresh)
+      .subscribe((status) => {
+        realtimeSubscribed = status === 'SUBSCRIBED'
+      })
 
-    const heartbeat = setInterval(() => {
-      fetchProcedures()
-      fetchCompletions()
-      fetchStoreAssignmentsAndEmployees()
-    }, 3 * 60 * 1000)
+    const scheduleNextHeartbeat = () => {
+      if (disposed) return
+      const delayMs = isDeadHoursLA()
+        ? withJitter(5 * 60_000, 30_000)
+        : realtimeSubscribed
+          ? withJitter(5 * 60_000, 20_000)
+          : withJitter(75_000, 15_000)
+      heartbeatTimer = setTimeout(async () => {
+        if (disposed) return
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          activeAbort?.abort()
+          activeAbort = new AbortController()
+          await fetchCompletions(activeAbort.signal)
+          if (!realtimeSubscribed && !disposed) {
+            await fetchStoreAssignmentsAndEmployees(activeAbort.signal)
+          }
+        }
+        scheduleNextHeartbeat()
+      }, delayMs)
+    }
+
+    scheduleNextHeartbeat()
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && !disposed) {
+        void fetchCompletions()
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
 
     return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      clearInterval(heartbeat)
+      disposed = true
+      if (completionsTimer) clearTimeout(completionsTimer)
+      if (assignmentsTimer) clearTimeout(assignmentsTimer)
+      if (catalogTimer) clearTimeout(catalogTimer)
+      if (heartbeatTimer) clearTimeout(heartbeatTimer)
+      activeAbort?.abort()
+      document.removeEventListener('visibilitychange', handleVisibility)
       supabase.removeChannel(channel)
     }
-  }, [fetchProcedures, fetchCompletions, fetchStoreAssignmentsAndEmployees, selectedStore])
+  }, [fetchProcedures, fetchCompletions, fetchStoreAssignmentsAndEmployees, selectedStore?.external_id])
 
   // ─── Filter procedures (Motor Unificado A01–A05, A07, A25, Hallazgo 5) ─────
   const filteredProcedures = useMemo(() => {
+    if (shiftFilter === 'PM') {
+      const allDay = resolveStoreCatalogActivitiesForDay({
+        procedures,
+        store: selectedStore,
+        businessDateStr: businessDate,
+        categoryFilter: 'ALL',
+        storeOffsets,
+      })
+      return allDay.filter((proc) => {
+        if (proc.effective_category === 'Cierre') return true
+        if (proc.effective_category === 'Regular') {
+          const effTime = proc.effective_start_time || proc.start_time || ''
+          if (!effTime) {
+            const sh = String(proc.shift || 'AMBOS').trim().toUpperCase()
+            return sh === 'PM' || sh === 'AMBOS'
+          }
+          const sortMins = getBusinessDaySortMinutes(effTime)
+          // Evening / late-night Regular tasks (17:00–05:59, e.g. 17:00–00:30 Cash Drop, Baños, Cambio de Turno)
+          return sortMins >= 1020 && sortMins < 1800
+        }
+        return false
+      })
+    }
     return resolveStoreCatalogActivitiesForDay({
       procedures,
       store: selectedStore,
@@ -549,7 +696,7 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
       employees: storeEmployees,
       businessDateStr: businessDate,
       hasDriveThru,
-      fallbackShift: shiftFilter === 'Cierre' ? 'PM' : 'AM',
+      fallbackShift: shiftFilter === 'Cierre' || shiftFilter === 'PM' ? 'PM' : 'AM',
     })
   }, [filteredProcedures, positionActivities, todayAssignments, storeEmployees, hasDriveThru, shiftFilter, businessDate])
 
@@ -593,7 +740,12 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
 
       const res = await fetch('/api/roles/checklist', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTabletNoCacheHeaders(),
+        },
         body: JSON.stringify({
           action: existing ? 'uncomplete' : 'complete',
           store_id: selectedStore.external_id,
@@ -648,14 +800,13 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
     }
   }, [loading, groupedByTime, hasScrolled])
 
-  // ─── Format clock ────────────────────────────────────────────────────────
+  // ─── Format clock (HH:MM AM/PM — matches minute-level state update with no frozen seconds) ───
   const clockStr = useMemo(() => {
     const h = clock.getHours()
     const m = clock.getMinutes()
-    const s = clock.getSeconds()
     const ampm = h >= 12 ? 'PM' : 'AM'
     const h12 = h % 12 || 12
-    return `${h12}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')} ${ampm}`
+    return `${h12}:${String(m).padStart(2, '0')} ${ampm}`
   }, [clock])
 
   // ─── Despertar Tableta (Checklist Mode) ──────────────────────────────────
@@ -667,7 +818,7 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
     setTabletWakeSuccess(false)
     try {
       wakeLock.requestNow()
-      await purgeTabletStaleCaches({ force: true })
+      await purgeTabletStaleCaches({ force: false })
 
       setClock(getLATime())
       const currentBDate = getBusinessDate()
@@ -694,7 +845,9 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
   const SHIFTS = [
     { key: 'Apertura', label: t('actividades.checklist.shift_apertura'), emoji: '🌅' },
     { key: 'Regular', label: t('actividades.checklist.shift_regular'), emoji: '☀️' },
+    { key: 'PM', label: t('actividades.checklist.shift_pm'), emoji: '🌆' },
     { key: 'Cierre', label: t('actividades.checklist.shift_cierre'), emoji: '🌙' },
+    { key: 'ALL', label: t('actividades.checklist.shift_all'), emoji: '📋' },
   ]
 
   // ─── Render (LIGHT MODE) ─────────────────────────────────────────────────

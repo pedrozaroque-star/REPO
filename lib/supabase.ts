@@ -209,6 +209,10 @@ if (typeof window !== 'undefined') {
       syncRealtimeAuthToken(supabase, getValidBrowserTegToken())
     }
   })
+  window.addEventListener('teg:auth-token-updated', (event: Event) => {
+    const detailToken = (event as CustomEvent<{ token?: string }>)?.detail?.token || null
+    syncRealtimeAuthToken(supabase, detailToken || getValidBrowserTegToken())
+  })
 }
 
 // ============================================================================

@@ -13,7 +13,13 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { authorizeStoreScope, getServerUser } from '@/lib/auth-server'
-import { filterApprovedPositionActivities } from '@/lib/actividades-resolution'
+import {
+    filterApprovedPositionActivities,
+    UNAPPROVED_SYNTHETIC_MAPPING_IDS_20261020,
+} from '@/lib/actividades-resolution'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 function computeSortOrderFromTime(startTime?: string | null): number {
     if (!startTime) return 9999
@@ -275,6 +281,33 @@ export async function POST(req: Request) {
             }
 
             const sortOrder = computeSortOrderFromTime(proc.start_time)
+
+            // Fix "black hole" upsert bug: if an unapproved synthetic 2026-10-20 row already exists
+            // for this tuple, upserting would preserve its blacklisted UUID and keep the newly
+            // approved task hidden. Delete any matching blacklisted synthetic row first so Postgres
+            // inserts a fresh row with a new UUID.
+            const { data: existingTuple, error: tupleCheckErr } = await supabaseAdmin
+                .from('position_activities')
+                .select('id')
+                .eq('position_key', cleanPositionKey)
+                .eq('shift', resolvedShift)
+                .eq('activity_id', activity_id)
+                .eq('frequency', resolvedFreq)
+                .eq('store_model', resolvedModel)
+                .maybeSingle()
+
+            if (tupleCheckErr) throw tupleCheckErr
+
+            if (
+                existingTuple?.id &&
+                UNAPPROVED_SYNTHETIC_MAPPING_IDS_20261020.has(String(existingTuple.id).trim().toLowerCase())
+            ) {
+                const { error: deleteBlacklistedErr } = await supabaseAdmin
+                    .from('position_activities')
+                    .delete()
+                    .eq('id', existingTuple.id)
+                if (deleteBlacklistedErr) throw deleteBlacklistedErr
+            }
 
             const { error } = await supabaseAdmin.from('position_activities').upsert(
                 [

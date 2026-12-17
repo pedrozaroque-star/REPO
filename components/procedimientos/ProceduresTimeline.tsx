@@ -22,6 +22,7 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/components/ProtectedRoute';
 import { useLanguage } from '@/lib/i18n';
 import SurpriseLoader from '@/components/SurpriseLoader';
+import { getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner';
 import {
   evaluateProcedureSafetyReview,
   extractCatalogProceduresPayload,
@@ -197,23 +198,28 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       return sortProcedures(prev.map(p => updatedById.get(p.id) || p));
     });
 
-    // 2. Persist changes to backend and verify response
+    // 2. Persist changes to backend in 1 single batch request (`ci_small` Law 2)
     try {
-      const responses = await Promise.all(
-        newOrder.map((proc, index) => {
-          const newOverrides = { ...(proc.overrides || {}), order_index: index };
-          return fetch('/api/procedimientos', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: proc.id, overrides: newOverrides })
-          });
-        })
-      );
-      const failedRes = responses.find(r => !r.ok);
-      if (failedRes) {
-        const errJson = await failedRes.json().catch(() => ({}));
+      const res = await fetch('/api/procedimientos', {
+        method: 'PATCH',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTabletNoCacheHeaders(),
+        },
+        body: JSON.stringify({
+          action: 'reorder_batch',
+          items: newOrder.map((proc, index) => ({
+            id: proc.id,
+            order_index: index,
+          })),
+        }),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
         await fetchProcedures();
-        alert(t('procedures.errors.save_error') + (errJson.error || `HTTP ${failedRes.status}`));
+        alert(t('procedures.errors.save_error') + (errJson.error || `HTTP ${res.status}`));
       }
     } catch (e: any) {
       console.error('Failed to save order_index', e);
@@ -229,7 +235,11 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
     try {
       setLoading(true);
       try {
-        const apiRes = await fetch('/api/procedimientos');
+        const apiRes = await fetch('/api/procedimientos', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: getTabletNoCacheHeaders(),
+        });
         if (apiRes.ok) {
           const payload = await apiRes.json();
           const extracted = extractCatalogProceduresPayload<Procedure>(payload);
@@ -282,7 +292,12 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       setSaving(true);
       const res = await fetch('/api/procedimientos', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTabletNoCacheHeaders(),
+        },
         body: JSON.stringify({
           ...editForm,
           id: editingId,
@@ -321,7 +336,12 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       setSaving(true);
       const res = await fetch('/api/procedimientos', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTabletNoCacheHeaders(),
+        },
         body: JSON.stringify({
           ...createForm,
           user_id: user?.id,
@@ -362,7 +382,12 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       setSaving(true);
       const res = await fetch('/api/procedimientos', {
         method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTabletNoCacheHeaders(),
+        },
         body: JSON.stringify({ id, role: user?.role })
       });
       const json = await res.json();

@@ -47,6 +47,7 @@ const AUTH_REFRESH_THROTTLE_MS = 5 * 60 * 1000 // Máximo 1 intento cada 5 minut
 const TAB_STAFF_TOKEN_KEY = 'teg_tab_staff_token'
 const TAB_STAFF_USER_KEY = 'teg_tab_staff_user'
 export const FORCED_LOGOUT_STORAGE_EVENT_KEY = 'teg_forced_logout_event'
+export const AUTH_TOKEN_UPDATED_EVENT = 'teg:auth-token-updated'
 
 function readBrowserCookieValue(name: string): string | null {
   if (typeof document === 'undefined' || !document.cookie) return null
@@ -301,6 +302,11 @@ export async function ensureFreshTabletAuth(force = false): Promise<string | nul
             }
             document.cookie = `teg_token=${token}; path=/; max-age=${maxAge}; SameSite=Lax${secureFlag}`
           }
+          try {
+            window.dispatchEvent(new CustomEvent(AUTH_TOKEN_UPDATED_EVENT, { detail: { token } }))
+          } catch {
+            // Ignore CustomEvent dispatch errors
+          }
           return token
         }
       }
@@ -489,6 +495,8 @@ export async function purgeTabletStaleCaches(options: CacheCleanerOptions = {}):
       sk === 'teg_phone_push_banner_dismissed_v1' ||
       sk === 'teg_chunk_recovery_at' ||
       sk === 'teg_update_completed' ||
+      sk === 'actividades_kiosk_board' ||
+      sk === 'actividades_kiosk_lock' ||
       (!clearSessionStorage && (sk.startsWith('blindaje_packer_') || sk.startsWith('blindaje_kds_announced_')))
 
     const sessionKeysToRemove: string[] = []

@@ -201,15 +201,23 @@ export default function ClientLayout({
         '/tablet/blindaje-delivery',
     ]
 
-    // Dedicated fullscreen / TV / headless kiosk mode for order-ready-board & drive-thru (REQUIRES staff login via ProtectedRoute, renders chromeless)
+    // Dedicated fullscreen / TV / headless kiosk mode for order-ready-board, drive-thru & actividades board (REQUIRES staff login via ProtectedRoute, renders chromeless)
     const checkDedicatedKioskSync = (currentPath: string | null) => {
-        if (typeof window !== 'undefined' && (currentPath === '/order-ready-board' || currentPath === '/drive-thru')) {
-            const params = new URLSearchParams(window.location.search)
+        if (typeof window === 'undefined') return false
+        const params = new URLSearchParams(window.location.search)
+        if (currentPath === '/order-ready-board' || currentPath === '/drive-thru') {
             return (
                 params.get('tv') === '1' ||
                 params.get('kiosk') === '1' ||
                 params.get('fullscreen') === '1' ||
                 params.get('test') === '1'
+            )
+        }
+        if (currentPath === '/actividades') {
+            return (
+                params.get('board') === '1' ||
+                params.get('kiosk') === '1' ||
+                params.get('fullscreen') === '1'
             )
         }
         return false

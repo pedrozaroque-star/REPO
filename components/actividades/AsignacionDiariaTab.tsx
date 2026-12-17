@@ -71,10 +71,14 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize2,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
 import { useAuth } from '@/components/ProtectedRoute';
 import { useWakeLock } from '@/lib/use-wake-lock';
+import { useTabletFullscreen } from '@/lib/tablet-fullscreen';
+import ManagerExitPinModal from '@/components/preparador/ManagerExitPinModal';
 import {
   clearClientAuthSession,
   ensureFreshTabletAuth,
@@ -298,25 +302,28 @@ const STORE_BOUND_ROLES = [
   'shift_leader',
   'shift leader',
   'shiftleader',
+  'employee',
 ];
+
+const KIOSK_BOARD_STORAGE_KEY = 'actividades_kiosk_board';
+const KIOSK_LOCK_STORAGE_KEY = 'actividades_kiosk_lock';
 
 const BOARD_LEADERSHIP_AND_EXTRA_SLOTS: Array<{
   stationKey: string;
-  labelEs: string;
-  labelEn: string;
+  labelKey: string;
   group: string;
   isLeadership: boolean;
 }> = [
-  { stationKey: 'MANAGER', labelEs: 'Manager', labelEn: 'Manager', group: 'leadership', isLeadership: true },
-  { stationKey: 'ASSISTANT', labelEs: 'Asistente', labelEn: 'Assistant', group: 'leadership', isLeadership: true },
-  { stationKey: 'SHIFT_LEADER_MALE', labelEs: 'Shift Leader (M)', labelEn: 'Shift Leader (M)', group: 'leadership', isLeadership: true },
-  { stationKey: 'SHIFT_LEADER_FEMALE', labelEs: 'Shift Leader (F)', labelEn: 'Shift Leader (F)', group: 'leadership', isLeadership: true },
-  { stationKey: 'ACTIVIDADES EXTRA 1', labelEs: 'Extra 1', labelEn: 'Extra 1', group: 'kitchen', isLeadership: false },
-  { stationKey: 'ACTIVIDADES EXTRA 2', labelEs: 'Extra 2', labelEn: 'Extra 2', group: 'kitchen', isLeadership: false },
-  { stationKey: 'ACTIVIDADES EXTRA 3', labelEs: 'Extra 3', labelEn: 'Extra 3', group: 'kitchen', isLeadership: false },
-  { stationKey: 'ACTIVIDADES EXTRA 4', labelEs: 'Extra 4', labelEn: 'Extra 4', group: 'kitchen', isLeadership: false },
-  { stationKey: 'ACTIVIDADES EXTRA 5', labelEs: 'Extra 5', labelEn: 'Extra 5', group: 'kitchen', isLeadership: false },
-  { stationKey: 'ACTIVIDADES EXTRA 6', labelEs: 'Extra 6', labelEn: 'Extra 6', group: 'kitchen', isLeadership: false },
+  { stationKey: 'MANAGER', labelKey: 'actividades.daily.board_slot_manager', group: 'leadership', isLeadership: true },
+  { stationKey: 'ASSISTANT', labelKey: 'actividades.daily.board_slot_assistant', group: 'leadership', isLeadership: true },
+  { stationKey: 'SHIFT_LEADER_MALE', labelKey: 'actividades.daily.board_slot_sl_male', group: 'leadership', isLeadership: true },
+  { stationKey: 'SHIFT_LEADER_FEMALE', labelKey: 'actividades.daily.board_slot_sl_female', group: 'leadership', isLeadership: true },
+  { stationKey: 'ACTIVIDADES EXTRA 1', labelKey: 'actividades.daily.board_slot_extra_1', group: 'kitchen', isLeadership: false },
+  { stationKey: 'ACTIVIDADES EXTRA 2', labelKey: 'actividades.daily.board_slot_extra_2', group: 'kitchen', isLeadership: false },
+  { stationKey: 'ACTIVIDADES EXTRA 3', labelKey: 'actividades.daily.board_slot_extra_3', group: 'kitchen', isLeadership: false },
+  { stationKey: 'ACTIVIDADES EXTRA 4', labelKey: 'actividades.daily.board_slot_extra_4', group: 'kitchen', isLeadership: false },
+  { stationKey: 'ACTIVIDADES EXTRA 5', labelKey: 'actividades.daily.board_slot_extra_5', group: 'kitchen', isLeadership: false },
+  { stationKey: 'ACTIVIDADES EXTRA 6', labelKey: 'actividades.daily.board_slot_extra_6', group: 'kitchen', isLeadership: false },
 ];
 
 // ════════════════════════════════════════════════════════════════════
@@ -353,6 +360,35 @@ const formatDateISO = (d: Date): string => {
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 };
+
+/** Pure UTC-noon calendar date arithmetic (immune to DST & device TZ drift) */
+const addDaysISO = (isoDate: string, days: number): string => {
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+
+/** Dead hours in America/Los_Angeles (04:15–06:59 AM) for ci_small polling backoff */
+const isDeadHoursLA = (): boolean => {
+  const la = getLATime();
+  const h = la.getHours();
+  const m = la.getMinutes();
+  return (h === 4 && m >= 15) || h === 5 || h === 6;
+};
+
+/** Format a Date strictly in America/Los_Angeles 12-hour clock (e.g. "5:30 PM") */
+const formatClock12hLA = (date: Date): string => {
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).format(date);
+  } catch {
+    return format(date, 'h:mm a');
+  }
+};
 /** Get hour in LA timezone safely */
 const getHourLA = (timeStr: string): number => {
   if (!timeStr) return -1;
@@ -378,20 +414,25 @@ const getShiftFromTime = (startTimeStr: string): 'AM' | 'PM' => {
   return hour >= 17 || hour < 6 ? 'PM' : 'AM';
 };
 
-/** Format ISO time to "8:00 AM" style */
+/** Format ISO timestamp or plain HH:MM[:SS] strictly in America/Los_Angeles 12h style */
 const formatTimeTo12h = (isoTime: string): string => {
   if (!isoTime) return '';
   try {
-    if (isoTime.includes(':') && !isoTime.includes('T')) {
-      const parts = isoTime.split(':');
+    const trimmed = String(isoTime).trim();
+    if (!trimmed) return '';
+    if (/^\d{1,2}:\d{2}\s*(AM|PM)$/i.test(trimmed)) {
+      return trimmed.toUpperCase();
+    }
+    if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(trimmed)) {
+      const parts = trimmed.split(':');
       let h = parseInt(parts[0], 10);
       const m = parts[1] || '00';
       const ampm = h >= 12 ? 'PM' : 'AM';
       h = h % 12 || 12;
       return `${h}:${m.padStart(2, '0')} ${ampm}`;
     }
-    const d = new Date(isoTime);
-    if (isNaN(d.getTime())) return isoTime;
+    const d = new Date(trimmed);
+    if (isNaN(d.getTime())) return trimmed;
     
     // Parse in LA timezone
     const parts = new Intl.DateTimeFormat('en-US', {
@@ -607,10 +648,10 @@ const BoardSlot: React.FC<BoardSlotProps> = ({
 export default function AsignacionDiariaTab() {
   const { t, language } = useLanguage();
   const locale = language === 'es' ? es : enUS;
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
 
   // Auto-detectar tienda del usuario logueado (Auto-detect logged-in user's store)
-  // Admin y Supervisor pueden cambiar a cualquier tienda; Manager solo su tienda
+  // Admin y Supervisor pueden cambiar a cualquier tienda; roles de tienda solo su sucursal
   const userRole = (user?.role || '').trim().toLowerCase();
   const canChangeStore = ['admin', 'supervisor'].includes(userRole);
   const canEditAssignments = [
@@ -625,16 +666,7 @@ export default function AsignacionDiariaTab() {
 
   // ── State ──
   const [stores, setStores] = useState<Store[]>([]);
-  const [selectedStoreId, setSelectedStoreId] = useState<string>(() => {
-    if (user?.store_id) return String(user.store_id);
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('actividades_store_id');
-        if (saved) return saved;
-      } catch {}
-    }
-    return '7';
-  });
+  const [selectedStoreId, setSelectedStoreId] = useState<string>('');
   const [currentWeekStart, setCurrentWeekStart] = useState<Date>(() =>
     startOfWeek(getBusinessToday(), { weekStartsOn: 1 })
   );
@@ -678,19 +710,67 @@ export default function AsignacionDiariaTab() {
   const lastSelfSaveAtRef = useRef<number>(0);
   const [authExpiredBanner, setAuthExpiredBanner] = useState(false);
 
-  // Sync selectedStoreId when user loads for all store-bound roles (manager, gerente, general_manager, asistente, assistant, shift_leader)
+  // Hydrate selectedStoreId strictly AFTER auth + active stores resolve (never flash hardcoded Slauson '7' for other stores)
   useEffect(() => {
-    if (user?.store_id && STORE_BOUND_ROLES.includes(userRole)) {
-      setSelectedStoreId(String(user.store_id));
-    }
-  }, [user?.store_id, userRole]);
+    if (authLoading || stores.length === 0) return;
 
-  // ── Visual Board States ──
+    const findMatchingStore = (candidate: string | number | null | undefined): Store | undefined => {
+      if (candidate === null || candidate === undefined) return undefined;
+      const needle = String(candidate).trim();
+      if (!needle) return undefined;
+      return stores.find((s) => String(s.id) === needle || String(s.external_id) === needle);
+    };
+
+    if (STORE_BOUND_ROLES.includes(userRole)) {
+      const userOwnMatch =
+        findMatchingStore(user?.store_id) ||
+        (Array.isArray(user?.store_ids)
+          ? user!.store_ids.map((id) => findMatchingStore(id)).find(Boolean)
+          : undefined);
+      if (userOwnMatch && String(userOwnMatch.id) !== selectedStoreId) {
+        setSelectedStoreId(String(userOwnMatch.id));
+      }
+      return;
+    }
+
+    // Global roles (admin, supervisor): respect valid current selection, URL ?store_id= bookmark, saved localStorage, user.store_id, or first active store
+    if (selectedStoreId && findMatchingStore(selectedStoreId)) return;
+
+    let urlStoreId: string | null = null;
+    let savedId: string | null = null;
+    if (typeof window !== 'undefined') {
+      try {
+        urlStoreId = new URLSearchParams(window.location.search).get('store_id');
+        savedId = localStorage.getItem('actividades_store_id');
+      } catch {}
+    }
+    const resolved =
+      findMatchingStore(urlStoreId) ||
+      findMatchingStore(savedId) ||
+      findMatchingStore(user?.store_id) ||
+      stores[0];
+    if (resolved) {
+      setSelectedStoreId(String(resolved.id));
+    }
+  }, [authLoading, stores, user?.store_id, user?.store_ids, userRole, selectedStoreId]);
+
+  // ── Visual Board & 24/7 Kiosk States ──
   const [showVisualBoard, setShowVisualBoard] = useState(false);
+  const [isKioskLocked, setIsKioskLocked] = useState(false);
+  const [kioskHydrated, setKioskHydrated] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const pendingPinActionRef = useRef<
+    | { type: 'exit_board' }
+    | { type: 'unlock_kiosk' }
+    | { type: 'change_person' }
+    | { type: 'remove_single'; targetKey: string; group: string }
+    | { type: 'mark_absent_all'; employeeId: string }
+    | null
+  >(null);
+  const boardPortalRef = useRef<HTMLDivElement | null>(null);
   const [selectedSlotForCard, setSelectedSlotForCard] = useState<{ label: string; assignee: any; stationKey?: string } | null>(null);
   const [selectedEmployeeCard, setSelectedEmployeeCard] = useState<Employee | null>(null);
   const [isReassigning, setIsReassigning] = useState(false);
-  const [hasDriveThru, setHasDriveThru] = useState(false);
   const activitiesScrollRef = useRef<HTMLDivElement | null>(null);
   const [canScrollDownActivities, setCanScrollDownActivities] = useState(false);
   const [boardActivitiesZoom, setBoardActivitiesZoom] = useState<number>(1);
@@ -774,84 +854,117 @@ export default function AsignacionDiariaTab() {
     };
   }, [selectedSlotForCard, isReassigning, activeShift, selectedDay, positionActivities, assignments, boardActivitiesZoom, checkActivitiesScroll]);
 
-  // ── Auto-Reconfiguración 24/7 y Modal de 3h de Inactividad ──
+  // ── Auto-Reconfiguración 24/7 + Resync Silencioso (sin modal bloqueante) ──
   const [liveNow, setLiveNow] = useState<Date>(() => new Date());
-  const [wakingUpTablet, setWakingUpTablet] = useState(false);
-  const [tabletWakeSuccess, setTabletWakeSuccess] = useState(false);
-  const [showWakeUpModal, setShowWakeUpModal] = useState(false);
+  const [lastLiveSyncAt, setLastLiveSyncAt] = useState<Date | null>(null);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const realtimeSubscribedRef = useRef(false);
+  const silentResyncRunningRef = useRef(false);
+  const silentResyncHandlerRef = useRef<(() => Promise<void>) | null>(null);
   const lastInteractionAtRef = useRef<number>(Date.now());
   const lastBusinessDateRef = useRef<string>(formatDateISO(getBusinessToday()));
   const lastAutoShiftRef = useRef<'AM' | 'PM'>(getCurrentShiftLA());
 
-  // ── Fullscreen Helpers & Event Listener ──
-  const enterFullscreen = () => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const docEl = document.documentElement;
-    if (docEl.requestFullscreen) {
-      docEl.requestFullscreen().catch((err) => {
-        console.error('Error attempting to enable fullscreen:', err);
-      });
-    } else if ((docEl as any).webkitRequestFullscreen) { /* Safari */
-      (docEl as any).webkitRequestFullscreen();
-    } else if ((docEl as any).msRequestFullscreen) { /* IE11 */
-      (docEl as any).msRequestFullscreen();
-    }
-  };
-
-  const exitFullscreen = () => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const isFullscreen = !!(
-      document.fullscreenElement ||
-      (document as any).webkitFullscreenElement ||
-      (document as any).mozFullScreenElement ||
-      (document as any).msFullscreenElement
-    );
-    if (!isFullscreen) return;
-
-    if (document.exitFullscreen) {
-      document.exitFullscreen().catch((err) => {
-        console.error('Error attempting to exit fullscreen:', err);
-      });
-    } else if ((document as any).webkitExitFullscreen) { /* Safari */
-      (document as any).webkitExitFullscreen();
-    } else if ((document as any).msExitFullscreen) { /* IE11 */
-      (document as any).msExitFullscreen();
-    }
-  };
-
-  // Sync showVisualBoard with native fullscreen state
+  // ── Fullscreen Nativo Unificado (lib/tablet-fullscreen.ts — siempre sobre documentElement para que los Portales de PIN/detalle nunca queden ocultos) ──
+  const tabletFullscreen = useTabletFullscreen({
+    autoEnterOnStandalone: false,
+    autoLockOnTouchTablet: false,
+    requirePinToExit: showVisualBoard && isKioskLocked,
+    onExitAttempt: () => {
+      pendingPinActionRef.current = { type: 'exit_board' };
+      setPinModalOpen(true);
+    },
+  });
+  const retryNativeFullscreenRef = useRef(tabletFullscreen.retryNativeFullscreen);
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const handleFullscreenChange = () => {
-      const isFullscreen = !!(
-        document.fullscreenElement ||
-        (document as any).webkitFullscreenElement ||
-        (document as any).mozFullscreenElement ||
-        (document as any).msFullscreenElement
-      );
-      if (!isFullscreen && showVisualBoard) {
-        setShowVisualBoard(false);
-      }
-    };
+    retryNativeFullscreenRef.current = tabletFullscreen.retryNativeFullscreen;
+  }, [tabletFullscreen.retryNativeFullscreen]);
 
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
-    document.addEventListener('mozfullscreenchange', handleFullscreenChange);
-    document.addEventListener('MSFullscreenChange', handleFullscreenChange);
-    
-    return () => {
-      document.removeEventListener('fullscreenchange', handleFullscreenChange);
-      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
-      document.removeEventListener('mozfullscreenchange', handleFullscreenChange);
-      document.removeEventListener('MSFullscreenChange', handleFullscreenChange);
-    };
-  }, [showVisualBoard]);
+  // Persist & restore showVisualBoard / kiosk lock across Vercel auto-reloads (SystemUpdateDetector.tsx)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const urlKiosk = params.get('kiosk') === '1';
+    const urlBoard = params.get('board') === '1' || params.get('fullscreen') === '1';
+    let savedBoard = false;
+    let savedLock = false;
+    try {
+      savedBoard =
+        localStorage.getItem(KIOSK_BOARD_STORAGE_KEY) === '1' ||
+        sessionStorage.getItem(KIOSK_BOARD_STORAGE_KEY) === '1';
+      savedLock =
+        localStorage.getItem(KIOSK_LOCK_STORAGE_KEY) === '1' ||
+        sessionStorage.getItem(KIOSK_LOCK_STORAGE_KEY) === '1';
+    } catch {}
+
+    if (urlKiosk) {
+      setShowVisualBoard(true);
+      setIsKioskLocked(true);
+      // Arm tabletFullscreen immediately so Escape / Android Back popstate lock and first-tap auto-heal are active right after boot/auto-reload
+      retryNativeFullscreenRef.current(true);
+    } else if (urlBoard || savedBoard) {
+      setShowVisualBoard(true);
+      if (savedLock) setIsKioskLocked(true);
+      retryNativeFullscreenRef.current(true);
+    }
+    setKioskHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!kioskHydrated || typeof window === 'undefined') return;
+    try {
+      if (showVisualBoard) {
+        localStorage.setItem(KIOSK_BOARD_STORAGE_KEY, '1');
+        sessionStorage.setItem(KIOSK_BOARD_STORAGE_KEY, '1');
+      } else {
+        localStorage.removeItem(KIOSK_BOARD_STORAGE_KEY);
+        sessionStorage.removeItem(KIOSK_BOARD_STORAGE_KEY);
+      }
+      if (isKioskLocked) {
+        localStorage.setItem(KIOSK_LOCK_STORAGE_KEY, '1');
+        sessionStorage.setItem(KIOSK_LOCK_STORAGE_KEY, '1');
+      } else {
+        localStorage.removeItem(KIOSK_LOCK_STORAGE_KEY);
+        sessionStorage.removeItem(KIOSK_LOCK_STORAGE_KEY);
+      }
+    } catch {}
+
+    try {
+      const url = new URL(window.location.href);
+      if (showVisualBoard) {
+        if (isKioskLocked) {
+          url.searchParams.set('kiosk', '1');
+          url.searchParams.delete('board');
+        } else {
+          url.searchParams.set('board', '1');
+          url.searchParams.delete('kiosk');
+        }
+      } else {
+        url.searchParams.delete('board');
+        url.searchParams.delete('kiosk');
+        url.searchParams.delete('fullscreen');
+      }
+      if (url.toString() !== window.location.href) {
+        window.history.replaceState(window.history.state, '', url.toString());
+        window.dispatchEvent(new Event('teg-fullscreen-change'));
+      }
+    } catch {}
+  }, [kioskHydrated, showVisualBoard, isKioskLocked]);
+
+  // On desktop PC (non-locked), pressing ESC exits native fullscreen and closes showVisualBoard cleanly
+  const prevTabletFsRef = useRef(false);
+  useEffect(() => {
+    if (prevTabletFsRef.current && !tabletFullscreen.isFullscreen && showVisualBoard && !isKioskLocked) {
+      setShowVisualBoard(false);
+    }
+    prevTabletFsRef.current = tabletFullscreen.isFullscreen;
+  }, [tabletFullscreen.isFullscreen, showVisualBoard, isKioskLocked]);
 
   // ── Wake Lock 24/7: Prevenir que la tableta se duerma (con respaldo de video silencioso) ──
   const wakeLock = useWakeLock(true);
   const isScreenAwake = wakeLock.isActive;
 
-  // Rastrear actividad del usuario para auto-retorno a Hoy/Turno (2 min) y modal de despertar (3 horas)
+  // Rastrear actividad del usuario para auto-retorno a Hoy/Turno (10 min) y resync silencioso (3 horas)
   useEffect(() => {
     const markInteraction = () => {
       lastInteractionAtRef.current = Date.now();
@@ -868,19 +981,18 @@ export default function AsignacionDiariaTab() {
     };
   }, []);
 
-  // Limpieza automática de cachés obsoletas y renovación silenciosa de JWT cada 15 minutos
+  // Limpieza automática de cachés obsoletas cada 15 min SIN forzar token_refresh en DB (force: false)
   useEffect(() => {
-    void purgeTabletStaleCaches();
+    void purgeTabletStaleCaches({ force: false });
     const cacheInterval = setInterval(() => {
-      void purgeTabletStaleCaches({ force: true });
+      void purgeTabletStaleCaches({ force: false });
     }, 15 * 60 * 1000);
     return () => clearInterval(cacheInterval);
   }, []);
 
-  // Centinela cada 15s: reloj en vivo; auto-avance de fecha/turno y auto-retorno EXCLUSIVOS del modo Tablero Kiosco (showVisualBoard),
-  // evitando que entre 00:00 y 05:59 AM el editor regrese silenciosamente a la semana anterior mientras el manager edita.
+  // Centinela cada 15s: reloj en vivo; auto-avance de fecha/turno y auto-retorno EXCLUSIVOS del modo Tablero Kiosco (showVisualBoard)
   useEffect(() => {
-    const INACTIVITY_WAKE_MODAL_MS = 3 * 60 * 60 * 1000; // 3 horas
+    const SILENT_RESYNC_IDLE_MS = 3 * 60 * 60 * 1000; // 3 horas -> resync silencioso sin modal bloqueante
     const IDLE_RETURN_BOARD_MS = 10 * 60 * 1000; // 10 minutos SOLO en modo Tablero Kiosco
 
     const timer = setInterval(() => {
@@ -891,17 +1003,14 @@ export default function AsignacionDiariaTab() {
       const idleMs = Date.now() - lastInteractionAtRef.current;
 
       if (!showVisualBoard) {
-        // En vista de lista / editor: actualizar referencias sin mover jamás selectedDay, currentWeekStart ni activeShift en segundo plano
         lastBusinessDateRef.current = todayBDateStr;
         lastAutoShiftRef.current = currentShiftNow;
         return;
       }
 
-      // Modo Kiosco / Tablero Visual (showVisualBoard === true):
       // Caso 1: Cruce de 6:00 AM en California (Nuevo Día Laboral)
       if (lastBusinessDateRef.current && lastBusinessDateRef.current !== todayBDateStr) {
         if (!isDirtyRef.current) {
-          console.log(`[Actividades 24/7] 🌅 Cambio de día laboral detectado en Tablero: ${lastBusinessDateRef.current} -> ${todayBDateStr}`);
           lastBusinessDateRef.current = todayBDateStr;
           lastAutoShiftRef.current = currentShiftNow;
           setCurrentWeekStart(startOfWeek(todayBDate, { weekStartsOn: 1 }));
@@ -910,13 +1019,12 @@ export default function AsignacionDiariaTab() {
           setSelectedSlotForCard(null);
           setSelectedEmployeeCard(null);
           setIsReassigning(false);
-          void purgeTabletStaleCaches({ force: true });
+          void purgeTabletStaleCaches({ force: false });
         }
       } else if (lastAutoShiftRef.current !== currentShiftNow) {
-        // Caso 2: Cruce automático de turno (ej. 5:00 PM -> cambio automático de AM a PM en Tablero)
+        // Caso 2: Cruce automático de turno (5:00 PM -> AM a PM)
         lastAutoShiftRef.current = currentShiftNow;
         if (!isDirtyRef.current) {
-          console.log(`[Actividades 24/7] 🌇 Cambio automático de turno detectado en Tablero: -> ${currentShiftNow}`);
           setActiveShift(currentShiftNow);
           setSelectedSlotForCard(null);
           setSelectedEmployeeCard(null);
@@ -931,7 +1039,6 @@ export default function AsignacionDiariaTab() {
           (viewedDateStr !== todayBDateStr || activeShift !== currentShiftNow) &&
           idleMs >= IDLE_RETURN_BOARD_MS
         ) {
-          console.log(`[Actividades 24/7] 🔄 Retornando automáticamente en Tablero a Hoy (${todayBDateStr}) y turno ${currentShiftNow}`);
           setCurrentWeekStart(startOfWeek(todayBDate, { weekStartsOn: 1 }));
           setSelectedDay(todayBDate);
           setActiveShift(currentShiftNow);
@@ -941,14 +1048,15 @@ export default function AsignacionDiariaTab() {
         }
       }
 
-      // Caso 4: Tras 3 horas de inactividad continua en Tablero, mostrar modal para despertar tableta
-      if (!showWakeUpModal && !wakingUpTablet && idleMs >= INACTIVITY_WAKE_MODAL_MS) {
-        setShowWakeUpModal(true);
+      // Caso 4: Tras 3 horas sin toques en Tablero, ejecutar resync silencioso en segundo plano (sin tapar la pantalla)
+      if (idleMs >= SILENT_RESYNC_IDLE_MS && !silentResyncRunningRef.current) {
+        lastInteractionAtRef.current = Date.now();
+        void silentResyncHandlerRef.current?.();
       }
     }, 15_000);
 
     return () => clearInterval(timer);
-  }, [selectedDay, activeShift, showVisualBoard, showWakeUpModal, wakingUpTablet]);
+  }, [selectedDay, activeShift, showVisualBoard]);
 
   // ── Derived ──
   const selectedStore = useMemo(() => {
@@ -1031,10 +1139,8 @@ export default function AsignacionDiariaTab() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, []);
 
-  // has_drive_thru solo se activa cuando la sucursal tiene has_drive_thru === true confirmado (nunca asumir true cuando es desconocido)
-  useEffect(() => {
-    setHasDriveThru(isConfirmedStoreDriveThru(selectedStore));
-  }, [selectedStore]);
+  // has_drive_thru siempre deriva en modo solo lectura desde stores.has_drive_thru (fuente única de verdad)
+  const hasDriveThru = useMemo(() => isConfirmedStoreDriveThru(selectedStore), [selectedStore]);
 
   const weekDays = useMemo(() => {
     return Array.from({ length: 7 }, (_, i) => addDays(currentWeekStart, i));
@@ -1272,6 +1378,7 @@ export default function AsignacionDiariaTab() {
     const { data } = await supabase
       .from('stores')
       .select('id, name, external_id, opening_time, closing_time, weekly_hours, has_drive_thru')
+      .eq('is_active', true)
       .order('name');
     if (data) setStores(sortStoresAlphabetically(data as Store[], (s) => s.name));
   }, []);
@@ -1289,13 +1396,16 @@ export default function AsignacionDiariaTab() {
       });
       let res = await fetch(url, buildInit());
       if (res.status === 401) {
-        const refreshed = await ensureFreshTabletAuth(true);
+        const refreshed = await ensureFreshTabletAuth(true).catch(() => null);
         if (refreshed) {
           res = await fetch(url, buildInit());
         }
         if (res.status === 401) {
+          // Only hard-logout if server explicitly signals a revoked/blocked device;
+          // on transient 401/522 hiccups keep the 24/7 kitchen display intact with banner.
+          const errBody = await res.clone().json().catch(() => null);
           setAuthExpiredBanner(true);
-          if (typeof window !== 'undefined') {
+          if (errBody?.revoked && typeof window !== 'undefined') {
             clearClientAuthSession({ reason: 'session_revoked', broadcast: false });
             window.location.replace('/login');
           }
@@ -1312,14 +1422,15 @@ export default function AsignacionDiariaTab() {
 
   // Hidrata nómina completa + turnos del día + week_shift_employee_ids desde el servidor autenticado (cero supabase.from('shifts') cliente)
   const fetchEmployees = useCallback(
-    async (overrideDateStr?: string, overrideStoreGuid?: string) => {
+    async (overrideDateStr?: string, overrideStoreGuid?: string, signal?: AbortSignal) => {
       const targetStoreGuid = overrideStoreGuid || selectedStoreGuid;
       const targetDateStr = overrideDateStr || selectedDateStr;
       if (!targetStoreGuid || !targetDateStr) return;
       const seq = ++employeesReqSeqRef.current;
       try {
         const res = await fetchWithTabletAuth(
-          `/api/roles/employees?store_id=${encodeURIComponent(targetStoreGuid)}&date=${encodeURIComponent(targetDateStr)}&reference_date=${encodeURIComponent(targetDateStr)}&include_shifts=1`
+          `/api/roles/employees?store_id=${encodeURIComponent(targetStoreGuid)}&date=${encodeURIComponent(targetDateStr)}&reference_date=${encodeURIComponent(targetDateStr)}&include_shifts=1`,
+          signal ? { signal } : undefined
         );
         if (!res.ok) {
           console.error(`[fetchEmployees] HTTP ${res.status}:`, await res.text());
@@ -1329,6 +1440,7 @@ export default function AsignacionDiariaTab() {
         if (seq !== employeesReqSeqRef.current) return;
         if (Array.isArray(data)) {
           setEmployees(data as Employee[]);
+          setLastLiveSyncAt(new Date());
           return;
         }
         if (data && typeof data === 'object') {
@@ -1343,8 +1455,10 @@ export default function AsignacionDiariaTab() {
               new Set(data.week_shift_employee_ids.map((id: unknown) => String(id)))
             );
           }
+          setLastLiveSyncAt(new Date());
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
         console.error('[fetchEmployees] Error fetching scoped store employees & shifts:', err);
       }
     },
@@ -1357,6 +1471,7 @@ export default function AsignacionDiariaTab() {
       overrideDateStr?: string;
       overrideStoreGuid?: string;
       fromBackgroundSync?: boolean;
+      signal?: AbortSignal;
     }) => {
       const targetStoreGuid = options?.overrideStoreGuid || selectedStoreGuid;
       const targetDateStr = options?.overrideDateStr || selectedDateStr;
@@ -1364,7 +1479,8 @@ export default function AsignacionDiariaTab() {
       const seq = ++assignmentsReqSeqRef.current;
       try {
         const res = await fetchWithTabletAuth(
-          `/api/roles?store_id=${encodeURIComponent(targetStoreGuid)}&start_date=${encodeURIComponent(targetDateStr)}&end_date=${encodeURIComponent(targetDateStr)}&include_meta=1`
+          `/api/roles?store_id=${encodeURIComponent(targetStoreGuid)}&start_date=${encodeURIComponent(targetDateStr)}&end_date=${encodeURIComponent(targetDateStr)}&include_meta=1`,
+          options?.signal ? { signal: options.signal } : undefined
         );
         if (!res.ok) {
           console.error(`[fetchAssignments] HTTP ${res.status}:`, await res.text());
@@ -1397,6 +1513,7 @@ export default function AsignacionDiariaTab() {
             PM: typeof data?.revisions?.PM === 'string' ? data.revisions.PM : fetchedRev,
           };
         }
+        setLastLiveSyncAt(new Date());
 
         // Si el manager tiene cambios locales sin guardar y es un refresco de fondo (Realtime/heartbeat),
         // NO sobrescribir su borrador local (A14). Ignorar eco inmediato de nuestro propio guardado.
@@ -1411,7 +1528,8 @@ export default function AsignacionDiariaTab() {
         latestAssignmentsRef.current = fetchedList;
         setAssignments(fetchedList);
         setRemoteUpdatePending(false);
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
         console.error('Error fetching assignments:', err);
       }
     },
@@ -1452,85 +1570,133 @@ export default function AsignacionDiariaTab() {
     fetchPositionActivities();
   }, [fetchStores, fetchPositionActivities]);
 
-  // ── Supabase Realtime Subscription & Live Tablet Auto-Sync ──
+  // ── Supabase Realtime Subscription (Store-Filtered, Decoupled per Table & ci_small-Safe Backoff) ──
   useEffect(() => {
-    let debounceTimer: NodeJS.Timeout | null = null;
+    if (!selectedStoreGuid) return;
 
-    const triggerRefresh = () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        fetchPositionActivities();
-        if (selectedStoreGuid) {
-          fetchAssignments({ forceOverwrite: false, fromBackgroundSync: true });
-          fetchEmployees();
+    let assignmentsTimer: ReturnType<typeof setTimeout> | null = null;
+    let shiftsTimer: ReturnType<typeof setTimeout> | null = null;
+    let catalogTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollAbort: AbortController | null = null;
+    let disposed = false;
+    let pollCycleCount = 0;
+
+    const jitterMs = (minMs: number, maxMs: number) =>
+      minMs + Math.floor(Math.random() * Math.max(1, maxMs - minMs));
+
+    const scheduleAssignmentsOnly = () => {
+      if (assignmentsTimer) clearTimeout(assignmentsTimer);
+      assignmentsTimer = setTimeout(() => {
+        if (!disposed) {
+          void fetchAssignments({ forceOverwrite: false, fromBackgroundSync: true });
         }
-      }, 500);
+      }, jitterMs(1000, 3500));
+    };
+
+    const scheduleEmployeesOnly = () => {
+      if (shiftsTimer) clearTimeout(shiftsTimer);
+      shiftsTimer = setTimeout(() => {
+        if (!disposed) {
+          void fetchEmployees();
+        }
+      }, jitterMs(1200, 4000));
+    };
+
+    const scheduleCatalogOnly = () => {
+      if (catalogTimer) clearTimeout(catalogTimer);
+      catalogTimer = setTimeout(() => {
+        if (!disposed) {
+          void fetchPositionActivities();
+        }
+      }, jitterMs(1800, 4500));
     };
 
     const channel = supabase
-      .channel(`actividades-tablero-realtime-${selectedStoreGuid || 'global'}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'position_activities',
-      }, triggerRefresh)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'operating_procedures',
-      }, triggerRefresh)
+      .channel(`actividades-tablero-realtime-${selectedStoreGuid}`)
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
         table: 'station_assignments',
-        ...(selectedStoreGuid ? { filter: `store_id=eq.${selectedStoreGuid}` } : {}),
-      }, triggerRefresh)
+        filter: `store_id=eq.${selectedStoreGuid}`,
+      }, scheduleAssignmentsOnly)
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
         table: 'shifts',
-        ...(selectedStoreGuid ? { filter: `store_id=eq.${selectedStoreGuid}` } : {}),
-      }, triggerRefresh)
-      .subscribe();
+        filter: `store_id=eq.${selectedStoreGuid}`,
+      }, scheduleEmployeesOnly)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'position_activities',
+      }, scheduleCatalogOnly)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'operating_procedures',
+      }, scheduleCatalogOnly)
+      .subscribe((status) => {
+        const isSub = status === 'SUBSCRIBED';
+        realtimeSubscribedRef.current = isSub;
+        if (!disposed) setRealtimeConnected(isSub);
+      });
 
-    const heartbeat = setInterval(() => {
-      fetchPositionActivities();
-      if (selectedStoreGuid) {
-        fetchAssignments({ forceOverwrite: false, fromBackgroundSync: true });
-        fetchEmployees();
+    const runBackgroundPoll = async (includeEmployees: boolean) => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      pollAbort?.abort();
+      pollAbort = new AbortController();
+      const { signal } = pollAbort;
+      await fetchAssignments({ forceOverwrite: false, fromBackgroundSync: true, signal });
+      if (includeEmployees && !disposed && !signal.aborted) {
+        await fetchEmployees(undefined, undefined, signal);
       }
-    }, 3 * 60 * 1000);
+    };
+
+    const scheduleNextPoll = () => {
+      if (disposed) return;
+      // Dead hours (04:15–06:59 AM LA): >= 5 min; Realtime SUBSCRIBED: 5 min; Disconnected fallback: 60–90s
+      const delayMs = isDeadHoursLA()
+        ? jitterMs(5 * 60_000, 6 * 60_000)
+        : realtimeSubscribedRef.current
+          ? jitterMs(5 * 60_000, 5 * 60_000 + 25_000)
+          : jitterMs(60_000, 90_000);
+
+      pollTimer = setTimeout(async () => {
+        if (disposed) return;
+        pollCycleCount += 1;
+        // Refresh employees alongside assignments on 5-min cycles or every 3rd fallback cycle
+        const shouldRefreshEmployees = realtimeSubscribedRef.current || pollCycleCount % 3 === 0;
+        await runBackgroundPoll(shouldRefreshEmployees);
+        scheduleNextPoll();
+      }, delayMs);
+    };
+
+    scheduleNextPoll();
+
+    const handleVisibilityOrOnline = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void runBackgroundPoll(true);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    window.addEventListener('online', handleVisibilityOrOnline);
 
     return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      clearInterval(heartbeat);
+      disposed = true;
+      realtimeSubscribedRef.current = false;
+      if (assignmentsTimer) clearTimeout(assignmentsTimer);
+      if (shiftsTimer) clearTimeout(shiftsTimer);
+      if (catalogTimer) clearTimeout(catalogTimer);
+      if (pollTimer) clearTimeout(pollTimer);
+      pollAbort?.abort();
+      document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      window.removeEventListener('online', handleVisibilityOrOnline);
       supabase.removeChannel(channel);
     };
   }, [selectedStoreGuid, fetchPositionActivities, fetchAssignments, fetchEmployees]);
-
-  // ── Refresco dedicado cada 60s + visibilitychange + online en Modo Tablero Kiosco (showVisualBoard) ──
-  useEffect(() => {
-    if (!showVisualBoard || !selectedStoreGuid) return;
-    const syncVisualBoard = () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      void fetchAssignments({ forceOverwrite: false, fromBackgroundSync: true });
-      void fetchEmployees();
-      void fetchPositionActivities();
-    };
-    const boardInterval = setInterval(syncVisualBoard, 60_000);
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        syncVisualBoard();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('online', syncVisualBoard);
-    return () => {
-      clearInterval(boardInterval);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('online', syncVisualBoard);
-    };
-  }, [showVisualBoard, selectedStoreGuid, fetchAssignments, fetchEmployees, fetchPositionActivities]);
 
   // ── When store or date changes ──
   useEffect(() => {
@@ -1681,9 +1847,17 @@ export default function AsignacionDiariaTab() {
             if (typeof data.revision === 'string' && data.revision) {
               assignmentsRevisionsByShiftRef.current[shiftToSave] = data.revision;
             }
-            if (typeof data?.revisions?.ALL === 'string' && data.revisions.ALL) {
-              assignmentsRevisionsByShiftRef.current.ALL = data.revisions.ALL;
-              setAssignmentsRevision(data.revisions.ALL);
+            if (data?.revisions && typeof data.revisions === 'object') {
+              if (typeof data.revisions.ALL === 'string' && data.revisions.ALL) {
+                assignmentsRevisionsByShiftRef.current.ALL = data.revisions.ALL;
+                setAssignmentsRevision(data.revisions.ALL);
+              }
+              if (typeof data.revisions.AM === 'string' && data.revisions.AM) {
+                assignmentsRevisionsByShiftRef.current.AM = data.revisions.AM;
+              }
+              if (typeof data.revisions.PM === 'string' && data.revisions.PM) {
+                assignmentsRevisionsByShiftRef.current.PM = data.revisions.PM;
+              }
             }
             const nextPersisted = [
               ...persistedAssignmentsRef.current.filter(
@@ -1777,6 +1951,88 @@ export default function AsignacionDiariaTab() {
       }
     },
     [canEditAssignments, selectedStoreGuid, activeShift, activityMap, handleSave]
+  );
+
+  const clearEmployeeFromAllShiftStations = useCallback(
+    (dateStr: string, employeeId: string, options?: { autoSave?: boolean }) => {
+      if (!canEditAssignments || !employeeId) return;
+      const shiftSuffix = `_${activeShift}`;
+      const currentSource = latestAssignmentsRef.current;
+      const nextAssignments = currentSource.filter(
+        (a) =>
+          !(
+            a.assignment_date === dateStr &&
+            normalizeAssignmentSubPosition(a.main_station, a.sub_position, 'AM').endsWith(shiftSuffix) &&
+            String(a.employee_id) === String(employeeId)
+          )
+      );
+      latestAssignmentsRef.current = nextAssignments;
+      setAssignments(nextAssignments);
+      if (options?.autoSave) {
+        void handleSave(false, nextAssignments);
+      }
+    },
+    [canEditAssignments, activeShift, handleSave]
+  );
+
+  const executeProtectedBoardAction = useCallback(
+    (
+      action:
+        | { type: 'exit_board' }
+        | { type: 'unlock_kiosk' }
+        | { type: 'change_person' }
+        | { type: 'remove_single'; targetKey: string; group: string }
+        | { type: 'mark_absent_all'; employeeId: string }
+    ) => {
+      if (action.type === 'exit_board') {
+        setIsKioskLocked(false);
+        setShowVisualBoard(false);
+        setSelectedSlotForCard(null);
+        setSelectedEmployeeCard(null);
+        setIsReassigning(false);
+        tabletFullscreen.unlockAndExitFullscreen();
+      } else if (action.type === 'unlock_kiosk') {
+        setIsKioskLocked(false);
+      } else if (action.type === 'change_person') {
+        setIsReassigning(true);
+      } else if (action.type === 'remove_single') {
+        updateAssignment(
+          formatDateISO(selectedDay),
+          action.targetKey,
+          '',
+          action.group,
+          { autoSave: true }
+        );
+        setSelectedSlotForCard(null);
+      } else if (action.type === 'mark_absent_all') {
+        clearEmployeeFromAllShiftStations(
+          formatDateISO(selectedDay),
+          action.employeeId,
+          { autoSave: true }
+        );
+        setSelectedSlotForCard(null);
+      }
+    },
+    [tabletFullscreen, updateAssignment, clearEmployeeFromAllShiftStations, selectedDay]
+  );
+
+  const requestOrExecuteBoardAction = useCallback(
+    (
+      action:
+        | { type: 'exit_board' }
+        | { type: 'unlock_kiosk' }
+        | { type: 'change_person' }
+        | { type: 'remove_single'; targetKey: string; group: string }
+        | { type: 'mark_absent_all'; employeeId: string }
+    ) => {
+      if (isKioskLocked) {
+        pendingPinActionRef.current = action;
+        setPinModalOpen(true);
+        return;
+      }
+      executeProtectedBoardAction(action);
+    },
+    [isKioskLocked, executeProtectedBoardAction]
   );
 
   const handleSlotClick = useCallback((stationKey: string, label: string, group: string, emp: any, assignee: any) => {
@@ -1930,9 +2186,7 @@ export default function AsignacionDiariaTab() {
       const clonedAssignments = data
         .filter((a: any) => a.employee_id)
         .map((a: any) => {
-          const prevAssignDate = new Date(a.assignment_date + 'T00:00:00');
-          const nextAssignDate = addDays(prevAssignDate, 7);
-          const nextAssignDateStr = formatDateISO(nextAssignDate);
+          const nextAssignDateStr = addDaysISO(String(a.assignment_date), 7);
 
           const rowShift =
             (extractLiteralShiftSuffix(a.sub_position) || extractLiteralShiftSuffix(a.main_station)) === 'PM'
@@ -1999,16 +2253,13 @@ export default function AsignacionDiariaTab() {
     }
   }, [canEditAssignments, selectedStoreGuid, currentWeekStart, language, t, fetchWithTabletAuth, fetchEmployees, fetchAssignments]);
 
-  // ── Despertar Tableta (Reconfiguración 24/7 + Limpieza Caché + Día/Turno Actual sin closure viejo) ──
-  const handleWakeUpTablet = useCallback(async () => {
-    lastInteractionAtRef.current = Date.now();
-    setShowWakeUpModal(false);
-    if (wakingUpTablet) return;
-    setWakingUpTablet(true);
-    setTabletWakeSuccess(false);
+  // ── Resync Silencioso 24/7 tras 3h de inactividad en Tablero (sin modal oscuro bloqueante) ──
+  const performSilentBoardResync = useCallback(async () => {
+    if (silentResyncRunningRef.current) return;
+    silentResyncRunningRef.current = true;
     try {
       wakeLock.requestNow();
-      await purgeTabletStaleCaches({ force: true });
+      await purgeTabletStaleCaches({ force: false });
 
       setLiveNow(new Date());
       const todayBDate = getBusinessToday();
@@ -2018,8 +2269,8 @@ export default function AsignacionDiariaTab() {
       lastBusinessDateRef.current = todayBDateStr;
       lastAutoShiftRef.current = currentShiftNow;
 
-      const targetDateForRefresh = !isDirtyRef.current || showVisualBoard ? todayBDateStr : selectedDateStr;
-      if (!isDirtyRef.current || showVisualBoard) {
+      const targetDateForRefresh = !isDirtyRef.current ? todayBDateStr : selectedDateStr;
+      if (!isDirtyRef.current) {
         setCurrentWeekStart(startOfWeek(todayBDate, { weekStartsOn: 1 }));
         setSelectedDay(todayBDate);
         setActiveShift(currentShiftNow);
@@ -2028,35 +2279,26 @@ export default function AsignacionDiariaTab() {
         setIsReassigning(false);
       }
 
-      await Promise.all([
-        fetchStores(),
-        fetchPositionActivities(),
-        fetchEmployees(targetDateForRefresh, selectedStoreGuid),
-        fetchAssignments({
+      if (selectedStoreGuid) {
+        await fetchAssignments({
           forceOverwrite: !isDirtyRef.current,
           overrideDateStr: targetDateForRefresh,
           overrideStoreGuid: selectedStoreGuid,
-        }),
-      ]);
-
-      setTabletWakeSuccess(true);
-      setTimeout(() => setTabletWakeSuccess(false), 4000);
+          fromBackgroundSync: true,
+        });
+        await fetchEmployees(targetDateForRefresh, selectedStoreGuid);
+      }
+      setLastLiveSyncAt(new Date());
     } catch (err) {
-      console.error('[Actividades WakeUp] Error reconfigurando tableta:', err);
+      console.error('[Actividades SilentResync] Error resincronizando tableta:', err);
     } finally {
-      setWakingUpTablet(false);
+      silentResyncRunningRef.current = false;
     }
-  }, [
-    wakingUpTablet,
-    wakeLock,
-    showVisualBoard,
-    selectedDateStr,
-    selectedStoreGuid,
-    fetchStores,
-    fetchPositionActivities,
-    fetchEmployees,
-    fetchAssignments,
-  ]);
+  }, [wakeLock, selectedDateStr, selectedStoreGuid, fetchEmployees, fetchAssignments]);
+
+  useEffect(() => {
+    silentResyncHandlerRef.current = performSilentBoardResync;
+  }, [performSilentBoardResync]);
 
   // ── Navigation con confirmación si hay borrador sin guardar (A14) ──
   const confirmNavigateIfDirty = (): boolean => {
@@ -2149,31 +2391,21 @@ export default function AsignacionDiariaTab() {
                 </select>
               </div>
 
-              {/* Switch Drive-Thru */}
-              <div className="flex items-center gap-3 px-3 py-2 bg-white/60 dark:bg-slate-800/60 rounded-xl border border-slate-200/50 dark:border-slate-700/50">
-                <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                  {t('actividades.daily.drive_thru_toggle')}
+              {/* Read-only Store Model Badge derived strictly from stores.has_drive_thru */}
+              <div
+                data-testid="store-model-badge"
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold whitespace-nowrap ${
+                  hasDriveThru
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/60 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {hasDriveThru ? <Car className="w-3.5 h-3.5 shrink-0" /> : <Building2 className="w-3.5 h-3.5 shrink-0" />}
+                <span>
+                  {hasDriveThru
+                    ? t('actividades.daily.store_model_drive_thru')
+                    : t('actividades.daily.store_model_regular')}
                 </span>
-                <button
-                  onClick={() => {
-                    const newVal = !hasDriveThru;
-                    setHasDriveThru(newVal);
-                    if (selectedStoreGuid) {
-                      localStorage.setItem(`hasDriveThru_${selectedStoreGuid}`, String(newVal));
-                    }
-                  }}
-                  className={`relative w-10 h-5 rounded-full transition-all duration-300 ${
-                    hasDriveThru 
-                      ? 'bg-[#DA291C] shadow-sm shadow-[#DA291C]/25' 
-                      : 'bg-slate-200 dark:bg-slate-700'
-                  }`}
-                >
-                  <div 
-                    className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all duration-300 ${
-                      hasDriveThru ? 'left-6' : 'left-1'
-                    }`} 
-                  />
-                </button>
               </div>
 
               {/* Clonar Semana Completa */}
@@ -2228,12 +2460,14 @@ export default function AsignacionDiariaTab() {
 
               {/* Tablero */}
               <motion.button
+                type="button"
                 data-testid="open-visual-board-btn"
+                data-no-touch-booster="true"
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 onClick={() => {
                   setShowVisualBoard(true);
-                  enterFullscreen();
+                  tabletFullscreen.retryNativeFullscreen();
                 }}
                 className="px-5 py-2.5 rounded-xl text-sm font-black bg-[#DA291C] hover:bg-[#B01F15] text-white border border-[#B01F15] shadow-md shadow-[#DA291C]/20 transition-all flex items-center gap-2"
               >
@@ -2806,7 +3040,7 @@ export default function AsignacionDiariaTab() {
                 employees.find((e) => String(e.id) === String(assignee.employee_id)) ||
                 (assignee as any).toast_employees ||
                 null;
-              const localizedLabel = language === 'es' ? slot.labelEs : slot.labelEn;
+              const localizedLabel = t(slot.labelKey);
               return { ...slot, label: localizedLabel, assignee, emp };
             }).filter((x): x is NonNullable<typeof x> => Boolean(x));
             const hasExtraStrip = activeExtraBoardItems.length > 0;
@@ -2833,6 +3067,7 @@ export default function AsignacionDiariaTab() {
 
             return (
               <motion.div
+                ref={boardPortalRef}
                 data-testid="visual-board-portal"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
@@ -2937,17 +3172,63 @@ export default function AsignacionDiariaTab() {
                     </div>
                   </div>
 
-                  {/* Close */}
-                  <div className="flex items-center shrink-0">
+                  {/* Kiosk Fullscreen Retry + Kiosk PIN Lock + Close */}
+                  <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                    {!tabletFullscreen.isNativeFullscreen && !tabletFullscreen.isStandalone && !tabletFullscreen.isNativeUnsupported && (
+                      <button
+                        type="button"
+                        data-fullscreen-retry="true"
+                        data-no-touch-booster="true"
+                        onClick={() => tabletFullscreen.retryNativeFullscreen()}
+                        title={t('actividades.daily.kiosk_fullscreen_retry')}
+                        className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full font-black text-[10px] sm:text-[11px] uppercase tracking-wider bg-[#FFF7D6] text-[#8A5300] border border-[#FFC72C] hover:bg-[#FEF0B3] dark:bg-[#FFC72C]/20 dark:text-[#FFC72C] dark:border-[#FFC72C]/50 whitespace-nowrap transition-all active:scale-95 shadow-2xs"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                        <span className="hidden xl:inline">{t('actividades.daily.kiosk_fullscreen_retry')}</span>
+                      </button>
+                    )}
+
                     <button
-                      data-testid="close-visual-board-btn"
+                      type="button"
+                      data-testid="kiosk-lock-toggle-btn"
+                      data-fullscreen-exit={isKioskLocked ? 'true' : undefined}
+                      data-no-touch-booster="true"
                       onClick={() => {
-                        setShowVisualBoard(false);
-                        exitFullscreen();
+                        if (isKioskLocked) {
+                          requestOrExecuteBoardAction({ type: 'unlock_kiosk' });
+                        } else {
+                          setIsKioskLocked(true);
+                          tabletFullscreen.retryNativeFullscreen();
+                        }
                       }}
-                      className="bg-[#171614] hover:bg-[#2E2C28] text-white border border-[#171614] dark:bg-[#FFFAF5] dark:text-[#171614] dark:border-[#FFFAF5] dark:hover:bg-[#F3ECE0] px-4 sm:px-5 py-1.5 rounded-full font-black text-[11px] sm:text-xs uppercase tracking-widest whitespace-nowrap transition-all active:scale-95 shadow-2xs"
+                      className={`inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full font-black text-[10px] sm:text-[11px] uppercase tracking-wider border whitespace-nowrap transition-all active:scale-95 shadow-2xs ${
+                        isKioskLocked
+                          ? 'bg-[#FEF2F2] text-[#B01F15] border-[#DA291C]/40 dark:bg-[#DA291C]/20 dark:text-[#FF8A80] dark:border-[#DA291C]/60'
+                          : 'bg-white text-[#57534E] border-[#D8D0C2] hover:bg-[#F3ECE0] dark:bg-[#231F1C] dark:text-[#D6CEC5] dark:border-[#3A342F]'
+                      }`}
                     >
-                      {t('actividades.daily.close_board')}
+                      {isKioskLocked ? (
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Unlock className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="hidden md:inline">
+                        {isKioskLocked
+                          ? t('actividades.daily.kiosk_locked_badge')
+                          : t('actividades.daily.kiosk_lock_btn')}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="close-visual-board-btn"
+                      data-fullscreen-exit="true"
+                      data-no-touch-booster="true"
+                      onClick={() => requestOrExecuteBoardAction({ type: 'exit_board' })}
+                      className="bg-[#171614] hover:bg-[#2E2C28] text-white border border-[#171614] dark:bg-[#FFFAF5] dark:text-[#171614] dark:border-[#FFFAF5] dark:hover:bg-[#F3ECE0] px-4 sm:px-5 py-1.5 rounded-full font-black text-[11px] sm:text-xs uppercase tracking-widest whitespace-nowrap transition-all active:scale-95 shadow-2xs inline-flex items-center gap-1.5"
+                    >
+                      {isKioskLocked && <Lock className="w-3 h-3 shrink-0" />}
+                      <span>{t('actividades.daily.close_board')}</span>
                     </button>
                   </div>
                 </div>
@@ -3043,7 +3324,7 @@ export default function AsignacionDiariaTab() {
                     <div className="flex flex-col items-center gap-[0.2vh] w-full">
                       <div className="grid grid-cols-2 gap-[0.5vh] w-full max-w-4xl mx-auto">
                         <BoardSlot
-                          label="Limpieza"
+                          label={t('actividades.daily.board_slot_cleaning')}
                           stationKey="LIMPIEZA"
                           group="Salón"
                           assignee={getAssignee(selectedDay, `LIMPIEZA_${activeShift}`)}
@@ -3053,7 +3334,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Descansos"
+                          label={t('actividades.daily.board_slot_breaks')}
                           stationKey="CUBRIR DESCANSOS (SALÓN)"
                           group="Salón"
                           assignee={getAssignee(selectedDay, `CUBRIR DESCANSOS (SALÓN)_${activeShift}`)}
@@ -3080,7 +3361,7 @@ export default function AsignacionDiariaTab() {
                       {/* Counter Line */}
                       <div className="w-full grid grid-cols-2 sm:grid-cols-7 gap-[0.3vh]">
                         <BoardSlot
-                          label="Delivery"
+                          label={t('actividades.daily.board_slot_delivery')}
                           stationKey="Uber + Salsas"
                           group="Salón"
                           assignee={getAssignee(selectedDay, `Uber + Salsas_${activeShift}`)}
@@ -3090,7 +3371,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Entrega"
+                          label={t('actividades.daily.board_slot_expo')}
                           stationKey="ENTREGA"
                           group="Salón"
                           assignee={getAssignee(selectedDay, `ENTREGA_${activeShift}`)}
@@ -3100,7 +3381,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Tacos"
+                          label={t('actividades.daily.board_slot_tacos')}
                           stationKey="TACOS"
                           group="Salón"
                           assignee={getAssignee(selectedDay, `TACOS_${activeShift}`)}
@@ -3110,7 +3391,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Burritos"
+                          label={t('actividades.daily.board_slot_burritos')}
                           stationKey="BURRITOS"
                           group="Salón"
                           assignee={getAssignee(selectedDay, `BURRITOS_${activeShift}`)}
@@ -3120,7 +3401,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Caja 3"
+                          label={t('actividades.daily.board_slot_register_3')}
                           stationKey="Caja 3"
                           group="Salón"
                           assignee={getAssignee(selectedDay, `Caja 3_${activeShift}`)}
@@ -3130,7 +3411,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Caja 2"
+                          label={t('actividades.daily.board_slot_register_2')}
                           stationKey="Caja 2"
                           group="Salón"
                           assignee={getAssignee(selectedDay, `Caja 2_${activeShift}`)}
@@ -3140,7 +3421,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Caja 1"
+                          label={t('actividades.daily.board_slot_register_1')}
                           stationKey="Caja 1 / Salón"
                           group="Salón"
                           assignee={getAssignee(selectedDay, `Caja 1 / Salón_${activeShift}`)}
@@ -3154,7 +3435,7 @@ export default function AsignacionDiariaTab() {
                       {/* Back Kitchen Line */}
                       <div className="w-full grid grid-cols-2 sm:grid-cols-4 gap-[0.3vh] mt-[0.2vh]">
                         <BoardSlot
-                          label="Carnes"
+                          label={t('actividades.daily.board_slot_meats')}
                           stationKey="CARNES"
                           group="Cocina"
                           assignee={getAssignee(selectedDay, `CARNES_${activeShift}`)}
@@ -3164,7 +3445,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Tortillas"
+                          label={t('actividades.daily.board_slot_tortillas')}
                           stationKey="TORTILLAS"
                           group="Cocina"
                           assignee={getAssignee(selectedDay, `TORTILLAS_${activeShift}`)}
@@ -3174,7 +3455,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Tortas / Mulitas"
+                          label={t('actividades.daily.board_slot_tortas_mulitas')}
                           stationKey="TORTAS/MULITAS"
                           group="Cocina"
                           assignee={getAssignee(selectedDay, `TORTAS/MULITAS_${activeShift}`)}
@@ -3184,7 +3465,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Tortas / Quesadillas"
+                          label={t('actividades.daily.board_slot_tortas_quesadillas')}
                           stationKey="TORTAS/QUESADILLAS"
                           group="Cocina"
                           assignee={getAssignee(selectedDay, `TORTAS/QUESADILLAS_${activeShift}`)}
@@ -3198,7 +3479,7 @@ export default function AsignacionDiariaTab() {
                       {/* Kitchen Bottom Line */}
                       <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-[0.3vh]">
                         <BoardSlot
-                          label="Preparación"
+                          label={t('actividades.daily.board_slot_prep')}
                           stationKey="PREPARACION"
                           group="Cocina"
                           assignee={getAssignee(selectedDay, `PREPARACION_${activeShift}`)}
@@ -3208,7 +3489,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Descansos"
+                          label={t('actividades.daily.board_slot_breaks')}
                           stationKey="CUBRIR DESCANSOS (COCINA)"
                           group="Cocina"
                           assignee={getAssignee(selectedDay, `CUBRIR DESCANSOS (COCINA)_${activeShift}`)}
@@ -3237,7 +3518,7 @@ export default function AsignacionDiariaTab() {
                       </div>
                       <div className="w-full grid grid-cols-2 sm:grid-cols-7 gap-[0.3vh] items-stretch">
                         <BoardSlot
-                          label="Ventanilla 1"
+                          label={t('actividades.daily.board_slot_window_1')}
                           stationKey="Ventana 1"
                           group="Drive-Thru"
                           assignee={getAssignee(selectedDay, `Ventana 1_${activeShift}`)}
@@ -3247,7 +3528,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Tortas / Quesadillas (DT)"
+                          label={t('actividades.daily.board_slot_tortas_quesadillas_dt')}
                           stationKey="TORTAS/QUESADILLAS (DT)"
                           group="Drive-Thru"
                           assignee={getAssignee(selectedDay, `TORTAS/QUESADILLAS (DT)_${activeShift}`)}
@@ -3257,7 +3538,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Descansos"
+                          label={t('actividades.daily.board_slot_breaks')}
                           stationKey="CUBRIR DESCANSOS (DT)"
                           group="Drive-Thru"
                           assignee={getAssignee(selectedDay, `CUBRIR DESCANSOS (DT)_${activeShift}`)}
@@ -3267,7 +3548,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Tacos / Burritos (DT)"
+                          label={t('actividades.daily.board_slot_tacos_burritos_dt')}
                           stationKey="TACOS/BURRITOS (DT)"
                           group="Drive-Thru"
                           assignee={getAssignee(selectedDay, `TACOS/BURRITOS (DT)_${activeShift}`)}
@@ -3277,7 +3558,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Ventanilla 2"
+                          label={t('actividades.daily.board_slot_window_2')}
                           stationKey="Ventana 2"
                           group="Drive-Thru"
                           assignee={getAssignee(selectedDay, `Ventana 2_${activeShift}`)}
@@ -3287,7 +3568,7 @@ export default function AsignacionDiariaTab() {
                           onClick={handleSlotClick}
                         />
                         <BoardSlot
-                          label="Ventanilla 2 (B)"
+                          label={t('actividades.daily.board_slot_window_2b')}
                           stationKey="Ventana 2 (B)"
                           group="Drive-Thru"
                           assignee={getAssignee(selectedDay, `Ventana 2 (B)_${activeShift}`)}
@@ -3300,26 +3581,32 @@ export default function AsignacionDiariaTab() {
                     </div>
                   )}
                 </div>
-                {/* Clock Status in bottom right */}
-                <div className="absolute bottom-2 right-4 flex items-center gap-2.5 opacity-60 pointer-events-none transform scale-75 origin-bottom-right">
+                {/* Subtle Live Indicator & America/Los_Angeles 12h Clock */}
+                <div className="absolute bottom-2 right-4 flex items-center gap-2.5 opacity-75 pointer-events-none transform scale-75 origin-bottom-right">
                   <div className="text-right flex items-center gap-1.5">
                     <span
                       className={`w-2 h-2 rounded-full ${
-                        authExpiredBanner ? 'bg-[#DA291C]' : 'bg-[#15803D]'
+                        authExpiredBanner
+                          ? 'bg-[#DA291C]'
+                          : realtimeConnected
+                            ? 'bg-[#15803D]'
+                            : 'bg-[#D99B00]'
                       }`}
                     />
                     <p
-                      className={`text-[9px] font-black uppercase tracking-[0.1em] font-mono ${
-                        authExpiredBanner ? 'text-[#DA291C]' : 'text-[#78716C] dark:text-[#A89F96]'
+                      className={`text-[10px] font-black uppercase tracking-[0.08em] font-mono ${
+                        authExpiredBanner ? 'text-[#DA291C]' : 'text-[#57534E] dark:text-[#A89F96]'
                       }`}
                     >
-                      {authExpiredBanner ? 'SYS STATUS: AUTH REQUIRED' : 'SYS STATUS: OK'}
+                      {authExpiredBanner
+                        ? t('actividades.daily.live_sync_auth_required')
+                        : `${t('actividades.daily.live_sync_status')}${lastLiveSyncAt ? ` · ${formatClock12hLA(lastLiveSyncAt)}` : ''}`}
                     </p>
                   </div>
                   <div className="w-px h-6 bg-[#D8D0C2] dark:bg-[#3A342F]" />
                   <div className="flex flex-col">
-                    <span className="text-2xl font-black text-[#171614] dark:text-[#FFFAF5] tracking-tighter leading-none tabular-nums">
-                      {format(liveNow, 'HH:mm')}
+                    <span className="text-xl font-black text-[#171614] dark:text-[#FFFAF5] tracking-tight leading-none tabular-nums whitespace-nowrap">
+                      {formatClock12hLA(liveNow)}
                     </span>
                   </div>
                 </div>
@@ -3550,31 +3837,53 @@ export default function AsignacionDiariaTab() {
                                 </p>
                               </div>
 
-                              {/* Action Buttons section */}
+                              {/* Action Buttons section (PIN-protected when Kiosk Lock is active) */}
                               {canEditAssignments && (
-                                <div className="flex flex-col gap-[1.2vh] mt-[1.5vh]">
-                                  {currentEmp && (
+                                <div className="flex flex-col gap-[1vh] mt-[1.5vh]">
+                                  {currentEmp && empAssignments.length > 1 && (
                                     <button
+                                      type="button"
+                                      data-no-touch-booster="true"
                                       onClick={() => {
                                         const targetKey = selectedSlotForCard.stationKey || selectedSlotForCard.label;
-                                        updateAssignment(
-                                          formatDateISO(selectedDay),
+                                        requestOrExecuteBoardAction({
+                                          type: 'remove_single',
                                           targetKey,
-                                          '',
-                                          currentAssignee?.station_group || getSectionForStation(targetKey),
-                                          { autoSave: true }
-                                        );
-                                        setSelectedSlotForCard(null);
+                                          group: currentAssignee?.station_group || getSectionForStation(targetKey),
+                                        });
+                                      }}
+                                      className="w-full flex items-center justify-center gap-2 py-[1.1vh] px-3 bg-[#FFFAF5] hover:bg-[#F3ECE0] text-[#57534E] border border-[#D8D0C2] dark:bg-[#292420] dark:hover:bg-[#3A342F] dark:text-[#D6CEC5] dark:border-[#3A342F] rounded-[1.2vh] font-extrabold uppercase tracking-wider transition-all shadow-2xs active:scale-95"
+                                      style={{ fontSize: 'clamp(10px, 1.2vh, 14px)' }}
+                                    >
+                                      <X className="w-[1.6vh] h-[1.6vh] min-w-[14px] min-h-[14px] flex-shrink-0" />
+                                      <span>{t('actividades.daily.remove_from_station')}</span>
+                                    </button>
+                                  )}
+                                  {currentEmp && (
+                                    <button
+                                      type="button"
+                                      data-no-touch-booster="true"
+                                      onClick={() => {
+                                        requestOrExecuteBoardAction({
+                                          type: 'mark_absent_all',
+                                          employeeId: String(currentEmp.id),
+                                        });
                                       }}
                                       className="w-full flex items-center justify-center gap-2 py-[1.3vh] px-3 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B01F15] border-2 border-[#DA291C]/35 dark:bg-[#DA291C]/15 dark:hover:bg-[#DA291C]/25 dark:text-[#FF8A80] dark:border-[#DA291C]/50 rounded-[1.2vh] font-black uppercase tracking-wider transition-all shadow-2xs active:scale-95"
                                       style={{ fontSize: 'clamp(11px, 1.3vh, 15px)' }}
                                     >
                                       <UserMinus className="w-[1.8vh] h-[1.8vh] min-w-[15px] min-h-[15px] flex-shrink-0" />
-                                      {t('actividades.daily.mark_absent')}
+                                      <span>
+                                        {empAssignments.length > 1
+                                          ? `${t('actividades.daily.mark_absent_all_stations')} (${empAssignments.length})`
+                                          : t('actividades.daily.mark_absent')}
+                                      </span>
                                     </button>
                                   )}
                                   <button
-                                    onClick={() => setIsReassigning(true)}
+                                    type="button"
+                                    data-no-touch-booster="true"
+                                    onClick={() => requestOrExecuteBoardAction({ type: 'change_person' })}
                                     className="w-full flex items-center justify-center gap-2 py-[1.3vh] px-3 bg-[#DA291C] hover:bg-[#B01F15] text-white rounded-[1.2vh] font-black uppercase tracking-wider transition-all shadow-sm active:scale-95"
                                     style={{ fontSize: 'clamp(11px, 1.3vh, 15px)' }}
                                   >
@@ -4183,26 +4492,36 @@ export default function AsignacionDiariaTab() {
 
             {/* Body */}
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 custom-scrollbar">
-              {/* Pilot Banner */}
-              <div
-                className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 ${
-                  isStorePilotActiveForActivitiesEmail(selectedStore)
-                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/50 text-emerald-800 dark:text-emerald-300'
-                    : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-300'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold">
-                  <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-                  <span>
-                    {isStorePilotActiveForActivitiesEmail(selectedStore)
-                      ? t('actividades.daily.pilot_active_badge')
-                      : t('actividades.daily.pilot_inactive_badge')}
-                  </span>
-                </div>
-                <span className="text-[11px] font-semibold opacity-80">
-                  {t('actividades.daily.preview_publish_subtitle')}
-                </span>
-              </div>
+              {/* Pilot Banner (reads authoritative server summary.pilotActive when preview payload arrives) */}
+              {(() => {
+                const resolvedPilotActive =
+                  typeof publishPreviewData?.summary?.pilotActive === 'boolean'
+                    ? publishPreviewData.summary.pilotActive
+                    : typeof publishPreviewData?.store?.pilot_active === 'boolean'
+                      ? publishPreviewData.store.pilot_active
+                      : isStorePilotActiveForActivitiesEmail(selectedStore);
+                return (
+                  <div
+                    className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 ${
+                      resolvedPilotActive
+                        ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/50 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold">
+                      <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                      <span>
+                        {resolvedPilotActive
+                          ? t('actividades.daily.pilot_active_badge')
+                          : t('actividades.daily.pilot_inactive_badge')}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold opacity-80">
+                      {t('actividades.daily.preview_publish_subtitle')}
+                    </span>
+                  </div>
+                );
+              })()}
 
               {publishPreviewLoading ? (
                 <SurpriseLoader size="sm" message={t('actividades.daily.loading')} />
@@ -4212,12 +4531,12 @@ export default function AsignacionDiariaTab() {
                 </div>
               ) : (
                 <>
-                  {/* Summary counters */}
+                  {/* Summary counters (matches publish-schedule API contract: withEmailCount, withoutEmailCount, shiftsCount) */}
                   {publishPreviewData?.summary && (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60">
                         <p className="text-[10px] font-bold uppercase text-slate-400">
-                          {language === 'es' ? 'Empleados c/ Turno' : 'Scheduled Staff'}
+                          {t('actividades.daily.preview_scheduled_staff')}
                         </p>
                         <p className="text-lg font-black text-slate-800 dark:text-white">
                           {publishPreviewData.summary.employeesCount ?? 0}
@@ -4225,26 +4544,26 @@ export default function AsignacionDiariaTab() {
                       </div>
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60">
                         <p className="text-[10px] font-bold uppercase text-slate-400">
-                          {language === 'es' ? 'Con Correo Válido' : 'Valid Emails'}
+                          {t('actividades.daily.preview_valid_emails')}
                         </p>
                         <p className="text-lg font-black text-emerald-600 dark:text-emerald-400">
-                          {publishPreviewData.summary.validEmailsCount ?? 0}
+                          {publishPreviewData.summary.withEmailCount ?? publishPreviewData.summary.validEmailsCount ?? 0}
                         </p>
                       </div>
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60">
                         <p className="text-[10px] font-bold uppercase text-slate-400">
-                          {language === 'es' ? 'Sin Correo' : 'Missing Email'}
+                          {t('actividades.daily.preview_missing_email')}
                         </p>
                         <p className="text-lg font-black text-amber-600 dark:text-amber-400">
-                          {publishPreviewData.summary.missingEmailsCount ?? 0}
+                          {publishPreviewData.summary.withoutEmailCount ?? publishPreviewData.summary.missingEmailsCount ?? 0}
                         </p>
                       </div>
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60">
                         <p className="text-[10px] font-bold uppercase text-slate-400">
-                          {language === 'es' ? 'Turnos Totales' : 'Total Shifts'}
+                          {t('actividades.daily.preview_total_shifts')}
                         </p>
                         <p className="text-lg font-black text-[#DA291C] dark:text-[#FF786E]">
-                          {publishPreviewData.summary.totalShifts ?? 0}
+                          {publishPreviewData.summary.shiftsCount ?? publishPreviewData.summary.totalShifts ?? 0}
                         </p>
                       </div>
                     </div>
@@ -4265,13 +4584,13 @@ export default function AsignacionDiariaTab() {
                             <p className="text-xs text-slate-500 dark:text-slate-400">
                               {empPrev.email || (
                                 <span className="text-rose-500 font-bold">
-                                  ⚠ {language === 'es' ? 'Sin correo registrado (no se enviará a buzón de respaldo)' : 'No email registered (will not fallback)'}
+                                  ⚠ {t('actividades.daily.preview_no_email_warning')}
                                 </span>
                               )}
                             </p>
                           </div>
                           <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#FEF2F2] dark:bg-[#DA291C]/20 text-[#B01F15] dark:text-[#FF8A80] border border-[#DA291C]/25 dark:border-[#DA291C]/45">
-                            {(empPrev.shifts || []).length} {language === 'es' ? 'turnos' : 'shifts'}
+                            {(empPrev.shifts || []).length} {t('actividades.daily.preview_shifts_unit')}
                           </span>
                         </div>
 
@@ -4283,7 +4602,7 @@ export default function AsignacionDiariaTab() {
                             >
                               <div className="flex items-center justify-between font-bold text-slate-800 dark:text-slate-200">
                                 <span>{sh.date}</span>
-                                <span>{sh.startTime} - {sh.endTime}</span>
+                                <span>{formatTimeTo12h(sh.startTime)} - {formatTimeTo12h(sh.endTime)}</span>
                               </div>
                               <div className="text-[11px] font-semibold text-[#DA291C] dark:text-[#FF786E]">
                                 {sh.stations?.length > 0
@@ -4292,11 +4611,18 @@ export default function AsignacionDiariaTab() {
                               </div>
                               {Array.isArray(sh.activities) && sh.activities.length > 0 && (
                                 <div className="pt-1 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-500 dark:text-slate-400">
-                                  {sh.activities.slice(0, 4).map((act: any, aIdx: number) => (
-                                    <div key={aIdx} className="truncate">
-                                      • {act.activity} {act.adjustedTime ? `(${act.adjustedTime.slice(0, 5)})` : ''}
-                                    </div>
-                                  ))}
+                                  {sh.activities.slice(0, 4).map((act: any, aIdx: number) => {
+                                    const cleanTime = act.effective_start_time
+                                      ? (act.formatted_time || act.adjustedTime || formatTimeTo12h(act.effective_start_time))
+                                      : act.adjustedTime && act.adjustedTime !== 'Sin hora'
+                                        ? act.adjustedTime
+                                        : t('actividades.checklist.no_time');
+                                    return (
+                                      <div key={aIdx} className="truncate">
+                                        • {act.activity || act.title} {cleanTime ? `(${cleanTime})` : ''}
+                                      </div>
+                                    );
+                                  })}
                                   {sh.activities.length > 4 && (
                                     <div className="italic text-slate-400">
                                       +{sh.activities.length - 4} {t('actividades.daily.more_activities')}
@@ -4318,63 +4644,26 @@ export default function AsignacionDiariaTab() {
         document.body
       )}
 
-      {/* ═══ MODAL AUTOMÁTICO: DESPERTAR TABLETA TRAS 3 HORAS DE INACTIVIDAD (PORTAL) ═══ */}
-      {typeof document !== 'undefined' && showWakeUpModal && createPortal(
-        <div
-          onClick={handleWakeUpTablet}
-          className="fixed inset-0 z-[100000] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-6 animate-in fade-in duration-300 cursor-pointer select-none"
-        >
-          <div
-            onClick={(e) => {
-              e.stopPropagation();
-              void handleWakeUpTablet();
-            }}
-            className="relative w-full max-w-xl rounded-3xl bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 border-2 border-amber-500/60 shadow-[0_0_80px_rgba(245,158,11,0.35)] p-8 text-center overflow-hidden"
-          >
-            <div className="mx-auto mb-5 w-20 h-20 rounded-full bg-amber-500/20 border-2 border-amber-400/60 flex items-center justify-center shadow-[0_0_35px_rgba(245,158,11,0.4)]">
-              <RefreshCw className={`w-10 h-10 text-amber-400 ${wakingUpTablet ? 'animate-spin' : ''}`} />
-            </div>
-
-            <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight uppercase mb-2">
-              {t('prep.wakeModalTitle')}
-            </h2>
-            <p className="text-sm sm:text-base text-slate-300 font-medium max-w-md mx-auto mb-6">
-              {t('prep.wakeModalSubtitle')}
-            </p>
-
-            <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 mb-6 text-left space-y-2.5">
-              <div className="flex items-center gap-3 text-xs sm:text-sm font-bold text-emerald-300">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>{t('prep.wakeModalCheck1')}</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs sm:text-sm font-bold text-amber-300">
-                <Clock className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>{t('prep.wakeModalCheck2')}</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs sm:text-sm font-bold text-cyan-300">
-                <Zap className="w-4 h-4 text-cyan-400 shrink-0" />
-                <span>{t('prep.wakeModalCheck3')}</span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              disabled={wakingUpTablet}
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleWakeUpTablet();
-              }}
-              className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-lg sm:text-xl uppercase tracking-wider shadow-[0_10px_30px_rgba(245,158,11,0.45)] active:scale-[0.98] transition-all flex items-center justify-center gap-3"
-            >
-              <RefreshCw className={`w-6 h-6 ${wakingUpTablet ? 'animate-spin' : ''}`} />
-              <span>{wakingUpTablet ? t('prep.wakingUpTablet') : t('prep.wakeUpTablet')}</span>
-            </button>
-
-            <p className="mt-4 text-[11px] font-bold uppercase tracking-widest text-amber-400/80 animate-pulse">
-              {t('prep.wakeModalTapHint')}
-            </p>
-          </div>
-        </div>,
+      {/* ═══ MODAL PIN GERENCIAL PARA SALIR O EDITAR EN MODO KIOSCO (PORTAL) ═══ */}
+      {typeof document !== 'undefined' && pinModalOpen && createPortal(
+        <ManagerExitPinModal
+          open={pinModalOpen}
+          mode="unlock"
+          isDark={document.documentElement.classList.contains('dark')}
+          storeId={selectedStore?.id ?? null}
+          storeName={selectedStore ? formatStoreName(selectedStore.name) : undefined}
+          onClose={() => {
+            setPinModalOpen(false);
+            pendingPinActionRef.current = null;
+          }}
+          onUnlocked={() => {
+            const action = pendingPinActionRef.current;
+            pendingPinActionRef.current = null;
+            if (action) {
+              executeProtectedBoardAction(action);
+            }
+          }}
+        />,
         document.body
       )}
 

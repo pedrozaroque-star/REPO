@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
+const MAX_CHECKLIST_GET_DAYS = 95
 import { getServerUser, authorizeStoreScope } from '@/lib/auth-server'
 import {
     fetchCompleteRangeAssignments,
@@ -48,6 +53,20 @@ export async function GET(req: Request) {
             start_date > end_date
         ) {
             return NextResponse.json({ error: 'Parámetros inválidos (store_id, checklist_date o start_date/end_date)' }, { status: 400 })
+        }
+
+        const getDiffDays = Math.round(
+            (new Date(`${end_date}T00:00:00Z`).getTime() - new Date(`${start_date}T00:00:00Z`).getTime()) /
+                (1000 * 60 * 60 * 24)
+        )
+        if (!Number.isFinite(getDiffDays) || getDiffDays > MAX_CHECKLIST_GET_DAYS) {
+            return NextResponse.json(
+                {
+                    error: `El rango de fechas excede el máximo permitido (${MAX_CHECKLIST_GET_DAYS} días)`,
+                    code: 'DATE_RANGE_TOO_LARGE',
+                },
+                { status: 400 }
+            )
         }
 
         let canonicalStoreFilter: string | null = null
@@ -171,6 +190,8 @@ export async function POST(req: Request) {
                 'admin',
                 'supervisor',
                 'manager',
+                'gerente',
+                'general_manager',
                 'asistente',
                 'assistant',
                 'shift_leader',

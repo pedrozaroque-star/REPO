@@ -15,6 +15,9 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 import { getServerUser, authorizeStoreScope } from '@/lib/auth-server'
 import {
     generateScheduleICS,
@@ -150,10 +153,10 @@ export async function GET(req: NextRequest) {
             `${empData.chosen_name || empData.first_name || ''} ${empData.last_name || ''}`.trim() ||
             'Empleado'
 
-        // 4. Query Published Shifts Strictly Scoped to Store & Employee
+        // 4. Query Published Shifts Strictly Scoped to Store & Employee (explicit scalar projection)
         let shiftsQuery = supabaseAdmin
             .from('shifts')
-            .select('*')
+            .select('id, employee_id, store_id, job_id, shift_date, start_time, end_time, status, is_open, is_callback, breaks_schedule')
             .eq('store_id', resolvedStoreGuid)
             .eq('employee_id', resolvedEmployeeId)
             .eq('status', 'published')
@@ -191,7 +194,7 @@ export async function GET(req: NextRequest) {
         const [assignmentsRes, proceduresRes, posActivitiesRes] = await Promise.all([
             supabaseAdmin
                 .from('station_assignments')
-                .select('assignment_date, main_station, sub_position, tasks, employee_id, store_id')
+                .select('assignment_date, main_station, sub_position, tasks, employee_id, store_id, is_closing')
                 .eq('store_id', resolvedStoreGuid)
                 .eq('employee_id', resolvedEmployeeId)
                 .in('assignment_date', dates),
@@ -289,7 +292,7 @@ export async function GET(req: NextRequest) {
                                 shiftStartTime: s.start_time,
                                 shiftEndTime: s.end_time,
                                 enforceShiftWindow: posPeriods.length > 1,
-                                isClosingShift: Boolean((s as any).is_closing || (a as any).is_closing),
+                                isClosingShift: Boolean(a.is_closing),
                             })
                         )
                     }
@@ -299,7 +302,7 @@ export async function GET(req: NextRequest) {
             const positionTitle =
                 stationLabels.length > 0
                     ? stationLabels.join(' + ')
-                    : s.job_title || s.role || ''
+                    : ''
 
             const mergedActivities = includeTasksForStore
                 ? mergeAndDeduplicateActivities(stationActivityLists)

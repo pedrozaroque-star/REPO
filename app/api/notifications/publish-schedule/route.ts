@@ -39,8 +39,11 @@
  */
 
 import { NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { supabaseAdmin } from '@/lib/supabase'
 import nodemailer from 'nodemailer'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import path from 'path'
@@ -224,13 +227,8 @@ export function classifyRecipientEmail(rawEmail: string | null | undefined): {
     return { deliverable: true, normalizedEmail: trimmed }
 }
 
-// Initialize clients
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co'
-const supabaseKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    'placeholder'
-const supabase = createClient(supabaseUrl, supabaseKey)
+// Reuse shared server-side singleton client (`server-db-protection.md` Law 6)
+const supabase = supabaseAdmin
 
 function hasGmailSendScope(rawScope: unknown): boolean {
     const scopes = String(rawScope || '')

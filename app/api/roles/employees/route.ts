@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 import { getServerUser, authorizeStoreScope, resolveCachedStore } from '@/lib/auth-server'
 import {
     getBusinessDateLA,
@@ -156,6 +159,80 @@ const NON_OPERATIONAL_JOB_TITLES = new Set([
 
 const EMPLOYEE_SELECT_COLUMNS =
     'id, toast_guid, first_name, last_name, chosen_name, email, deleted, store_ids, job_references'
+
+const DAY_SHIFT_SELECT_COLUMNS =
+    'id, employee_id, store_id, job_id, shift_date, start_time, end_time, status, is_open, is_callback, breaks_schedule'
+
+interface SharedRosterRefCacheEntry {
+    expiresAt: number
+    toastJobs: any[]
+    allUsers: any[]
+    allActiveEmployeesRaw: any[]
+}
+
+const SHARED_ROSTER_REF_TTL_MS = 3 * 60 * 1000
+let sharedRosterRefCache: SharedRosterRefCacheEntry | null = null
+let sharedRosterRefInFlight: Promise<SharedRosterRefCacheEntry> | null = null
+
+async function getSharedRosterReferenceData(): Promise<{
+    data: SharedRosterRefCacheEntry
+    cacheStatus: 'HIT' | 'MISS'
+}> {
+    const now = Date.now()
+    if (sharedRosterRefCache && sharedRosterRefCache.expiresAt > now) {
+        return { data: sharedRosterRefCache, cacheStatus: 'HIT' }
+    }
+    if (sharedRosterRefInFlight) {
+        const entry = await sharedRosterRefInFlight
+        return { data: entry, cacheStatus: 'HIT' }
+    }
+
+    const inFlightPromise = (async () => {
+        const [allActiveEmpsRes, allUsersRes, toastJobsRes] = await Promise.all([
+            fetchPaginatedRows<any>((offset, limit) =>
+                supabaseAdmin
+                    .from('toast_employees')
+                    .select(EMPLOYEE_SELECT_COLUMNS)
+                    .eq('deleted', false)
+                    .order('id', { ascending: true })
+                    .range(offset, offset + limit - 1)
+            ),
+            supabaseAdmin
+                .from('users')
+                .select('id, full_name, email, role, store_id, toast_guid, is_active'),
+            supabaseAdmin
+                .from('toast_jobs')
+                .select('id, guid, title'),
+        ])
+
+        if (allActiveEmpsRes.error) {
+            throw new Error(allActiveEmpsRes.error.message)
+        }
+        if (allUsersRes.error) {
+            throw new Error(allUsersRes.error.message)
+        }
+        if (toastJobsRes.error) {
+            throw new Error(toastJobsRes.error.message)
+        }
+
+        const entry: SharedRosterRefCacheEntry = {
+            expiresAt: Date.now() + SHARED_ROSTER_REF_TTL_MS,
+            toastJobs: toastJobsRes.data || [],
+            allUsers: allUsersRes.data || [],
+            allActiveEmployeesRaw: allActiveEmpsRes.data || [],
+        }
+        sharedRosterRefCache = entry
+        return entry
+    })().finally(() => {
+        if (sharedRosterRefInFlight === inFlightPromise) {
+            sharedRosterRefInFlight = null
+        }
+    })
+
+    sharedRosterRefInFlight = inFlightPromise
+    const entry = await inFlightPromise
+    return { data: entry, cacheStatus: 'MISS' }
+}
 
 function addDaysISO(dateStr: string, days: number): string {
     const d = new Date(`${dateStr}T12:00:00Z`)
@@ -396,7 +473,8 @@ export async function GET(req: Request) {
         const windowEnd = addDaysISO(targetDate, 14)
 
         // 1. Consultas paginadas por olas con concurrencia acotada (<= 3 por ola, Ley #2 server-db-protection)
-        const [shiftsWindowRes, assignWindowRes, allActiveEmpsRes] = await Promise.all([
+        // Referencias globales compartidas (`toast_employees`, `users`, `toast_jobs`) con caché single-flight TTL 3 min
+        const [shiftsWindowRes, assignWindowRes, sharedRefRes] = await Promise.all([
             fetchPaginatedRows<any>((offset, limit) =>
                 supabaseAdmin
                     .from('shifts')
@@ -419,22 +497,15 @@ export async function GET(req: Request) {
                     .order('id', { ascending: true })
                     .range(offset, offset + limit - 1)
             ),
-            fetchPaginatedRows<any>((offset, limit) =>
-                supabaseAdmin
-                    .from('toast_employees')
-                    .select(EMPLOYEE_SELECT_COLUMNS)
-                    .eq('deleted', false)
-                    .order('id', { ascending: true })
-                    .range(offset, offset + limit - 1)
-            ),
+            getSharedRosterReferenceData(),
         ])
 
-        const [dayShiftsRes, schedulesWindowRes, allUsersRes] = await Promise.all([
+        const [dayShiftsRes, schedulesWindowRes] = await Promise.all([
             includeShifts
                 ? fetchPaginatedRows<any>((offset, limit) =>
                       supabaseAdmin
                           .from('shifts')
-                          .select('*')
+                          .select(DAY_SHIFT_SELECT_COLUMNS)
                           .eq('store_id', canonicalStoreGuid)
                           .eq('shift_date', targetDate)
                           .order('start_time', { ascending: true })
@@ -455,14 +526,7 @@ export async function GET(req: Request) {
                           .range(offset, offset + limit - 1)
                   )
                 : Promise.resolve({ data: [] as any[], error: null }),
-            supabaseAdmin
-                .from('users')
-                .select('id, full_name, email, role, store_id, toast_guid, is_active'),
         ])
-
-        const toastJobsRes = await supabaseAdmin
-            .from('toast_jobs')
-            .select('id, guid, title')
 
         if (shiftsWindowRes.error) {
             return NextResponse.json({ error: shiftsWindowRes.error.message }, { status: 500 })
@@ -473,9 +537,11 @@ export async function GET(req: Request) {
         if (assignWindowRes.error) {
             return NextResponse.json({ error: assignWindowRes.error.message }, { status: 500 })
         }
-        if (allActiveEmpsRes.error) {
-            return NextResponse.json({ error: allActiveEmpsRes.error.message }, { status: 500 })
-        }
+
+        const { data: sharedRef, cacheStatus: rosterRefCacheStatus } = sharedRefRes
+        const allActiveEmpsRes = { data: sharedRef.allActiveEmployeesRaw, error: null }
+        const allUsersRes = { data: sharedRef.allUsers, error: null }
+        const toastJobsRes = { data: sharedRef.toastJobs, error: null }
 
         // Mapa de títulos de puesto en Toast (`toast_jobs`)
         const jobTitleByKey = new Map<string, string>()
@@ -827,6 +893,7 @@ export async function GET(req: Request) {
 
         const headers = {
             'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'X-Roster-Ref-Cache': rosterRefCacheStatus,
         }
 
         if (includeShifts) {

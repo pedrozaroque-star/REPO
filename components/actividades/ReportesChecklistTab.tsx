@@ -34,8 +34,10 @@ import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
 
 import { useAuth } from '@/components/ProtectedRoute'
+import { getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner'
 import {
   extractCatalogProceduresPayload,
+  getBusinessDateLA,
   parseStrictChecklistShiftType,
   resolveStoreCatalogActivitiesForDay,
 } from '@/lib/actividades-resolution'
@@ -111,58 +113,51 @@ interface DayReport {
   shifts: ShiftStats[]
 }
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
+// ─── Helpers (strictly America/Los_Angeles + UTC-noon date arithmetic — immune to device TZ) ──
+function addDaysToISO(dateStr: string, offsetDays: number): string {
+  const d = new Date(`${dateStr}T12:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + offsetDays)
+  return d.toISOString().slice(0, 10)
+}
+
 function getBusinessDate(offset = 0): string {
-  const la = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }))
-  if (la.getHours() < 6) la.setDate(la.getDate() - 1)
-  la.setDate(la.getDate() + offset)
-  return `${la.getFullYear()}-${String(la.getMonth() + 1).padStart(2, '0')}-${String(la.getDate()).padStart(2, '0')}`
+  const todayLa = getBusinessDateLA()
+  return offset === 0 ? todayLa : addDaysToISO(todayLa, offset)
 }
 
 function getDayNameForDate(dateStr: string): string {
-  const d = new Date(dateStr + 'T12:00:00')
+  const d = new Date(`${dateStr}T12:00:00Z`)
   const days = ['Domingo', 'Lunes', 'Martes', 'Miercoles', 'Jueves', 'Viernes', 'Sabado']
-  return days[d.getDay()]
-}
-
-function isFreqMatch(paFrequency: string, dayName: string): boolean {
-  if (!paFrequency) return false
-  const freqLower = paFrequency.toLowerCase()
-  if (freqLower === 'diario') return true
-  const dayNameLower = dayName.toLowerCase()
-  if (freqLower === dayNameLower) return true
-  const dayVariants: Record<string, string[]> = {
-    'lunes': ['lunes'],
-    'martes': ['martes'],
-    'miercoles': ['miercoles', 'miércoles'],
-    'jueves': ['jueves'],
-    'viernes': ['viernes'],
-    'sabado': ['sabado', 'sábado'],
-    'domingo': ['domingo'],
-  }
-  const variants = dayVariants[dayNameLower] || [dayNameLower]
-  return variants.some(v => freqLower.includes(v))
+  return days[d.getUTCDay()]
 }
 
 function formatDateDisplay(dateStr: string): string {
-  const d = new Date(dateStr + 'T12:00:00')
+  const d = new Date(`${dateStr}T12:00:00Z`)
   const months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
-  return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`
+  return `${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`
 }
 
 function getWeekDates(centerDate: string): string[] {
-  const d = new Date(centerDate + 'T12:00:00')
-  const dayOfWeek = d.getDay()
-  const monday = new Date(d)
-  monday.setDate(d.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1))
+  const d = new Date(`${centerDate}T12:00:00Z`)
+  const dayOfWeek = d.getUTCDay()
+  const mondayOffset = dayOfWeek === 0 ? -6 : 1 - dayOfWeek
   const dates: string[] = []
   for (let i = 0; i < 7; i++) {
-    const day = new Date(monday)
-    day.setDate(monday.getDate() + i)
-    dates.push(`${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`)
+    dates.push(addDaysToISO(centerDate, mondayOffset + i))
   }
   return dates
 }
+
+const REPORT_STORE_BOUND_ROLES = [
+  'manager',
+  'gerente',
+  'general_manager',
+  'asistente',
+  'assistant',
+  'shift_leader',
+  'shift leader',
+  'shiftleader',
+]
 
 function getPercentColor(pct: number): string {
   if (pct >= 90) return '#16a34a'
@@ -188,14 +183,18 @@ function getPercentEmoji(pct: number): string {
 // ─── Component ───────────────────────────────────────────────────────────────
 export default function ReportesChecklistTab() {
   const { t } = useLanguage()
-  const { user } = useAuth()
+  const { user, loading: authLoading } = useAuth()
 
-  const userRole = (user?.role || 'user').toLowerCase()
-  // En reportes comparativos la lectura está abierta para todos los roles con acceso al reporte (Fase 0 item 10)
-  const canChangeStore = true
+  const userRole = (user?.role || 'user').trim().toLowerCase()
+  const isGlobalRole = ['admin', 'supervisor'].includes(userRole)
+  const isStoreBoundRole = REPORT_STORE_BOUND_ROLES.includes(userRole)
+  // Global roles can inspect ALL + any single store; store-bound roles can toggle between their own store and ALL comparative ranking (preventing 403 cross-store single-store requests)
+  const canChangeStore = isGlobalRole || isStoreBoundRole
 
   const [stores, setStores] = useState<StoreInfo[]>([])
   const [selectedStoreId, setSelectedStoreId] = useState<string>('ALL')
+  const [ownStoreId, setOwnStoreId] = useState<string | null>(null)
+  const [storeScopeHydrated, setStoreScopeHydrated] = useState(false)
   const [procedures, setProcedures] = useState<Procedure[]>([])
   const [completions, setCompletions] = useState<CompletionRecord[]>([])
   const [selectedDate, setSelectedDate] = useState(getBusinessDate())
@@ -207,34 +206,67 @@ export default function ReportesChecklistTab() {
   const todayBizDate = useMemo(() => getBusinessDate(), [])
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate])
 
-  // ─── Fetch stores ──────────────────────────────────────────────────────
+  // ─── Fetch active stores ONCE on mount ─────────────────────────────────
   useEffect(() => {
+    let cancelled = false
     async function load() {
       const { data } = await supabase
         .from('stores')
         .select('id, name, external_id, opening_time, closing_time, weekly_hours, has_drive_thru')
         .eq('is_active', true)
         .order('name')
+      if (cancelled) return
       if (data) {
         const sorted = sortStoresAlphabetically(
           (data as StoreInfo[]).map((s) => ({ ...s, name: formatStoreDisplayName(s.name) })),
           (s) => s.name
         )
         setStores(sorted)
-        if (userRole === 'manager' && user?.store_id) {
-          const store = data.find(s => String(s.id) === String(user.store_id) || s.external_id === String(user.store_id))
-          if (store) setSelectedStoreId(String(store.id))
-        }
       }
     }
-    load()
-  }, [userRole, user])
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // ─── Hydrate store scope strictly AFTER auth + active stores resolve (avoids premature store_id=ALL fan-out) ──
+  useEffect(() => {
+    if (authLoading || stores.length === 0) return
+
+    const findMatchingStore = (candidate: string | number | null | undefined): StoreInfo | undefined => {
+      if (candidate === null || candidate === undefined) return undefined
+      const needle = String(candidate).trim()
+      if (!needle) return undefined
+      return stores.find((s) => String(s.id) === needle || s.external_id === needle)
+    }
+
+    const matchedOwn =
+      findMatchingStore(user?.store_id) ||
+      (Array.isArray(user?.store_ids)
+        ? user!.store_ids.map((id) => findMatchingStore(id)).find(Boolean)
+        : undefined)
+
+    if (matchedOwn) {
+      setOwnStoreId(String(matchedOwn.id))
+      if (isStoreBoundRole && !storeScopeHydrated) {
+        setSelectedStoreId(String(matchedOwn.id))
+      }
+    }
+    if (!storeScopeHydrated) {
+      setStoreScopeHydrated(true)
+    }
+  }, [authLoading, stores, user?.store_id, user?.store_ids, isStoreBoundRole, storeScopeHydrated])
 
   // ─── Fetch procedures (con soporte dual de envoltorio de API y fallback fail-closed) ──
   useEffect(() => {
     async function load() {
       try {
-        const res = await fetch('/api/procedimientos')
+        const res = await fetch('/api/procedimientos', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: getTabletNoCacheHeaders(),
+        })
         if (res.ok) {
           const payload = await res.json()
           const extracted = extractCatalogProceduresPayload<Procedure>(payload)
@@ -260,7 +292,7 @@ export default function ReportesChecklistTab() {
   }, [])
 
   // ─── Fetch completions for date range (compuerta fail-closed Hallazgo E) ──
-  const fetchCompletions = useCallback(async () => {
+  const fetchCompletions = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     setReportError(null)
     try {
@@ -274,7 +306,13 @@ export default function ReportesChecklistTab() {
           : 'ALL'
 
       const apiRes = await fetch(
-        `/api/roles/checklist?store_id=${encodeURIComponent(targetStoreParam)}&start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`
+        `/api/roles/checklist?store_id=${encodeURIComponent(targetStoreParam)}&start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`,
+        {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: getTabletNoCacheHeaders(),
+          signal,
+        }
       )
       if (!apiRes.ok) {
         const errBody = await apiRes.json().catch(() => ({}))
@@ -288,14 +326,18 @@ export default function ReportesChecklistTab() {
       const apiRows = await apiRes.json()
       setCompletions(Array.isArray(apiRows) ? apiRows : [])
     } catch (err: any) {
+      if (err?.name === 'AbortError') return
       setReportError(err?.message || 'Error de red al consultar completados del checklist.')
     }
     setLoading(false)
   }, [selectedDate, selectedStoreId, stores, viewMode, weekDates])
 
   useEffect(() => {
-    if (stores.length > 0) fetchCompletions()
-  }, [fetchCompletions, stores])
+    if (!storeScopeHydrated || stores.length === 0) return
+    const controller = new AbortController()
+    void fetchCompletions(controller.signal)
+    return () => controller.abort()
+  }, [fetchCompletions, storeScopeHydrated, stores])
 
   // ─── Compute report for a specific date + store (Motor Unificado A01–A05, A07, A26, Hallazgo E) ──
   const computeDayReportForStore = useCallback((date: string, store: StoreInfo): DayReport => {
@@ -376,12 +418,18 @@ export default function ReportesChecklistTab() {
       let total = 0
       let completed = 0
       const missingCountById = new Map<string, { item: MissingActivityItem; count: number }>()
+      const applicableStoresById = new Map<string, number>()
+
       allReports.forEach(r => {
         const s = r.shifts.find(x => x.shift === shift)
         if (s) {
           total += s.total
           completed += s.completed
+          s.completedItems.forEach(ci => {
+            applicableStoresById.set(ci.id, (applicableStoresById.get(ci.id) || 0) + 1)
+          })
           s.missingItems.forEach(mi => {
+            applicableStoresById.set(mi.id, (applicableStoresById.get(mi.id) || 0) + 1)
             const prev = missingCountById.get(mi.id)
             if (prev) {
               prev.count += 1
@@ -393,10 +441,13 @@ export default function ReportesChecklistTab() {
       })
       const aggregatedMissingItems = Array.from(missingCountById.values())
         .sort((a, b) => b.count - a.count)
-        .map(({ item, count }) => ({
-          ...item,
-          activity: `${item.activity} (${count}/${stores.length})`,
-        }))
+        .map(({ item, count }) => {
+          const denominator = applicableStoresById.get(item.id) || stores.length
+          return {
+            ...item,
+            activity: `${item.activity} (${count}/${denominator})`,
+          }
+        })
       return {
         shift,
         total,
@@ -457,9 +508,10 @@ export default function ReportesChecklistTab() {
     }).sort((a, b) => b.percent - a.percent)
   }, [stores, weekDates, selectedStoreId, computeDayReportForStore])
 
-  // ─── Omitted Activity Patterns (Phase 3) ───────────────────────────────
+  // ─── Omitted Activity Patterns (Phase 3 — exact applicable denominator per activity) ───
   const omittedPatterns = useMemo(() => {
     const counts = new Map<string, { id: string; activity: string; shift: string; start_time?: string; count: number; maxPossible: number }>()
+    const applicableById = new Map<string, number>()
     const targetDates = viewMode === 'week' ? weekDates : [selectedDate]
     const targetStores = selectedStoreId === 'ALL' ? stores : selectedStore ? [selectedStore] : []
 
@@ -467,11 +519,14 @@ export default function ReportesChecklistTab() {
       targetStores.forEach(store => {
         const rep = computeDayReportForStore(date, store)
         rep.shifts.forEach(s => {
+          s.completedItems.forEach(ci => {
+            applicableById.set(ci.id, (applicableById.get(ci.id) || 0) + 1)
+          })
           s.missingItems.forEach(mi => {
+            applicableById.set(mi.id, (applicableById.get(mi.id) || 0) + 1)
             const prev = counts.get(mi.id)
             if (prev) {
               prev.count += 1
-              prev.maxPossible += 1
             } else {
               counts.set(mi.id, {
                 id: mi.id,
@@ -479,13 +534,17 @@ export default function ReportesChecklistTab() {
                 shift: mi.shift,
                 start_time: mi.start_time,
                 count: 1,
-                maxPossible: targetDates.length * targetStores.length,
+                maxPossible: 0,
               })
             }
           })
         })
       })
     })
+
+    for (const entry of counts.values()) {
+      entry.maxPossible = applicableById.get(entry.id) || entry.count
+    }
 
     return Array.from(counts.values())
       .sort((a, b) => b.count - a.count)
@@ -494,9 +553,7 @@ export default function ReportesChecklistTab() {
 
   // ─── Navigation ────────────────────────────────────────────────────────
   const navigateDate = (offset: number) => {
-    const d = new Date(selectedDate + 'T12:00:00')
-    d.setDate(d.getDate() + (viewMode === 'week' ? offset * 7 : offset))
-    setSelectedDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)
+    setSelectedDate(prev => addDaysToISO(prev, viewMode === 'week' ? offset * 7 : offset))
   }
 
   // ─── Shift labels ──────────────────────────────────────────────────────
@@ -574,11 +631,17 @@ export default function ReportesChecklistTab() {
           </button>
         </div>
 
-        {/* Store Selector */}
+        {/* Store Selector (store-bound roles only see ALL comparative + their own store to prevent 403 cross-store fetches) */}
         <select
           value={selectedStoreId}
           disabled={!canChangeStore}
-          onChange={e => setSelectedStoreId(e.target.value)}
+          onChange={e => {
+            const nextVal = e.target.value
+            if (!isGlobalRole && nextVal !== 'ALL' && ownStoreId && nextVal !== ownStoreId) {
+              return
+            }
+            setSelectedStoreId(nextVal)
+          }}
           style={{
             padding: '8px 14px', borderRadius: '10px', border: '1px solid #e2e8f0',
             background: '#fff', color: '#334155', fontSize: '13px', fontWeight: 500,
@@ -587,7 +650,12 @@ export default function ReportesChecklistTab() {
           }}
         >
           <option value="ALL">🏢 {t('actividades.reports.all_stores')}</option>
-          {stores.map(s => (
+          {(isGlobalRole
+            ? stores
+            : ownStoreId
+              ? stores.filter(s => String(s.id) === ownStoreId)
+              : []
+          ).map(s => (
             <option key={s.id} value={String(s.id)}>{s.name}</option>
           ))}
         </select>
@@ -877,7 +945,7 @@ export default function ReportesChecklistTab() {
                     {getDayNameForDate(wr.date).substring(0, 3)}
                   </div>
                   <div style={{ fontSize: '20px', fontWeight: 700, color: isToday ? '#ea580c' : '#1e293b', marginBottom: '8px' }}>
-                    {new Date(wr.date + 'T12:00:00').getDate()}
+                    {new Date(`${wr.date}T12:00:00Z`).getUTCDate()}
                   </div>
                   {/* Mini circular progress */}
                   <div style={{ position: 'relative', width: '48px', height: '48px', margin: '0 auto 6px' }}>
@@ -936,7 +1004,7 @@ export default function ReportesChecklistTab() {
                     borderBottom: '1px solid #f1f5f9',
                   }}>
                     <td style={{ padding: '10px 16px', fontWeight: 600, color: '#1e293b' }}>
-                      {getDayNameForDate(wr.date).substring(0, 3)} {new Date(wr.date + 'T12:00:00').getDate()}
+                      {getDayNameForDate(wr.date).substring(0, 3)} {new Date(`${wr.date}T12:00:00Z`).getUTCDate()}
                       {wr.date === todayBizDate && <span style={{ marginLeft: '6px', fontSize: '10px', color: '#ea580c', fontWeight: 700 }}>{t('actividades.reports.today')}</span>}
                     </td>
                     {wr.shifts.map(s => (

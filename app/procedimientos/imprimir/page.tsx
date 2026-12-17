@@ -5,11 +5,14 @@
  * @description Vista de impresión física y exportación a PDF del Manual de Operaciones / Catálogo de Procedimientos de Tacos Gavilan.
  * @businessRules
  *   - Respeta estrictamente el nombre oficial de la marca: "Tacos Gavilan" (sin "El").
+ *   - Soporta selector de sucursal con cálculo en vivo de desfases horarios (`calculateStoreOffsetsForDate` + `applyTimeOffset`)
+ *     y overrides específicos por tienda (`overrides.stores[storeId]` sin doble desplazamiento).
+ *   - Aplica `sanitizeUnsafeProcedureDescription` sobre cada descripción antes de imprimir.
  *   - Filtra actividades por Turno (Apertura, Regular, Cierre), Modelo de Tienda (Regular, Drive-Thru, Ambos) y Día de la semana.
- *   - Aplica normalización sin tildes para asegurar coincidencia de días como "Miércoles" y "Sábado".
+ *   - 100% bilingüe ES/EN vía `useLanguage()`.
  * @dataFlow
- *   - Consulta Supabase `operating_procedures` excluyendo `role === 'ROLES_MODULE'`.
- *   - Recibe filtros vía URL query parameters (`shift`, `day`, `model`).
+ *   - Consulta `stores` activas y `operating_procedures` excluyendo `role === 'ROLES_MODULE'`.
+ *   - Recibe filtros vía URL query parameters (`shift`, `day`, `model`, `store_id`).
  * @notes
  *   - Diseñado con estilos `@media print` para salto de página limpio y contraste óptimo en papel.
  */
@@ -18,67 +21,133 @@ import { useEffect, useState, useMemo, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { useLanguage } from '@/lib/i18n';
-import { Printer, ArrowLeft, Clock, Users, Calendar, Building2, Car } from 'lucide-react';
+import { Printer, ArrowLeft, Building2 } from 'lucide-react';
 import SurpriseLoader from '@/components/SurpriseLoader';
+import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
+import {
+  applyTimeOffset,
+  calculateStoreOffsetsForDate,
+  parseTimeToMinutesStrict,
+  type StoreDayHours,
+} from '@/lib/store-time-offset';
+import {
+  getBusinessDateLA,
+  getStoreOverrideForProcedure,
+  isStoreModelMatch,
+  sanitizeUnsafeProcedureDescription,
+} from '@/lib/actividades-resolution';
 
 interface Procedure {
   id: string;
-  start_time: string;
-  duration_minutes: number;
+  start_time: string | null;
+  duration_minutes: number | null;
   activity: string;
   shift_type: string;
   frequency: string;
-  role: string;
-  description: string;
+  role: string | null;
+  description: string | null;
   overrides?: any;
-  store_model?: string;
-  shift?: string;
+  store_model?: string | null;
+  shift?: string | null;
+}
+
+interface StoreRow {
+  id: number;
+  name: string;
+  external_id: string;
+  opening_time?: string | null;
+  closing_time?: string | null;
+  weekly_hours?: StoreDayHours[] | string | null;
+  has_drive_thru?: boolean | null;
+}
+
+function getReferenceDateForDayFilter(dayFilter: string): string {
+  const baseDateStr = getBusinessDateLA();
+  if (!dayFilter || dayFilter.toLowerCase() === 'diario') return baseDateStr;
+  const norm = dayFilter.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const targetDowMap: Record<string, number> = {
+    domingo: 0,
+    lunes: 1,
+    martes: 2,
+    miercoles: 3,
+    jueves: 4,
+    viernes: 5,
+    sabado: 6,
+  };
+  const targetDow = targetDowMap[norm];
+  if (targetDow === undefined) return baseDateStr;
+  const d = new Date(`${baseDateStr}T12:00:00Z`);
+  const diff = (targetDow - d.getUTCDay() + 7) % 7;
+  d.setUTCDate(d.getUTCDate() + diff);
+  return d.toISOString().slice(0, 10);
+}
+
+function normalizeExplicitHHMMSS(raw: string): string {
+  const parts = raw.trim().split(':');
+  const hh = String(parseInt(parts[0] || '0', 10)).padStart(2, '0');
+  const mm = String(parseInt(parts[1] || '0', 10)).padStart(2, '0');
+  const ss = parts[2] !== undefined ? String(parseInt(parts[2] || '0', 10)).padStart(2, '0') : '00';
+  return `${hh}:${mm}:${ss}`;
 }
 
 function PrintProceduresContent() {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const searchParams = useSearchParams();
 
   // Load filter parameters
   const filterShift = searchParams.get('shift') || 'Todos';
   const filterDay = searchParams.get('day') || 'Diario';
   const filterModel = searchParams.get('model') || 'Todos';
+  const initialStoreParam = searchParams.get('store_id') || 'ALL';
 
   const [procedures, setProcedures] = useState<Procedure[]>([]);
+  const [stores, setStores] = useState<StoreRow[]>([]);
+  const [selectedStoreId, setSelectedStoreId] = useState<string>(initialStoreParam);
   const [loading, setLoading] = useState(true);
 
-  // ═══════════════════════════════════════
-  // Sorting: día laboral 6 AM → 5:59 AM (sin hora al final: 9999)
-  // ═══════════════════════════════════════
-  const getSortValue = (timeStr: string) => {
+  const getSortValue = (timeStr?: string | null) => {
     if (!timeStr) return 9999;
     const [h, m] = timeStr.split(':').map(Number);
+    if (Number.isNaN(h) || Number.isNaN(m)) return 9999;
     const effectiveHour = h >= 6 ? h : h + 24;
     return effectiveHour * 60 + m;
-  };
-
-  const sortProcedures = (data: Procedure[]) => {
-    return [...data].sort((a, b) => {
-      const timeDiff = getSortValue(a.start_time) - getSortValue(b.start_time);
-      if (timeDiff !== 0) return timeDiff;
-      const aOrder = a.overrides?.order_index || 0;
-      const bOrder = b.overrides?.order_index || 0;
-      return aOrder - bOrder;
-    });
   };
 
   useEffect(() => {
     async function load() {
       try {
         setLoading(true);
-        const { data, error } = await supabase
-          .from('operating_procedures')
-          .select('*');
+        const [procRes, storesRes] = await Promise.all([
+          supabase
+            .from('operating_procedures')
+            .select('id, start_time, duration_minutes, activity, shift_type, frequency, role, description, overrides, store_model, shift'),
+          supabase
+            .from('stores')
+            .select('id, name, external_id, opening_time, closing_time, weekly_hours, has_drive_thru')
+            .eq('is_active', true)
+            .order('name'),
+        ]);
 
-        if (error) throw error;
+        if (procRes.error) throw procRes.error;
+        const filteredData = (procRes.data || []).filter((p: any) => p.role !== 'ROLES_MODULE');
+        setProcedures(filteredData as Procedure[]);
 
-        const filteredData = (data || []).filter(p => p.role !== 'ROLES_MODULE');
-        setProcedures(sortProcedures(filteredData));
+        if (storesRes.data) {
+          const sortedStores = sortStoresAlphabetically(
+            (storesRes.data as StoreRow[]).map((s) => ({
+              ...s,
+              name: formatStoreDisplayName(s.name),
+            })),
+            (s) => s.name
+          );
+          setStores(sortedStores);
+          if (initialStoreParam && initialStoreParam !== 'ALL') {
+            const matched = sortedStores.find(
+              (s) => String(s.id) === initialStoreParam || s.external_id === initialStoreParam
+            );
+            if (matched) setSelectedStoreId(String(matched.id));
+          }
+        }
       } catch (error) {
         console.error('Error loading procedures:', error);
       } finally {
@@ -86,32 +155,103 @@ function PrintProceduresContent() {
       }
     }
     load();
-  }, []);
+  }, [initialStoreParam]);
 
-  // ═══════════════════════════════════════
-  // Apply exactly the same filters
-  // ═══════════════════════════════════════
+  const selectedStore = useMemo(() => {
+    if (!selectedStoreId || selectedStoreId === 'ALL') return null;
+    return stores.find((s) => String(s.id) === selectedStoreId || s.external_id === selectedStoreId) || null;
+  }, [stores, selectedStoreId]);
+
+  const referenceDateStr = useMemo(() => getReferenceDateForDayFilter(filterDay), [filterDay]);
+
+  const storeOffsets = useMemo(() => {
+    if (!selectedStore) return null;
+    return calculateStoreOffsetsForDate(selectedStore, referenceDateStr);
+  }, [selectedStore, referenceDateStr]);
+
+  // Apply store overrides, live per-store time offsets, safety description sanitization, and filters
   const filteredProcedures = useMemo(() => {
-    return procedures.filter(p => {
-      // 1. Shift Category filter
-      if (filterShift !== 'Todos' && p.shift_type !== filterShift) return false;
+    const normalize = (str: string) =>
+      str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
 
-      // 2. Store Model filter
+    const resolved: Procedure[] = [];
+
+    for (const p of procedures) {
+      const storeOv = selectedStore ? getStoreOverrideForProcedure(p as any, selectedStore) : undefined;
+      if (storeOv?.disabled === true || storeOv?.enabled === false) continue;
+
+      const effectiveCategory = (storeOv?.shift_type || p.shift_type || 'Regular').trim();
+      const effectiveFreq = (storeOv?.frequency || p.frequency || 'Diario').trim();
+      const effectiveModel =
+        storeOv?.store_model && String(storeOv.store_model).trim()
+          ? String(storeOv.store_model).trim()
+          : p.store_model || 'AMBOS';
+
+      // 1. Shift Category filter
+      if (filterShift !== 'Todos' && effectiveCategory !== filterShift) continue;
+
+      // 2. Store Model filter (respects selectedStore.has_drive_thru when a specific store is chosen)
+      if (selectedStore) {
+        if (!isStoreModelMatch(effectiveModel, Boolean(selectedStore.has_drive_thru))) continue;
+      }
       if (filterModel !== 'Todos') {
-        const model = p.store_model || 'AMBOS';
-        if (model !== 'AMBOS' && model !== filterModel) return false;
+        if (effectiveModel !== 'AMBOS' && effectiveModel !== filterModel) continue;
       }
 
       // 3. Day filter
-      if (filterDay === 'Diario') return true;
-      const normalize = (str: string) => str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
-      const freqNorm = normalize(p.frequency || '');
-      if (freqNorm === 'DIARIO') return true;
-      return freqNorm.includes(normalize(filterDay));
-    });
-  }, [procedures, filterShift, filterDay, filterModel]);
+      if (filterDay !== 'Diario') {
+        const freqNorm = normalize(effectiveFreq);
+        if (freqNorm !== 'DIARIO' && !freqNorm.includes(normalize(filterDay))) continue;
+      }
 
-  // Group by shift_type
+      const effectiveTitle = (storeOv?.activity || p.activity || '').trim();
+      const rawDesc = storeOv?.description ?? p.description ?? '';
+      const safeDesc = sanitizeUnsafeProcedureDescription(rawDesc);
+
+      const hasExplicitStoreTime =
+        storeOv?.start_time !== undefined &&
+        storeOv?.start_time !== null &&
+        parseTimeToMinutesStrict(storeOv.start_time) !== null;
+
+      let effectiveStartTime = p.start_time || null;
+      if (hasExplicitStoreTime) {
+        effectiveStartTime = normalizeExplicitHHMMSS(storeOv!.start_time!);
+      } else if (selectedStore && storeOffsets && p.start_time) {
+        effectiveStartTime =
+          applyTimeOffset(p.start_time, effectiveCategory, storeOffsets, {
+            activityId: p.id,
+            activityTitle: effectiveTitle,
+            overrides: p.overrides,
+          }) || p.start_time;
+      }
+
+      const rawDur = storeOv?.duration_minutes ?? p.duration_minutes;
+      const effectiveDuration =
+        rawDur !== null && rawDur !== undefined && Number.isFinite(Number(rawDur))
+          ? Number(rawDur)
+          : null;
+
+      resolved.push({
+        ...p,
+        activity: effectiveTitle || p.activity,
+        description: safeDesc,
+        shift_type: effectiveCategory,
+        frequency: effectiveFreq,
+        store_model: effectiveModel,
+        start_time: effectiveStartTime,
+        duration_minutes: effectiveDuration,
+      });
+    }
+
+    return resolved.sort((a, b) => {
+      const timeDiff = getSortValue(a.start_time) - getSortValue(b.start_time);
+      if (timeDiff !== 0) return timeDiff;
+      const aOrder = a.overrides?.order_index || 0;
+      const bOrder = b.overrides?.order_index || 0;
+      return aOrder - bOrder;
+    });
+  }, [procedures, selectedStore, storeOffsets, filterShift, filterDay, filterModel]);
+
   const groupedProcedures = useMemo(() => {
     return filteredProcedures.reduce((acc, proc) => {
       if (!acc[proc.shift_type]) acc[proc.shift_type] = [];
@@ -120,7 +260,6 @@ function PrintProceduresContent() {
     }, {} as Record<string, Procedure[]>);
   }, [filteredProcedures]);
 
-  // Time formatter helpers
   const formatSingleTime = (hours: number, mins: number) => {
     const ampm = (hours % 24) >= 12 ? 'PM' : 'AM';
     let displayHour = hours % 12;
@@ -129,32 +268,39 @@ function PrintProceduresContent() {
     return `${displayHour}:${displayMin} ${ampm}`;
   };
 
-  const getTimeData = (timeStr: string, durationMin?: number) => {
+  const getTimeData = (timeStr?: string | null, durationMin?: number | null) => {
     if (!timeStr) return { start: '', end: '' };
     const [h, m] = timeStr.split(':').map(Number);
+    if (Number.isNaN(h) || Number.isNaN(m)) return { start: '', end: '' };
     const start = formatSingleTime(h, m);
     if (!durationMin) return { start, end: '' };
     let endM = m + durationMin;
-    let endH = h + Math.floor(endM / 60);
+    const endH = h + Math.floor(endM / 60);
     endM = endM % 60;
     return { start, end: formatSingleTime(endH, endM) };
   };
 
   const shiftLabels: Record<string, string> = {
-    'Apertura': t('procedures.filters.opening') || '🌅 Apertura',
-    'Regular': t('procedures.filters.regular') || '☀️ Regular',
-    'Cierre': t('procedures.filters.closing') || '🌙 Cierre',
+    Apertura: `🌅 ${t('procedures.filters.opening')}`,
+    Regular: `☀️ ${t('procedures.filters.regular')}`,
+    Cierre: `🌙 ${t('procedures.filters.closing')}`,
   };
 
+  const formattedDateLocale = language === 'en' ? 'en-US' : 'es-US';
+  const displayStoreHeader = selectedStore
+    ? `Tacos Gavilan — ${selectedStore.name}`
+    : `Tacos Gavilan — ${t('procedures.print_page.all_stores_label')}`;
+
   if (loading) {
-    return <SurpriseLoader fullScreen message="Generando vista de impresión..." />;
+    return <SurpriseLoader fullScreen message={t('procedures.print_page.loading')} />;
   }
 
   return (
     <div className="min-h-screen bg-white text-black p-6 print:p-0 font-sans">
       {/* ══════ Actions Bar (Hidden on Print) ══════ */}
-      <div className="print:hidden flex justify-between items-center mb-6 pb-4 border-b border-slate-200">
+      <div className="print:hidden flex flex-wrap justify-between items-center gap-3 mb-6 pb-4 border-b border-slate-200">
         <button
+          type="button"
           onClick={() => {
             if (window.opener || window.history.length <= 1) {
               window.close();
@@ -164,43 +310,81 @@ function PrintProceduresContent() {
           }}
           className="flex items-center gap-2 px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 transition-colors shadow-sm"
         >
-          <ArrowLeft size={14} /> Volver / Cerrar
+          <ArrowLeft size={14} /> {t('procedures.print_page.back_close')}
         </button>
+
+        {/* Per-Store Schedule Selector */}
+        <div className="flex items-center gap-2 bg-white border border-slate-300 rounded-xl px-3 py-1.5 shadow-sm">
+          <Building2 size={14} className="text-slate-500 shrink-0" />
+          <label htmlFor="print-store-select" className="text-xs font-bold text-slate-600 whitespace-nowrap">
+            {t('procedures.print_page.store_selector_label')}:
+          </label>
+          <select
+            id="print-store-select"
+            value={selectedStoreId}
+            onChange={(e) => setSelectedStoreId(e.target.value)}
+            className="text-xs font-bold text-slate-900 bg-white outline-none cursor-pointer pr-1"
+          >
+            <option value="ALL">{t('procedures.print_page.all_stores_label')}</option>
+            {stores.map((store) => (
+              <option key={store.id} value={String(store.id)}>
+                {store.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <button
+          type="button"
           onClick={() => window.print()}
-          className="flex items-center gap-2 px-5 py-2.5 bg-black text-white hover:bg-slate-800 rounded-xl text-xs font-bold transition-all shadow-md"
+          className="flex items-center gap-2 px-5 py-2.5 bg-red-600 text-white hover:bg-red-700 rounded-xl text-xs font-bold transition-all shadow-md"
         >
-          <Printer size={15} /> Imprimir Ahora
+          <Printer size={15} /> {t('procedures.print_page.print_now')}
         </button>
       </div>
 
       {/* ══════ Print Header ══════ */}
       <div className="border-b-4 border-black pb-4 mb-6">
-        <div className="flex justify-between items-start">
+        <div className="flex justify-between items-start gap-4">
           <div>
             <h1 className="text-2xl font-black uppercase tracking-tight">
               Tacos Gavilan
             </h1>
             <p className="text-md font-bold text-slate-700 uppercase tracking-widest mt-0.5">
-              Manual de Operaciones — Procedimientos
+              {t('procedures.print_page.manual_subtitle')}
             </p>
           </div>
-          <div className="text-right text-xs text-slate-500 font-medium">
-            <div>Fecha: {new Date().toLocaleDateString('es-US', { dateStyle: 'long' })}</div>
-            <div>Tacos Gavilan — Todas las Tiendas</div>
+          <div className="text-right text-xs text-slate-600 font-medium">
+            <div>
+              {t('procedures.print_page.date_label')}:{' '}
+              {new Date().toLocaleDateString(formattedDateLocale, {
+                dateStyle: 'long',
+                timeZone: 'America/Los_Angeles',
+              })}
+            </div>
+            <div className="font-bold text-slate-900">{displayStoreHeader}</div>
           </div>
         </div>
 
         {/* Filter status badges in Print View */}
         <div className="mt-4 flex flex-wrap gap-2 text-xs font-bold uppercase text-slate-600 print:text-black">
           <span className="bg-slate-100 px-3 py-1 rounded border border-slate-200">
-            Categoría: {filterShift === 'Todos' ? 'TODAS' : filterShift.toUpperCase()}
+            {t('procedures.print_page.category_label')}:{' '}
+            {filterShift === 'Todos' ? t('procedures.print_page.all_upper') : filterShift.toUpperCase()}
           </span>
           <span className="bg-slate-100 px-3 py-1 rounded border border-slate-200">
-            Día: {filterDay === 'Diario' ? 'DIARIO' : filterDay.toUpperCase()}
+            {t('procedures.print_page.day_label')}:{' '}
+            {filterDay === 'Diario' ? t('procedures.print_page.daily_upper') : filterDay.toUpperCase()}
           </span>
           <span className="bg-slate-100 px-3 py-1 rounded border border-slate-200">
-            Modelo: {filterModel === 'Todos' ? 'TODOS' : filterModel}
+            {t('procedures.print_page.model_label')}:{' '}
+            {selectedStore
+              ? selectedStore.has_drive_thru
+                ? 'DRIVE-THRU'
+                : 'REGULAR'
+              : filterModel === 'Todos'
+                ? t('procedures.print_page.all_models_upper')
+                : filterModel}
           </span>
         </div>
       </div>
@@ -208,12 +392,11 @@ function PrintProceduresContent() {
       {/* ══════ Print Empty State ══════ */}
       {filteredProcedures.length === 0 ? (
         <div className="text-center py-20 text-slate-500 font-medium border border-dashed border-slate-300 rounded-2xl">
-          No hay procedimientos que coincidan con los filtros seleccionados.
+          {t('procedures.print_page.empty_state')}
         </div>
       ) : (
-        /* ══════ Table Lists ══════ */
         <div className="space-y-8">
-          {['Apertura', 'Regular', 'Cierre'].map(shiftKey => {
+          {['Apertura', 'Regular', 'Cierre'].map((shiftKey) => {
             const shiftProcedures = groupedProcedures[shiftKey];
             if (!shiftProcedures || shiftProcedures.length === 0) return null;
 
@@ -222,15 +405,25 @@ function PrintProceduresContent() {
                 <h2 className="text-lg font-black uppercase tracking-wide border-b-2 border-black pb-1 mb-3">
                   {shiftLabels[shiftKey] || shiftKey} ({shiftProcedures.length})
                 </h2>
-                
+
                 <table className="w-full text-xs border-collapse border border-slate-400">
                   <thead>
                     <tr className="bg-slate-100 text-black font-extrabold border-b border-slate-400">
-                      <th className="py-2 px-2 text-left border-r border-slate-300 w-[15%]">Hora</th>
-                      <th className="py-2 px-2 text-left border-r border-slate-300 w-[50%]">Actividad / Descripción</th>
-                      <th className="py-2 px-2 text-left border-r border-slate-300 w-[15%]">Responsable</th>
-                      <th className="py-2 px-2 text-center border-r border-slate-300 w-[10%]">Turno</th>
-                      <th className="py-2 px-2 text-center w-[10%]">Frecuencia</th>
+                      <th className="py-2 px-2 text-left border-r border-slate-300 w-[15%]">
+                        {t('procedures.print_page.col_time')}
+                      </th>
+                      <th className="py-2 px-2 text-left border-r border-slate-300 w-[50%]">
+                        {t('procedures.print_page.col_activity_desc')}
+                      </th>
+                      <th className="py-2 px-2 text-left border-r border-slate-300 w-[15%]">
+                        {t('procedures.print_page.col_responsible')}
+                      </th>
+                      <th className="py-2 px-2 text-center border-r border-slate-300 w-[10%]">
+                        {t('procedures.print_page.col_shift')}
+                      </th>
+                      <th className="py-2 px-2 text-center w-[10%]">
+                        {t('procedures.print_page.col_frequency')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -239,18 +432,19 @@ function PrintProceduresContent() {
                       const timeStr = timeData.end ? `${timeData.start} - ${timeData.end}` : timeData.start;
 
                       return (
-                        <tr key={proc.id} className={`border-b border-slate-300 align-top break-inside-avoid ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}`}>
-                          {/* Time */}
+                        <tr
+                          key={proc.id}
+                          className={`border-b border-slate-300 align-top break-inside-avoid ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}`}
+                        >
                           <td className="py-2 px-2 font-bold border-r border-slate-300 text-slate-900">
-                            {timeStr || 'Flexible'}
-                            {proc.duration_minutes && (
+                            {timeStr || t('procedures.print_page.flexible_time')}
+                            {proc.duration_minutes ? (
                               <div className="text-[10px] font-medium text-slate-500">
                                 ({proc.duration_minutes} min)
                               </div>
-                            )}
+                            ) : null}
                           </td>
-                          
-                          {/* Activity & Description */}
+
                           <td className="py-2 px-2 border-r border-slate-300">
                             <div className="font-extrabold text-[12px] text-black">
                               {proc.activity}
@@ -261,18 +455,19 @@ function PrintProceduresContent() {
                               </div>
                             )}
                           </td>
-                          
-                          {/* Responsible */}
+
                           <td className="py-2 px-2 border-r border-slate-300 font-bold text-slate-800">
-                            {proc.role || 'Todo el Equipo'}
+                            {proc.role || t('procedures.print_page.all_team')}
                           </td>
 
-                          {/* Shift (AM / PM / Ambos) */}
                           <td className="py-2 px-2 text-center border-r border-slate-300 font-semibold text-slate-800">
-                            {proc.shift === 'AM' ? '🌅 AM' : proc.shift === 'PM' ? '🌙 PM' : '🔄 Ambos'}
+                            {proc.shift === 'AM'
+                              ? '🌅 AM'
+                              : proc.shift === 'PM'
+                                ? '🌙 PM'
+                                : `🔄 ${t('procedures.print_page.shift_both')}`}
                           </td>
 
-                          {/* Frequency */}
                           <td className="py-2 px-2 text-center font-semibold text-slate-800">
                             {proc.frequency}
                           </td>
@@ -300,9 +495,14 @@ function PrintProceduresContent() {
   );
 }
 
+function PrintProceduresSuspenseFallback() {
+  const { t } = useLanguage();
+  return <SurpriseLoader fullScreen message={t('procedures.print_page.suspense_loading')} />;
+}
+
 export default function PrintProceduresPage() {
   return (
-    <Suspense fallback={<SurpriseLoader fullScreen message="Cargando vista de impresión..." />}>
+    <Suspense fallback={<PrintProceduresSuspenseFallback />}>
       <PrintProceduresContent />
     </Suspense>
   );

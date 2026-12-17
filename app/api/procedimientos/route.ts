@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 import { authorizeStoreScope, getServerUser } from '@/lib/auth-server';
 import {
     evaluateProcedureSafetyReview,
@@ -88,6 +91,86 @@ export async function PATCH(request: Request) {
         }
 
         const body = await request.json();
+
+        // Batch reorder: 1 single HTTP request instead of ~70 parallel PATCH calls (`ci_small` Law 2)
+        if (body?.action === 'reorder_batch') {
+            const rawItems = body?.items;
+            if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 300) {
+                return NextResponse.json(
+                    { success: false, error: 'items debe ser un arreglo válido (1..300 elementos)' },
+                    { status: 400 }
+                );
+            }
+
+            const dedupMap = new Map<string, number>();
+            for (const item of rawItems) {
+                const itemId = typeof item?.id === 'string' ? item.id.trim() : '';
+                const orderIdx = Number(item?.order_index);
+                if (
+                    !itemId ||
+                    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(itemId) ||
+                    !Number.isInteger(orderIdx) ||
+                    orderIdx < 0 ||
+                    orderIdx > 10000
+                ) {
+                    return NextResponse.json(
+                        { success: false, error: 'Cada elemento de reorder_batch requiere id UUID válido y order_index entero >= 0' },
+                        { status: 400 }
+                    );
+                }
+                dedupMap.set(itemId, orderIdx);
+            }
+            const sanitizedItems: Array<{ id: string; order_index: number }> = Array.from(
+                dedupMap.entries()
+            ).map(([id, order_index]) => ({ id, order_index }));
+
+            const existingById = new Map<string, Record<string, any>>();
+            const allIds = sanitizedItems.map((it) => it.id);
+            for (let i = 0; i < allIds.length; i += 150) {
+                const chunk = allIds.slice(i, i + 150);
+                const { data: rows, error: readErr } = await supabaseAdmin
+                    .from('operating_procedures')
+                    .select('id, overrides')
+                    .in('id', chunk);
+                if (readErr) throw readErr;
+                for (const row of rows || []) {
+                    existingById.set(
+                        String(row.id),
+                        row.overrides && typeof row.overrides === 'object' ? { ...row.overrides } : {}
+                    );
+                }
+            }
+
+            const nowIso = new Date().toISOString();
+            let updatedCount = 0;
+            const BATCH_CONCURRENCY = 3;
+            for (let i = 0; i < sanitizedItems.length; i += BATCH_CONCURRENCY) {
+                const slice = sanitizedItems.slice(i, i + BATCH_CONCURRENCY);
+                const results = await Promise.all(
+                    slice.map(async ({ id: itemId, order_index }) => {
+                        const prevOverrides = existingById.get(itemId);
+                        if (!prevOverrides) return false;
+                        const nextOverrides = { ...prevOverrides, order_index };
+                        const patchFields: Record<string, unknown> = {
+                            overrides: nextOverrides,
+                            updated_at: nowIso,
+                        };
+                        if (user.id) patchFields.updated_by_id = String(user.id);
+                        if (user.name) patchFields.updated_by_name = user.name;
+                        const { error: updErr } = await supabaseAdmin
+                            .from('operating_procedures')
+                            .update(patchFields)
+                            .eq('id', itemId);
+                        if (updErr) throw updErr;
+                        return true;
+                    })
+                );
+                updatedCount += results.filter(Boolean).length;
+            }
+
+            return NextResponse.json({ success: true, updated_count: updatedCount });
+        }
+
         const {
             id,
             start_time,
@@ -134,7 +217,8 @@ export async function PATCH(request: Request) {
         }
 
         if (overrides && typeof overrides === 'object' && overrides.stores && typeof overrides.stores === 'object') {
-            for (const [storeKey, storeOv] of Object.entries(overrides.stores as Record<string, Record<string, unknown>>)) {
+            for (const [storeKey, storeOv] of Object.entries(overrides.stores as Record<string, Record<string, unknown> | null>)) {
+                if (storeOv === null) continue;
                 const ovTime = storeOv?.start_time ?? storeOv?.startTime;
                 if (ovTime !== undefined && ovTime !== null && String(ovTime).trim() !== '') {
                     if (parseTimeToMinutesStrict(String(ovTime).trim()) === null) {
@@ -215,21 +299,29 @@ export async function PATCH(request: Request) {
                 delete incomingOverrides.safety_approved_at;
             }
 
-            const mergedStores = {
+            const mergedStores: Record<string, unknown> = {
                 ...(prevOverrides.stores && typeof prevOverrides.stores === 'object'
                     ? prevOverrides.stores
                     : {}),
-                ...(incomingOverrides.stores && typeof incomingOverrides.stores === 'object'
-                    ? incomingOverrides.stores
-                    : {}),
             };
+            if (incomingOverrides.stores && typeof incomingOverrides.stores === 'object') {
+                for (const [storeKey, storeVal] of Object.entries(incomingOverrides.stores as Record<string, unknown>)) {
+                    if (storeVal === null) {
+                        delete mergedStores[storeKey];
+                    } else if (storeVal && typeof storeVal === 'object' && !Array.isArray(storeVal)) {
+                        mergedStores[storeKey] = storeVal;
+                    }
+                }
+            }
 
             const baseOverrides: Record<string, unknown> = {
                 ...prevOverrides,
                 ...incomingOverrides,
             };
-            if (Object.keys(mergedStores).length > 0 || incomingOverrides.stores !== undefined) {
+            if (Object.keys(mergedStores).length > 0) {
                 baseOverrides.stores = mergedStores;
+            } else if (incomingOverrides.stores !== undefined) {
+                delete baseOverrides.stores;
             }
 
             if (safety_approved === true && isAdminCaller) {

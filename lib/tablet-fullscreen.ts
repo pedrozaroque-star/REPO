@@ -107,7 +107,7 @@ export interface UseTabletFullscreenResult {
   /** Alternar Modo Tableta (si `requirePinToExit` está activo y ya está en Fullscreen, invoca `onExitAttempt`) */
   toggleFullscreen: () => void
   /** Reintentar entrar a Fullscreen nativo sin salir de Modo Tableta */
-  retryNativeFullscreen: () => void
+  retryNativeFullscreen: (silent?: unknown) => void
   /** Salir explícitamente de Modo Tableta y Fullscreen nativo (uso interno/sin candado) */
   exitFullscreenMode: () => void
   /** Desbloquear y salir de Modo Tableta/Fullscreen tras verificar el PIN del Manager */
@@ -741,12 +741,12 @@ export function useTabletFullscreen(
     }
   }, [attemptEnterNative, exitFullscreenMode])
 
-  const retryNativeFullscreen = useCallback(() => {
+  const retryNativeFullscreen = useCallback((silent?: unknown) => {
     wantsNativeRef.current = true
     exitingIntentRef.current = false
     isFullscreenRef.current = true
     setIsFullscreen(true)
-    attemptEnterNative()
+    attemptEnterNative(silent === true)
   }, [attemptEnterNative])
 
   const needsFullscreenRetry =

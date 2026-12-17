@@ -469,7 +469,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     plainName: 'Actividades',
                     path: '/actividades',
                     icon: <ClipboardList size={20} />,
-                    roles: ['manager', 'supervisor', 'admin', 'asistente'],
+                    roles: ['manager', 'gerente', 'general_manager', 'supervisor', 'admin', 'asistente', 'assistant', 'shift_leader', 'shift leader', 'shiftleader'],
                     tooltip: language === 'en'
                         ? 'Assignment and tracking of individual maintenance tasks (Asignación de tareas individuales)'
                         : 'Asignación y seguimiento de tareas individuales de mantenimiento y limpieza'

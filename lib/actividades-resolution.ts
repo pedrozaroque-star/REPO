@@ -573,13 +573,13 @@ export function normalizePhrase(str?: string | null): string {
         .trim();
 }
 
-export const DEFAULT_PILOT_STORES_ACTIVIDADES = 'Slauson,7,9625621e-1b5e-48d7-87ae-7094fab5a4fd';
+export const DEFAULT_PILOT_STORES_ACTIVIDADES = 'ALL';
 
 /**
  * Verifica si una sucursal tiene habilitado el envío operativo de actividades en el correo
- * de publicación de horarios y calendario .ics (Feature Flag de despliegue controlado).
- * Por defecto está cerrado EXCLUSIVAMENTE para Slauson (`Slauson,7,9625621e-1b5e-48d7-87ae-7094fab5a4fd`)
- * cuando no existe configuración explícita. Solo permite `'ALL'` cuando se configura explícitamente.
+ * de publicación de horarios y calendario .ics (Feature Flag de despliegue).
+ * Habilitado por defecto para las 15 sucursales (`'ALL'`). Si `ACTIVIDADES_EMAIL_ENABLED_STORES`
+ * define una lista específica de sucursales, se restringe a esa lista.
  */
 export function isStorePilotActiveForActivitiesEmail(
     store: StoreScheduleConfig | null | undefined,
@@ -1368,6 +1368,16 @@ export function computeConfigVersionTag(
     return `v1:${businessDateStr}:p${proceduresCount}:m${mappingsCount}:o${storeOffsets.openingOffsetMinutes}:c${storeOffsets.closingOffsetMinutes}`;
 }
 
+function normalizeExplicitLocalTimeHHMMSS(rawTime: string): string {
+    const trimmed = rawTime.trim();
+    const parts = trimmed.split(':');
+    const hh = String(parseInt(parts[0] || '0', 10)).padStart(2, '0');
+    const mm = String(parseInt(parts[1] || '0', 10)).padStart(2, '0');
+    const ss =
+        parts[2] !== undefined ? String(parseInt(parts[2] || '0', 10)).padStart(2, '0') : '00';
+    return `${hh}:${mm}:${ss}`;
+}
+
 /**
  * Obtiene el objeto de override por sucursal (`proc.overrides.stores[...]`) buscando
  * tanto por `external_id` (UUID) como por `id` numérico de la tienda.
@@ -1392,6 +1402,8 @@ export function getStoreOverrideForProcedure(
     return {
         ...rawOv,
         start_time: rawOv.start_time ?? rawOv.startTime,
+        duration_minutes: rawOv.duration_minutes ?? rawOv.durationMinutes,
+        store_model: rawOv.store_model ?? rawOv.storeModel,
     };
 }
 
@@ -1531,11 +1543,13 @@ export function resolveStationActivities(params: {
         }
 
         const effectiveModel =
-            mapping?.store_model &&
-            mapping.store_model !== 'ALL' &&
-            mapping.store_model !== 'AMBOS'
-                ? mapping.store_model
-                : proc.store_model || 'AMBOS';
+            storeOv?.store_model && String(storeOv.store_model).trim()
+                ? String(storeOv.store_model).trim()
+                : mapping?.store_model &&
+                    mapping.store_model !== 'ALL' &&
+                    mapping.store_model !== 'AMBOS'
+                  ? mapping.store_model
+                  : proc.store_model || 'AMBOS';
         if (!isStoreModelMatch(effectiveModel, hasDriveThru)) {
             return null;
         }
@@ -1544,7 +1558,13 @@ export function resolveStationActivities(params: {
         if (!title) return null;
 
         const category = (storeOv?.shift_type || proc.shift_type || 'Regular').trim();
-        const rawBaseStart = storeOv?.start_time ?? proc.start_time ?? null;
+        const hasExplicitStoreStartTime =
+            storeOv?.start_time !== undefined &&
+            storeOv?.start_time !== null &&
+            parseTimeToMinutesStrict(storeOv.start_time) !== null;
+        const rawBaseStart = hasExplicitStoreStartTime
+            ? storeOv!.start_time!
+            : (proc.start_time ?? null);
         const hasValidBaseTime = parseTimeToMinutesStrict(rawBaseStart) !== null;
         const baseStartTime = hasValidBaseTime ? rawBaseStart!.trim() : null;
 
@@ -1561,15 +1581,19 @@ export function resolveStationActivities(params: {
             overrides: proc.overrides,
         });
 
-        // Regla A25: Nunca inventar hora (00:00) si la actividad no tiene start_time válido
+        // Regla A25: Nunca inventar hora (00:00) si la actividad no tiene start_time válido.
+        // Si la sucursal definió `overrides.stores[storeId].start_time`, se respeta como su hora local
+        // explícita SIN volver a aplicar `applyTimeOffset` (evitando doble desplazamiento horario).
         const rawEffectiveStartTime = baseStartTime
-            ? applyTimeOffset(baseStartTime, category, offsets, {
-                  activityId: proc.id,
-                  activityTitle: title,
-                  baseTimeStr: baseStartTime,
-                  overrides: proc.overrides,
-                  timeAnchor: timeAnchorRaw,
-              })
+            ? hasExplicitStoreStartTime
+                ? normalizeExplicitLocalTimeHHMMSS(baseStartTime)
+                : applyTimeOffset(baseStartTime, category, offsets, {
+                      activityId: proc.id,
+                      activityTitle: title,
+                      baseTimeStr: baseStartTime,
+                      overrides: proc.overrides,
+                      timeAnchor: timeAnchorRaw,
+                  })
             : null;
 
         const baseSortMins = getBusinessDaySortMinutes(baseStartTime);
@@ -1660,6 +1684,8 @@ export function resolveStationActivities(params: {
             overrides: proc.overrides,
         });
 
+        const rawDuration = storeOv?.duration_minutes ?? proc.duration_minutes;
+
         return {
             activity_id: proc.id,
             occurrence_key: occurrenceKey,
@@ -1672,10 +1698,10 @@ export function resolveStationActivities(params: {
             formatted_time: formattedTime,
             relative_day_offset: getRelativeDayOffset(effectiveStartTime),
             duration_minutes:
-                proc.duration_minutes !== null &&
-                proc.duration_minutes !== undefined &&
-                Number.isFinite(Number(proc.duration_minutes))
-                    ? Number(proc.duration_minutes)
+                rawDuration !== null &&
+                rawDuration !== undefined &&
+                Number.isFinite(Number(rawDuration))
+                    ? Number(rawDuration)
                     : null,
             frequency: effectiveFreq,
             inclusion_reason: `station:${cleanMain}|freq:${effectiveFreq}|model:${effectiveModel}|policy:${temporalPolicy}`,
@@ -1931,23 +1957,34 @@ export function resolveStoreCatalogActivitiesForDay<T extends CatalogProcedureRe
         const effectiveFreq = (storeOv?.frequency || p.frequency || 'Diario').toString().trim();
         if (!isFreqMatch(effectiveFreq, businessDateStr, businessDateStr)) continue;
 
-        const effectiveModel = p.store_model || 'AMBOS';
+        const effectiveModel =
+            storeOv?.store_model && String(storeOv.store_model).trim()
+                ? String(storeOv.store_model).trim()
+                : p.store_model || 'AMBOS';
         if (!isStoreModelMatch(effectiveModel, hasDriveThru)) continue;
 
         const rawCategory = (storeOv?.shift_type || p.shift_type || 'Regular').toString().trim();
         const effectiveTitle = (storeOv?.activity || p.activity || '').toString().trim();
         const rawDesc = (storeOv?.description ?? p.description ?? '').toString();
         const effectiveDesc = sanitizeUnsafeProcedureDescription(rawDesc);
-        const rawBaseStart = storeOv?.start_time ?? p.start_time ?? null;
+        const hasExplicitStoreStartTime =
+            storeOv?.start_time !== undefined &&
+            storeOv?.start_time !== null &&
+            parseTimeToMinutesStrict(storeOv.start_time) !== null;
+        const rawBaseStart = hasExplicitStoreStartTime
+            ? storeOv!.start_time!
+            : (p.start_time ?? null);
         const hasValidBaseTime = parseTimeToMinutesStrict(rawBaseStart) !== null;
         const baseStartTime = hasValidBaseTime ? rawBaseStart!.trim() : '';
 
         const adjustedTime = baseStartTime
-            ? applyTimeOffset(baseStartTime, rawCategory, offsets, {
-                  activityId: p.id,
-                  activityTitle: effectiveTitle,
-                  overrides: p.overrides,
-              })
+            ? hasExplicitStoreStartTime
+                ? normalizeExplicitLocalTimeHHMMSS(baseStartTime)
+                : applyTimeOffset(baseStartTime, rawCategory, offsets, {
+                      activityId: p.id,
+                      activityTitle: effectiveTitle,
+                      overrides: p.overrides,
+                  })
             : '';
 
         if (!doesActivityBelongToChecklistView(rawCategory, adjustedTime, categoryFilter)) {
@@ -1961,11 +1998,20 @@ export function resolveStoreCatalogActivitiesForDay<T extends CatalogProcedureRe
             description: rawDesc,
             overrides: p.overrides,
         });
+        const rawDuration = storeOv?.duration_minutes ?? p.duration_minutes;
+        const effectiveDuration =
+            rawDuration !== null &&
+            rawDuration !== undefined &&
+            Number.isFinite(Number(rawDuration))
+                ? Number(rawDuration)
+                : p.duration_minutes;
 
         results.push({
             ...p,
             activity: effectiveTitle || p.activity,
             description: effectiveDesc,
+            duration_minutes: effectiveDuration,
+            store_model: effectiveModel,
             shift_type: singleEffectiveCategory,
             raw_shift_type: rawCategory,
             frequency: effectiveFreq,

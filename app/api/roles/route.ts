@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 import { getServerUser, authorizeStoreScope, resolveCachedStore } from '@/lib/auth-server'
 import {
     CANONICAL_STATIONS_CATALOG,
@@ -34,6 +37,27 @@ import {
  * - 2026-11-19 (Paquete 2A): Eliminada llave duplicada `data: rows` en respuesta `include_meta=1` tras verificar que el 100% de consumidores (`AsignacionDiariaTab.tsx:1162, 1637`) leen `assignments`, reduciendo a la mitad el payload JSON.
  * - 2026-11-25: Soporte completo para `gerente`/`general_manager`/`shift leader`, validación de empleados sin truncamiento de 1,000 filas (incluyendo `schedules`/`users` y `store_ids` serializados) y retorno de `current_revision` + `revisions` en respuestas HTTP 409.
  */
+
+const MAX_ROLES_GET_DAYS = 65
+
+const STATION_ASSIGNMENT_SELECT_WITH_EMP = `
+    id,
+    store_id,
+    employee_id,
+    assignment_date,
+    station_group,
+    main_station,
+    sub_position,
+    tasks,
+    is_closing,
+    created_at,
+    updated_at,
+    toast_employees (
+        id,
+        first_name,
+        last_name
+    )
+`
 
 const ALLOWED_VIEW_ROLES = [
     'admin',
@@ -112,6 +136,52 @@ async function readAssignmentsRevision(
     }
 }
 
+interface AssignmentsRevisionsBundle {
+    ALL: string
+    AM: string
+    PM: string
+}
+
+async function readAssignmentsRevisionsBundle(
+    storeId: string,
+    startDate: string,
+    endDate: string
+): Promise<{ revisions: AssignmentsRevisionsBundle | null; error: { message: string } | null }> {
+    const result = await supabaseAdmin.rpc('get_station_assignments_revisions_bundle', {
+        p_store_id: storeId,
+        p_start_date: startDate,
+        p_end_date: endDate,
+    })
+
+    if (!result.error && result.data && typeof result.data === 'object') {
+        const raw = result.data as Record<string, unknown>
+        const revAll = typeof raw.ALL === 'string' && raw.ALL.trim() ? raw.ALL.trim() : null
+        const revAm = typeof raw.AM === 'string' && raw.AM.trim() ? raw.AM.trim() : null
+        const revPm = typeof raw.PM === 'string' && raw.PM.trim() ? raw.PM.trim() : null
+        if (revAll && revAm && revPm) {
+            return { revisions: { ALL: revAll, AM: revAm, PM: revPm }, error: null }
+        }
+    }
+
+    // Graceful fallback if bundle RPC is unavailable in an older DB environment
+    const [allRes, amRes, pmRes] = await Promise.all([
+        readAssignmentsRevision(storeId, startDate, endDate, null),
+        readAssignmentsRevision(storeId, startDate, endDate, 'AM'),
+        readAssignmentsRevision(storeId, startDate, endDate, 'PM'),
+    ])
+    if (allRes.error || !allRes.revision) {
+        return { revisions: null, error: allRes.error || { message: 'No se pudo obtener la revisión de las asignaciones' } }
+    }
+    return {
+        revisions: {
+            ALL: allRes.revision,
+            AM: amRes.revision || allRes.revision,
+            PM: pmRes.revision || allRes.revision,
+        },
+        error: null,
+    }
+}
+
 export async function GET(req: Request) {
     try {
         const user = await getServerUser(req)
@@ -137,6 +207,20 @@ export async function GET(req: Request) {
 
         if (start_date > end_date) {
             return NextResponse.json({ error: 'El rango de fechas es inválido: start_date no puede ser mayor que end_date' }, { status: 400 })
+        }
+
+        const getDiffDays = Math.round(
+            (new Date(`${end_date}T00:00:00Z`).getTime() - new Date(`${start_date}T00:00:00Z`).getTime()) /
+                (1000 * 60 * 60 * 24)
+        )
+        if (!Number.isFinite(getDiffDays) || getDiffDays > MAX_ROLES_GET_DAYS) {
+            return NextResponse.json(
+                {
+                    error: `El rango de fechas excede el máximo permitido (${MAX_ROLES_GET_DAYS} días)`,
+                    code: 'DATE_RANGE_TOO_LARGE',
+                },
+                { status: 400 }
+            )
         }
 
         const authScope = await authorizeStoreScope(user, store_id, supabaseAdmin, {
@@ -173,75 +257,117 @@ export async function GET(req: Request) {
             )
         }
 
-        const [assignmentsRes, revisionAmRes, revisionPmRes] = await Promise.all([
-            fetchCompleteRangeAssignments<any>({
-                fetchPage: async (offset, limit) => {
-                    const res = await supabaseAdmin
-                        .from('station_assignments')
-                        .select(
-                            `
-                            *,
-                            toast_employees (
-                                id,
-                                first_name,
-                                last_name
-                            )
-                        `,
-                            { count: 'exact' }
-                        )
-                        .eq('store_id', canonicalStoreGuid)
-                        .gte('assignment_date', start_date)
-                        .lte('assignment_date', end_date)
-                        .order('assignment_date', { ascending: true })
-                        .order('id', { ascending: true })
-                        .range(offset, offset + limit - 1)
-                    return {
-                        data: res.data,
-                        error: res.error ? { message: res.error.message } : null,
-                        count: res.count,
-                    }
-                },
-                fetchRevision: () => readAssignmentsRevision(canonicalStoreGuid, start_date, end_date, null),
-                pageSize: 500,
-                maxRows: 10000,
-            }),
-            include_meta
-                ? supabaseAdmin.rpc('get_station_assignments_revision', {
-                      p_store_id: canonicalStoreGuid,
-                      p_start_date: start_date,
-                      p_end_date: end_date,
-                      p_active_shift: 'AM',
-                  })
-                : Promise.resolve({ data: null }),
-            include_meta
-                ? supabaseAdmin.rpc('get_station_assignments_revision', {
-                      p_store_id: canonicalStoreGuid,
-                      p_start_date: start_date,
-                      p_end_date: end_date,
-                      p_active_shift: 'PM',
-                  })
-                : Promise.resolve({ data: null }),
-        ])
+        const pageSize = 500
+        const fetchAssignmentsPage = async (offset: number, limit: number) => {
+            const res = await supabaseAdmin
+                .from('station_assignments')
+                .select(STATION_ASSIGNMENT_SELECT_WITH_EMP, { count: 'exact' })
+                .eq('store_id', canonicalStoreGuid)
+                .gte('assignment_date', start_date)
+                .lte('assignment_date', end_date)
+                .order('assignment_date', { ascending: true })
+                .order('id', { ascending: true })
+                .range(offset, offset + limit - 1)
+            return {
+                data: res.data,
+                error: res.error ? { message: res.error.message } : null,
+                count: res.count,
+            }
+        }
 
-        if (assignmentsRes.error || assignmentsRes.isComplete === false) {
+        // Fast single-page path (daily/weekly polls fit in 1 MVCC snapshot -> 1 revision RPC instead of 4)
+        const firstPage = await fetchAssignmentsPage(0, pageSize)
+        if (firstPage.error || !Array.isArray(firstPage.data)) {
             return NextResponse.json(
-                {
-                    error:
-                        assignmentsRes.error?.message ||
-                        assignmentsRes.incompletenessReason ||
-                        'Lectura incompleta de asignaciones',
-                },
+                { error: firstPage.error?.message || 'Lectura incompleta de asignaciones' },
+                { status: 500 }
+            )
+        }
+        if (
+            typeof firstPage.count !== 'number' ||
+            !Number.isSafeInteger(firstPage.count) ||
+            firstPage.count < 0
+        ) {
+            return NextResponse.json(
+                { error: 'La base de datos no devolvió un conteo exacto válido; lectura abortada.' },
                 { status: 500 }
             )
         }
 
-        const revision = assignmentsRes.endRevision
-        if (!revision) {
-            return NextResponse.json({ error: 'No se pudo confirmar una revisión estable de las asignaciones' }, { status: 500 })
+        let rawRows: any[] = firstPage.data
+        let revision: string | null = null
+        let revisionsBundle: AssignmentsRevisionsBundle | null = null
+
+        const parseRevisionRowCount = (rev: string | null): number | null => {
+            if (!rev) return null
+            const colonIdx = rev.indexOf(':')
+            if (colonIdx <= 0) return null
+            const n = Number(rev.slice(0, colonIdx))
+            return Number.isSafeInteger(n) && n >= 0 ? n : null
         }
-        const revisionAm = typeof revisionAmRes?.data === 'string' ? revisionAmRes.data : revision
-        const revisionPm = typeof revisionPmRes?.data === 'string' ? revisionPmRes.data : revision
-        const rows = (assignmentsRes.data || []).map((row: any) => ({
+
+        let usedFastSinglePage = false
+        if (firstPage.data.length >= firstPage.count) {
+            if (include_meta) {
+                const bundleRes = await readAssignmentsRevisionsBundle(canonicalStoreGuid, start_date, end_date)
+                if (bundleRes.error || !bundleRes.revisions) {
+                    return NextResponse.json(
+                        { error: bundleRes.error?.message || 'No se pudo confirmar una revisión estable de las asignaciones' },
+                        { status: 500 }
+                    )
+                }
+                const bundleCount = parseRevisionRowCount(bundleRes.revisions.ALL)
+                if (bundleCount === null || bundleCount === firstPage.data.length) {
+                    revisionsBundle = bundleRes.revisions
+                    revision = bundleRes.revisions.ALL
+                    usedFastSinglePage = true
+                }
+            } else {
+                const revRes = await readAssignmentsRevision(canonicalStoreGuid, start_date, end_date, null)
+                if (revRes.error || !revRes.revision) {
+                    return NextResponse.json(
+                        { error: revRes.error?.message || 'No se pudo confirmar una revisión estable de las asignaciones' },
+                        { status: 500 }
+                    )
+                }
+                const revCount = parseRevisionRowCount(revRes.revision)
+                if (revCount === null || revCount === firstPage.data.length) {
+                    revision = revRes.revision
+                    usedFastSinglePage = true
+                }
+            }
+        }
+
+        if (!usedFastSinglePage) {
+            const multiPageRes = await fetchCompleteRangeAssignments<any>({
+                fetchPage: fetchAssignmentsPage,
+                fetchRevision: () => readAssignmentsRevision(canonicalStoreGuid, start_date, end_date, null),
+                pageSize,
+                maxRows: 10000,
+            })
+            if (multiPageRes.error || multiPageRes.isComplete === false || !multiPageRes.endRevision) {
+                return NextResponse.json(
+                    {
+                        error:
+                            multiPageRes.error?.message ||
+                            multiPageRes.incompletenessReason ||
+                            'Lectura incompleta de asignaciones',
+                    },
+                    { status: 500 }
+                )
+            }
+            rawRows = multiPageRes.data || []
+            revision = multiPageRes.endRevision
+            if (include_meta) {
+                const bundleRes = await readAssignmentsRevisionsBundle(canonicalStoreGuid, start_date, end_date)
+                if (bundleRes.revisions) {
+                    revisionsBundle = bundleRes.revisions
+                    revision = bundleRes.revisions.ALL
+                }
+            }
+        }
+
+        const rows = rawRows.map((row: any) => ({
             ...row,
             sub_position: normalizeAssignmentSubPosition(row.main_station, row.sub_position, 'AM'),
         }))
@@ -251,18 +377,18 @@ export async function GET(req: Request) {
                 {
                     assignments: rows,
                     revision,
-                    revisions: {
+                    revisions: revisionsBundle || {
                         ALL: revision,
-                        AM: revisionAm,
-                        PM: revisionPm,
+                        AM: revision,
+                        PM: revision,
                     },
                 },
-                { headers: { ...noCacheHeaders, 'X-Assignments-Revision': revision } }
+                { headers: { ...noCacheHeaders, 'X-Assignments-Revision': revision || '' } }
             )
         }
 
         return NextResponse.json(rows, {
-            headers: { ...noCacheHeaders, 'X-Assignments-Revision': revision }
+            headers: { ...noCacheHeaders, 'X-Assignments-Revision': revision || '' }
         })
     } catch (error: any) {
         return NextResponse.json({ error: error.message }, { status: 500 })
@@ -797,14 +923,14 @@ export async function POST(req: Request) {
 
         if (rpcError) {
             if (rpcError.message?.includes('CONFLICT_REVISION_MISMATCH')) {
-                const [revAllRes, revAmRes, revPmRes] = await Promise.all([
-                    readAssignmentsRevision(canonicalStoreGuid, String(start_date), String(end_date), null),
-                    readAssignmentsRevision(canonicalStoreGuid, String(start_date), String(end_date), 'AM'),
-                    readAssignmentsRevision(canonicalStoreGuid, String(start_date), String(end_date), 'PM'),
-                ])
-                const revAll = revAllRes.revision || null
-                const revAm = revAmRes.revision || revAll
-                const revPm = revPmRes.revision || revAll
+                const bundleRes = await readAssignmentsRevisionsBundle(
+                    canonicalStoreGuid,
+                    String(start_date),
+                    String(end_date)
+                )
+                const revAll = bundleRes.revisions?.ALL || null
+                const revAm = bundleRes.revisions?.AM || revAll
+                const revPm = bundleRes.revisions?.PM || revAll
                 const currentScopedRevision =
                     active_shift === 'AM'
                         ? revAm
@@ -830,9 +956,28 @@ export async function POST(req: Request) {
             throw rpcError
         }
 
+        const writtenRev =
+            typeof rpcResult?.new_revision === 'string' && rpcResult.new_revision.trim()
+                ? rpcResult.new_revision.trim()
+                : null
+
+        const bundleRes = await readAssignmentsRevisionsBundle(
+            canonicalStoreGuid,
+            String(start_date),
+            String(end_date)
+        )
+        const revAll = bundleRes.revisions?.ALL || writtenRev || null
+        const revAm = bundleRes.revisions?.AM || (active_shift === 'AM' ? writtenRev : null) || revAll
+        const revPm = bundleRes.revisions?.PM || (active_shift === 'PM' ? writtenRev : null) || revAll
+
         return NextResponse.json({
             success: true,
-            revision: rpcResult?.new_revision || null,
+            revision: writtenRev || revAll,
+            revisions: {
+                ALL: revAll,
+                AM: revAm,
+                PM: revPm,
+            },
             deleted_count: rpcResult?.deleted_count ?? 0,
             inserted_count: rpcResult?.inserted_count ?? finalAssignmentsToPersist.length,
             unsuffixed_resolution_audit: unsuffixedResolutionAudit,

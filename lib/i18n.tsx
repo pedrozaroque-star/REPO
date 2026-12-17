@@ -32,6 +32,7 @@ export const dictionaries: Record<Language, Dictionary> = {
             close: 'Cerrar',
             previous: 'Anterior',
             next: 'Siguiente',
+            retry: 'Reintentar',
         },
         notification_bell: {
             title: 'Notificaciones',
@@ -4708,7 +4709,7 @@ export const dictionaries: Record<Language, Dictionary> = {
                 preview_publish_btn: 'Vista Previa de Correo / Publicación',
                 preview_publish_title: 'Vista Previa Operativa (Correo y Tableta)',
                 preview_publish_subtitle: 'Verifica las estaciones asignadas, actividades con horario ajustado a esta tienda y excepciones antes de publicar.',
-                pilot_active_badge: 'Piloto Activo (Actividades en Correo)',
+                pilot_active_badge: 'Activo (Actividades en Correo y Calendario)',
                 pilot_standby_badge: 'Preparada (Actividades en Correo desactivadas hasta fin de piloto)',
                 pilot_inactive_badge: 'Preparada (Actividades en Correo desactivadas)',
                 station_without_catalog_hint: 'Puesto de relevo o apoyo sin actividades fijas asignadas',
@@ -13940,6 +13941,7 @@ export const dictionaries: Record<Language, Dictionary> = {
             close: 'Close',
             previous: 'Previous',
             next: 'Next',
+            retry: 'Retry',
         },
         notification_bell: {
             title: 'Notifications',
@@ -18616,7 +18618,7 @@ export const dictionaries: Record<Language, Dictionary> = {
                 preview_publish_btn: 'Email / Publish Preview',
                 preview_publish_title: 'Operational Preview (Email & Tablet)',
                 preview_publish_subtitle: 'Verify assigned stations, store-adjusted activity times and exceptions before publishing.',
-                pilot_active_badge: 'Pilot Active (Activities in Email)',
+                pilot_active_badge: 'Active (Activities in Email & Calendar)',
                 pilot_standby_badge: 'Ready (Email Activities disabled until pilot ends)',
                 pilot_inactive_badge: 'Ready (Email Activities disabled)',
                 station_without_catalog_hint: 'Relief or support position without fixed assigned activities',

@@ -44,12 +44,20 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
 import SurpriseLoader from '@/components/SurpriseLoader';
-import { createClient } from '@/lib/supabase-client';
+import { supabase } from '@/lib/supabase';
+import { getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner';
 import {
+  CANONICAL_STATIONS_CATALOG,
   extractCatalogProceduresPayload,
   getPositionMatchCandidates,
   normalizeText,
 } from '@/lib/actividades-resolution';
+
+const DRIVE_THRU_STATION_NORMS = new Set(
+  CANONICAL_STATIONS_CATALOG
+    .filter((s) => s.storeModel === 'DRIVE_THRU' || s.group === 'drive-thru')
+    .map((s) => normalizeText(s.station))
+);
 
 // ═══════════════════════════════════════════════════════════════
 // Types
@@ -220,7 +228,6 @@ function getShiftTypeBadge(shiftType: string): { bg: string; text: string; emoji
 
 export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly?: boolean }) {
   const { t } = useLanguage();
-  const supabase = useRef(createClient()).current;
 
   // ═══════════════ State ═══════════════
   const [procedures, setProcedures] = useState<OperatingProcedure[]>([]);
@@ -246,8 +253,16 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
       setLoading(true);
       setLoadError(null);
       const [paRes, procRes] = await Promise.all([
-        fetch('/api/roles/activities'),
-        fetch('/api/procedimientos'),
+        fetch('/api/roles/activities', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: getTabletNoCacheHeaders(),
+        }),
+        fetch('/api/procedimientos', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: getTabletNoCacheHeaders(),
+        }),
       ]);
 
       if (!paRes.ok) {
@@ -281,7 +296,11 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
 
   const refetchPositionActivities = useCallback(async () => {
     try {
-      const res = await fetch('/api/roles/activities');
+      const res = await fetch('/api/roles/activities', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: getTabletNoCacheHeaders(),
+      });
       if (!res.ok) throw new Error('Failed to refetch');
       const data: PositionActivity[] = await res.json();
       setPositionActivities(Array.isArray(data) ? data : []);
@@ -316,7 +335,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
       if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, [supabase, refetchPositionActivities]);
+  }, [refetchPositionActivities]);
 
   // ═══════════════ Derived Data ═══════════════
 
@@ -416,7 +435,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
           : proc.shift_type === 'Cierre'
             ? 'PM'
             : 'AMBOS';
-      const isDriveThruStation = ['Ventana 1', 'Ventana 2', 'Expiditor DT'].includes(selectedPosition);
+      const isDriveThruStation = DRIVE_THRU_STATION_NORMS.has(normalizeText(selectedPosition));
       const effectiveStoreModel = filterStoreModel !== 'AMBOS'
         ? filterStoreModel
         : isDriveThruStation || proc.store_model === 'DRIVE_THRU'
@@ -425,7 +444,12 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
 
       const res = await fetch('/api/roles/activities', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTabletNoCacheHeaders(),
+        },
         body: JSON.stringify({
           position_key: selectedPosition,
           shift: effectiveShift,
@@ -453,7 +477,12 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
     try {
       const res = await fetch('/api/roles/activities', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTabletNoCacheHeaders(),
+        },
         body: JSON.stringify({
           position_key: pa.position_key,
           shift: pa.shift,
