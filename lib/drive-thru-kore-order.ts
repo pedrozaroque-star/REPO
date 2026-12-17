@@ -67,6 +67,10 @@
  *     (solo `Tortas`, `Platos` y `Taco/Burrito Vegetariano` incluyen lechuga/ensalada); PERO si el cliente pide lechuga explícitamente
  *     (arriba, adentro o aparte, o suelta al final), se otorga de cortesía a `$0.00` (`"Con Lechuga"` / `"Lechuga aparte"` en `notes` o
  *     `courtesy:item:lechuga`), y `"sin lechuga"` preventivo se acepta en 1 paso a `$0.00` sin `invalid_modifiers`.
+ *   * **Prohibición determinista de "jugos" / "juices" (2026-12-17, incidente `08202155`)**: `add_item`, `add_items`, `update_item` y
+ *     `search_menu` rechazan `"jugo"`/`"jugos"`/`"tres jugos"`/`"juice"`/`"jugo de naranja"`/`"orange juice"`/`"apple juice"`/`"licuado"`/`"smoothie"`
+ *     antes de fuzzy-matching (preservando únicamente `"jugo de piña"`/`"pineapple juice"` -> `Agua Fresca de Piña` y `"jugo de frijol"` como modificador),
+ *     ofreciendo solo Aguas Frescas y sodas reales y advirtiendo ante carrito activo que `"tres jugos"` suele ser `"es todo"` mal transcrito.
  * - Simulación pura: NADA se envía a Toast (la llave no tiene `orders:write`).
  *
  * @dataFlow
@@ -5123,6 +5127,59 @@ const MULTI_SIZE_COLD_DRINK_FLAVOR_RE =
 const UNAVAILABLE_DRINK_BRAND_RE =
   /\b(?:dr\.?\s*peppers?|pepsis?|mountain\s*dews?|mtn\s*dews?|root\s*beers?|barqs?|a\s*(?:&|and)\s*w|sierra\s*mist|starry|7\s*up|seven\s*up|squirts?|mr\.?\s*pibbs?|pibbs?|mello\s*yello|ginger\s*ales?|canada\s*dry|schweppes|powerades?|gatorades?|monsters?|red\s*bulls?|arizonas?|snapples?|jarritos?|sangrias?|sidral(?:es)?|boings?|topo\s*chicos?|mexican\s*cokes?|cocas?\s+mexicanas?)\b/i
 
+const UNAVAILABLE_JUICE_RE = /\b(?:jugos?|juices?|licuados?|smoothies?|batidos?|zumos?)\b/i
+const ALLOWED_JUGO_EXEMPTION_RE = /\b(?:pina|pineapple|frijol(?:es)?|bean|beans|caldo|birria|consome|carne)\b/i
+const SPECIFIC_UNAVAILABLE_JUICE_FLAVOR_RE =
+  /\b(?:naranja|orange|manzana|apple|mango|uva|grape|zanahoria|carrot|verde|green|toronja|grapefruit|arandano|cranberry|fresa|strawberry|guayaba|guava|durazno|peach|sandia|watermelon|melon|papaya|platano|banana|betabel|beet|apio|celery|clamato|tomate|tomato|licuados?|smoothies?|batidos?)\b/i
+
+function isUnavailableJuiceQuery(rawQuery: string): boolean {
+  const norm = normalizeKoreText(rawQuery)
+  if (!norm || !UNAVAILABLE_JUICE_RE.test(norm)) return false
+  if (ALLOWED_JUGO_EXEMPTION_RE.test(norm)) return false
+  return true
+}
+
+function buildUnavailableJuiceFailure(
+  state: KoreOrderState,
+  menu: KoreMenuItem[],
+  rawQuery: string,
+  opts?: KoreToolOptions
+): KoreToolOutcome {
+  const norm = normalizeKoreText(rawQuery)
+  const thirdLang = opts?.thirdLanguage || null
+  const isEn = opts?.lang === 'en'
+  const realColdDrinks = menu.filter((m) => /^medium\s+drinks$/i.test(m.category.trim()))
+  const aguasFrescas = realColdDrinks
+    .filter((m) => AGUA_FRESCA_FLAVOR_RE.test(normalizeKoreText(m.name)))
+    .map((m) => m.name.replace(/^medium\s+/i, '').trim())
+  const otherDrinks = realColdDrinks
+    .filter((m) => !AGUA_FRESCA_FLAVOR_RE.test(normalizeKoreText(m.name)))
+    .map((m) => m.name.replace(/^medium\s+/i, '').trim())
+  const aguasStr = aguasFrescas.length > 0 ? aguasFrescas.join(', ') : 'Horchata, Jamaica, Piña, Tamarindo'
+  const sodasStr =
+    otherDrinks.length > 0
+      ? otherDrinks.join(', ')
+      : 'Coke, Diet Coke, Coke Zero, Sprite, Orange Fanta, Strawberry Fanta, Lemonade, Iced Tea'
+  const isGenericBareJuice = !SPECIFIC_UNAVAILABLE_JUICE_FLAVOR_RE.test(norm)
+  const hasCartItems = state.status !== 'cancelled' && state.lines.length > 0
+
+  const msg = thirdLang
+    ? `Politely tell the customer 100% in ${thirdLang.nameEn} that Tacos Gavilan does NOT carry juices (NEVER call our drinks "jugos" or "juices" and NEVER ask for juice flavors/sizes); we only serve Aguas Frescas (${aguasStr}) and sodas (${sodasStr}).${
+        isGenericBareJuice && hasCartItems ? ' Also ask if they wanted a drink or if their order is complete.' : ''
+      }`
+    : isGenericBareJuice && hasCartItems
+      ? isEn
+        ? `Tacos Gavilan does NOT carry juices. NEVER call our drinks "juices" or ask for juice flavors/sizes. Say ONE brief line: "Sorry, we don't carry juices — only aguas frescas (${aguasStr}) and sodas. Did you want a drink, or is that everything?"`
+        : `Tacos Gavilan NO maneja jugos (nota: "tres jugos"/"es jugo" suele ser "es todo" mal escuchado por la bocina). PROHIBIDO decir "jugos" ni preguntar sabor o tamaño de jugos. Di en UNA frase breve: "Disculpe, no manejamos jugos — solo aguas frescas (${aguasStr}) y sodas. ¿Desea alguna bebida o ya sería todo?"`
+      : isEn
+        ? `Sorry, we don't carry "${rawQuery}" or juices at Tacos Gavilan (NEVER call our drinks "juices"). We have Aguas Frescas (${aguasStr}) and sodas (${sodasStr}) in Medium or Large. Would you like one of those?`
+        : `Disculpe, no manejamos "${rawQuery}" ni jugos en Tacos Gavilan (PROHIBIDO llamar "jugos" a nuestras bebidas). Tenemos aguas frescas (${aguasStr}) y sodas (${sodasStr}) en mediana o grande. ¿Le gustaría alguna de esas?`
+
+  return fail(state, 'item_not_found', msg, opts, {
+    suggestions: suggestionList(realColdDrinks.slice(0, 12))
+  })
+}
+
 const FOOD_SIZE_QUALIFIER_AFTER_RE =
   /\b(?:burritos?|quesadillas?|mulitas?|tacos?|tortas?|sopes?|nachos?|platos?|ordenes?|champurrados?|cafes?(?:\s+de\s+olla)?|coffees?)\s+(?:super\s+)?(?:de\s+)?(?:(?:carne\s+)?(?:asada|pastor|adobada|pollo|chicken|chorizo|cabeza|lengua|buche|carnitas|queso|cheese|frijol(?:es)?|beans?|huevos?|eggs?|cubana|milanesa|vegetarian[oa]?)\s+)?(?:regular(?:es)?|grandes?|median[oa]s?|chic[oa]s?|sencill[oa]s?|normal(?:es)?)\b/g
 
@@ -6901,6 +6958,9 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
       suggestions: suggestionList(dessertSuggs)
     })
   }
+  if (isUnavailableJuiceQuery(rawName)) {
+    return buildUnavailableJuiceFailure(state, menu, rawName, opts)
+  }
   // "chips and guacamole" / "chips con guacamole" -> agregar Chips ($3.39) + Guacamole ($2.49) (M2-#8)
   if (
     /\b(?:chips|totopos|papitas)\s+(?:and|y|con|with)\s+(?:guac(?:amole)?|aguacate)\b/i.test(normRawForDessert) &&
@@ -8600,6 +8660,9 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
           { suggestions: suggestionList(dessertSuggs) }
         )
       }
+      if (isUnavailableJuiceQuery(rawRequestedName)) {
+        return buildUnavailableJuiceFailure(state, menu, rawRequestedName, opts)
+      }
       const updInlinePrep = updExactLiteralSku
         ? { cleanedQuery: updExactLiteralSku.name, prepModifiers: [] as string[], needsSalsaChoice: false }
         : extractInlinePrepModifiersFromItemName(rawRequestedName)
@@ -9295,6 +9358,9 @@ function toolRemoveItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
 function toolSearchMenu(state: KoreOrderState, menu: KoreMenuItem[], args: Record<string, any>, opts?: KoreToolOptions): KoreToolOutcome {
   const query = String(args.query ?? args.q ?? '').trim()
   if (!query) return fail(state, 'missing_query', 'query is required.', opts)
+  if (isUnavailableJuiceQuery(query)) {
+    return buildUnavailableJuiceFailure(state, menu, query, opts)
+  }
   const tokens = koreCanonicalTokens(query).filter((t) => !t.startsWith('zz'))
   const cands: Candidate<KoreMenuItem>[] = menu.map((it) => ({
     value: it,

@@ -117,6 +117,10 @@
  *   (`Orden 1239 / #46`); `resolveJ1VehiclePresenceAction` con `prev === null`, `useWakeLock`, reconexión exponencial
  *   del canal Realtime Host, ahorro de `288` WAVs en modo espejo puro `?cashier=1`, `buildKoreReconnectContextSummary`
  *   con `[lineId]`/notas/`driverPickup` + `goAway` diferido y atribución limpia de rol cliente en `manual_button`.
+ * - [2026-12-17 Fix 08202155 — Guardia Anti-Traslape del Re-Saludo 15 s / Nudge de Inactividad] `shouldTriggerKoreInactivityNudge`
+ *   mide el silencio real desde el fin del último audio de Kore (`lastKorePlaybackEndedMsRef`, evitando que el saludo de 6 s
+ *   recorte la ventana de 15 s a 9 s) y bloquea el nudge cuando el micrófono detectó voz sostenida (`>= 3` bloques) en los
+ *   últimos `4 s` (`KORE_IDLE_NUDGE_MIC_SPEECH_GUARD_MS`), impidiendo hablar encima del cliente mientras termina su frase.
  */
 'use client'
 
@@ -300,6 +304,33 @@ export const KORE_IDLE_NUDGE_MS = 40_000
 export const KORE_IDLE_AUTO_END_MS = 85_000
 /** Tiempo (ms) de silencio real tras confirmar una orden antes de cerrar automáticamente si el auto ya avanzó. */
 export const KORE_IDLE_AUTO_END_CONFIRMED_MS = 55_000
+/** Margen mínimo (ms) tras voz activa sostenida en el micrófono antes de disparar un nudge de inactividad (evita hablar encima del cliente mientras llega inputTranscription: Incidente 08202155). */
+export const KORE_IDLE_NUDGE_MIC_SPEECH_GUARD_MS = 4_000
+
+/** Evalúa de forma pura si procede disparar el re-saludo inicial (15 s) o el recordatorio de inactividad (40 s) sin pisar la voz del cliente. */
+export function shouldTriggerKoreInactivityNudge(params: {
+    nowMs: number
+    lastRealCustomerActivityMs: number
+    lastKorePlaybackEndedMs: number
+    lastSustainedCustomerSpeechMs: number
+    customerNeverSpokeYet: boolean
+    idleNudgeAlreadySent: boolean
+}): {
+    shouldSend: boolean
+    effectiveIdleMs: number
+    targetNudgeMs: number
+    suppressedByRecentMicSpeech: boolean
+} {
+    const targetNudgeMs = params.customerNeverSpokeYet ? KORE_INITIAL_SILENCE_REGREET_MS : KORE_IDLE_NUDGE_MS
+    const baselineMs = Math.max(params.lastRealCustomerActivityMs, params.lastKorePlaybackEndedMs)
+    const effectiveIdleMs = Math.max(0, params.nowMs - baselineMs)
+    const suppressedByRecentMicSpeech =
+        params.lastSustainedCustomerSpeechMs > 0 &&
+        params.nowMs - params.lastSustainedCustomerSpeechMs < KORE_IDLE_NUDGE_MIC_SPEECH_GUARD_MS
+    const shouldSend =
+        !params.idleNudgeAlreadySent && !suppressedByRecentMicSpeech && effectiveIdleMs >= targetNudgeMs
+    return { shouldSend, effectiveIdleMs, targetNudgeMs, suppressedByRecentMicSpeech }
+}
 
 /** Une un fragmento incremental de transcripción insertando espacio tras puntuación de cierre (`centavos.Su` -> `centavos. Su`) sin romper decimales ni subpalabras. */
 export function joinKoreTranscriptDelta(existing: string, delta: string): string {
@@ -3583,6 +3614,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const fastClipSuppressedTurnRef = useRef(false)
     const sessionEndedSealedRef = useRef(false)
     const lastRealCustomerActivityMsRef = useRef(0)
+    const lastKorePlaybackEndedMsRef = useRef(0)
+    const lastSustainedCustomerSpeechMsRef = useRef(0)
     const idleNudgeSentRef = useRef(false)
     const sessionReqAbortRef = useRef<AbortController | null>(null)
     const historyAbortRef = useRef<AbortController | null>(null)
@@ -4377,6 +4410,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         customerHoldRef.current.reset()
         bargeInGuardRef.current.reset()
         lastRealCustomerActivityMsRef.current = performance.now()
+        lastKorePlaybackEndedMsRef.current = 0
+        lastSustainedCustomerSpeechMsRef.current = 0
         idleNudgeSentRef.current = false
         setCashierTakeoverActive(false)
         setCashierSpeaking(false)
@@ -4614,6 +4649,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 initialGreetingPendingRef.current = false
                 lastCustomerVoiceMsRef.current = nowBargeMs
                 lastCustomerSpeechTimestampMsRef.current = nowBargeMs
+                lastSustainedCustomerSpeechMsRef.current = nowBargeMs
                 customerSpokeSinceFastClipRef.current = true
                 fastClipSuppressedTurnRef.current = false
                 if (!holdSuppressedCurrentTurnRef.current && !cashierTakeoverActiveRef.current) {
@@ -4706,6 +4742,9 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 recordedPrimarySpeakerForCurrentTurnRef.current = false
             }
             activeTurnVoiceSamplesRef.current += 1
+            if (activeTurnVoiceSamplesRef.current >= 3) {
+                lastSustainedCustomerSpeechMsRef.current = nowSpeechMs
+            }
             // Pico vocal suavizado SOLO en bloques con voz activa real (rms >= effectiveThresholdRms * 1.35; CERO decaimiento * 0.95 en hangover)
             if (turnVadStep.activeTurnPeakRms > 0) {
                 activeTurnVoiceRmsPeakRef.current = turnVadStep.activeTurnPeakRms
@@ -4883,6 +4922,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         fastClipSuppressedTurnRef.current = false
         sessionEndedSealedRef.current = false
         lastRealCustomerActivityMsRef.current = 0
+        lastKorePlaybackEndedMsRef.current = 0
+        lastSustainedCustomerSpeechMsRef.current = 0
         idleNudgeSentRef.current = false
         sessionReqAbortRef.current?.abort()
         sessionReqAbortRef.current = null
@@ -5241,13 +5282,15 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         const nowStartMs = Date.now()
         startedAtRef.current = nowStartMs
         lastRealCustomerActivityMsRef.current = performance.now()
+        lastKorePlaybackEndedMsRef.current = 0
+        lastSustainedCustomerSpeechMsRef.current = 0
         idleNudgeSentRef.current = false
         setElapsedSec(0)
         setPhase('live')
         timers.tick = window.setInterval(() => {
             const started = startedAtRef.current
             if (started !== null) setElapsedSec(Math.floor((Date.now() - started) / 1000))
-            // Vigilancia de inactividad real del cliente (nudge en idioma activo a 40s, cierre limpio a 85s / 55s confirmada)
+            // Vigilancia de inactividad real del cliente (re-saludo 15s post-saludo / nudge 40s sin pisar voz activa, cierre limpio a 85s / 55s confirmada)
             if (
                 !liveRef.current ||
                 endingRef.current ||
@@ -5261,9 +5304,12 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             const nowPerf = performance.now()
             if (customerHoldRef.current.isHoldActive(nowPerf)) return
             const idleMs = nowPerf - lastRealCustomerActivityMsRef.current
+            const speakingRightNow =
+                lastSustainedCustomerSpeechMsRef.current > 0 &&
+                nowPerf - lastSustainedCustomerSpeechMsRef.current < 2_000
             const autoCloseLimitMs =
                 orderRef.current.status === 'confirmed' ? KORE_IDLE_AUTO_END_CONFIRMED_MS : KORE_IDLE_AUTO_END_MS
-            if (idleMs >= autoCloseLimitMs) {
+            if (idleMs >= autoCloseLimitMs && !speakingRightNow) {
                 const idleNotice = tRef.current('drive_thru.kore_auto_ended_idle', {
                     seconds: Math.round(idleMs / 1000),
                 })
@@ -5276,8 +5322,15 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     !orderRef.current.driverPickup?.orders.length &&
                     lastCompletedCustomerTurnTextRef.current.trim().length === 0 &&
                     currentCustomerTurnTextRef.current.trim().length === 0
-                const targetNudgeMs = customerNeverSpokeYet ? KORE_INITIAL_SILENCE_REGREET_MS : KORE_IDLE_NUDGE_MS
-                if (!idleNudgeSentRef.current && idleMs >= targetNudgeMs) {
+                const nudgeEval = shouldTriggerKoreInactivityNudge({
+                    nowMs: nowPerf,
+                    lastRealCustomerActivityMs: lastRealCustomerActivityMsRef.current,
+                    lastKorePlaybackEndedMs: lastKorePlaybackEndedMsRef.current,
+                    lastSustainedCustomerSpeechMs: lastSustainedCustomerSpeechMsRef.current,
+                    customerNeverSpokeYet,
+                    idleNudgeAlreadySent: idleNudgeSentRef.current,
+                })
+                if (nudgeEval.shouldSend) {
                     idleNudgeSentRef.current = true
                     if (!cashierTakeoverActiveRef.current) {
                         holdSuppressedCurrentTurnRef.current = false
@@ -7312,6 +7365,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         fastClipSuppressedTurnRef.current = false
         sessionEndedSealedRef.current = false
         lastRealCustomerActivityMsRef.current = 0
+        lastKorePlaybackEndedMsRef.current = 0
+        lastSustainedCustomerSpeechMsRef.current = 0
         idleNudgeSentRef.current = false
         setError(null)
         setSaveError(null)
@@ -7568,6 +7623,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     bargeInGuardRef.current.reset()
                 }
                 if (!active) {
+                    lastKorePlaybackEndedMsRef.current = performance.now()
                     localFastClipStartedAtRef.current = 0
                     if (!customerBargeInActiveRef.current) {
                         customerSpokeSinceFastClipRef.current = false
