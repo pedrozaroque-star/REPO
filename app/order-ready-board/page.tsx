@@ -3499,6 +3499,7 @@ function OrderReadyBoardContent() {
             ready={storeOk}
             includeSimulator={isAdmin && adminSimPreview}
             soundEnabled={!isMuted && isBoardTabLeader}
+            isDark={isDark}
           />
         </>
       )}

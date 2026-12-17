@@ -1019,9 +1019,17 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
     ? condiments.filter((c) => !DISALLOWED_KITCHEN_PREP_AS_CONDIMENT_RE.test(foldAscii(c)))
     : condiments
   const droppedKitchenIngredientFromCondiments = isPastPreparationStage && effectiveCondiments.length < condiments.length
+  const summaryProbe = foldAscii(`${finalSummaryEs} ${noteSummaryEn || ''}`)
+  const hasExplicitInternalDishPlacement =
+    /\b(?:adentro|dentro\s+de(?:l)?|en\s+el\s+(?:burrito|taco|sope|platillo)|inside\s+(?:my|the|their|his|her)?\s*(?:burrito|taco|quesadilla|mulita|torta|sope|dish|item|food)|(?:put|pack|add)\s+[^.]{0,38}\s+(?:inside|in\s+my|in\s+the|on\s+my|on\s+the)\s+(?:burrito|taco|quesadilla|mulita|torta|sope))\b/.test(
+      summaryProbe
+    )
   const askedForItemModification =
     !isThirdPartyPickupAuth &&
-    (modifications.length > 0 || requestType === 'item_modification' || droppedKitchenIngredientFromCondiments)
+    (modifications.length > 0 ||
+      requestType === 'item_modification' ||
+      droppedKitchenIngredientFromCondiments ||
+      hasExplicitInternalDishPlacement)
   let droppedItemModsDueToPrepared = false
   let effectiveModifications = modifications
   let effectiveRequestType = requestType

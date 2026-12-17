@@ -231,12 +231,13 @@ export function cleanSpokenTicketNumber(rawInput: string | null | undefined): {
   }
 
   // Quitar prefijos hablados ("el ticket es el #1600", "ticket número 1600", "orden DoorDash 56C3A8CA", "código DD 56C3A8CA")
+  // NOTA: dd|ue|sf|cav|gh solo se quitan cuando llevan espacio/separador explícito (línea siguiente) o 10 chars pegados ^DD[0-9A-F]{8}$, nunca amputando códigos hex reales de 8 chars como DD12A34B
   working = working
     .replace(
-      /^(?:(?:mi|el|la|my|the|este|ese)\s+)*(?:(?:ticket|recibo|comprobante|orden|order|receipt|check|cheque|folio|c[oó]digo|code|n[uú]mero|numero|number|num|no|doordash|door\s+dash|uber(?:\s+eats)?|grubhub|dd|ue|sf|cav|gh)\s*(?:de\s+(?:la\s+|mi\s+)?(?:orden|compra|ticket|recibo|doordash|uber(?:\s+eats)?|grubhub)\s*)?(?:es|fue|era|ser[ií]a|is|was|el|la|n[uú]mero|numero|number|num|no|#|:|-)*\s*)+/i,
+      /^(?:(?:mi|el|la|my|the|este|ese)\s+)*(?:(?:ticket|recibo|comprobante|orden|order|receipt|check|cheque|folio|c[oó]digo|code|n[uú]mero|numero|number|num|no|doordash|door\s+dash|uber(?:\s+eats)?|grubhub)\s*(?:de\s+(?:la\s+|mi\s+)?(?:orden|compra|ticket|recibo|doordash|uber(?:\s+eats)?|grubhub)\s*)?(?:es|fue|era|ser[ií]a|is|was|el|la|n[uú]mero|numero|number|num|no|#|:|-)*\s*)+/i,
       ''
     )
-    .replace(/^(?:dd|ue|sf|cav|gh)\s+(?=[#A-Za-z0-9])/i, '')
+    .replace(/^(?:dd|ue|sf|cav|gh)[\s#:\-]+(?=[#A-Za-z0-9])/i, '')
     .replace(/^(?:es|fue|era|is|was)?\s*(?:el|la|the)?\s*[#:\-]+\s*/i, '')
     .replace(/^(?:el|la|the)\s+(?=[#A-Za-z0-9])/i, '')
     .replace(/^#+/, '')
@@ -282,13 +283,21 @@ export function cleanSpokenTicketNumber(rawInput: string | null | undefined): {
     return { isNoTicket: false, ticketNumber: '', candidates: [] }
   }
 
-  const normalizedUpper = /^\d+$/.test(token) ? token : token.toUpperCase()
+  let normalizedUpper = /^\d+$/.test(token) ? token : token.toUpperCase()
   const candidateSet = new Set<string>([normalizedUpper])
   if (/^\d+$/.test(normalizedUpper)) {
     const strippedZeros = normalizedUpper.replace(/^0+(?=\d)/, '')
     candidateSet.add(strippedZeros)
   } else {
     candidateSet.add(token.toLowerCase())
+    const gluedDd = normalizedUpper.match(/^DD([0-9A-F]{8})$/)
+    if (gluedDd) {
+      const strippedDd = gluedDd[1]
+      candidateSet.add(strippedDd)
+      candidateSet.add(strippedDd.toLowerCase())
+      candidateSet.add(`DD ${strippedDd}`)
+      normalizedUpper = strippedDd
+    }
     if (/^[A-F0-9]{6,10}$/.test(normalizedUpper)) {
       candidateSet.add(`DD ${normalizedUpper}`)
       candidateSet.add(`SF ${normalizedUpper}`)
@@ -574,14 +583,69 @@ function formatDeliveryAuditStatus(rawStatus: unknown): { es: string; en: string
   return { es: '', en: '' }
 }
 
-function matchCustomerFuzzy(rowName: unknown, queryCustomer: string): boolean {
-  const cleanRow = foldText(String(rowName || ''))
-  const cleanQ = foldText(queryCustomer)
+function foldPhoneticNameToken(tok: string): string {
+  return foldText(tok)
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/^h/, '')
+    .replace(/ph/g, 'f')
+    .replace(/ll/g, 'y')
+    .replace(/[yj]/g, 'j')
+    .replace(/z/g, 's')
+    .replace(/(?:ea|ee|ie|ei)/g, 'i')
+    .replace(/e$/g, '')
+    .replace(/(.)\1+/g, '$1')
+}
+
+function nameLevenshtein(a: string, b: string): number {
+  if (a === b) return 0
+  if (!a.length) return b.length
+  if (!b.length) return a.length
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0]
+    dp[0] = i
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j]
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1))
+      prev = tmp
+    }
+  }
+  return dp[b.length]
+}
+
+function firstNamesPhoneticClose(aRaw: string, bRaw: string): boolean {
+  const a = foldText(aRaw).replace(/[^a-z0-9]/g, '')
+  const b = foldText(bRaw).replace(/[^a-z0-9]/g, '')
+  if (!a || !b) return false
+  if (a === b || (a.length >= 3 && b.includes(a)) || (b.length >= 3 && a.includes(b))) return true
+  const pa = foldPhoneticNameToken(a)
+  const pb = foldPhoneticNameToken(b)
+  if (!pa || !pb) return false
+  if (pa === pb) return true
+  const minLen = Math.min(pa.length, pb.length)
+  return minLen >= 3 && nameLevenshtein(pa, pb) <= (minLen >= 5 ? 2 : 1)
+}
+
+export function matchCustomerFuzzy(rowName: unknown, queryCustomer: string): boolean {
+  const cleanRow = foldText(String(rowName || '')).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()
+  const cleanQ = foldText(queryCustomer).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()
   if (!cleanRow || !cleanQ || cleanQ.length < 3) return false
-  if (cleanRow === cleanQ || cleanRow.includes(cleanQ)) return true
-  const qTokens = cleanQ.split(/\s+/).filter((t) => t.length >= 3)
-  if (qTokens.length === 0) return false
-  return qTokens.every((tok) => cleanRow.includes(tok))
+  if (cleanRow === cleanQ || cleanRow.includes(cleanQ) || (cleanRow.length >= 4 && cleanQ.includes(cleanRow))) return true
+  const rTokens = cleanRow.split(' ').filter(Boolean)
+  const qTokens = cleanQ.split(' ').filter(Boolean)
+  const qLong = qTokens.filter((t) => t.length >= 3)
+  if (qLong.length > 0 && qLong.every((tok) => cleanRow.includes(tok))) return true
+  // Soportar "Kim Hernandez" <-> "Kim H." y variantes fonéticas ES/EN ("Jazmine B." <-> "Yasmín B", "Dean W" <-> "Den W")
+  if (rTokens.length >= 1 && qTokens.length >= 1 && firstNamesPhoneticClose(rTokens[0], qTokens[0])) {
+    if (rTokens.length === 1 || qTokens.length === 1) {
+      return rTokens[0] === qTokens[0] || foldPhoneticNameToken(rTokens[0]) === foldPhoneticNameToken(qTokens[0])
+    }
+    const rLast = rTokens[rTokens.length - 1]
+    const qLast = qTokens[qTokens.length - 1]
+    if (rLast[0] === qLast[0]) return true
+    if (firstNamesPhoneticClose(rLast, qLast)) return true
+  }
+  return false
 }
 
 async function querySupabaseTicketSources(
@@ -783,15 +847,17 @@ async function querySupabaseTicketSources(
   }
 
   // Lote 3 (concurrencia <= 2): Búsqueda por cliente en delivery_platform_orders + app_orders
+  const firstCustTok = safeLikeCust.split(/\s+/)[0] || safeLikeCust
+  const dpoSearchTok = firstCustTok.length >= 3 ? firstCustTok : safeLikeCust
   const [dpoByCustRes, appOrdRes] = await Promise.all([
-    safeLikeCust.length >= 3
+    dpoSearchTok.length >= 3
       ? supabaseAdmin
           .from('delivery_platform_orders')
           .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
           .eq('store_id', store.id)
           .eq('business_date', businessDate)
-          .ilike('toast_tab_name', `%${safeLikeCust}%`)
-          .limit(5)
+          .ilike('toast_tab_name', `%${dpoSearchTok}%`)
+          .limit(15)
       : Promise.resolve({ data: null, error: null }),
     canonicalTicket && canonicalTicket.length >= 4
       ? supabaseAdmin
@@ -805,8 +871,9 @@ async function querySupabaseTicketSources(
   ])
 
   const dpoRows = Array.isArray(dpoByCustRes.data) ? dpoByCustRes.data : []
-  if (dpoRows.length > 0) {
-    const dpo = dpoRows[0] as any
+  const matchedDpo = dpoRows.find((r: any) => matchCustomerFuzzy(r.toast_tab_name, cleanCust)) || null
+  if (matchedDpo) {
+    const dpo = matchedDpo as any
     return {
       observedRange: null,
       hit: {
@@ -1346,11 +1413,13 @@ export async function validateStoreOrderTicket(
   }
 
   // 1) Consultar primero Supabase (cero llamadas innecesarias a Toast cuando ya existe en cache/DB)
+  const searchTicket = parsed.isNoTicket ? '' : parsed.ticketNumber
+  const searchCandidates = parsed.isNoTicket ? [] : parsed.candidates
   const supaRes = await querySupabaseTicketSources(
     store,
     businessDate,
-    parsed.ticketNumber,
-    parsed.candidates,
+    searchTicket,
+    searchCandidates,
     cleanCustomer || null
   ).catch(() => ({ hit: null, observedRange: null }))
 
@@ -1386,8 +1455,8 @@ export async function validateStoreOrderTicket(
   }
 
   // 2) Fallback secuencial en Toast Live API solo cuando no existe aún en Supabase
-  const toastOutcome = parsed.candidates.length > 0 || cleanCustomer.length >= 3
-    ? await queryLiveToastTicket(store.externalId, businessDate, parsed.candidates, cleanCustomer || null)
+  const toastOutcome = searchCandidates.length > 0 || cleanCustomer.length >= 3
+    ? await queryLiveToastTicket(store.externalId, businessDate, searchCandidates, cleanCustomer || null)
     : { hit: null, networkError: false }
 
   const postToastEntry = store.externalId ? toastDayOrdersRamCache.get(`${store.externalId}|${yyyymmdd}`) : undefined

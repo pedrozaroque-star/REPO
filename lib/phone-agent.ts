@@ -6251,7 +6251,7 @@ export function recordMissingCallerNameAttempt(callSid: string | null | undefine
 }
 
 const INTAKE_GATING_QUESTION_CLAUSE_RE =
-  /\b(dime|me\s+dices|me\s+compartes|comparteme|me\s+das|me\s+proporcionas|cual\s+es\s+tu\s+nombre|como\s+te\s+llamas|tu\s+nombre|su\s+nombre|tu\s+numero|su\s+numero|a\s+que\s+numero|a\s+que\s+telefono|un\s+numero|un\s+telefono|10\s+digitos|diez\s+digitos|terminado\s+en\s+\d|numero\s+de\s+ticket|numero\s+de\s+orden|fecha\s+de\s+compra|que\s+articulo\s+falto|que\s+falto|your\s+name|may\s+i\s+have\s+your|could\s+you\s+(?:give|share|provide|tell|confirm)|can\s+i\s+get\s+your|what\s+is\s+your\s+name|your\s+phone|your\s+number|callback\s+number|best\s+number|ending\s+in\s+\d|10\s+digits|ten\s+digits|10[\s-]*digit|ticket\s+number|receipt\s+number|order\s+(?:number|code)|purchase\s+date|when\s+did\s+you\s+order|what\s+(?:item\s+)?was\s+missing)\b/i
+  /\b(dime|me\s+dices|me\s+compartes|comparteme|me\s+das|me\s+proporcionas|cual\s+es\s+tu\s+nombre|como\s+te\s+llamas|tu\s+nombre|su\s+nombre|tu\s+numero|su\s+numero|a\s+que\s+numero|a\s+que\s+telefono|un\s+numero|un\s+telefono|10\s+digitos|diez\s+digitos|terminado\s+en\s+\d|numero\s+de\s+ticket|numero\s+de\s+orden|fecha\s+de\s+compra|que\s+articulo\s+falto|que\s+falto|your\s+name|may\s+i\s+have\s+your|could\s+you\s+(?:give|share|provide|tell|confirm)|can\s+i\s+get\s+your|what\s+is\s+your\s+name|your\s+phone|your\s+number|callback\s+number|best\s+number|ending\s+in\s+\d|10\s+digits|ten\s+digits|10[\s-]*digit|ticket\s+number|receipt\s+number|order\s+(?:number|code)|purchase\s+date|when\s+did\s+you\s+order|what\s+(?:item\s+)?was\s+missing|what\s+you\s+need\s+assistance\s+with|share\s+briefly\s+what|briefly\s+(?:share|tell\s+me)\s+what|what\s+can\s+i\s+help\s+you\s+with)\b/i
 
 const CONDITIONAL_OR_OFFER_ALERT_RE =
   /\b(would\s+you\s+like\s+me\s+to\s+(?:send|log|alert|leave)|do\s+you\s+want\s+me\s+to\s+(?:send|log|alert|leave)|can\s+i\s+send\s+(?:a\s+)?(?:priority\s+)?alert|i\s+can\s+(?:send|log|leave)\s+(?:a\s+|an\s+)?(?:priority\s+|urgent\s+|vip\s+)?(?:alert|message|callback)|if\s+you\s+(?:share|give|provide|confirm|would\s+like|d\s+like)|to\s+send\s+(?:a|an|the|your)\s+(?:priority\s+|urgent\s+)?(?:alert|callback|message)|quieres\s+que\s+(?:envie|le\s+envie|registre|deje|mande)|te\s+gustaria\s+que\s+(?:envie|registre|deje|mande)|deseas\s+que\s+(?:envie|registre|deje)|puedo\s+(?:enviar|registrar|dejar)(?:te|le)?\s+(?:una?|el|la)\s+(?:alerta|recado|nota)|si\s+(?:gustas|deseas|me\s+compartes|me\s+das|me\s+confirmas)|para\s+(?:poder\s+)?(?:enviar|registrar|guardar|mandar)\s+(?:la|una|tu|el)\s+(?:alerta|recado|reporte))\b/i
@@ -6290,26 +6290,27 @@ export function isUnbackedAlertPromiseTurn(rawAssistantText: string | null | und
     }
 
     const enActivePromise =
-      /\b(?:i\s*(?:ve|have)\s+(?:just\s+|already\s+)?(?:sent|logged|registered|submitted|notified|alerted|left)|i\s+(?:just\s+|already\s+)?(?:sent|logged|registered|submitted|notified|alerted)|i\s*(?:m|am)\s+(?:now\s+|currently\s+)?(?:sending|logging|registering|submitting|alerting|notifying)|i\s*(?:ll|will)\s+(?:send|log|register|submit|alert|notify)|(?:just\s+|now\s+)?(?:sending|alerting|logging)\s+(?:a|an|the|your|both))\b[^.!?]{0,90}\b(?:(?:a|an|the|your|this|our)\s+)?(?:(?:urgent|priority|immediate|live|coordinated|vip|catering|store)\s+){0,3}(?:alert|callback|message|report|note|notification|manager(?:\s+on\s+duty)?|both\s+locations|both\s+stores|screen)\b/i.test(
+      /\b(?:i\s*(?:ve|have)\s+(?:just\s+|already\s+)?(?:sent|logged|registered|submitted|notified|alerted|left)|i\s+(?:just\s+|already\s+)?(?:sent|logged|registered|submitted|notified|alerted)|i\s*(?:m|am)\s+(?:now\s+|currently\s+)?(?:sending|logging|registering|submitting|alerting|notifying)|i\s*(?:ll|will)\s+(?:immediately\s+|right\s+away\s+)?(?:send|log|register|submit|alert|notify)|(?:just\s+|now\s+)?(?:sending|alerting|logging)\s+(?:a|an|the|your|our|this|that|both))\b[^.!?]{0,90}\b(?:(?:a|an|the|your|this|that|our)\s+)?(?:(?:urgent|priority|high[\s-]priority|immediate|live|coordinated|vip|catering|store)\s+){0,3}(?:alert|update|callback|message|report|packing\s+note|note|notification|manager(?:\s+on\s+duty)?|kitchen|packing\s+(?:team|tablet)|both\s+locations|both\s+stores|screen)\b/i.test(
         normClause
       )
     const enPassiveOrDirectAlert =
-      /\b(?:(?:a|an|the|your)\s+)?(?:(?:urgent|priority|vip|catering)\s+){0,2}(?:alert|callback(?:\s+request)?|message|report|packing\s+note|note)\s+(?:has\s+been|is\s+now|is\s+already|was\s+just|was)\s+(?:sent|logged|saved|submitted|registered|placed\s+on|on\s+the\s+manager)\b/i.test(
+      /\b(?:(?:a|an|the|your|this|that)\s+)?(?:(?:urgent|priority|vip|catering)\s+){0,2}(?:alert|update|callback(?:\s+request)?|message|report|packing\s+note|note)\s+(?:has\s+been|is\s+now|is\s+already|was\s+just|was)\s+(?:sent|logged|saved|submitted|registered|placed\s+on|on\s+the\s+manager|flashing\s+on)\b/i.test(
         normClause
       ) ||
-      /\b(?:the|our)\s+(?:store\s+)?manager(?:\s+on\s+duty)?\s+(?:has\s+(?:already\s+)?received|already\s+has|now\s+has)\s+(?:a|an|the|your)\s+(?:(?:urgent|priority)\s+)?(?:alert|message|note|report|callback)\b/i.test(
+      /\bflashing\s+on\s+(?:the\s+)?(?:kitchen|packing|manager)?\s*(?:tablet|screen)\b/i.test(normClause) ||
+      /\b(?:the|our)\s+(?:(?:store\s+)?manager(?:\s+on\s+duty)?|kitchen|packing\s+team)\s+(?:has\s+(?:already\s+)?received|already\s+has|now\s+has|will\s+receive)\s+(?:a|an|the|your|this|that)\s+(?:(?:urgent|priority)\s+)?(?:alert|update|message|note|report|callback)\b/i.test(
         normClause
       ) ||
-      /\b(?:i\s*(?:ll|will)\s+alert|i\s*(?:ve|have)\s+alerted|i\s*(?:m|am)\s+alerting)\s+(?:the\s+(?:store\s+)?manager|our\s+manager|both\s+locations|both\s+stores)\b/i.test(
+      /\b(?:i\s*(?:ll|will)\s+alert|i\s*(?:ve|have)\s+alerted|i\s*(?:m|am)\s+alerting)\s+(?:the\s+(?:store\s+)?manager|our\s+manager|both\s+locations|both\s+stores|the\s+kitchen)\b/i.test(
         normClause
       )
 
     const esActivePromise =
-      /\b(?:en\s+este\s+momento\s+(?:le\s+|te\s+)?envio|estoy\s+enviando|acabo\s+de\s+enviar|ya\s+(?:le\s+|te\s+)?envie|envie\s+(?:una?|la|tu|el)|he\s+enviado|(?:le\s+|te\s+)?enviare|voy\s+a\s+enviar|ya\s+(?:le\s+)?mande|estoy\s+mandando|mandare|le\s+pase|ya\s+le\s+pase|ya\s+registre|he\s+registrado|registro\s+(?:la|una|tu|el)|registrare|voy\s+a\s+registrar|acabo\s+de\s+registrar|deje\s+registrad[oa]|deje\s+tu\s+recado|ya\s+notifique|estoy\s+notificando|notificare|alerte|alertare)\b[^.!?]{0,90}\b(?:(?:una?|el|la|tu|su)\s+)?(?:alerta|recado|reporte|aviso|notificacion|nota|revision|empaque|mesa\s+de\s+empaque|condimentos|pantalla|gerente|manager|ambas\s+sucursales|las\s+(?:dos|2)\s+sucursales)\b/i.test(
+      /\b(?:en\s+este\s+momento\s+(?:le\s+|te\s+)?envio|estoy\s+enviando|acabo\s+de\s+enviar|ya\s+(?:le\s+|te\s+)?envie|envie\s+(?:una?|la|tu|el)|he\s+enviado|(?:le\s+|te\s+)?enviare|voy\s+a\s+enviar|ya\s+(?:le\s+)?mande|estoy\s+mandando|mandare|le\s+pase|ya\s+le\s+pase|ya\s+registre|he\s+registrado|registro\s+(?:la|una|tu|el)|registrare|voy\s+a\s+registrar|acabo\s+de\s+registrar|deje\s+registrad[oa]|deje\s+tu\s+recado|(?:ya\s+|he\s+|en\s+este\s+momento\s+)?(?:notifique|notifico|notificare|notificando)(?:\s+ahora\s+mismo|\s+de\s+inmediato)?|estoy\s+notificando|alerte|alertare)\b[^.!?]{0,90}\b(?:(?:una?|el|la|tu|su)\s+)?(?:alerta|recado|reporte|aviso|notificacion|nota|revision|empaque|mesa\s+de\s+empaque|condimentos|pantalla|tableta|cocina|gerente|manager|ambas\s+sucursales|las\s+(?:dos|2)\s+sucursales)\b/i.test(
         normClause
       )
     const esPassivePromise =
-      /\b(?:(?:tu|su|la|el|una)\s+(?:recado|alerta|reporte|nota)(?:\s+prioritari[oa]|\s+urgente)?\s+ya\s+(?:esta|quedo)|quedo\s+registrad[oa]\s+(?:tu\s+|su\s+|el\s+|la\s+|una\s+)?(?:recado|alerta|reporte|nota)|(?:el\s+gerente(?:\s+en\s+turno)?\s+)?ya\s+(?:recibio|tiene)\s+(?:la\s+|tu\s+|su\s+|una\s+)?(?:alerta|recado|reporte|nota))\b/i.test(
+      /\b(?:(?:tu|su|la|el|una)\s+(?:recado|alerta|reporte|nota)(?:\s+prioritari[oa]|\s+urgente)?\s+ya\s+(?:esta|quedo)|quedo\s+registrad[oa]\s+(?:tu\s+|su\s+|el\s+|la\s+|una\s+)?(?:recado|alerta|reporte|nota)|parpade(?:a|ando)\s+en\s+la\s+tableta|(?:el\s+gerente(?:\s+y\s+(?:la\s+)?cocina)?(?:\s+en\s+turno)?\s+)?(?:ya\s+(?:recibio|tiene)|recibira|recibiran)\s+(?:la\s+|tu\s+|su\s+|una\s+)?(?:alerta|recado|reporte|nota|aviso)|para\s+que\s+(?:el\s+gerente\s+)?se\s+comunique\s+con\s+(?:usted|ustedes|ti)\s+(?:a\s+la\s+brevedad|lo\s+antes|en\s+cuanto))\b/i.test(
         normClause
       )
 

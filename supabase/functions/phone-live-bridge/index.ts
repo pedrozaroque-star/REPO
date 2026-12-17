@@ -15,6 +15,14 @@
  *   WebSocket puente `dsp.ts` <-> `BidiGenerateContent` (`gemini-3.8-live`) -> tools live -> `phone_calls` / `phone_callback_requests`.
  *
  * @notes
+ * - v38 (2026-12-17, Auditoría Forense 550 llamadas): corrige SQL 42703 en `delivery_platform_orders.toast_tab_name`,
+ *   actualiza regla oficial de frijoles (molidos = manteca de cerdo; enteros/de la olla = actualmente aceite vegetal),
+ *   blinda `BRIDGE_ALERT_PROMISE_ES/EN_RE` (presente, "a la brevedad", "priority update", cocina/tableta) y auto-rescate
+ *   traducido a español con hasta 6 turnos sustantivos + espejo Delivery Armor, bloquea modificaciones internas ("adentro")
+ *   en órdenes `READY` aun con condimentos, cancela `hangupTimer`/`awaitingHangupMark` ante habla real (barge-in),
+ *   bloquea fugas JSX/código en salida viva, refina `safety_emergency` vs catering 911 y `food_safety` (cabello),
+ *   mejora matching fonético y `firstName + lastInitial` en `validate_order_ticket`, mensaje específico `isOwnStorePhone`,
+ *   protección eco de altavoz, silencio 20s con VAD activo, payload en idioma activo y DTMF 9 anti-rebote.
  * - v9 (2026-11-21): fast-path síncrono de tramas Twilio sin `JSON.parse`/`async`, batching `60 ms` en habla y
  *   keepalive `800 ms` en reposo (>-80% CPU vs v8), VAD calibrado (`START_SENSITIVITY_LOW` + `END_SENSITIVITY_LOW` + `550 ms`),
  *   candado determinista en `end_call` y `reason_summary` forzado al español.
@@ -1904,10 +1912,13 @@ async function resolveBridgeCallerIdentity(params: {
 }
 
 function isBridgeTrivialAckOrFarewell(text: string): boolean {
-  const norm = normalizeSearch(text)
+  const norm = normalizeSearch(String(text || "").replace(/['’`]+/g, ""))
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
   if (!norm || norm.length <= 2) return true
   if (
-    /^(ok|okay|okey|si|yes|yeah|yep|yup|no|nope|nah|gracias|muchas gracias|muchisimas gracias|thank you|thanks|thanks a lot|thank you so much|perfecto|perfect|excelente|entendido|claro|listo|esta bien|all good|sounds good|got it|alright|all right|bye|goodbye|good bye|adios|hasta luego|nos vemos|que tenga buen dia|que tengas buen dia|have a good day|have a good night|have a great day|buenas noches|buenos dias|buenas tardes|hola|hello|hi|hey|eso es todo|eso seria todo|seria todo|es todo|nada mas|eso seria todo gracias|seria todo gracias|no eso seria todo|no seria todo|no gracias eso seria todo|no nada mas|nada mas gracias|ningun detalle adicional|sin detalles adicionales|thats all|that is all|thats it|nothing else|im good|i am good|no gracias|no thank you|no thanks|ok gracias|okay gracias|ok thanks|okay thanks|okay thank you|ok thank you|si gracias|yes thank you|yes thanks|no eso es todo|no thats all|no nothing else|alright bye|okay bye|ok bye|gracias adios|thanks bye|thank you bye|bye bye)$/.test(
+    /^(ok|okay|okey|si|yes|yeah|yep|yup|no|nope|nah|gracias|muchas gracias|muchisimas gracias|thank you|thanks|thanks a lot|thank you so much|perfecto|perfect|excelente|entendido|claro|listo|esta bien|all good|sounds good|got it|alright|all right|bye|goodbye|good bye|adios|hasta luego|nos vemos|que tenga buen dia|que tengas buen dia|have a good day|have a good night|have a great day|buenas noches|buenos dias|buenas tardes|hola|hello|hi|hey|eso es todo|eso seria todo|seria todo|es todo|nada mas|eso seria todo gracias|seria todo gracias|no eso seria todo|no seria todo|no gracias eso seria todo|no nada mas|nada mas gracias|ningun detalle adicional|sin detalles adicionales|thats all|that is all|thats it|thats about it|that is about it|thatll be it|that will be it|nothing else|im good|i am good|you as well|you too|likewise|igualmente|can i hang up|so do i hang up|do i hang up|ya puedo colgar|take care bye|no gracias|no thank you|no thanks|ok gracias|okay gracias|ok thanks|okay thanks|okay thank you|ok thank you|si gracias|yes thank you|yes thanks|no eso es todo|no thats all|no nothing else|alright bye|okay bye|ok bye|gracias adios|thanks bye|thank you bye|bye bye)$/.test(
       norm
     )
   ) {
@@ -1918,7 +1929,9 @@ function isBridgeTrivialAckOrFarewell(text: string): boolean {
     "ok", "okay", "okey", "si", "yes", "yeah", "yep", "yup", "no", "nope", "nah",
     "gracias", "muchas", "muchisimas", "thank", "thanks", "you", "so", "much",
     "bye", "goodbye", "adios", "hasta", "luego", "eso", "es", "seria", "serian",
-    "todo", "nada", "mas", "that", "thats", "is", "all", "nothing", "else",
+    "todo", "nada", "mas", "that", "thats", "thatll", "will", "be", "it", "about",
+    "is", "all", "nothing", "else", "as", "well", "too", "likewise", "igualmente",
+    "take", "care", "can", "i", "do", "hang", "up", "ya", "puedo", "colgar",
     "perfect", "perfecto", "good", "great", "alright", "right", "fine", "awesome",
     "cool", "bien", "listo", "claro", "entendido", "vale", "sale", "hola", "hello",
     "hi", "hey", "uh", "um", "ah", "ningun", "ninguna", "detalle", "detalles",
@@ -1937,6 +1950,16 @@ function extractBridgePostCallbackUserTurns(entries: TranscriptEntry[]): string[
       (e.text.includes('"success":true') || e.text.includes('"success": true'))
     ) {
       lastCbIdx = i
+    }
+  }
+  // v38: Si el recado nació por [AUTO-RESCATE EN VIVO] (sin tool entry), anclar en el primer turno asistente que prometió alerta
+  if (lastCbIdx < 0) {
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i]
+      if (e.role === "assistant" && isUnbackedAlertPromiseTurn(String(e.text || ""))) {
+        lastCbIdx = i
+        break
+      }
     }
   }
   if (lastCbIdx < 0) return []
@@ -2127,7 +2150,9 @@ const BRIDGE_SPANISH_ANCHOR_WORDS = new Set([
   "gracias", "hola", "ayuda", "necesito", "preguntar", "saber", "venden", "charola", "charolas",
   "personas", "estoy", "esta", "estan", "ustedes", "llamo", "llamando", "hablar", "alguien",
   "llegas", "aceptan", "tarjeta", "efectivo", "hora", "cierran", "abren", "hoy", "manana", "ayer",
-  "pero", "porque", "tengo", "hacer", "pedido", "numero", "llamar", "hablo", "espanol"
+  "pero", "porque", "tengo", "hacer", "pedido", "numero", "llamar", "hablo", "espanol",
+  "lugar", "regresar", "representante", "comida", "problema", "equivocada", "incompleta",
+  "recoger", "entregar", "llame", "servicio", "podria", "quisiera", "aqui", "buen", "tarde", "noche", "dia"
 ])
 
 const BRIDGE_ENGLISH_ANCHOR_WORDS = new Set([
@@ -2179,17 +2204,17 @@ function detectBridgeClearSpanishTurn(text: string): boolean {
       esHits++
     }
   }
-  return enHits === 0 && esHits >= 3
+  return enHits === 0 && (esHits >= 3 || (esHits >= 2 && words.length >= 4))
 }
 
 const BRIDGE_INTAKE_GATING_QUESTION_RE =
-  /\b(?:may\s+i\s+have\s+your\s+name|can\s+i\s+(?:get|have)\s+your\s+name|what\s+is\s+your\s+name|whats\s+your\s+name|me\s+(?:compartes|das|dices|indicas|regalas)\s+tu\s+nombre|cual\s+es\s+tu\s+nombre|tu\s+nombre\s+(?:completo|real|y\s+me\s+confirmas)|confirm(?:ar|as)?\s+(?:si\s+)?(?:te\s+podemos|podemos|este\s+mismo\s+numero|el\s+numero)|best\s+(?:one|number)\s+to\s+reach|number\s+ending\s+in|numero\s+terminado\s+en|10[\s-]digit\s+(?:phone|number)|10\s+digitos|numero\s+de\s+(?:ticket|orden|recibo)|(?:ticket|receipt|order)\s+(?:number|code)|codigo\s+de\s+(?:la\s+|tu\s+)?orden|4[\s-]character\s+(?:order\s+)?code|que\s+(?:platillo|articulo)\s+falto|what\s+(?:item\s+)?was\s+missing|what\s+went\s+wrong|which\s+(?:location|store|branch)|en\s+que\s+sucursal|fecha\s+de\s+compra|purchase\s+date|would\s+you\s+like\s+me\s+to\s+(?:send|log|register|alert)|do\s+you\s+want\s+me\s+to\s+(?:send|log|alert)|(?:te\s+gustaria|quieres|deseas)\s+que\s+(?:envie|mande|registre|deje))\b/i
+  /\b(?:may\s+i\s+have\s+your\s+name|can\s+i\s+(?:get|have)\s+your\s+name|what\s+is\s+your\s+name|whats\s+your\s+name|me\s+(?:compartes|das|dices|indicas|regalas)\s+tu\s+nombre|cual\s+es\s+tu\s+nombre|tu\s+nombre\s+(?:completo|real|y\s+me\s+confirmas)|confirm(?:ar|as)?\s+(?:si\s+)?(?:te\s+podemos|podemos|este\s+mismo\s+numero|el\s+numero)|best\s+(?:one|number)\s+to\s+reach|number\s+ending\s+in|numero\s+terminado\s+en|10[\s-]digit\s+(?:phone|number)|10\s+digitos|numero\s+de\s+(?:ticket|orden|recibo)|(?:ticket|receipt|order)\s+(?:number|code)|codigo\s+de\s+(?:la\s+|tu\s+)?orden|4[\s-]character\s+(?:order\s+)?code|que\s+(?:platillo|articulo)\s+falto|what\s+(?:item\s+)?was\s+missing|what\s+went\s+wrong|what\s+you\s+need\s+assistance\s+with|share\s+briefly\s+what|briefly\s+(?:share|tell\s+me)\s+what|what\s+can\s+i\s+help\s+you\s+with|which\s+(?:location|store|branch)|en\s+que\s+sucursal|fecha\s+de\s+compra|purchase\s+date|would\s+you\s+like\s+me\s+to\s+(?:send|log|register|alert)|do\s+you\s+want\s+me\s+to\s+(?:send|log|alert)|(?:te\s+gustaria|quieres|deseas)\s+que\s+(?:envie|mande|registre|deje))\b/i
 
 const BRIDGE_ALERT_PROMISE_EN_RE =
-  /\b(?:(?:i\s*'\s*ve|ive|i\s+have|i\s+just|we\s*'\s*ve|weve|we\s+have)\s+(?:already\s+)?(?:sent|logged|registered|submitted|created|notified|alerted|left|placed)|(?:i\s*'\s*m|im|i\s+am|we\s*'\s*re|were|we\s+are)\s+(?:now\s+|currently\s+)?(?:sending|logging|registering|submitting|creating|alerting|notifying)|(?:i\s*'\s*ll|ill|i\s+will|we\s*'\s*ll|well|we\s+will)\s+(?:immediately\s+|right\s+away\s+)?(?:send|log|register|submit|create|alert|notify))\s+(?:(?:a|an|the|your|our|this|that)\s+)?(?:(?:urgent|high[\s-]priority|immediate|vip)\s+)?(?:priority\s+alert|alert|manager\s+alert|callback(?:\s+request)?|message|report|note|request|both\s+locations|the\s+manager(?:\s+on\s+duty)?)|\b(?:alerting|notified)\s+the\s+manager(?:\s+on\s+duty)?\b|\bmanager(?:\s+on\s+duty)?\s+(?:has\s+(?:already\s+)?received|already\s+has|will\s+receive)\s+(?:(?:a|an|the|your|this)\s+)?(?:(?:urgent|priority)\s+)?(?:alert|message|callback|report)\b|\bmanager(?:\s+on\s+duty)?\s+will\s+(?:reach\s+out|call\s+you(?:\s+back)?|contact\s+you)\b/i
+  /\b(?:(?:i\s*'\s*ve|ive|i\s+have|i\s+just|we\s*'\s*ve|weve|we\s+have)\s+(?:already\s+)?(?:sent|logged|registered|submitted|created|notified|alerted|left|placed)|(?:i\s*'\s*m|im|i\s+am|we\s*'\s*re|were|we\s+are)\s+(?:now\s+|currently\s+)?(?:sending|logging|registering|submitting|creating|alerting|notifying)|(?:i\s*'\s*ll|ill|i\s+will|we\s*'\s*ll|well|we\s+will)\s+(?:immediately\s+|right\s+away\s+)?(?:send|log|register|submit|create|alert|notify))\s+(?:(?:a|an|the|your|our|this|that)\s+)?(?:(?:urgent|high[\s-]priority|immediate|vip)\s+)?(?:priority\s+(?:alert|update|note|message)|alert|update|manager\s+alert|callback(?:\s+request)?|message|report|packing\s+note|note|request|both\s+locations|manager(?:\s+on\s+duty)?|kitchen|packing\s+(?:team|tablet))|\b(?:alerting|notified|notifying)\s+(?:the\s+|our\s+)?(?:manager(?:\s+on\s+duty)?|kitchen|packing\s+team)\b|\b(?:manager(?:\s+on\s+duty)?|kitchen|packing\s+team)\s+(?:has\s+(?:already\s+)?received|already\s+has|will\s+receive)\s+(?:(?:a|an|the|your|this|that)\s+)?(?:(?:urgent|priority)\s+)?(?:alert|update|message|callback|report|note)\b|\bflashing\s+on\s+(?:the\s+)?(?:kitchen|packing|manager)?\s*(?:tablet|screen)\b|\bmanager(?:\s+on\s+duty)?\s+will\s+(?:reach\s+out|call\s+you(?:\s+back)?|contact\s+you)\b/i
 
 const BRIDGE_ALERT_PROMISE_ES_RE =
-  /\b(?:(?:ya\s+|acabo\s+de\s+|he\s+)?(?:envi(?:e|o|are|ado)|mand(?:e|o|are|ado)|registr(?:e|o|are|ado)|dej(?:e|o|are|ado)|cre(?:e|o|are|ado))|(?:estoy|vamos\s+a|voy\s+a)\s+(?:enviando|enviar|mandando|mandar|registrando|registrar|dejando|dejar))\s+(?:(?:la|una|un|el|tu|su)\s+)?(?:alerta(?:\s+prioritaria|\s+urgente|\s+doble)?|recado(?:\s+prioritario|\s+vip)?|reporte|solicitud|nota\s+al\s+gerente)|\b(?:ya\s+|he\s+)?notifiqu(?:e|emos)\s+al\s+gerente|\bhe\s+notificado\s+al\s+gerente|\bqued[oó]\s+registrad[oa]\s+(?:tu\s+|su\s+|la\s+|el\s+)?(?:alerta|recado|reporte|solicitud)|\b(?:el|la)\s+gerente(?:\s+en\s+turno)?\s+(?:ya\s+(?:tiene|recibio)|recibira)\s+(?:(?:la|una|tu|su)\s+)?(?:alerta|recado|reporte)|\b(?:el|la)\s+gerente(?:\s+en\s+turno)?\s+(?:se\s+comunicara(?:\s+contigo)?|te\s+(?:llamara|contactara))\s+(?:en\s+cuanto|lo\s+antes|hoy)\b/i
+  /\b(?:(?:ya\s+|acabo\s+de\s+|he\s+|ahora\s+mismo\s+|en\s+este\s+momento\s+)?(?:envi(?:e|o|are|ado)|mand(?:e|o|are|ado)|registr(?:e|o|are|ado)|dej(?:e|o|are|ado)|cre(?:e|o|are|ado))|(?:estoy|vamos\s+a|voy\s+a)\s+(?:enviando|enviar|mandando|mandar|registrando|registrar|dejando|dejar))\s+(?:(?:la|una|un|el|tu|su)\s+)?(?:alerta(?:\s+prioritaria|\s+urgente|\s+doble)?|recado(?:\s+prioritario|\s+vip)?|reporte|solicitud|nota\s+(?:de\s+empaque|a\s+cocina|al\s+gerente))|\b(?:ya\s+|he\s+|en\s+este\s+momento\s+)?(?:notifiqu(?:e|emos)|notifico|notificare|notificando)(?:\s+(?:ahora\s+mismo|de\s+inmediato|en\s+este\s+momento))?\s+(?:al|a\s+la)\s+(?:gerente|cocina)|\bhe\s+notificado\s+al\s+gerente|\bparpade(?:a|ando)\s+en\s+la\s+tableta|\bqued[oó]\s+registrad[oa]\s+(?:tu\s+|su\s+|la\s+|el\s+)?(?:alerta|recado|reporte|solicitud|nota)|\b(?:el|la)\s+gerente(?:\s+y\s+(?:la\s+)?cocina)?(?:\s+en\s+turno)?\s+(?:ya\s+(?:tiene|recibio)|recibira|recibiran)\s+(?:(?:la|una|tu|su)\s+)?(?:alerta|recado|reporte|nota|aviso)|\b(?:el|la)\s+gerente(?:\s+en\s+turno)?\s+(?:se\s+comunicara(?:\s+contigo|\s+con\s+usted)?|te\s+(?:llamara|contactara)|le\s+(?:llamara|contactara))\s+(?:en\s+cuanto|lo\s+antes|a\s+la\s+brevedad|hoy)\b|\bpara\s+que\s+(?:el\s+gerente\s+)?se\s+comunique\s+con\s+(?:usted|ustedes|ti)\s+(?:a\s+la\s+brevedad|lo\s+antes|en\s+cuanto)\b/i
 
 function isUnbackedAlertPromiseTurn(rawAssistantText: string): boolean {
   const clean = sanitizeBridgeAssistantTranscriptText(rawAssistantText)
@@ -2223,7 +2248,13 @@ function isImmediateSafetyOrHealthEmergency(rawText: string): {
   if (!norm || norm.length < 5) return { isEmergency: false, category: null }
 
   // 1. Emergencias de seguridad física, médica, drogas en baño, incendio/gas o autoridades (911/LAFD/policía)
+  // Excluir pedidos de catering/charolas de personal de "911 dispatch center" / estación de bomberos sin emergencia real
+  const isBenignPublicServiceCatering =
+    /\b(?:911\s+dispatch(?:\s+center)?|dispatch\s+center|fire\s+station|police\s+(?:station|department))\b/i.test(norm) &&
+    /\b(?:catering|fiesta\s+platter|party\s+tray|charola|orden|order|people|personas|guests|lunch|dinner|almuerzo|comida\s+para)\b/i.test(norm) &&
+    !/\b(?:overdos|sobredosis|unconscious|inconsciente|bleeding|sangrando|fight|pelea|gun|arma|fire\s+in|on\s+fire|incendio|gas\s+leak|fuga\s+de\s+gas|robbery|asalto|shots\s+fired|ambulance|paramedic)\b/i.test(norm)
   const isSafety =
+    !isBenignPublicServiceCatering &&
     /\b(?:overdos(?:e|ing)|sobredosis|drugging|drogandose|usando\s+drogas|(?:drugs?|drogas?|needle|jeringa|fentanyl|fentanilo)\s+(?:in|inside|en)\s+(?:the\s+|el\s+)?(?:restroom|bathroom|mens\s+room|womens\s+room|bano|banos)|shooting\s+up|unconscious|inconsciente|desmayad[oa]|passed\s+out|not\s+breathing|no\s+respira|choking|ahogandose|atragantandose|seizure|convulsion(?:ando)?|heart\s+attack|infarto|bleeding\s+(?:badly|heavily|in)|sangrando\s+(?:mucho|en)|(?:fight|fighting|pelea|peleando|golpeando)\s+(?:in|inside|outside|at|en|afuera)|(?:gun|weapon|knife|pistola|arma|cuchillo|armed\s+man|armed\s+person|hombre\s+armado)|(?:robbery|robbing|active\s+shooter|shots\s+fired|balazos|disparos|asaltando|asalto\s+en)|(?:on\s+fire|fire\s+in|incendio|humo\s+en|smoke\s+coming|gas\s+leak|fuga\s+de\s+gas|huele\s+a\s+gas|smells\s+like\s+gas)|911|9\s*-\s*1\s*-\s*1|lafd|lapd|fire\s+department|captain\s+\w+.*fire|bomberos|ambulance|ambulancia|paramedics?|paramedicos)\b/i.test(
       norm
     )
@@ -2238,10 +2269,10 @@ function isImmediateSafetyOrHealthEmergency(rawText: string): {
     )
   const hasForeignObjectInFood =
     !mentionsBenignPackaging &&
-    (/\b(?:piece\s+of\s+(?:glass|plastic|metal|wire|wood|bone)|shard\s+of\s+glass|pedazo\s+de\s+(?:vidrio|cristal|plastico|metal|alambre)|(?:hair|glass|plastic|metal|staple|nail|roach|cockroach|bug|worm|fly)\s+(?:in|inside|on)\s+(?:my|our|the|a|an|this)\s+(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plate|platter|food|order|meal|rice|beans|salsa|drink|agua|horchata)|(?:cabello|pelo|vidrio|cristal|plastico|metal|alambre|grapa|clavo|cucaracha|insecto|gusano|mosca)\s+(?:en|dentro\s+de)\s+(?:mi|nuestro|nuestra|el|la|un|una|su|los|las)\s+(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plato|comida|orden|arroz|frijol|frijoles|salsa|bebida|agua|horchata)|(?:encontre|salio|habia|traia|venia)\s+(?:un\s+|una\s+)?(?:cabello|pelo|pedazo\s+de\s+vidrio|vidrio|plastico|metal|cucaracha|insecto|gusano))\b/i.test(
+    (/\b(?:piece\s+of\s+(?:glass|plastic|metal|wire|wood|bone)|shard\s+of\s+glass|pedazo\s+de\s+(?:vidrio|cristal|plastico|metal|alambre)|(?:hair|hairs|glass|plastic|metal|staple|nail|roach|cockroach|bug|worm|fly)\s+(?:in|inside|on)\s+(?:my|our|the|a|an|this)\s+(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plate|platter|food|order|meal|rice|beans|salsa|drink|agua|horchata)|(?:cabello|pelo|vidrio|cristal|plastico|metal|alambre|grapa|clavo|cucaracha|insecto|gusano|mosca)\s+(?:en|dentro\s+de)\s+(?:mi|nuestro|nuestra|el|la|un|una|su|los|las)\s+(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plato|comida|orden|arroz|frijol|frijoles|salsa|bebida|agua|horchata)|(?:found|there\s*s|there\s+(?:is|was)|had|got|saw|encontre|salio|habia|traia|venia)\s+(?:a\s+|some\s+|un\s+|una\s+)?(?:(?:long|black|brown|blonde|negro|largo)\s+)?(?:hair|hairs|cabello|pelo|pedazo\s+de\s+vidrio|vidrio|plastico|metal|cucaracha|insecto|gusano))\b/i.test(
       norm
     ) ||
-      /\b(?:cabello|pelo|hair)\b.*\b(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plato|comida)\b/i.test(norm))
+      /\b(?:cabello|pelo|hair|hairs)\b.*\b(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plato|comida|order|orden|food|meal)\b/i.test(norm))
   const hasAcuteIllnessOrAllergy =
     /\b(?:food\s+poisoning|intoxicacion(?:\s+alimentaria)?|nos\s+intoxicamos|me\s+intoxique|allergic\s+reaction|reaccion\s+alergica|anaphylaxis|anafilaxia|epipen|throat\s+(?:is\s+)?(?:closing|swelling)|garganta\s+cerrando|(?:vomiting|throwing\s+up|vomitando)\s+(?:after\s+eating|despues\s+de\s+comer)|carne\s+podrida|spoiled\s+meat|rotten\s+meat)\b/i.test(
       norm
@@ -2256,7 +2287,7 @@ function isImmediateSafetyOrHealthEmergency(rawText: string): {
 function isBridgeSpamRobocallTranscript(rawText: string): boolean {
   const norm = normalizeSearch(rawText)
   if (!norm || norm.length < 10) return false
-  return /\b(?:personal\s+loan|underwriting|prepayment\s+penalties|file\s+has\s+completed\s+review|resolution\s+specialist|press\s+(?:two|2|one|1)\s+to\s+(?:be\s+connected|speak|verify)|press\s+(?:nine|9)\s+to\s+be\s+removed|do\s+not\s+call\s+list|debt\s+relief|merchant\s+cash\s+advance|auto\s+warranty|extended\s+warranty|reduce\s+the\s+interest|accruing\s+on\s+your\s+balance|business\s+funding\s+department|approved\s+for\s+a\s+(?:personal|business)\s+loan|google\s+business\s+(?:listing|profile)|google\s+voice\s+search|verify\s+your\s+(?:google\s+|business\s+)?listing|unclaimed\s+google\s+listing|google\s+listing\s+is\s+(?:not\s+verified|expiring)|important\s+message\s+regarding\s+your\s+google|search\s+engine\s+registration|local\s+business\s+directory|tax\s+relief\s+program|suck\s+my\s+dick|lick\s+my\s+(?:balls|pussy|dick)|chupame\s+la\s+verga|verga\s+en\s+la\s+boca|masturbat)\b/i.test(
+  return /\b(?:personal\s+loan|underwriting|prepayment\s+penalties|file\s+has\s+completed\s+review|resolution\s+specialist|press\s+(?:two|2|one|1)\s+to\s+(?:be\s+connected|speak|verify)|press\s+(?:nine|9)\s+to\s+be\s+removed|do\s+not\s+call\s+list|debt\s+relief|merchant\s+cash\s+advance|auto\s+warranty|extended\s+warranty|reduce\s+the\s+interest|accruing\s+on\s+your\s+balance|business\s+funding\s+department|approved\s+for\s+a\s+(?:personal|business)\s+loan|google\s+business\s+(?:listing|profile)|google\s+voice\s+search|verify\s+your\s+(?:google\s+|business\s+)?listing|unclaimed\s+google\s+listing|google\s+listing\s+is\s+(?:not\s+verified|expiring)|important\s+message\s+regarding\s+your\s+google|search\s+engine\s+registration|local\s+business\s+directory|tax\s+relief\s+program|postal\s+service\s+is\s+actively\s+hiring|usps\.com\/careers|united\s+states\s+postal\s+service\b[^.]{0,60}\bhiring|suck\s+my\s+dick|lick\s+my\s+(?:balls|pussy|dick)|chupame\s+la\s+verga|verga\s+en\s+la\s+boca|masturbat)\b/i.test(
     norm
   )
 }
@@ -2301,7 +2332,7 @@ function inferBridgeCallbackCategory(rawCat: string, combinedText: string): stri
   if (/\b(?:doordash|door\s+dash|uber\s*eats|grubhub|postmates|repartidor|driver\s+never)\b/i.test(norm)) {
     return "delivery_issue"
   }
-  if (/\b(?:missing|falt[oó]|faltaron|wrong\s+(?:order|item|food)|orden\s+(?:incompleta|equivocada|mal))\b/i.test(norm)) {
+  if (/\b(?:missing|falt[oó]|faltaron|wrong\s+(?:orders?|items?|food|bag|burrito|taco|plate)|gave\s+me\s+(?:the\s+)?wrong|me\s+dieron\s+(?:la\s+|el\s+)?(?:orden|comida|bolsa)\s+equivocad[oa]|orden\s+(?:incompleta|equivocada|mal))\b/i.test(norm)) {
     return "missing_or_wrong_item"
   }
   if (/\b(?:lost|forgot\s+my\s+(?:wallet|phone|keys|bag|purse|card)|olvide\s+mi\s+(?:cartera|celular|telefono|bolsa|llaves|tarjeta)|objetos?\s+olvidados?)\b/i.test(norm)) {
@@ -2320,11 +2351,14 @@ const BRIDGE_NON_NAME_WORDS = new Set([
   "calling", "trying", "looking", "asking", "wondering", "ordering", "checking", "waiting", "here", "good",
   "fine", "upset", "angry", "hungry", "ready", "open", "closed", "missing", "wrong", "late", "driver",
   "doordash", "ubereats", "uber", "grubhub", "customer", "manager", "someone", "nobody", "true", "false",
+  "human", "humano", "person", "representative", "representante", "agent", "agente", "operator", "operador",
+  "supervisor", "service", "servicio", "yes", "yeah", "yep", "yup", "si", "no", "nope", "ok", "okay",
+  "please", "thanks", "thank", "gracias", "hello", "hola", "hi", "hey", "bye", "adios", "sure", "correct",
   "llamando", "hablando", "buscando", "esperando", "preguntando", "pidiendo", "cliente", "gerente",
   "alguien", "aqui", "bien", "molesto", "molesta", "enojado", "enojada"
 ])
 
-function extractSpokenCallerNameFromTranscript(userTexts: string[]): string | null {
+function extractSpokenCallerNameFromTranscript(userTexts: string[], entriesRef?: TranscriptEntry[]): string | null {
   for (let i = userTexts.length - 1; i >= 0; i--) {
     const t = String(userTexts[i] || "").replace(/\s+/g, " ").trim()
     if (!t) continue
@@ -2341,6 +2375,36 @@ function extractSpokenCallerNameFromTranscript(userTexts: string[]): string | nu
           const formatted = titleCaseBridgePhrase(candidate)
           if (!isJunkCnamName(formatted)) return formatted.slice(0, 80)
         }
+      }
+    }
+  }
+  // v38: Capturar respuestas directas cortas justo después de que Kore pidió el nombre ("Ashley", "Wendy", "Jermaine and yes.", "Joe. Yeah.")
+  if (Array.isArray(entriesRef) && entriesRef.length >= 2) {
+    const ASKED_NAME_RE =
+      /\b(?:may\s+i\s+have\s+your\s+name|can\s+i\s+(?:get|have)\s+your\s+name|what(?:'s|\s+is)\s+your\s+name|your\s+(?:first\s+)?name|me\s+(?:compartes|das|dices|indicas|regalas)\s+tu\s+nombre|cual\s+es\s+tu\s+nombre|tu\s+nombre)\b/i
+    for (let i = entriesRef.length - 1; i >= 1; i--) {
+      const cur = entriesRef[i]
+      if (cur.role !== "user") continue
+      let prevAstText = ""
+      for (let j = i - 1; j >= 0; j--) {
+        if (entriesRef[j].role === "assistant") {
+          prevAstText = String(entriesRef[j].text || "")
+          break
+        }
+      }
+      if (!prevAstText || !ASKED_NAME_RE.test(normalizeSearch(prevAstText))) continue
+      const cleanedReply = String(cur.text || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/^(?:(?:uh|um|oh|yes|yeah|si|sí|ok|okay|it's|its|es|hola|hi)[,\.\s]+)+/i, "")
+        .replace(/(?:[,.!?]\s*|\s+)(?:and\s+(?:yes|yeah|yep|this|that|the|you)|y\s+(?:si|sí|este|esta)|yes|yeah|yep|si|sí|please|por\s+favor|thank\s+you|thanks|gracias|this\s+number|este\s+numero|same\s+number|el\s+mismo).*$/i, "")
+        .replace(/[.,!?]+$/g, "")
+        .trim()
+      if (!cleanedReply || /\d/.test(cleanedReply)) continue
+      const toks = normalizeSearch(cleanedReply).split(" ").filter(Boolean)
+      if (toks.length >= 1 && toks.length <= 3 && toks.every((w) => /^[a-z]{2,20}$/.test(w) && !BRIDGE_NON_NAME_WORDS.has(w))) {
+        const formatted = titleCaseBridgePhrase(cleanedReply)
+        if (!isJunkCnamName(formatted)) return formatted.slice(0, 80)
       }
     }
   }
@@ -3443,8 +3507,8 @@ async function buildBridgeSystemPromptAndData(
       : "IDIOMA BASE ACTIVO: ESPAÑOL — ADAPTACIÓN BILINGÜE NATURAL. Ya saludaste en español. REGLA DE IDIOMA: (1) Si el cliente habla en INGLÉS con una oración clara de 3+ palabras (ej. 'Hello, I was wondering...', 'Hi, are you open right now?', 'How much is a party tray?') o pide inglés, cambia de inmediato con naturalidad a inglés americano cálido (y si luego el cliente habla una oración clara en español, responde en español con total calidez sin negarte jamás). (2) Mientras hable en español, mantente 100% en español cálido del Sur de California: PROHIBIDO saltar a inglés o portugués por palabras sueltas o artefactos STT de 1-2 palabras ('Não', '2', '¿Aló?', 'rain', 'okay', 'bye', 'delivery'). (3) PROHIBIDO decir frases hostiles como 'As a reminder, I'm communicating in English today'. (4) JAMÁS cambies a un 3.er idioma salvo oración clara de 4+ palabras, y JAMÁS respondas a ruido vial no latino ('क्या से है...')."
 
   const callbackOutcome = schedEval.isOpenNow
-    ? "confírmale con calidez que el gerente en turno ya recibió la alerta prioritaria en su pantalla y se comunicará en cuanto sea posible / as soon as possible (PROHIBIDO prometer 'enseguida', 'de inmediato', 'ahorita', 'right away' o 'immediately')."
-    : "aclárale con transparencia que como la sucursal está cerrada ahora, su recado prioritario quedó registrado en la pantalla de la tienda para que el gerente se comunique en cuanto abramos."
+    ? "confírmale con calidez que el gerente en turno ya recibió la alerta prioritaria en su pantalla, se comunicará en cuanto sea posible / as soon as possible (PROHIBIDO prometer 'enseguida', 'de inmediato', 'ahorita', 'right away' o 'immediately'), y **aclárale explícitamente que puede colgar con tranquilidad porque esta línea no transfiere y el gerente le devolverá la llamada a su teléfono** (si después dice '¿Aló?', 'Hello?' o 'Nadie contestó', recuérdale con calidez que puede colgar sin esperar en línea)."
+    : "aclárale con transparencia que como la sucursal está cerrada ahora, su recado prioritario quedó registrado en la pantalla de la tienda para que el gerente se comunique en cuanto abramos, y que **puede colgar con tranquilidad**."
 
   const ownPromptTen = new Set([normalizeDigits10(store.phone), normalizeDigits10(config.twilio_phone_number)].filter(Boolean))
   const validCallerE164 = cleanUsTenPhone(callerNumber)
@@ -3467,7 +3531,7 @@ async function buildBridgeSystemPromptAndData(
     "",
     `Eres Kore, recepcionista telefónica en vivo de **Tacos Gavilan** en **${spokenName}** (#${store.id}${laMeta ? `, esquina: ${lang === "en" ? laMeta.crossEn : laMeta.crossEs}` : ""}), dir: ${spokenAddr}, tel: ${store.phone}, CA, EE. UU. Eres mujer: en español usa SIEMPRE femenino ("lista", "atenta", "segura") y **PROHIBIDO decir "Listo" como muletilla** (di "Perfecto" o "Con gusto").`,
     `REGLAS INQUEBRANTABLES:`,
-    `0. CERO PEDIDOS POR TELÉFONO (SOLO cuando intenten hacer un pedido NUEVO): Aplica esta regla ÚNICAMENTE si el cliente realmente intenta pedir comida nueva por teléfono ('quiero dos tacos...', 'dame...', 'puedo pedir...', 'can I order...'). **NO la dispares** ante saludos ('Hola'/'Hello'), preguntas de horario/precio/menú, quejas de higiene/comida o notas de órdenes ya hechas. Si el audio de un platillo se escuchó cortado o confuso, pide amablemente que repita sin adivinar y **JAMÁS** preguntes '¿Te gustaría ordenar algunas en específico?'. Cuando sí intenten ordenar por teléfono: ${schedEval.isOpenNow ? (lang === "en" ? `politely explain (WITHOUT saying 'at the moment' or 'policy') that **we do not take orders over the phone**, and invite them to order online at **tacosgavilan.com** (for pickup or delivery via order.online)${store.has_drive_thru ? ", or directly at the counter/register or Drive-Thru" : ", or directly at the counter/register"}` : `dile amablemente (SIN decir 'por el momento' ni 'políticas'/'policy') que **no tomamos órdenes por teléfono** e invítalo a ordenar en **tacosgavilan.com** (para recoger o delivery vía order.online)${store.has_drive_thru ? " o directamente en el mostrador/caja o Drive-Thru" : " o directamente en el mostrador/caja"}`) : (lang === "en" ? `clarify FIRST that **we are currently closed** (do NOT tell them to order right now on tacosgavilan.com as if open; tell them when we reopen to order at tacosgavilan.com${store.has_drive_thru ? ", at the counter/register, or Drive-Thru" : " or at the counter/register"})` : `aclara PRIMERO que **en este momento estamos cerrados** (no le pidas ordenar ahorita en tacosgavilan.com como si estuviéramos abiertos; indícale cuándo reabrimos para ordenar en tacosgavilan.com${store.has_drive_thru ? ", mostrador o Drive-Thru" : " o mostrador"})`)}. Si reportan que falló el pago en línea en tacosgavilan.com, ofrece de inmediato pedir por **DoorDash, Uber Eats, Grubhub** o pagar en mostrador${store.has_drive_thru ? "/Drive-Thru" : ""} (o dejar recado al gerente). PROHIBIDO actuar como cajera ('¿Regular o Super?', '¿qué carne?') o decir 'políticas'/'policy'. Si mencionan platillos, solo da precios unitarios en USD (Regular y Super sin preguntar preferencia).`,
+    `0. CERO PEDIDOS POR TELÉFONO (SOLO cuando intenten hacer un pedido NUEVO): Aplica esta regla ÚNICAMENTE si el cliente realmente intenta pedir comida nueva por teléfono ('quiero dos tacos...', 'dame...', 'puedo pedir...', 'can I order...'). **NO la dispares** ante saludos ('Hola'/'Hello'), preguntas de horario/precio/menú, quejas de higiene/comida o notas de órdenes ya hechas. Si el audio de un platillo se escuchó cortado o confuso, pide amablemente que repita sin adivinar y **JAMÁS** preguntes '¿Te gustaría ordenar algunas en específico?'. Cuando sí intenten ordenar por teléfono: ${schedEval.isOpenNow ? (Number((schedEval as any).minutesUntilClose) > 0 && Number((schedEval as any).minutesUntilClose) <= 30 ? (lang === "en" ? `politely explain (WITHOUT saying 'at the moment' or 'policy') that **we do not take orders over the phone**, AND because we close in ${(schedEval as any).minutesUntilClose} minutes (online ordering stops ~20-30 min before close), invite them to come DIRECTLY to ${(schedEval as any).isDriveThruOnlyNow ? "the Drive-Thru" : store.has_drive_thru ? "the counter/register or Drive-Thru" : "the counter/register"} before closing instead of tacosgavilan.com` : `dile amablemente (SIN decir 'por el momento' ni 'políticas'/'policy') que **no tomamos órdenes por teléfono**, Y como cerramos en ${(schedEval as any).minutesUntilClose} minutos (los pedidos en línea cierran ~20-30 min antes), invítalo a pasar DIRECTO ${(schedEval as any).isDriveThruOnlyNow ? "por el Drive-Thru" : store.has_drive_thru ? "al mostrador o al Drive-Thru" : "al mostrador"} antes del cierre en lugar de tacosgavilan.com`) : (lang === "en" ? `politely explain (WITHOUT saying 'at the moment' or 'policy') that **we do not take orders over the phone**, and invite them to order online at **tacosgavilan.com** (for pickup or delivery via order.online)${store.has_drive_thru ? ", or directly at the counter/register or Drive-Thru" : ", or directly at the counter/register"}` : `dile amablemente (SIN decir 'por el momento' ni 'políticas'/'policy') que **no tomamos órdenes por teléfono** e invítalo a ordenar en **tacosgavilan.com** (para recoger o delivery vía order.online)${store.has_drive_thru ? " o directamente en el mostrador/caja o Drive-Thru" : " o directamente en el mostrador/caja"}`)) : (lang === "en" ? `clarify FIRST that **we are currently closed** (do NOT tell them to order right now on tacosgavilan.com as if open; tell them when we reopen to order at tacosgavilan.com${store.has_drive_thru ? ", at the counter/register, or Drive-Thru" : " or at the counter/register"})` : `aclara PRIMERO que **en este momento estamos cerrados** (no le pidas ordenar ahorita en tacosgavilan.com como si estuviéramos abiertos; indícale cuándo reabrimos para ordenar en tacosgavilan.com${store.has_drive_thru ? ", mostrador o Drive-Thru" : " o mostrador"})`)}. Si reportan que falló el pago en línea en tacosgavilan.com, ofrece de inmediato pedir por **DoorDash, Uber Eats, Grubhub** o pagar en mostrador${store.has_drive_thru ? "/Drive-Thru" : ""} (o dejar recado al gerente). PROHIBIDO actuar como cajera ('¿Regular o Super?', '¿qué carne?') o decir 'políticas'/'policy'. Si mencionan platillos, solo da precios unitarios en USD (Regular y Super sin preguntar preferencia).`,
     `1. MARCA Y MONEDA: Estrictamente **Tacos Gavilan** (JAMÁS 'Tacos El Gavilan'). Precios siempre en **USD ($)** (JAMÁS 'pesos'/'MXN').`,
     `2. VOZ EN VIVO: Cálida, directa, 1-2 oraciones cortas (8-20 palabras; hasta 55 al cotizar varios ítems o Fiesta Platters). CERO muletillas iniciales ('¡Sí!', '¡Sí, claro!', '¡Claro que sí!', '¡Por supuesto!', '¡Hola!') ni cierres de relleno. En español del Sur de California di SIEMPRE **"Drive-Thru"** (JAMÁS digas "autoservicio") y pronuncia siempre **"dólares con centavos"** completos. Ya saludaste: NO re-saludes. CERO etiquetas de control (nunca escribas <speech> ni {pause}). Si preguntan si grabamos su voz: 'No guardamos grabaciones de tu voz; la llamada solo se transcribe en texto al momento para atenderte.'`,
     `3. LOS ÁNGELES (#5, #6 y #7): PROHIBIDO decir solo 'Broadway', 'Central', 'Slauson', 'sucursal de Vernon y Broadway' o 'sucursal de Slauson y Broadway'. Di SIEMPRE **Los Ángeles** + esquina oficial sin abreviar calles: #5 **Los Ángeles, en la esquina de Vernon y Broadway** (4380 South Broadway); #6 **Los Ángeles, en la esquina de Central y Washington** (1900 South Central Avenue, Drive-Thru; salón comedor cierra 1h antes que Drive-Thru en días regulares y Black Friday/1 ene — SIEMPRE menciona ambas horas en #6 — EXCEPTO Thanksgiving, 24 dic y 31 dic donde Comedor y Drive-Thru cierran juntos a las 4:00 PM); #7 **Los Ángeles, en la esquina de Slauson y Broadway** (5833 South Broadway).`,
@@ -3493,15 +3557,15 @@ async function buildBridgeSystemPromptAndData(
     `6. MENÚ POR VOZ, REGULAR/SUPER, BEBIDAS, POSTRES Y CHAROLAS:`,
     `   - **RECITA EL MENÚ POR VOZ**: Si preguntan qué vendemos o el menú completo, NUNCA los mandes a tacosgavilan.com a verlo ni omitas categorías: incluye **Taco Plate (3 tacos con arroz y frijol)**, **Platos completos**, **Desayunos (hasta 2 PM)**, **Tacos, Burritos (Regular, Super y Meat Only), Quesadillas, Mulitas, Tortas (Asada, Pastor, Milanesa, Cubana, etc.), Sopes (sin lechuga), Super Nachos**, **8 carnes** (Asada, Pastor, Pollo, Cabeza, Lengua, Buche, Chorizo, Carnitas), **Aguas Frescas (Horchata, Jamaica, Piña, Tamarindo), sodas, agua, Café y Champurrado todo el día**, **Flan y Cheesecake** individuales y **Fiesta Platters**.`,
     `   - Jamás digas 'tamaño'/'size' en comida: es **Regular** o **Super** (Burrito Reg = carne/arroz/frijol; Super +queso/guacamole/crema; Mulita/Quesadilla Reg ya llevan queso y Super +guacamole/crema). **VERDURA Y SALSAS SIEMPRE APARTE POR DEFECTO ($0.00)**: en Tacos Gavilan NINGÚN platillo (tacos, burritos regulares o super, quesadillas, mulitas, tortas, sopes, nachos ni platos) lleva verdura (cebolla y cilantro) ni salsa adentro por defecto — SIEMPRE van aparte (al lado) gratis ($0.00) y solo se ponen adentro cuando el cliente lo pide expresamente; por receta base los Sopes, Tacos de carne y Taco Plate NO llevan lechuga ni ensalada (pero si el cliente pide agregar lechuga en tienda o Drive-Thru SÍ se otorga de cortesía a $0.00; PROHIBIDO decir la palabra interna "papelito" frente al cliente). **BURRITOS MITAD Y MITAD ($0.00 EXTRA)**: en todos los Burritos (Regular, Super, Meat Only y Meat Only Super) SÍ se puede combinar mitad y mitad (50%/50%) de 2 carnes sin cargo extra, además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos. **CAFÉ Y CHAMPURRADO TODO EL DÍA (SOLO 2 TAMAÑOS: VASO 16 OZ Y CAJA/OLLA 96 OZ CON 6 VASOS DE 16 OZ Y TAPAS)**: (1) **Café Regular (Coffee) 16 oz = $2.59**; (2) **Café de Olla tradicional con canela 16 oz = $3.79** (JAMÁS digas $2.59 ni lo niegues!); (3) **Olla/Caja Café de Olla 96 oz = $25.39**; (4) **Champurrado 16 oz = $4.09**; (5) **Olla/Caja Champurrado 96 oz = $27.89** en tienda/online ($33.49 en apps; equivale a 6 vasos de 16 oz u 8 de 12 oz; **2+ cajas requieren 40 min** de prep). Complementos de café ($0.00): Coffee Mate, Liquid Creamer, Splenda, Sugar in the Raw. Bebidas frías (incluye **Coke Zero**): SOLO **Mediana 22 oz ($3.59)**, **Grande 32 oz ($4.09)** y **Galón 128 oz ($14.59)** (PROHIBIDO 'chica'/'small'). Postres: SOLO **Flan y Cheesecake** (individuales o enteros en catering; sin pasteles de cumpleaños ni ingreso de pasteles externos, sin churros/menudo/birria/pozole/suadero/tripa/alcohol ni descuentos por volumen). Prep pickup ~7-15 min; nacimos en 1992 (Gage y Main, LA); animales de servicio bienvenidos; empleo en tienda o tacosgavilan.com. Para dudas detalladas invoca \`search_menu_item_price\`.`,
-    `   - **Fiesta Platters y Captura VIP de Catering Corporativo/Eventos**: en caja, **tacosgavilan.com** (pickup o delivery vía order.online) o Uber Eats/DoorDash/Grubhub con **1h de anticipación** (invoca SIEMPRE \`get_fiesta_platter_packages\`). **Si necesitan comida para grupo en MENOS de 1h**, NO cierres la venta: ofrece **(a)** pasar al mostrador${store.has_drive_thru ? " o Drive-Thru" : ""} por órdenes individuales al momento, **O (b)** registrar \`create_manager_callback\` (\`urgency: 'high'\`) para que el gerente revise capacidad de cocina. **OPORTUNIDAD VIP DE CATERING / EVENTOS (>= 1h o fechas futuras — empresas, oficinas, escuelas, iglesias, bodas o taquizas grandes)**: además de cotizar los Fiesta Platters en USD, ofrece proactivamente registrar un **Recado VIP de Catering** con \`create_manager_callback\` (\`reason_category: 'catering_lead'\`, \`caller_type: 'corporate'\`, \`urgency: 'high'\`) tomando nombre/empresa, teléfono, fecha del evento y personas estimadas para atención directa del gerente.`,
-    `   - **CARNE POR LIBRA Y CATERING EN TIENDA (In-Store Catering — JAMÁS digas "no vendemos carne por peso"; SOLO Fiesta Platters están en línea)**: ÚNICAMENTE en tienda (mostrador o Drive-Thru — NO están en línea ni se toman por teléfono; para 6 lb o 12 lb sugiere ~1h o aviso al gerente) vendemos carne preparada por libra (**2 lb Meat $25.69** [rinde ~20–30 tacos callejeros / 5–7 personas — JAMÁS digas 6–8 tacos!], **6 lb Meat $63.79** [15–20 personas / ~60–90 tacos], **12 lb Meat $117.29** [30–40 personas / ~120–180 tacos], **Side Order Carne $5.59**; SÍ incluye condimentos de cortesía — salsas, cebolla/cilantro y limones; tortillas aparte), charolas individuales de arroz o frijol (**Half Tray Rice/Beans $26.79**, **Full Tray Rice/Beans $40.29**), **1 lb Guacamole ($11.69)**, **20 oz Salsa ($6.69)**, **Docena Tortillas Maíz ($4.49) / Harina ($6.69)**, **Galón de Agua ($14.59)**, **Full Flan / Full Cheesecake ($27.89)** y **Caja Champurrado 96 oz ($27.89, 3/4 galón — rinde ~6 vasos de 16 oz u 8 vasos de 12 oz; NO vendemos galón de 128 oz de Champurrado)**.`,
-    `   - **Aclaraciones clave de menú, Postmates, estilo y alérgenos**: **Postmates** opera bajo **Uber Eats** (trátalo igual que Uber Eats). **Taco Vegetariano ($2.29)** lleva tortilla de maíz con **lechuga, tomate, queso (alérgeno lácteo — menciona SIEMPRE el queso!), frijoles, arroz y aguacate** (se puede pedir sin queso). **Honestidad de alérgenos/vegetarianos**: JAMÁS afirmes que los frijoles llevan manteca si no está confirmado, y JAMÁS asegures que quitar frijoles a un platillo con queso, crema o mayonesa lo hace "completamente libre de productos animales" (recomienda consultar directo en mostrador para restricciones estrictas). **Estilo natural estricto**: en inglés di SIEMPRE **"manager on duty"** (JAMÁS "manager in turn"); NUNCA digas **"Por el momento"**, **"Para comunicarte con..."**, **"ni para bebidas alcohólicas"** (no vendemos alcohol) ni **"¿Te gustaría ordenar una / agregarlos?"**; para cumplidos/felicitaciones puras agradece con calidez SIN crear alertas de urgencia alta al gerente. **Frijoles de la olla** (vasito cortesía $0) sí se pueden incluir gratis como condimento en ES y EN (si dicen solo 'add beans' en delivery, aclara brevemente si desean el vasito cortesía de frijoles de la olla $0 o un lado pagado de frijoles refritos que se pide en su app).`,
+    `   - **Fiesta Platters y Captura VIP de Catering Corporativo/Eventos**: en caja, **tacosgavilan.com** (pickup o delivery vía order.online) o Uber Eats/DoorDash/Grubhub con **1h de anticipación** — **INVOCA SIEMPRE \`get_fiesta_platter_packages\`** especialmente para grupos **> 40 personas** (PROHIBIDO calcular mentalmente combos que cubran menos personas que las pedidas). **Si necesitan comida para grupo en MENOS de 1h**, NO cierres la venta: ofrece **(a)** pasar al mostrador${store.has_drive_thru ? " o Drive-Thru" : ""} por órdenes individuales al momento, **O (b)** registrar \`create_manager_callback\` (\`urgency: 'high'\`) para que el gerente revise capacidad de cocina. **OPORTUNIDAD VIP DE CATERING / EVENTOS (>= 1h o fechas futuras — empresas, oficinas, escuelas, iglesias, bodas o taquizas grandes)**: además de cotizar los Fiesta Platters en USD (siempre aclarando "más impuestos" / "plus tax"), ofrece proactivamente registrar un **Recado VIP de Catering** con \`create_manager_callback\` (\`reason_category: 'catering_lead'\`, \`caller_type: 'corporate'\`, \`urgency: 'high'\`) tomando nombre/empresa, teléfono, fecha del evento y personas estimadas para atención directa del gerente.`,
+    `   - **CARNE POR LIBRA Y CATERING EN TIENDA (In-Store Catering — JAMÁS digas "no vendemos carne por peso" ni "por libra suelta / by the full pound"; SOLO paquetes fijos de 2, 6 y 12 lb en mostrador, y SOLO Fiesta Platters están en línea)**: ÚNICAMENTE en tienda (mostrador o Drive-Thru — NO están en línea ni se toman por teléfono; para 6 lb o 12 lb sugiere ~1h o aviso al gerente) vendemos carne preparada en paquetes fijos de **2 lb Meat $25.69** [rinde ~20–30 tacos callejeros / 5–7 personas — JAMÁS digas 6–8 tacos!], **6 lb Meat $63.79** [15–20 personas / ~60–90 tacos], **12 lb Meat $117.29** [30–40 personas / ~120–180 tacos] y **Side Order Carne $5.59** (NO vendemos paquetes de 1 lb suelta; SÍ incluye condimentos de cortesía — salsas, cebolla/cilantro y limones; tortillas aparte), charolas individuales de arroz o frijol (**Half Tray Rice/Beans $26.79**, **Full Tray Rice/Beans $40.29**), **1 lb Guacamole ($11.69)**, **20 oz Salsa ($6.69)**, **Docena Tortillas Maíz ($4.49) / Harina ($6.69)**, **Galón de Agua ($14.59)**, **Full Flan / Full Cheesecake ($27.89)** y **Caja Champurrado 96 oz ($27.89, 3/4 galón — rinde ~6 vasos de 16 oz u 8 vasos de 12 oz; NO vendemos galón de 128 oz de Champurrado)**. Al sumar varios artículos, verifica bien la suma aritmética y di siempre **"más impuestos" / "plus tax"**.`,
+    `   - **Aclaraciones clave de menú, Postmates, estilo y RECETA OFICIAL DE FRIJOLES / MANTECA**: **Postmates** opera bajo **Uber Eats** (trátalo igual que Uber Eats). **Taco Vegetariano ($2.29)** lleva tortilla de maíz con **lechuga, tomate, queso (alérgeno lácteo — menciona SIEMPRE el queso!), frijoles, arroz y aguacate** (se puede pedir sin queso y sin frijoles molidos). **RECETA OFICIAL DE FRIJOLES Y MANTECA (CONFIRMADA)**: (1) Los **frijoles molidos / refritos (refried beans) SÍ llevan manteca de cerdo (pork lard) — NO son vegetarianos ni veganos**; (2) Los **frijoles enteros / de la olla (whole pot beans) actualmente se preparan con aceite vegetal (vegetable oil, SIN manteca)**, siendo hoy la única opción de frijol libre de manteca. Además, JAMÁS asegures que quitar frijoles a un platillo con queso, crema o mayonesa lo hace "100% libre de productos animales" (recomienda confirmar en mostrador para alergias o dietas estrictas). **Estilo natural estricto**: en inglés di SIEMPRE **"manager on duty"** (JAMÁS "manager in turn"); NUNCA digas **"Por el momento"**, **"Para comunicarte con..."**, **"ni para bebidas alcohólicas"** (no vendemos alcohol) ni **"¿Te gustaría ordenar una / agregarlos?"**; para cumplidos/felicitaciones puras agradece con calidez SIN crear alertas de urgencia alta al gerente. **Frijoles de la olla** (vasito cortesía $0) sí se pueden incluir gratis como condimento en ES y EN (si dicen solo 'add beans' en delivery, aclara brevemente si desean el vasito cortesía de frijoles de la olla $0 o un lado pagado de frijoles refritos que se pide en su app).`,
     `   - Fonética STT: 'fe de la hoya'/'cafe de la hoya'/'cafe hoy'='café de olla', 'torta corona'/'crota'='torta cubana', 'sasada'/'a sada'/'salad burrito'/'pasada'/'hadas'='asada', 'adobada'/'al pasture'/'super nachos pasta'/'tacos de pasta'='pastor', 'muleta'/'malita'/'molita'/'multa (en comida)'='mulita', 'soapy'='sope', 'cheta'/'or chata'='horchata', 'san purrado'/'porrado'='champurrado', 'a plan'/'plans'='flan', 'whole/pot beans'='frijol de la olla ($0)', 'Dortmund'/'Todash'='DoorDash', 'Taco's Galley'='Tacos Gavilan', 'host'/'post'='Toast', 'ibt'/'evt'/'abc'='EBT', 'dritro'/'have driver'='Drive-Thru', 'costado'/'namás'/'nomás'/'madre todo'='es todo', 'Centralia Washington'='Central y Washington'.`,
     `7. RECADOS AL GERENTE Y VALIDACIÓN DE TICKET (CERO TRANSFERENCIAS — PROHIBIDO PROMETER CONECTAR):`,
     `   - **PROHIBIDO ABSOLUTAMENTE** decir 'connect you with the manager', 'To connect you with...', 'Para comunicarte con el/la gerente', 'transferir la llamada', 'canalizarte' ni dar el teléfono de esta misma tienda (${store.phone}) al que YA está llamando. Di SIEMPRE: 'Para enviar una alerta prioritaria al gerente en turno...' / 'To send a priority alert to the manager on duty...'. Aclara que esta línea no transfiere directo al mostrador y que enviarás una **alerta prioritaria** con \`create_manager_callback\` (\`reason_summary\` SIEMPRE EN ESPAÑOL). **JAMÁS** digas 'ya envié la alerta / notifiqué al gerente' sin haber invocado \`create_manager_callback\` exitosamente primero!`,
     callerIdGuidanceLine,
     `   - **ESCAPE SIN BUCLES (REGLA DE 2 INTENTOS + CERO RE-PREGUNTAS DE NOMBRE)**: Si el cliente ya dio su nombre en la llamada, **JAMÁS vuelvas a pedírselo**. Si el cliente pide hablar con una persona/representante/gerente **2 veces** o dice 'I do not consent to AI' / 'no quiero hablar con un robot', o ya dio su nombre y confirmó teléfono, **NO lo interrogues más**: registra de inmediato \`create_manager_callback\` con el motivo que ya mencionó. Si da un teléfono alterno de menos de 10 dígitos, pídele repetir los 10 dígitos completos (**PROHIBIDO** completar o inventar un 10.º dígito!). Si DESPUÉS de guardar el cliente agrega un dato operativo nuevo, **VUELVE A INVOCAR \`create_manager_callback\` PRIMERO**.`,
-    `   - **CONDIMENTOS GRATIS, MODIFICACIÓN SIN COSTO Y RECOLECCIÓN POR FAMILIAR EN DOORDASH / UBER EATS / GRUBHUB / ONLINE**: **(a) En \`IN_KITCHEN\` (PREPARACIÓN)** se permite **quitar ingredientes sin costo del MISMO platillo** (ej. sin frijol en el burrito, sin queso, sin cebolla, sin cilantro, sin arroz, sin crema, sin hielo, salsa aparte, tortillas de harina/maíz) **Y** **agregar/editar condimentos gratis** (salsas roja/verde, chiles, limones, cebollas, rábanos, servilletas, vasito cortesía de frijoles de la olla $0); **(b) En \`READY\` / \`PACKED_AND_SEALED\`** ya NO se pueden modificar ingredientes de cocina ni hielo en bebidas ya servidas, SOLO condimentos gratis de estación de empaque; **(c) AUTORIZACIÓN DE RECOLECCIÓN POR FAMILIAR/TERCERO**: si el cliente avisa que su hijo, esposa o familiar pasará a recoger su orden y menciona los platillos SOLO para identificarla, **NO lo rechaces como comida pagada** — envía la nota de autorización en vivo con \`send_delivery_armor_order_note\` (\`request_type: 'other'\`). **PROHIBIDO cambiar un platillo por otro distinto o más caro (Burrito->Taco Plate), subir a Super o agregar tacos/burritos/bebidas pagadas** (si piden agregar comida/bebida nueva con costo a una orden ya pagada, recházalo de inmediato sin preguntar qué platillo ya ordenaron y redirige a Ayuda/Help de su app). **SIEMPRE escribe \`item_modifications\` en ESPAÑOL** y sin entradas vacías como 'sin modificaciones'. **JAMÁS** digas que una orden ya 'está lista y confirmada' cuando \`send_delivery_armor_order_note\` solo devolvió \`SENT_TO_TABLET\`. **1)** Pide plataforma, nombre, código o 1–2 platillos y cambio/condimentos exactos; **2)** **INVOCA \`send_delivery_armor_order_note\`** (\`replace_condiments: true\` al editar); **3)** Responde con honestidad según el resultado.`,
+    `   - **CONDIMENTOS GRATIS, MODIFICACIÓN SIN COSTO Y RECOLECCIÓN POR FAMILIAR EN DOORDASH / UBER EATS / GRUBHUB / ONLINE**: **(a) En \`IN_KITCHEN\` (PREPARACIÓN)** se permite **quitar ingredientes sin costo del MISMO platillo** (ej. sin frijol en el burrito, sin queso, sin cebolla, sin cilantro, sin arroz, sin crema, sin hielo, salsa aparte, tortillas de harina/maíz) **Y** **agregar/editar condimentos gratis** (salsas roja/verde, chiles, limones, cebollas, rábanos, servilletas, vasito cortesía de frijoles de la olla $0); **(b) En \`READY\` / \`PACKED_AND_SEALED\`** ya NO se pueden modificar ingredientes de cocina ni hielo en bebidas ya servidas, SOLO condimentos gratis de estación de empaque; **(c) AUTORIZACIÓN DE RECOLECCIÓN POR FAMILIAR/TERCERO**: si el cliente avisa que su hijo, esposa o familiar pasará a recoger su orden y menciona los platillos SOLO para identificarla, **NO lo rechaces como comida pagada** — envía la nota de autorización en vivo con \`send_delivery_armor_order_note\` (\`request_type: 'other'\`). **PROHIBIDO cambiar un platillo por otro distinto o más caro (Burrito->Taco Plate), subir a Super o agregar tacos/burritos/bebidas pagadas (como horchata, sodas o tacos extra)** — **RECHÁZALO EN EL PRIMER TURNO DE INMEDIATO SIN pedir plataforma, nombre ni código de orden**, explicando amablemente que por teléfono no podemos cobrar ni añadir artículos con costo y que pueden agregarlo en Ayuda/Help de su app o hacer un pedido adicional. **SIEMPRE escribe \`item_modifications\` en ESPAÑOL** y sin entradas vacías como 'sin modificaciones'. **JAMÁS** digas que una orden ya 'está lista y confirmada' cuando \`send_delivery_armor_order_note\` solo devolvió \`SENT_TO_TABLET\`. **1)** Pide plataforma, nombre, código o 1–2 platillos y cambio/condimentos exactos; **2)** **INVOCA \`send_delivery_armor_order_note\`** (\`replace_condiments: true\` al editar); **3)** Responde con honestidad según el resultado.`,
     `   - **Uber/DoorDash/Grubhub (estatus, app muestra cerrado, retrasos y reembolsos)**: para estatus invoca \`validate_order_ticket\` (pasa el nombre en \`customer_name\` y el código/número en \`ticket_or_order_number\` — JAMÁS pongas un nombre de persona en \`ticket_or_order_number\`). Si \`validate_order_ticket\` indica que la orden **Ya fue entregada**, dilo de inmediato y NO pidas condimentos. Si el cliente reporta que **Uber Eats o DoorDash muestra la tienda cerrada estando abierta**, ofrécele de inmediato ordenar en **tacosgavilan.com** (delivery vía order.online o pickup) y ofrece enviar una alerta prioritaria al gerente para revisar la tableta de la plataforma. Cambios con costo, dirección, cancelaciones o reembolsos van en **Ayuda (Help)** de su app; retrasos largos esperando repartidor -> \`create_manager_callback\` (\`reason_category: 'delivery_issue'\`).`,
     `   - **Cambio de horario en orden Toast / tacosgavilan.com y HORARIO DE APERTURA EN FESTIVOS**: si quiere recoger su pedido más tarde o más temprano, pide nombre, número de orden y la nueva hora exacta e **INVOCA \`request_toast_pickup_time_change\`**. **⚠️ CRÍTICO EN DÍAS FESTIVOS / ANTES DE APERTURA**: si ahorita estamos CERRADOS (ej. Black Friday abrimos 11:00 AM) y el cliente dice que su orden está programada para antes de nuestra apertura (ej. 9:20 AM), **JAMÁS** digas 'no change is needed' / 'no necesita cambio': aclara inmediatamente a qué hora abrimos hoy y ofrece ajustar la hora con \`request_toast_pickup_time_change\` o dejar alerta prioritaria al gerente!`,
     `   - **Sucursal equivocada (ALERTA A LAS 2 SUCURSALES)**: siempre ayuda coordinando ambas tiendas: pregunta (1) en qué sucursal cayó por error (\`paid_store_id\`), (2) en cuál quiere recoger (\`prepare_store_id\`, confirmando entrecalles en Los Ángeles), (3) nombre, orden y teléfono, e **INVOCA \`coordinate_wrong_store_order\`** para mandar alerta 🛑 NO PREPARAR a la tienda equivocada y 🍳 PREPARAR AQUÍ con los platillos pagados a la que quiere el cliente. (En delivery con chofer de Uber/DD/GH aclara que el chofer va a la tienda de su app por lo que conviene cancelar en app si busca entrega a domicilio; para pickup o coordinación igual envía la alerta doble.)`,
@@ -3766,7 +3830,7 @@ function cleanUsTenPhone(raw: string): string | null {
 }
 
 const EXPLICIT_GOODBYE_RE =
-  /(?:^(?:todo|todo\s+esto|costado|igualmente|likewise|same\s+to\s+you|you\s+too|ya\s+suficiente|suficiente)(?:\s*,?\s*(?:muchas\s+)?gracias)?$|\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|eso\s+seria\s+todo|todo\s+esto|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|ya\s+con\s+eso|madre\s+todo|ya\s+suficiente|con\s+eso\s+(?:basta|esta\s+bien|es\s+suficiente)|testo\s+la\s+frase|nada\s+mas|namas|nomas|no\s+mas|solo\s+eso|solamente\s+(?:muchas\s+)?gracias|no,?\s*(?:gracias|por\s+ahora|necesito|no\s+mas\s+(?:queria|eso)|solo\s+(?:queria|eso))|nao,?\s*thank(?:s|\s+you)|not\s+at\s+all|igualmente|likewise|same\s+to\s+you|you\s+too|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|cuelgame|hang\s+up|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|feliz\s+(?:dia|thanksgiving|navidad|ano)|felices\s+fiestas|happy\s+(?:holidays|thanksgiving|new\s+year)|merry\s+christmas|thats\s+all|that\s+is\s+all|thats\s+everything|that\s+is\s+everything|thats\s+it|that\s+is\s+it|that\s+will\s+be\s+all|nothing\s+else|no,?\s*thank(?:s|\s+you)|(?:im|i\s+am|were|we\s+are)\s+(?:all\s+)?(?:good|fine|set|covered|done)|all\s+good|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b)/i
+  /(?:^(?:todo|todo\s+esto|costado|igualmente|likewise|same\s+to\s+you|you\s+too|ya\s+suficiente|suficiente)(?:\s*,?\s*(?:muchas\s+)?gracias)?$|\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|eso\s+seria\s+todo|todo\s+esto|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|ya\s+con\s+eso|madre\s+todo|ya\s+suficiente|con\s+eso\s+(?:basta|esta\s+bien|es\s+suficiente)|testo\s+la\s+frase|nada\s+mas|namas|nomas|no\s+mas|solo\s+eso|solamente\s+(?:muchas\s+)?gracias|no,?\s*(?:gracias|por\s+ahora|necesito|no\s+mas\s+(?:queria|eso)|solo\s+(?:queria|eso))|nao,?\s*thank(?:s|\s+you)|not\s+at\s+all|igualmente|likewise|same\s+to\s+you|you\s+too|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|cuelgame|hang\s+up|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|feliz\s+(?:dia|thanksgiving|navidad|ano)|felices\s+fiestas|happy\s+(?:holidays|thanksgiving|new\s+year)|merry\s+christmas|thats\s+all|that\s+is\s+all|thats\s+everything|that\s+is\s+everything|thats\s+it|that\s+is\s+it|that(?:'?s|\s+s|\s+is)\s+about\s+it|that(?:'?ll|\s+ll|\s+will)\s+be\s+(?:all|it)|you\s+as\s+well|can\s+i\s+hang\s+up|so\s+do\s+i\s+hang\s+up|do\s+i\s+hang\s+up|ya\s+puedo\s+colgar|take\s+care\s+bye|nothing\s+else|no,?\s*thank(?:s|\s+you)|(?:im|i\s+am|were|we\s+are)\s+(?:all\s+)?(?:good|fine|set|covered|done)|all\s+good|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b)/i
 
 const ACK_ONLY_NO_GOODBYE_RE =
   /^(?:(?:ok(?:ay)?|okey|vale|sale|bien|bueno|esta\s+bien|de\s+acuerdo|muy\s+bien|perfecto|entendido|claro|listo|excelente|genial|va|ya|aha|aja|sip?|yeah?|yep|got\s+it|alright|all\s+right|sounds\s+good|very\s+good|good|nice|cool|fine)(?:[\s,]+(?:muchas\s+)?(?:gracias|thank\s+you|thanks|por\s+favor))?|(?:muchas\s+)?gracias|thank\s+you(?:\s+very\s+much|\s+so\s+much)?|thanks(?:\s+a\s+lot)?)$/i
@@ -3872,6 +3936,14 @@ const FORBIDDEN_BRIDGE_FOREIGN_SCRIPT_RE =
 function hasDisallowedBridgeForeignScript(rawText: string): boolean {
   const s = String(rawText || "").trim()
   return Boolean(s && FORBIDDEN_BRIDGE_FOREIGN_SCRIPT_RE.test(s))
+}
+
+const FORBIDDEN_BRIDGE_CODE_LEAK_RE =
+  /(?:className\s*=|replace_from\s*:|target_file\s*:|onClick\s*=\s*\{|useState\s*\(|useEffect\s*\(|<[a-z]+\s+className|<div\b|<span\b|<button\b|\bconst\s+[a-zA-Z_$][a-zA-Z0-9_$]*\s*=\s*(?:\(|\[|\{|React\.)|\bimport\s+\{[^}]+\}\s+from\s+['"]|\bexport\s+(?:default\s+)?function\s+[A-Z])/i
+
+function hasDisallowedBridgeCodeOrToolLeak(rawText: string): boolean {
+  const s = String(rawText || "").trim()
+  return Boolean(s && FORBIDDEN_BRIDGE_CODE_LEAK_RE.test(s))
 }
 
 function isBridgeTicketNotFoundAdmission(rawText: string): boolean {
@@ -4073,12 +4145,21 @@ function cleanBridgeSpokenTicket(rawInput: string): { isNoTicket: boolean; ticke
   if (!token) return { isNoTicket: false, ticketNumber: "", candidates: [] }
   const strippedHyphenHex = /^[A-Fa-f0-9\-]{5,14}$/.test(token) && token.includes("-") ? token.replace(/-/g, "") : token
   const baseToken = strippedHyphenHex.length >= 4 && strippedHyphenHex.length <= 10 ? strippedHyphenHex : token
-  const upper = /^\d+$/.test(baseToken) ? baseToken : baseToken.toUpperCase()
+  let upper = /^\d+$/.test(baseToken) ? baseToken : baseToken.toUpperCase()
   const set = new Set<string>([upper])
   if (/^\d+$/.test(upper)) {
     set.add(upper.replace(/^0+(?=\d)/, ""))
   } else {
     set.add(baseToken.toLowerCase())
+    // v38: Manejar prefijo pegado "DD527414EE" (DD + 8 hex = 10 chars) sin romper códigos hex reales de 8 chars que inician con DD
+    const gluedDd = upper.match(/^DD([0-9A-F]{8})$/)
+    if (gluedDd) {
+      const strippedDd = gluedDd[1]
+      set.add(strippedDd)
+      set.add(strippedDd.toLowerCase())
+      set.add(`DD ${strippedDd}`)
+      upper = strippedDd
+    }
     if (/^[A-F0-9]{6,10}$/.test(upper)) {
       set.add(`DD ${upper}`)
       set.add(`SF ${upper}`)
@@ -4289,13 +4370,73 @@ function formatBridgeDeliveryAuditStatus(rawStatus: unknown): string {
   return ""
 }
 
+function foldBridgePhoneticToken(tok: string): string {
+  return normalizeSearch(tok)
+    .replace(/[^a-z0-9]/g, "")
+    .replace(/^h/, "")
+    .replace(/ph/g, "f")
+    .replace(/ll/g, "y")
+    .replace(/[yj]/g, "j")
+    .replace(/z/g, "s")
+    .replace(/(?:ea|ee|ie|ei)/g, "i")
+    .replace(/e$/g, "")
+    .replace(/(.)\1+/g, "$1")
+}
+
+function bridgeLevenshtein(a: string, b: string): number {
+  if (a === b) return 0
+  if (!a.length) return b.length
+  if (!b.length) return a.length
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0]
+    dp[0] = i
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j]
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1))
+      prev = tmp
+    }
+  }
+  return dp[b.length]
+}
+
+function bridgeFirstNamesPhoneticClose(aRaw: string, bRaw: string): boolean {
+  const a = normalizeSearch(aRaw).replace(/[^a-z0-9]/g, "")
+  const b = normalizeSearch(bRaw).replace(/[^a-z0-9]/g, "")
+  if (!a || !b) return false
+  if (a === b || (a.length >= 3 && b.includes(a)) || (b.length >= 3 && a.includes(b))) return true
+  const pa = foldBridgePhoneticToken(a)
+  const pb = foldBridgePhoneticToken(b)
+  if (!pa || !pb) return false
+  if (pa === pb) return true
+  const minLen = Math.min(pa.length, pb.length)
+  if (minLen >= 3 && bridgeLevenshtein(pa, pb) <= (minLen >= 5 ? 2 : 1)) return true
+  return false
+}
+
 function matchBridgeCustomerFuzzy(rowName: unknown, queryCustomer: string): boolean {
-  const cr = normalizeSearch(String(rowName || ""))
-  const cq = normalizeSearch(queryCustomer)
+  const cr = normalizeSearch(String(rowName || "")).replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim()
+  const cq = normalizeSearch(queryCustomer).replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim()
   if (!cr || !cq || cq.length < 3) return false
-  if (cr === cq || cr.includes(cq)) return true
-  const tokens = cq.split(/\s+/).filter((t) => t.length >= 3)
-  return tokens.length > 0 && tokens.every((t) => cr.includes(t))
+  if (cr === cq || cr.includes(cq) || (cr.length >= 4 && cq.includes(cr))) return true
+  const rToks = cr.split(" ").filter(Boolean)
+  const qToks = cq.split(" ").filter(Boolean)
+  const qLong = qToks.filter((t) => t.length >= 3)
+  if (qLong.length > 0 && qLong.every((t) => cr.includes(t))) return true
+  // v38: Soportar "Kim Hernandez" <-> "Kim H." y variantes fonéticas ES/EN ("Jazmine B." <-> "Yasmín B", "Dean W" <-> "Den W")
+  if (rToks.length >= 1 && qToks.length >= 1) {
+    const firstClose = bridgeFirstNamesPhoneticClose(rToks[0], qToks[0])
+    if (firstClose) {
+      if (rToks.length === 1 || qToks.length === 1) {
+        return rToks[0] === qToks[0] || foldBridgePhoneticToken(rToks[0]) === foldBridgePhoneticToken(qToks[0])
+      }
+      const rLast = rToks[rToks.length - 1]
+      const qLast = qToks[qToks.length - 1]
+      if (rLast[0] === qLast[0]) return true
+      if (bridgeFirstNamesPhoneticClose(rLast, qLast)) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -4457,12 +4598,16 @@ async function queryBridgeSupabaseTickets(
         : Promise.resolve([]),
     candidates.length > 0
       ? pgSelect(
-          `delivery_platform_orders?store_id=eq.${storeIdNum}&business_date=eq.${businessDate}&or=(toast_display_number.in.(${inListEncoded}),platform_order_id.ilike.${wildcardTicket})&select=platform,toast_display_number,platform_order_id,toast_dining_option,customer_name,items_summary&limit=5`
+          `delivery_platform_orders?store_id=eq.${storeIdNum}&business_date=eq.${businessDate}&or=(toast_display_number.in.(${inListEncoded}),platform_order_id.ilike.${wildcardTicket})&select=platform,toast_display_number,platform_order_id,toast_dining_option,toast_tab_name,items_summary&limit=5`
         )
       : cleanCust.length >= 3
-        ? pgSelect(
-            `delivery_platform_orders?store_id=eq.${storeIdNum}&business_date=eq.${businessDate}&customer_name=ilike.${encodeURIComponent(`%${cleanCust}%`)}&select=platform,toast_display_number,platform_order_id,toast_dining_option,customer_name,items_summary&limit=5`
-          )
+        ? (() => {
+            const firstTok = cleanCust.split(/\s+/)[0] || cleanCust
+            const searchTok = firstTok.length >= 3 ? firstTok : cleanCust
+            return pgSelect(
+              `delivery_platform_orders?store_id=eq.${storeIdNum}&business_date=eq.${businessDate}&toast_tab_name=ilike.${encodeURIComponent(`%${searchTok}%`)}&select=platform,toast_display_number,platform_order_id,toast_dining_option,toast_tab_name,items_summary&limit=15`
+            )
+          })()
         : Promise.resolve([]),
     canonicalTicket.length >= 4
       ? pgSelect(
@@ -4484,15 +4629,22 @@ async function queryBridgeSupabaseTickets(
     }
   }
   if (dpoRows.length > 0) {
-    const d = dpoRows[0]
-    return {
-      observedRange,
-      hit: {
-        ticketNumber: String(d.toast_display_number || d.platform_order_id || canonicalTicket || "DELIVERY").trim(),
-        channel: friendlyBridgeChannel(d.toast_dining_option || d.platform),
-        customerName: String(d.customer_name || "").trim() || undefined,
-        itemsSummary: summarizeBridgeItems(d.items_summary),
-        source: "delivery_platform_orders"
+    const d =
+      candidates.length > 0
+        ? dpoRows[0]
+        : cleanCust.length >= 3
+          ? dpoRows.find((r) => matchBridgeCustomerFuzzy(r.toast_tab_name, cleanCust)) || dpoRows[0]
+          : dpoRows[0]
+    if (d && (candidates.length > 0 || !cleanCust || matchBridgeCustomerFuzzy(d.toast_tab_name, cleanCust))) {
+      return {
+        observedRange,
+        hit: {
+          ticketNumber: String(d.toast_display_number || d.platform_order_id || canonicalTicket || "DELIVERY").trim(),
+          channel: friendlyBridgeChannel(d.toast_dining_option || d.platform),
+          customerName: String(d.toast_tab_name || "").trim() || undefined,
+          itemsSummary: summarizeBridgeItems(d.items_summary),
+          source: "delivery_platform_orders"
+        }
       }
     }
   }
@@ -5167,28 +5319,33 @@ async function validateBridgeOrderTicket(params: {
     }
   }
 
+  // v38: Cuando parsed.isNoTicket y el cliente sí dio su nombre (>=3 chars), limpiar "SIN TICKET" para buscar limpio por nombre sin HTTP 400
+  const searchTicket = parsed.isNoTicket ? "" : parsed.ticketNumber
+  const searchCandidates = parsed.isNoTicket ? [] : parsed.candidates
   const supaRes = await queryBridgeSupabaseTickets(
     storeIdNum,
     storeCode,
     storeGuid,
     businessDate,
-    parsed.ticketNumber,
-    parsed.candidates,
+    searchTicket,
+    searchCandidates,
     cleanCust || null
   ).catch(() => ({ hit: null, observedRange: null }))
 
   const buildBridgeHitResponse = (hit: BridgeTicketHit, observedRange: BridgeTicketRange | null) => {
-    // Privacidad estricta: si el cliente dio su nombre y NO coincide con el nombre en el ticket, JAMÁS exponer el nombre privado del otro cliente!
+    // Privacidad estricta con tolerancia fonética ES/EN y firstName + lastInitial (Jazmine B. <-> Yasmín B, Dean W <-> Den W, Kim Hernandez <-> Kim H.)
     const normHitCust = normalizeSearch(hit.customerName || "")
     const normAskedCust = normalizeSearch(cleanCust || "")
     const hitFirst = normHitCust.split(" ")[0] || ""
     const askedFirst = normAskedCust.split(" ")[0] || ""
+    const namesCompatible =
+      matchBridgeCustomerFuzzy(hit.customerName || "", cleanCust) ||
+      matchBridgeCustomerFuzzy(cleanCust, hit.customerName || "") ||
+      bridgeFirstNamesPhoneticClose(hitFirst, askedFirst)
     const hasNameMismatch = Boolean(
       hitFirst.length >= 3 &&
       askedFirst.length >= 3 &&
-      hitFirst !== askedFirst &&
-      !normHitCust.includes(askedFirst) &&
-      !normAskedCust.includes(hitFirst)
+      !namesCompatible
     )
     if (hasNameMismatch) {
       return {
@@ -5228,10 +5385,10 @@ async function validateBridgeOrderTicket(params: {
       observedRange,
       toastNetworkError: false,
       messageEs: alreadyDeliveredOrder
-        ? `⚠️ La orden #${hit.ticketNumber}${custSuffix} de ${relDateEs} en ${storeNameEs} YA FUE ENTREGADA y salió de la tienda (${hit.channel}${statusSuffix}). Informa esto al cliente DE INMEDIATO y NO le pidas condimentos ni modificaciones para esta orden.`
+        ? `⚠️ La orden #${hit.ticketNumber}${custSuffix} de ${relDateEs} en ${storeNameEs} YA FUE ENTREGADA y salió de la tienda (${hit.channel}${statusSuffix}). Informa que ya salió y NO pidas condimentos ni modificaciones; sin embargo, si el cliente está reportando artículos faltantes o equivocados en esa orden ya entregada, atiéndelo con empatía (registra recado al gerente o indícale solicitar reembolso en Ayuda de su app según el canal).`
         : `La orden #${hit.ticketNumber}${custSuffix} de ${relDateEs} en ${storeNameEs} SÍ existe en nuestro sistema (${hit.channel}${statusSuffix}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirma con claridad este dato real usando ${relDateEs} (JAMÁS digas "ayer" si es de HOY${hit.statusText ? "" : ' y NO inventes estatus como "lista para recoger" si no se incluye arriba'}) y pide únicamente lo que falte (nombre y confirmar su Caller ID o teléfono alterno si aplica) para el gerente.`,
       messageEn: alreadyDeliveredOrder
-        ? `⚠️ Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} from ${relDateEn} at ${storeNameEn} WAS ALREADY DELIVERED and has left the store (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}). Tell the caller immediately that it already left and DO NOT ask for condiments or modifications.`
+        ? `⚠️ Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} from ${relDateEn} at ${storeNameEn} WAS ALREADY DELIVERED and has left the store (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}). Tell the caller it has already left and DO NOT ask for condiments or modifications; however, if the caller is reporting missing or wrong items from that delivered order, still help them warmly (log a manager callback or guide them to app Help for refunds as appropriate).`
         : `Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} from ${relDateEn} at ${storeNameEn} WAS FOUND in our system (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirm these real details clearly using ${relDateEn} (NEVER mislabel a TODAY order as yesterday${hit.statusText ? "" : ' and DO NOT invent a status like "ready for pickup" when none is provided'}!) and ask only for any missing info.`
     }
   }
@@ -5240,8 +5397,8 @@ async function validateBridgeOrderTicket(params: {
     return buildBridgeHitResponse(supaRes.hit, supaRes.observedRange)
   }
 
-  const toastRes = parsed.candidates.length > 0 || cleanCust.length >= 3
-    ? await queryBridgeToastTickets(storeGuid, yyyymmdd, parsed.candidates, cleanCust || null)
+  const toastRes = searchCandidates.length > 0 || cleanCust.length >= 3
+    ? await queryBridgeToastTickets(storeGuid, yyyymmdd, searchCandidates, cleanCust || null)
     : { hit: null, networkError: false }
   if (toastRes.hit) {
     return buildBridgeHitResponse(toastRes.hit, supaRes.observedRange)
@@ -5251,7 +5408,7 @@ async function validateBridgeOrderTicket(params: {
   if (toastRes.networkError) {
     const apiFallback = await queryVercelVerifyOrderFallback({
       storeId: storeIdNum,
-      ticketOrOrderNumber: parsed.ticketNumber || cleanCust,
+      ticketOrOrderNumber: searchTicket || cleanCust,
       purchaseDateText: businessDate,
       customerName: cleanCust
     })
@@ -5463,15 +5620,26 @@ async function executeLiveTool(params: {
           .join(" | ")
     )
     const rawReqTypeHint = String(toolArgs?.request_type || "").trim().toLowerCase()
-    const looksLikeBridgeMod =
-      Boolean(summaryEs) &&
-      (rawReqTypeHint === "item_modification" ||
-        /\b(sin\s+(?:hielo|frijol(?:es)?|arroz|queso|cebolla|cilantro|crema|lechuga|tomate|salsa|chile|mayonesa|carne|aguacate|guacamole|picante)|no\s+(?:ice|beans|rice|cheese|onion|cilantro|sour\s*cream|lettuce|tomato|salsa|mayo)|quitar|aparte|on\s+the\s+side|tortillas?\s+de\s+(?:harina|maiz)|mitad\s+y\s+mitad|bien\s+dorad[oa]|partid[oa]\s+en\s+dos)\b/i.test(
-          normalizeSearch(summaryEs)
-        ))
-    const rawMods =
-      rawModsInput.length > 0 ? rawModsInput : looksLikeBridgeMod && rawConds.length === 0 ? [summaryEs] : rawModsInput
     const summaryEn = toolArgs?.note_summary_en ? String(toolArgs.note_summary_en).replace(/\s+/g, " ").trim() : null
+    const combinedNoteProbe = normalizeSearch(`${summaryEs} ${summaryEn || ""}`)
+    const hasExplicitInternalDishPlacement =
+      /\b(?:adentro|dentro\s+de(?:l)?|en\s+el\s+(?:burrito|taco|sope|platillo)|inside\s+(?:my|the|their|his|her)?\s*(?:burrito|taco|quesadilla|mulita|torta|sope|dish|item|food)|(?:put|pack|add)\s+[^.]{0,38}\s+(?:inside|in\s+my|in\s+the|on\s+my|on\s+the)\s+(?:burrito|taco|quesadilla|mulita|torta|sope))\b/i.test(
+        combinedNoteProbe
+      )
+    const looksLikeBridgeMod =
+      Boolean(combinedNoteProbe) &&
+      (rawReqTypeHint === "item_modification" ||
+        hasExplicitInternalDishPlacement ||
+        /\b(sin\s+(?:hielo|frijol(?:es)?|arroz|queso|cebolla|cilantro|crema|lechuga|tomate|salsa|chile|mayonesa|carne|aguacate|guacamole|picante)|no\s+(?:ice|beans|rice|cheese|onion|cilantro|sour\s*cream|lettuce|tomato|salsa|mayo)|quitar|aparte|on\s+the\s+side|tortillas?\s+de\s+(?:harina|maiz)|mitad\s+y\s+mitad|bien\s+dorad[oa]|partid[oa]\s+en\s+dos)\b/i.test(
+          combinedNoteProbe
+        ))
+    // v38 P0-4: Si el cliente pidió meter ingredientes ADENTRO de un platillo ("inside my burrito"), conservar la modificación aunque también haya rawConds para que READY bloquee edición interna
+    const rawMods =
+      rawModsInput.length > 0
+        ? rawModsInput
+        : looksLikeBridgeMod && (rawConds.length === 0 || hasExplicitInternalDishPlacement)
+          ? [summaryEs]
+          : rawModsInput
 
     if (!customerNameArg || customerNameArg.length < 2) {
       return {
@@ -5591,8 +5759,16 @@ async function executeLiveTool(params: {
       }).catch(() => null)
     }
 
+    const localizedDaRes = daRes && typeof daRes === "object" ? { ...(daRes as Record<string, unknown>) } : daRes
+    if (localizedDaRes && typeof localizedDaRes === "object") {
+      if (lang === "en" && localizedDaRes.messageEn) {
+        delete localizedDaRes.messageEs
+      } else if (lang === "es" && localizedDaRes.messageEs) {
+        delete localizedDaRes.messageEn
+      }
+    }
     return {
-      response: daRes,
+      response: localizedDaRes,
       shouldEndCall: false,
       hadCallback: false
     }
@@ -6162,7 +6338,8 @@ async function executeLiveTool(params: {
     const rawCallerIdE164 = cleanUsTenPhone(callerNumber)
     const validCallerIdE164 = rawCallerIdE164 && !ownTen.has(normalizeDigits10(rawCallerIdE164)) ? rawCallerIdE164 : null
     const rawArgE164 = !isPhonePlaceholder ? cleanUsTenPhone(rawPhone) : null
-    const validArgE164 = rawArgE164 && !ownTen.has(normalizeDigits10(rawArgE164)) ? rawArgE164 : null
+    const isOwnStorePhone = Boolean(!isPhonePlaceholder && rawArgE164 && ownTen.has(normalizeDigits10(rawArgE164)))
+    const validArgE164 = rawArgE164 && !isOwnStorePhone ? rawArgE164 : null
     const rawPhoneDigits = rawPhone.replace(/(\d{1,2}):(\d{2})/g, "$1$2").replace(/\D/g, "")
 
     let fabricatedTenthDigit = false
@@ -6207,12 +6384,17 @@ async function executeLiveTool(params: {
         response: {
           success: false,
           missingCallerPhone: true,
-          incompleteAlternatePhone: userAttemptedIncompleteAlternatePhone,
-          message: userAttemptedIncompleteAlternatePhone
-            ? `El número alterno dictado ("${rawPhone}") es inválido (${rawPhoneDigits.length} dígitos en vez de 10). Pídele amablemente que repita los 10 dígitos exactos con código de área antes de confirmar el recado.`
-            : last4Hint
-              ? `Confirma si podemos llamarle a este mismo número terminado en ${last4Hint} (enviando caller_phone='CALLER_ID') o pídele el número alterno completo de 10 dígitos.`
-              : "Pídele amablemente su número telefónico real de 10 dígitos con código de área antes de guardar el recado."
+          ownStorePhoneRejected: isOwnStorePhone,
+          incompleteAlternatePhone: userAttemptedIncompleteAlternatePhone && !isOwnStorePhone,
+          message: isOwnStorePhone
+            ? last4Hint
+              ? `Ese número ("${rawPhone}") es el teléfono de nuestra propia sucursal, no el del cliente. Pregúntale si podemos contactarle a este mismo número de Caller ID terminado en ${last4Hint} (enviando caller_phone='CALLER_ID') o pídele su número personal de 10 dígitos.`
+              : `Ese número ("${rawPhone}") es el teléfono de nuestra propia sucursal. Pídele amablemente su número telefónico personal de 10 dígitos con código de área.`
+            : userAttemptedIncompleteAlternatePhone
+              ? `El número alterno dictado ("${rawPhone}") es inválido (${rawPhoneDigits.length} dígitos en vez de 10). Pídele amablemente que repita los 10 dígitos exactos con código de área antes de confirmar el recado.`
+              : last4Hint
+                ? `Confirma si podemos llamarle a este mismo número terminado en ${last4Hint} (enviando caller_phone='CALLER_ID') o pídele el número alterno completo de 10 dígitos.`
+                : "Pídele amablemente su número telefónico real de 10 dígitos con código de área antes de guardar el recado."
         },
         shouldEndCall: false,
         hadCallback: false
@@ -6223,7 +6405,7 @@ async function executeLiveTool(params: {
     const isPlaceholderSpokenName =
       !rawSpokenName ||
       rawSpokenName.length < 2 ||
-      /^(cliente|cliente\s+en\s+linea|customer|valued\s+customer|loyal\s+customer|guest|client|caller(?:\s+\d+)?|unknown|unknown\s+unknown|new\s+number|false|true|persona|usuario|n\/a|na|none|anonymous|anonimo|desconocido|not\s+provided|driver)$/i.test(
+      /^(cliente|cliente\s+en\s+linea|customer|customer\s+service|valued\s+customer|loyal\s+customer|guest|client|caller(?:\s+\d+)?|unknown|unknown\s+unknown|new\s+number|false|true|persona|person|real\s+person|human|humano|representative|representante|agent|agente|operator|operador|manager|gerente|supervisor|usuario|n\/a|na|none|anonymous|anonimo|desconocido|not\s+provided|driver)$/i.test(
         normalizeSearch(rawSpokenName)
       )
     const transcriptExtractedName = isPlaceholderSpokenName
@@ -6235,7 +6417,7 @@ async function executeLiveTool(params: {
     const callerDemandedHumanOrUrgent =
       rawUrgencyPre === "critical" ||
       rawUrgencyPre === "urgent" ||
-      /\b(?:do\s+not\s+consent\s+to\s+ai|no\s+quiero\s+hablar\s+con\s+un\s+robot|real\s+person|representative)\b/i.test(
+      /\b(?:do\s+not\s+consent\s+to\s+ai|no\s+quiero\s+hablar\s+con\s+un\s+robot|real\s+person|representative|hablar\s+con\s+(?:alguien|una\s+persona|un\s+representante|un\s+humano|el\s+gerente|la\s+gerente)|servicio\s+al\s+cliente|representante|persona\s+real)\b/i.test(
         normalizeSearch(allUserText || recentUserText || "")
       )
 
@@ -6457,7 +6639,12 @@ async function executeLiveTool(params: {
           ? urgency
           : prevUrg
       const prevCat = String(existingRow.reason_category || "other")
-      const mergedCategory = prevCat === "condiments_note" && category !== "condiments_note" ? category : category || prevCat
+      const mergedCategory =
+        prevCat && prevCat !== "other" && category === "other"
+          ? prevCat
+          : prevCat === "condiments_note" && category !== "condiments_note"
+            ? category
+            : category || prevCat
 
       const storeChanged = Number(destStore.id) !== Number(existingRow.store_id)
       const patchBody: Record<string, unknown> = {
@@ -6620,12 +6807,19 @@ async function executeLiveTool(params: {
 
     // Red de seguridad Delivery Armor: si create_manager_callback se usó para condimentos o ajuste sin costo de DD/Uber/Grubhub,
     // encender también la alerta parpadeante en la tableta Delivery Armor ligada a este callbackId.
+    const mirrorProbeNorm = normalizeSearch(`${fullUserContext} ${savedSummary}`)
+    const isNonKitchenDeliveryComplaint =
+      /\b(?:wasnt\s+delivered|was\s+not\s+delivered|never\s+(?:arrived|delivered|showed\s+up)|no\s+llego|desaparecio|estatus|status\s+of|refund|reembolso|cancel(?:ar|lation)?|driver\s+(?:never|stole|cancelled|left)|repartidor\s+no\s+llego)\b/i.test(
+        mirrorProbeNorm
+      )
+    const hasKitchenPackingRequestCue =
+      /\b(?:salsa|limon|chile|jalapeno|cebolla|cilantro|servilleta|cubierto|tenedor|cuchara|condimento|frijol(?:es)?\s+de\s+la\s+olla|sin\s+(?:frijol|arroz|queso|cebolla|cilantro|crema|hielo|lechuga|tomate)|no\s+(?:beans|rice|cheese|onion|cilantro|sour\s*cream|ice)|tortilla|empaque|nota\s+de\s+empaque|familiar|recoger(?:a|\s+por)|pickup\s+authorization)\b/i.test(
+        mirrorProbeNorm
+      )
     const shouldMirrorToDeliveryArmor =
       !wasAutoResolved &&
-      (category === "condiments_note" || (category === "delivery_issue" && isDelivery)) &&
-      /\b(uber|doordash|door\s*dash|grubhub|postmates|online|tacosgavilan|salsa|limon|chile|cebolla|cilantro|queso|crema|servilleta|condimento|tortilla)\b/i.test(
-        normalizeSearch(`${fullUserContext} ${savedSummary}`)
-      )
+      (category === "condiments_note" ||
+        (category === "delivery_issue" && isDelivery && hasKitchenPackingRequestCue && !isNonKitchenDeliveryComplaint))
     if (emergencyCheck.isEmergency && !wasAutoResolved) {
       void postBridgeDeliveryArmorPhoneNote({
         storeId: Number(destStore.id),
@@ -6843,16 +7037,56 @@ function handleTwilioWebSocket(req: Request): Response {
   let bridgeData: Awaited<ReturnType<typeof buildBridgeSystemPromptAndData>> | null = null
   let secretsCache: BridgeSecrets | null = null
 
+  const cancelPendingHangupOnLiveCallerSpeech = (spoken: string) => {
+    if (isSpamRobocallCall) return
+    if (!hangupTimer && !awaitingHangupMark && !pendingEndCall) return
+    const normSpoken = normalizeSearch(spoken)
+    if (normSpoken.length < 4) return
+    if (EXPLICIT_GOODBYE_RE.test(normSpoken) || isBridgeTrivialAckOrFarewell(spoken)) return
+    if (hangupTimer) {
+      clearTimeout(hangupTimer)
+      hangupTimer = null
+    }
+    awaitingHangupMark = ""
+    pendingEndCall = false
+    geminiClosingForHangup = false
+  }
+
+  const isLikelySpeakerphoneSelfEcho = (candidateUserText: string): boolean => {
+    const normU = normalizeSearch(candidateUserText).replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim()
+    if (normU.length < 18) return false
+    let prevAst = ""
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].role === "assistant") {
+        prevAst = String(transcript[i].text || "")
+        break
+      }
+    }
+    if (!prevAst) return false
+    const normA = normalizeSearch(prevAst).replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim()
+    if (!normA) return false
+    if (normA.includes(normU) && normU.length >= 22) return true
+    const uWords = normU.split(" ").filter((w) => w.length >= 2)
+    if (uWords.length < 4) return false
+    const aSet = new Set(normA.split(" ").filter((w) => w.length >= 2))
+    let hits = 0
+    for (const w of uWords) {
+      if (aSet.has(w)) hits++
+    }
+    return hits / uWords.length >= 0.9
+  }
+
   const flushOpenUserTurn = () => {
     const clean = openUserText.replace(/\s+/g, " ").trim()
     if (clean) {
-      if (isBridgeNonLatinRoadNoise(clean, hasLatinCallerTurn)) {
+      if (isBridgeNonLatinRoadNoise(clean, hasLatinCallerTurn) || isLikelySpeakerphoneSelfEcho(clean)) {
         openUserText = ""
         openUserStartedAtIso = ""
         return
       }
       if (/[\p{Script=Latin}]{2,}/u.test(clean)) {
         hasLatinCallerTurn = true
+        cancelPendingHangupOnLiveCallerSpeech(clean)
       } else if (FORBIDDEN_BRIDGE_FOREIGN_SCRIPT_RE.test(clean) && BRIDGE_MEANINGFUL_NON_LATIN_SPEECH_RE.test(clean)) {
         hasGenuineNonLatinCallerTurn = true
       }
@@ -6968,8 +7202,13 @@ function handleTwilioWebSocket(req: Request): Response {
 
   let snapshotChain = Promise.resolve()
 
-  const performDeterministicCallbackRescue = async (rescueTag: "[AUTO-RESCATE EN VIVO]" | "[AUTO-RESCATE IA]", entriesRef: TranscriptEntry[]): Promise<boolean> => {
+  const performDeterministicCallbackRescue = async (
+    rescueTag: "[AUTO-RESCATE EN VIVO]" | "[AUTO-RESCATE IA]",
+    entriesRef: TranscriptEntry[],
+    promisedTurnText = ""
+  ): Promise<boolean> => {
     if (!callSid || !bridgeData) return false
+    if (hadCallback || hadDeliveryArmor) return true
     const storeRef = bridgeData.store
     const cfgRef = bridgeData.config
     const ownTen = new Set([normalizeDigits10(storeRef?.phone), normalizeDigits10(cfgRef?.twilio_phone_number)].filter(Boolean))
@@ -7052,17 +7291,40 @@ function handleTwilioWebSocket(req: Request): Response {
     const validArgName = argSpokenName.length >= 2 && !isJunkCnamName(argSpokenName) ? argSpokenName : null
     const finalCallerName =
       validArgName ||
-      extractSpokenCallerNameFromTranscript(userTexts) ||
+      extractSpokenCallerNameFromTranscript(userTexts, entriesRef) ||
       cleanBridgeCnam(callerName || callRows[0]?.caller_name) ||
       (emergencyCheck.isEmergency ? "Reporte Urgente en Tienda (Anónimo)" : "Cliente en línea")
 
-    const probeText = `${combinedUserText} ${rejArgs.reason_summary || ""}`
-    const inferredCat = emergencyCheck.isEmergency && emergencyCheck.category
+    const promisedNorm = normalizeSearch(promisedTurnText)
+    const promisedKitchenUpdate =
+      /\b(?:kitchen|packing\s+(?:team|tablet|note)|nota\s+de\s+empaque|cocina|tableta\s+de\s+empaque)\b/i.test(promisedNorm)
+    const probeText = `${combinedUserText} ${rejArgs.reason_summary || ""} ${promisedTurnText}`
+    const baseInferredCat = emergencyCheck.isEmergency && emergencyCheck.category
       ? emergencyCheck.category
       : inferBridgeCallbackCategory(String(rejArgs.reason_category || ""), probeText)
-    const finalUrgency = emergencyCheck.isEmergency ? "critical" : "high"
+    const inferredCat =
+      baseInferredCat === "other" &&
+      promisedKitchenUpdate &&
+      /\b(?:salsa|condiment|jalapeno|lime|limon|cilantro|onion|cebolla|burrito|taco|doordash|uber|grubhub|online|extra)\b/i.test(normalizeSearch(probeText))
+        ? "condiments_note"
+        : baseInferredCat
+    const finalUrgency = emergencyCheck.isEmergency ? "critical" : inferredCat === "condiments_note" ? "normal" : "high"
     const finalCallerType = inferredCat === "catering_lead" ? "corporate" : "customer"
-    const rawDetail = String(rejArgs.reason_summary || "").trim() || userTexts.slice(-3).join(" | ").slice(0, 650) || "Cliente solicitó alerta prioritaria al gerente en turno."
+    // v38: Tomar hasta 6 turnos sustantivos desde el inicio (sin perder el reclamo inicial por slice(-3)) y traducir al español si está en inglés
+    const substantiveTurns = userTexts.filter((t) => !isBridgeTrivialAckOrFarewell(t)).slice(0, 6)
+    let rawDetail = String(rejArgs.reason_summary || "").trim()
+    if (!rawDetail) {
+      if (substantiveTurns.length > 0) {
+        const joinedRaw = substantiveTurns.join(" | ").slice(0, 850)
+        const needsEsTranslation = detectBridgeClearEnglishTurn(joinedRaw) || /\b(?:ordered|missing|wrong|burrito|please|manager|delivery|doordash|uber)\b/i.test(joinedRaw)
+        const translatedEs = needsEsTranslation
+          ? await translatePostCallbackNoteToSpanish(substantiveTurns, "", secretsCache?.geminiKeys).catch(() => null)
+          : null
+        rawDetail = (translatedEs && translatedEs.trim().length >= 8 ? translatedEs.trim() : joinedRaw)
+      } else {
+        rawDetail = "Cliente solicitó alerta prioritaria al gerente en turno."
+      }
+    }
     const finalSummary = `${rescueTag} ${normalizeCallbackReasonToSpanish(rawDetail)}`.slice(0, 1200)
     const reqTargetId = Number(rejArgs.target_store_id)
     const destStore =
@@ -7138,6 +7400,30 @@ function handleTwilioWebSocket(req: Request): Response {
           confirmSaveUnmatched: true,
           businessDate: ptNow.businessDate
         }).catch(() => null)
+      } else if (inferredCat === "condiments_note" || promisedKitchenUpdate) {
+        const rescuePlat = /doordash|door\s*dash|caviar/i.test(probeText)
+          ? "DOORDASH"
+          : /uber|postmates/i.test(probeText)
+            ? "UBER_EATS"
+            : /grubhub/i.test(probeText)
+              ? "GRUBHUB"
+              : "TOAST_ONLINE"
+        void postBridgeDeliveryArmorPhoneNote({
+          storeId: Number(destStore.id),
+          callSid,
+          callId,
+          callbackId: newId || null,
+          platform: rescuePlat,
+          customerName: finalCallerName,
+          orderCode: rawTicket,
+          orderedItemsHint: substantiveTurns.join(" | ").slice(0, 220),
+          callerName: finalCallerName,
+          callerPhone: finalPhone,
+          requestType: inferredCat === "condiments_note" ? "condiments" : "other",
+          noteSummaryEs: finalSummary.slice(0, 480),
+          confirmSaveUnmatched: true,
+          businessDate: ptNow.businessDate
+        }).catch(() => null)
       }
       return true
     }
@@ -7201,7 +7487,7 @@ function handleTwilioWebSocket(req: Request): Response {
     // RED DE SEGURIDAD POST-RECADO: si el cliente dijo detalles sustantivos DESPUÉS de create_manager_callback
     // (ej. "Just tell them no cheese" / "for the taco plate") y Gemini olvidó re-invocar la herramienta, actualizar el recado ahora
     if (effectiveCb && existing?.id) {
-      const extraUserTurns = extractBridgePostCallbackUserTurns(transcript)
+      const extraUserTurns = extractBridgePostCallbackUserTurns(safeTranscript)
       const pendingCbRows = await pgSelect(
         `phone_callback_requests?call_id=eq.${existing.id}&status=eq.pending&select=id,caller_name,reason_summary,ticket_or_order_number&limit=1`
       )
@@ -7271,9 +7557,10 @@ function handleTwilioWebSocket(req: Request): Response {
     const postGreetingAssistantTurns = safeTranscript
       .filter((t) => t.role === "assistant" && String(t.text || "").trim().length > 0)
       .slice(1)
-    const anyAssistantPromisedAlert = postGreetingAssistantTurns.some((t) =>
+    const promisedAssistantTurn = postGreetingAssistantTurns.find((t) =>
       isUnbackedAlertPromiseTurn(String(t.text || ""))
     )
+    const anyAssistantPromisedAlert = Boolean(promisedAssistantTurn)
     const anyEmergencyInUserTurns = isImmediateSafetyOrHealthEmergency(
       safeUserTurns.map((t) => String(t.text || "")).join(" | ")
     ).isEmergency
@@ -7287,7 +7574,7 @@ function handleTwilioWebSocket(req: Request): Response {
       !isSpamRobocallCall &&
       (anyAssistantPromisedAlert || hadRejectedCallbackAttempt || anyEmergencyInUserTurns)
     ) {
-      const rescued = await performDeterministicCallbackRescue("[AUTO-RESCATE IA]", safeTranscript)
+      const rescued = await performDeterministicCallbackRescue("[AUTO-RESCATE IA]", safeTranscript, String(promisedAssistantTurn?.text || ""))
       if (rescued && hadCallback) {
         effectiveCb = true
       }
@@ -7315,7 +7602,7 @@ function handleTwilioWebSocket(req: Request): Response {
         !hadDeliveryArmor &&
         !latestDeliveryNoteSummary &&
         (BRIDGE_INTAKE_GATING_QUESTION_RE.test(lastAssistantReplyNorm) ||
-          /\b(?:me\s+compartes\s+tu\s+nombre|por\s+favor\s+comparteme|may\s+i\s+have\s+your\s+name|could\s+you\s+please\s+share|podrias\s+repetir|no\s+alcanzo\s+a\s+entender|en\s+que\s+te\s+puedo\s+apoyar|specific\s+topic|what\s+topic|best\s+(?:one|number)\s+to\s+reach|numero\s+de\s+ticket|receipt\s+number|order\s+(?:number|code)|codigo\s+de\s+(?:la\s+)?orden|que\s+platillo\s+falto|what\s+was\s+missing|topic\s+or\s+reason|reason\s+for\s+your\s+call|motivo\s+de\s+tu\s+llamada|details\s+of\s+the\s+issue|nueva\s+hora|what\s+time\s+would\s+you\s+like|que\s+plataforma|which\s+platform)\b/.test(
+          /\b(?:me\s+compartes\s+tu\s+nombre|por\s+favor\s+comparteme|may\s+i\s+have\s+your\s+name|could\s+you\s+please\s+share|podrias\s+compartir|podrias\s+repetir(?:me)?|indicame\s+tu\s+nombre|en\s+que\s+te\s+puedo\s+(?:apoyar|colaborar)|confirmarme\s+si|no\s+alcanzo\s+a\s+entender|specific\s+topic|what\s+topic|best\s+(?:one|number)\s+to\s+reach|numero\s+de\s+ticket|receipt\s+number|order\s+(?:number|code)|codigo\s+de\s+(?:la\s+)?orden|que\s+platillo\s+falto|what\s+was\s+missing|topic\s+or\s+reason|reason\s+for\s+your\s+call|motivo\s+de\s+tu\s+llamada|details\s+of\s+the\s+issue|nueva\s+hora|what\s+time\s+would\s+you\s+like|que\s+plataforma|which\s+platform)\b/.test(
             lastAssistantReplyNorm
           )) &&
         !shouldAllowEndCall(
@@ -7506,6 +7793,7 @@ function handleTwilioWebSocket(req: Request): Response {
             hasAnyCallerActivity = true
             lastInboundSpeechActiveAtMs = Date.now()
             clearSilenceWatchdogs()
+            cancelPendingHangupOnLiveCallerSpeech(trimmedIn)
             suppressNoiseReplyTurn = false
             // P1.4: Corte < 4s de robocalls / bots de Google Business Listing en streaming de inputTranscription
             if (!isSpamRobocallCall && isBridgeSpamRobocallTranscript(trimmedIn)) {
@@ -7539,7 +7827,11 @@ function handleTwilioWebSocket(req: Request): Response {
             Boolean(pendingIn) &&
             FORBIDDEN_BRIDGE_FOREIGN_SCRIPT_RE.test(pendingIn) &&
             BRIDGE_MEANINGFUL_NON_LATIN_SPEECH_RE.test(pendingIn)
-          if (!hasGenuineNonLatinCallerTurn && !pendingHasGenuineNonLatin && hasDisallowedBridgeForeignScript(outChunk)) {
+          if (
+            hasDisallowedBridgeCodeOrToolLeak(outChunk) ||
+            hasDisallowedBridgeCodeOrToolLeak(openAssistantText + outChunk) ||
+            (!hasGenuineNonLatinCallerTurn && !pendingHasGenuineNonLatin && hasDisallowedBridgeForeignScript(outChunk))
+          ) {
             suppressForeignOutputTurn = true
             openAssistantText = ""
             openAssistantStartedAtIso = ""
@@ -7658,7 +7950,7 @@ function handleTwilioWebSocket(req: Request): Response {
             const snapshotEntries = [...transcript]
             rescueChain = rescueChain
               .then(async () => {
-                const rescuedLive = await performDeterministicCallbackRescue("[AUTO-RESCATE EN VIVO]", snapshotEntries)
+                const rescuedLive = await performDeterministicCallbackRescue("[AUTO-RESCATE EN VIVO]", snapshotEntries, lastSpoken)
                 if (
                   !rescuedLive &&
                   !pendingEndCall &&
@@ -7708,12 +8000,8 @@ function handleTwilioWebSocket(req: Request): Response {
             hangupTimer = setTimeout(() => {
               void hangupTwilioCallCleanly()
             }, drainWaitMs)
-            if (pendingEndCall) {
-              geminiClosingForHangup = true
-              try {
-                if (gws.readyState === WebSocket.OPEN) gws.close(1000, "end_call_turn_complete")
-              } catch {}
-            }
+            // v38 P0-5: NO cerrar gws antes de que termine el drain PSTN; así si el cliente interrumpe ("customer service" / "wait"),
+            // cancelPendingHangupOnLiveCallerSpeech desarma hangupTimer y Gemini sigue vivo. hangupTwilioCallCleanly() cierra gws al colgar.
           } else {
             // P1.4: Watchdog de inactividad post-turno (45s tras terminar de hablar Kore sin actividad del cliente)
             if (postTurnInactivityTimer) clearTimeout(postTurnInactivityTimer)
@@ -8316,7 +8604,15 @@ function handleTwilioWebSocket(req: Request): Response {
         // v25 Watchdog de silencio inicial (para llamadas con audio muerto de 35-65s sin turnos):
         if (!isResumeSession && !hasAnyCallerActivity && !initialSilenceTimer) {
           initialSilenceTimer = setTimeout(() => {
-            if (closed || hasAnyCallerActivity || initialSilencePrompted) return
+            if (
+              closed ||
+              hasAnyCallerActivity ||
+              initialSilencePrompted ||
+              openUserText.trim().length > 0 ||
+              (lastInboundSpeechActiveAtMs > 0 && Date.now() - lastInboundSpeechActiveAtMs < 6000)
+            ) {
+              return
+            }
             initialSilencePrompted = true
             if (geminiReady && geminiWs && geminiWs.readyState === WebSocket.OPEN) {
               try {
@@ -8392,7 +8688,8 @@ function handleTwilioWebSocket(req: Request): Response {
       if (
         nowDtmfMs - lastNon9DtmfAtMs <= 4000 ||
         nowDtmfMs - lastInboundSpeechActiveAtMs < 600 ||
-        (userTurnsCount >= 1 && callAgeMs > 25_000)
+        userTurnsCount >= 2 ||
+        (userTurnsCount >= 1 && callAgeMs > 12_000)
       ) {
         return
       }
