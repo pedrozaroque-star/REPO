@@ -28,10 +28,15 @@
  *     Supabase (`created_at DESC`) como en el estado por defecto de la UI (vista de tarjetas, lista individual y
  *     grupos), los To-dos activos se muestran del **más nuevo al más viejo** (`created_at DESC`), conservando la
  *     opción de alternar a `Más antiguos primero` (`oldest`) u `Orden de Basecamp` (`position`).
- *   - **Replicar tarea desde búsqueda e historial**: Permite buscar en vivo pedidos y casos completados históricos
- *     en Supabase (`bc_todos`, `todoFilterQuery >= 2`) y ejecutar `Replicar tarea` creando un nuevo To-Do en esa
- *     MISMA lista (`todolist_id`) con el mismo título, nota enriquecida y todas sus fotos/archivos
- *     (`prepareHtmlForTaskReplication`), dejando `Asignado a` limpio y enfocado automáticamente.
+ *   - **Replicar tarea inteligente por sesión y sucursal (`lib/basecamp-task-title.ts`)**: Permite buscar en vivo
+ *     pedidos y casos completados históricos en Supabase (`bc_todos`, `todoFilterQuery >= 2`) y ejecutar
+ *     `Replicar tarea` en la MISMA lista (`todolist_id`) conservando nota y fotos/archivos
+ *     (`prepareHtmlForTaskReplication`):
+ *     * Si el usuario es **Manager o Asistente** (con `store_id`), detecta automáticamente su tienda y renombra
+ *       el título a `"<Tienda> - <Descripción>"` corrigiendo la primera mayúscula (ej. `"Slauson - escobas"` →
+ *       `"Lynwood - Escobas"`, quitando `LA` a `Broadway` y `Central`), dejando `Asignado a` limpio y enfocado.
+ *     * Si el usuario es **Supervisor o Admin**, abre un modal limpio para elegir la sucursal de la lista (con
+ *       sus tiendas asignadas arriba para supervisores), escribir un prefijo/título personalizado o escribir libremente.
  * @dataFlow
  *   - Entrada: Props `project` (`id` = `bc_id`, `db_id` = UUID, `people`), `currentUserName`, `selectedTodoId`, `replicateTodoId`, `onCloseDetail`, `onConsumeReplicateTodo`, `navigateTo`.
  *   - Lectura: Consultas paralelas en Supabase + hidratación en vivo desde `GET /api/basecamp/todo-detail` + Realtime.
@@ -94,9 +99,21 @@ import {
     LayoutGrid,
     List,
     Send,
+    Store,
+    AlertTriangle,
+    UserPlus,
 } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
+import {
+    mergeStoresWithBasecampCatalog,
+    parseBasecampTaskTitle,
+    buildReplicatedTaskTitle,
+    findMentionedOldStoreInNotes,
+    findSimilarOpenTaskForStore,
+    type BasecampStoreOption,
+    type ParsedBasecampTaskTitle,
+} from '@/lib/basecamp-task-title'
 import {
     stripTegAuthorBanner,
     canonicalizeBasecampEmail,
@@ -127,6 +144,36 @@ import {
 import BasecampRichEditor, { BasecampPersonOption } from '@/components/basecamp/BasecampRichEditor'
 
 export { sanitizeBasecampHtml }
+
+type PendingReplicationPayload = {
+    sourceTaskId: string
+    listId: string
+    listName: string
+    groupId: string | null
+    rawTitle: string
+    parsed: ParsedBasecampTaskTitle
+    replicatedHtml: string
+    isNotesEmpty: boolean
+}
+
+type ReplicatingBannerState = {
+    listId: string
+    listName: string
+    sourceStoreLabel: string | null
+    targetStoreId: number | null
+    targetStoreLabel: string | null
+    oldStoreMentionedInNotes: string | null
+    similarOpenTask: { id: string; title: string } | null
+    canChangeStore: boolean
+    pendingPayload: PendingReplicationPayload
+}
+
+const SUPERVISOR_NAME_BY_USER_ID: Readonly<Record<number, { name: string; email: string }>> = {
+    48: { name: 'Willian Aguilar', email: 'willian@tacosgavilan.com' },
+    52: { name: 'Javier Pastor', email: 'javier@tacosgavilan.com' },
+    53: { name: 'Ricardo Velazquez', email: 'ricardo@tacosgavilan.com' },
+    54: { name: 'Estefani Duran', email: 'estefani@tacosgavilan.com' },
+}
 
 interface ToolTodosProps {
     project: any
@@ -558,8 +605,18 @@ export default function ToolTodos({
     const [newTaskEditorSeed, setNewTaskEditorSeed] = useState(0)
     const [showSubtasksInput, setShowSubtasksInput] = useState(false)
     const [newTaskSubtasks, setNewTaskSubtasks] = useState<string[]>([''])
-    const [replicatingBanner, setReplicatingBanner] = useState<{ listId: string; listName: string } | null>(null)
+    const [replicatingBanner, setReplicatingBanner] = useState<ReplicatingBannerState | null>(null)
     const [replicatingTaskId, setReplicatingTaskId] = useState<string | null>(null)
+    const [pendingReplication, setPendingReplication] = useState<PendingReplicationPayload | null>(null)
+    const [replicateStoreQuery, setReplicateStoreQuery] = useState('')
+    const [storeCatalog, setStoreCatalog] = useState<BasecampStoreOption[]>(() =>
+        mergeStoresWithBasecampCatalog(null)
+    )
+    const [resolvedSessionStoreId, setResolvedSessionStoreId] = useState<number | null>(() => {
+        const raw = authUser?.store_id ?? authUser?.store_ids?.[0]
+        const n = raw != null && String(raw).trim() !== '' ? Number(raw) : NaN
+        return Number.isFinite(n) && n > 0 ? n : null
+    })
 
     // Row actions menu (#37)
     const [openRowMenuTaskId, setOpenRowMenuTaskId] = useState<string | null>(null)
@@ -640,7 +697,9 @@ export default function ToolTodos({
 
     // Refs
     const assigneeBoxRef = useRef<HTMLDivElement>(null)
+    const newTitleInputRef = useRef<HTMLInputElement>(null)
     const newAssigneeInputRef = useRef<HTMLInputElement>(null)
+    const replicateStoreInputRef = useRef<HTMLInputElement>(null)
     const addTaskFormRef = useRef<HTMLFormElement>(null)
     const historySearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const historySearchSeqRef = useRef(0)
@@ -731,6 +790,84 @@ export default function ToolTodos({
         },
         [currentPersonOption?.id, effectiveUserEmail, effectiveUserName]
     )
+
+    // Load lightweight 15-store catalog (with supervisor_id) + resolve logged-in manager/assistant store_id
+    useEffect(() => {
+        let cancelled = false
+        const roleLower = String(authUser?.role || '').trim().toLowerCase()
+        const rawDirectStoreId = authUser?.store_id ?? authUser?.store_ids?.[0]
+        const directStoreNum =
+            rawDirectStoreId != null && String(rawDirectStoreId).trim() !== '' ? Number(rawDirectStoreId) : NaN
+        if (Number.isFinite(directStoreNum) && directStoreNum > 0) {
+            setResolvedSessionStoreId(directStoreNum)
+        } else if (roleLower === 'admin' || roleLower === 'supervisor') {
+            setResolvedSessionStoreId(null)
+        }
+
+        ;(async () => {
+            try {
+                const { data: dbStores } = await supabase
+                    .from('stores')
+                    .select('id, name, code, supervisor_id')
+                    .limit(30)
+                if (!cancelled && Array.isArray(dbStores) && dbStores.length > 0) {
+                    setStoreCatalog(mergeStoresWithBasecampCatalog(dbStores))
+                }
+
+                // Fallback lookup for managers/assistants whose cached session omitted store_id
+                if (
+                    !cancelled &&
+                    !(Number.isFinite(directStoreNum) && directStoreNum > 0) &&
+                    (roleLower === 'manager' || roleLower === 'asistente') &&
+                    authUser?.id
+                ) {
+                    const numericUid = Number(authUser.id)
+                    if (Number.isFinite(numericUid) && numericUid > 0) {
+                        const { data: uRow } = await supabase
+                            .from('users')
+                            .select('store_id')
+                            .eq('id', numericUid)
+                            .maybeSingle()
+                        const fetchedStore = Number(uRow?.store_id || 0)
+                        if (!cancelled && Number.isFinite(fetchedStore) && fetchedStore > 0) {
+                            setResolvedSessionStoreId(fetchedStore)
+                        }
+                    }
+                }
+            } catch {
+                // Non-fatal: BASECAMP_STORES fallback remains active
+            }
+        })()
+
+        return () => {
+            cancelled = true
+        }
+    }, [supabase, authUser?.id, authUser?.role, authUser?.store_id, authUser?.store_ids])
+
+    const userRoleLower = String(authUser?.role || '').trim().toLowerCase()
+    const sessionStoreOption = useMemo<BasecampStoreOption | null>(() => {
+        if (userRoleLower === 'admin' || userRoleLower === 'supervisor') return null
+        if (!resolvedSessionStoreId) return null
+        return storeCatalog.find((s) => s.id === resolvedSessionStoreId) || null
+    }, [userRoleLower, resolvedSessionStoreId, storeCatalog])
+
+    const isMultiStoreReplicator = useMemo(() => {
+        if (userRoleLower === 'admin' || userRoleLower === 'supervisor') return true
+        return !sessionStoreOption
+    }, [userRoleLower, sessionStoreOption])
+
+    // Close store-picker modal on Escape
+    useEffect(() => {
+        if (!pendingReplication) return
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setPendingReplication(null)
+                setReplicateStoreQuery('')
+            }
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+    }, [pendingReplication])
 
     // Avatar & short-name helpers
     const AVATAR_COLORS = [
@@ -2304,6 +2441,89 @@ export default function ToolTodos({
         }
     }, [todoFilterQuery, project.db_id, supabase, mapDbTodoToTask])
 
+    const applyReplicationToForm = useCallback(
+        (
+            payload: PendingReplicationPayload,
+            choice:
+                | { mode: 'prefix'; storeId: number | null; storeLabel: string }
+                | { mode: 'exact'; customTitle: string }
+                | { mode: 'free' }
+        ) => {
+            const finalTitle =
+                choice.mode === 'prefix'
+                    ? buildReplicatedTaskTitle(payload.rawTitle, choice.storeLabel, storeCatalog)
+                    : choice.mode === 'exact'
+                    ? choice.customTitle.trim() || payload.rawTitle
+                    : payload.parsed.formattedBody || payload.rawTitle
+
+            const targetStoreId = choice.mode === 'prefix' ? choice.storeId : null
+            const targetStoreLabel = choice.mode === 'prefix' ? choice.storeLabel : null
+
+            const targetListObj = lists.find((l) => l.id === payload.listId)
+            const openTasksInList = Array.isArray(targetListObj?.tasks)
+                ? targetListObj.tasks.filter((tk: any) => !tk.is_completed)
+                : []
+
+            const oldStoreInNotes = findMentionedOldStoreInNotes(
+                payload.replicatedHtml,
+                payload.parsed.detectedStoreId,
+                targetStoreId,
+                storeCatalog
+            )
+            const similarOpen = findSimilarOpenTaskForStore(
+                openTasksInList,
+                targetStoreLabel,
+                payload.parsed.formattedBody,
+                payload.sourceTaskId,
+                storeCatalog
+            )
+
+            setPendingReplication(null)
+            setReplicateStoreQuery('')
+            setTodoFilterQuery('')
+            setSelectedListId(payload.listId)
+
+            setNewTaskName(finalTitle)
+            setNewTaskInitialHtml(payload.replicatedHtml)
+            setNewTaskNotes(payload.replicatedHtml)
+            setNotesIsEmpty(payload.isNotesEmpty)
+            setNewTaskAssignees([])
+            setAssigneeSearchQuery('')
+            setHighlightedAssigneeIdx(0)
+            setNewTaskDateMode('none')
+            setNewTaskStartsOn('')
+            setNewTaskDueDate('')
+            setShowSubtasksInput(false)
+            setNewTaskSubtasks([''])
+            setReplicatingBanner({
+                listId: payload.listId,
+                listName: payload.listName,
+                sourceStoreLabel: payload.parsed.detectedStoreLabel,
+                targetStoreId,
+                targetStoreLabel,
+                oldStoreMentionedInNotes: oldStoreInNotes,
+                similarOpenTask: similarOpen,
+                canChangeStore: isMultiStoreReplicator,
+                pendingPayload: payload,
+            })
+            setAddingTaskId(payload.listId)
+            setAddingTaskGroupId(payload.groupId)
+            setNewTaskEditorSeed((s) => s + 1)
+
+            setTimeout(() => {
+                addTaskFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                if (choice.mode === 'free') {
+                    newTitleInputRef.current?.focus({ preventScroll: true })
+                    newTitleInputRef.current?.select()
+                } else {
+                    newAssigneeInputRef.current?.focus({ preventScroll: true })
+                    setShowAssigneeSuggestions(true)
+                }
+            }, 120)
+        },
+        [lists, storeCatalog, isMultiStoreReplicator]
+    )
+
     // Replicate any open or historical completed task into its exact same todolist_id
     const handleReplicateTask = useCallback(
         async (sourceInput: any) => {
@@ -2373,33 +2593,22 @@ export default function ToolTodos({
                 const peoplePool = editorPeople.length > 0 ? editorPeople : allPeopleState
                 const replicatedHtml = prepareHtmlForTaskReplication(resolvedDesc, peoplePool)
                 const isNotesEmpty = !hasRichContentOrMedia(replicatedHtml)
+                const parsedTitle = parseBasecampTaskTitle(resolvedTitle, storeCatalog)
+
+                const payload: PendingReplicationPayload = {
+                    sourceTaskId: taskId,
+                    listId: resolvedListId,
+                    listName: targetList?.list_name || t('basecamp.todos'),
+                    groupId: validGroupId,
+                    rawTitle: resolvedTitle,
+                    parsed: parsedTitle,
+                    replicatedHtml,
+                    isNotesEmpty,
+                }
 
                 if (selectedTaskRef.current) {
                     closeTaskDetail()
                 }
-
-                setTodoFilterQuery('')
-                setSelectedListId(resolvedListId)
-
-                setNewTaskName(resolvedTitle)
-                setNewTaskInitialHtml(replicatedHtml)
-                setNewTaskNotes(replicatedHtml)
-                setNotesIsEmpty(isNotesEmpty)
-                setNewTaskAssignees([])
-                setAssigneeSearchQuery('')
-                setHighlightedAssigneeIdx(0)
-                setNewTaskDateMode('none')
-                setNewTaskStartsOn('')
-                setNewTaskDueDate('')
-                setShowSubtasksInput(false)
-                setNewTaskSubtasks([''])
-                setReplicatingBanner({
-                    listId: resolvedListId,
-                    listName: targetList?.list_name || t('basecamp.todos'),
-                })
-                setAddingTaskId(resolvedListId)
-                setAddingTaskGroupId(validGroupId)
-                setNewTaskEditorSeed((s) => s + 1)
 
                 if (onConsumeReplicateTodo) {
                     onConsumeReplicateTodo()
@@ -2411,11 +2620,24 @@ export default function ToolTodos({
                     }
                 }
 
+                // Managers & Assistants with an assigned store: auto-rename immediately & jump straight to "Assigned to"
+                if (sessionStoreOption && !isMultiStoreReplicator) {
+                    applyReplicationToForm(payload, {
+                        mode: 'prefix',
+                        storeId: sessionStoreOption.id,
+                        storeLabel: sessionStoreOption.label,
+                    })
+                    return
+                }
+
+                // Supervisors & Admins (multi-store): ask which store (or custom/free title) first
+                setReplicateStoreQuery('')
+                setPendingReplication(payload)
                 setTimeout(() => {
-                    addTaskFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                    newAssigneeInputRef.current?.focus({ preventScroll: true })
-                    setShowAssigneeSuggestions(true)
-                }, 120)
+                    if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+                        replicateStoreInputRef.current?.focus({ preventScroll: true })
+                    }
+                }, 80)
             } catch (err: any) {
                 console.error('❌ [ToolTodos ReplicateTask] Error:', err?.message || err)
                 setMutationError(`${t('basecamp.sync_error_prefix')}${err?.message || t('basecamp.action_error')}`)
@@ -2423,7 +2645,20 @@ export default function ToolTodos({
                 setReplicatingTaskId(null)
             }
         },
-        [lists, selectedTaskListId, editorPeople, allPeopleState, supabase, closeTaskDetail, onConsumeReplicateTodo, t]
+        [
+            lists,
+            selectedTaskListId,
+            editorPeople,
+            allPeopleState,
+            storeCatalog,
+            sessionStoreOption,
+            isMultiStoreReplicator,
+            applyReplicationToForm,
+            supabase,
+            closeTaskDetail,
+            onConsumeReplicateTodo,
+            t,
+        ]
     )
 
     // Deep-link trigger from Global Search (?replicateTodoId=...)
@@ -3806,6 +4041,33 @@ export default function ToolTodos({
     const renderInlineAddTaskForm = (list: any, groupId: string | null) => {
         const loadKey = `add_task_${list.id}_${groupId || 'root'}`
         const isReplicatingHere = Boolean(replicatingBanner && replicatingBanner.listId === list.id)
+
+        // Compute 1-click suggested assignees (store supervisor + Alex Velasquez on Pedidos) without auto-forcing
+        const suggestedReplicatePeople: BasecampPersonOption[] = (() => {
+            if (!isReplicatingHere || !replicatingBanner?.targetStoreId) return []
+            const targetStoreObj = storeCatalog.find((s) => s.id === replicatingBanner.targetStoreId)
+            if (!targetStoreObj) return []
+            const pool = editorPeople.length > 0 ? editorPeople : allPeopleState
+            const selectedIds = new Set(newTaskAssignees.map((p: any) => p?.id).filter(Boolean))
+            const picks: BasecampPersonOption[] = []
+            const tryAdd = (name: string, email?: string) => {
+                const match = findPersonInListByFuzzyName(pool, name, email)
+                if (!match?.id || selectedIds.has(match.id)) return
+                if (isCurrentUserAssigned(match)) return
+                if (picks.some((p) => p.id === match.id)) return
+                picks.push(match)
+            }
+            if (targetStoreObj.supervisorUserId && SUPERVISOR_NAME_BY_USER_ID[targetStoreObj.supervisorUserId]) {
+                const sup = SUPERVISOR_NAME_BY_USER_ID[targetStoreObj.supervisorUserId]
+                tryAdd(sup.name, sup.email)
+            }
+            const listNameNorm = String(list.list_name || '').toLowerCase()
+            if (listNameNorm.includes('pedido')) {
+                tryAdd('Alex Velasquez', 'alex@tacosgavilan.com')
+            }
+            return picks
+        })()
+
         return (
             <form
                 ref={addTaskFormRef}
@@ -3813,28 +4075,74 @@ export default function ToolTodos({
                 className="p-3.5 sm:p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200/90 dark:border-slate-700/80 min-w-0"
             >
                 {isReplicatingHere && replicatingBanner && (
-                    <div className="flex items-start justify-between gap-2.5 px-3.5 py-2.5 mb-3 rounded-xl bg-gradient-to-r from-sky-50 to-emerald-50 dark:from-sky-950/50 dark:to-emerald-950/40 border border-sky-200 dark:border-sky-800/80 text-xs leading-relaxed">
-                        <div className="min-w-0">
-                            <strong className="text-[#0369A1] dark:text-sky-300 font-bold">
-                                📋 {t('basecamp.replicating_in_list')} {replicatingBanner.listName}
-                            </strong>{' '}
-                            <span className="text-slate-600 dark:text-slate-300 font-medium">
-                                — {t('basecamp.replicating_hint')}
-                            </span>
+                    <div className="flex flex-col gap-2 px-3.5 py-2.5 mb-3 rounded-xl bg-sky-50/85 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/80 text-xs leading-relaxed">
+                        <div className="flex items-start justify-between gap-2.5">
+                            <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <strong className="text-[#0369A1] dark:text-sky-300 font-bold">
+                                        📋 {t('basecamp.replicating_in_list')} {replicatingBanner.listName}
+                                    </strong>
+                                    {replicatingBanner.targetStoreLabel && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                                            <Store size={11} className="text-[#1D7DB5] shrink-0" />
+                                            {replicatingBanner.sourceStoreLabel &&
+                                            replicatingBanner.sourceStoreLabel.toLowerCase() !==
+                                                replicatingBanner.targetStoreLabel.toLowerCase()
+                                                ? `${t('basecamp.replicate_store_renamed_from')} ${replicatingBanner.sourceStoreLabel} → ${replicatingBanner.targetStoreLabel}`
+                                                : `${t('basecamp.replicate_store_detected_badge')} ${replicatingBanner.targetStoreLabel}`}
+                                        </span>
+                                    )}
+                                    {replicatingBanner.canChangeStore && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setReplicateStoreQuery('')
+                                                setPendingReplication(replicatingBanner.pendingPayload)
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
+                                        >
+                                            {t('basecamp.replicate_store_change_btn')}
+                                        </button>
+                                    )}
+                                </div>
+                                <div className="text-slate-600 dark:text-slate-300 font-medium mt-0.5">
+                                    {t('basecamp.replicating_hint')}
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setReplicatingBanner(null)}
+                                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-xs font-bold shrink-0 cursor-pointer px-1"
+                                title={t('basecamp.cancel')}
+                            >
+                                ✕
+                            </button>
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => setReplicatingBanner(null)}
-                            className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-xs font-bold shrink-0 cursor-pointer px-1"
-                            title={t('basecamp.cancel')}
-                        >
-                            ✕
-                        </button>
+                        {replicatingBanner.oldStoreMentionedInNotes && (
+                            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11.5px] font-medium text-amber-800 dark:text-amber-200">
+                                <AlertTriangle size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                                <span>
+                                    {t('basecamp.replicate_note_old_store_warn')}{' '}
+                                    <strong>{replicatingBanner.oldStoreMentionedInNotes}</strong> —{' '}
+                                    {t('basecamp.replicate_note_old_store_check')}
+                                </span>
+                            </div>
+                        )}
+                        {replicatingBanner.similarOpenTask && (
+                            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11.5px] font-medium text-amber-800 dark:text-amber-200">
+                                <AlertTriangle size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                                <span className="truncate">
+                                    {t('basecamp.replicate_duplicate_open_warn')}{' '}
+                                    <strong>{replicatingBanner.similarOpenTask.title}</strong>
+                                </span>
+                            </div>
+                        )}
                     </div>
                 )}
                 <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
                     <span className="w-5 h-5 border-2 border-slate-300 dark:border-slate-600 rounded-md shrink-0 bg-white dark:bg-slate-900" />
                     <input
+                        ref={newTitleInputRef}
                         type="text"
                         required
                         autoFocus={!isReplicatingHere}
@@ -3851,18 +4159,59 @@ export default function ToolTodos({
                         <label className="w-auto sm:w-[112px] text-left sm:text-right mr-0 sm:mr-4 shrink-0 font-semibold text-[12.5px] text-slate-600 dark:text-slate-400 sm:pt-2">
                             {t('basecamp.assigned_to')}
                         </label>
-                        {renderAssigneePicker({
-                            boxRef: assigneeBoxRef,
-                            inputRef: newAssigneeInputRef,
-                            selected: newTaskAssignees,
-                            setSelected: setNewTaskAssignees,
-                            query: assigneeSearchQuery,
-                            setQuery: setAssigneeSearchQuery,
-                            showMenu: showAssigneeSuggestions,
-                            setShowMenu: setShowAssigneeSuggestions,
-                            highlightedIdx: highlightedAssigneeIdx,
-                            setHighlightedIdx: setHighlightedAssigneeIdx,
-                        })}
+                        <div className="flex-1 min-w-0 flex flex-col gap-2">
+                            {renderAssigneePicker({
+                                boxRef: assigneeBoxRef,
+                                inputRef: newAssigneeInputRef,
+                                selected: newTaskAssignees,
+                                setSelected: setNewTaskAssignees,
+                                query: assigneeSearchQuery,
+                                setQuery: setAssigneeSearchQuery,
+                                showMenu: showAssigneeSuggestions,
+                                setShowMenu: setShowAssigneeSuggestions,
+                                highlightedIdx: highlightedAssigneeIdx,
+                                setHighlightedIdx: setHighlightedAssigneeIdx,
+                            })}
+                            {suggestedReplicatePeople.length > 0 && replicatingBanner?.targetStoreLabel && (
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                                    <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                                        {t('basecamp.replicate_suggested_assignees')} {replicatingBanner.targetStoreLabel}:
+                                    </span>
+                                    {suggestedReplicatePeople.map((sp) => (
+                                        <button
+                                            key={sp.id}
+                                            type="button"
+                                            onClick={() =>
+                                                setNewTaskAssignees((prev) =>
+                                                    prev.some((p: any) => p.id === sp.id) ? prev : [...prev, sp]
+                                                )
+                                            }
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-950/40 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer transition-colors"
+                                        >
+                                            <UserPlus size={11} className="text-[#1D7DB5]" />
+                                            <span>{sp.name}</span>
+                                        </button>
+                                    ))}
+                                    {suggestedReplicatePeople.length >= 2 && (
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                setNewTaskAssignees((prev) => {
+                                                    const existing = new Set(prev.map((p: any) => p.id))
+                                                    return [
+                                                        ...prev,
+                                                        ...suggestedReplicatePeople.filter((sp) => !existing.has(sp.id)),
+                                                    ]
+                                                })
+                                            }
+                                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#1D7DB5] hover:bg-[#155D8A] text-white font-bold cursor-pointer transition-colors"
+                                        >
+                                            + {t('basecamp.replicate_add_suggested_all')}
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                        </div>
                     </div>
 
                     <div className="relative z-20 flex flex-col sm:flex-row sm:items-start gap-1.5 sm:gap-0 min-w-0">
@@ -7076,6 +7425,305 @@ export default function ToolTodos({
                             {t('basecamp.download_btn')}
                         </button>
                     </div>,
+                    document.body
+                )}
+
+            {/* Replicate Task — Store Selector / Free Title Modal (Supervisors & Admins) */}
+            {pendingReplication &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    (() => {
+                        const normQ = replicateStoreQuery
+                            .normalize('NFD')
+                            .replace(/[\u0300-\u036f]/g, '')
+                            .toLowerCase()
+                            .trim()
+                        const trimmedQ = replicateStoreQuery.trim()
+                        const numericUserId = Number(authUser?.id || 0)
+
+                        const matchesStore = (s: BasecampStoreOption) => {
+                            if (!normQ) return true
+                            const hay = [s.label, s.dbName, s.code, ...s.aliases]
+                                .join(' ')
+                                .normalize('NFD')
+                                .replace(/[\u0300-\u036f]/g, '')
+                                .toLowerCase()
+                            return hay.includes(normQ)
+                        }
+
+                        const filteredStores = storeCatalog.filter(matchesStore)
+                        const myAssignedStores =
+                            userRoleLower === 'supervisor' && Number.isFinite(numericUserId) && numericUserId > 0
+                                ? filteredStores.filter((s) => s.supervisorUserId === numericUserId)
+                                : []
+                        const myAssignedIdSet = new Set(myAssignedStores.map((s) => s.id))
+                        const remainingStores = filteredStores.filter((s) => !myAssignedIdSet.has(s.id))
+                        const showBodegaOption =
+                            !normQ || 'la bodega bodega warehouse'.includes(normQ)
+
+                        const previewWithPrefix = trimmedQ
+                            ? buildReplicatedTaskTitle(pendingReplication.rawTitle, trimmedQ, storeCatalog)
+                            : ''
+
+                        const handleCustomKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+                            if (e.key !== 'Enter') return
+                            e.preventDefault()
+                            if (filteredStores.length === 1) {
+                                const only = filteredStores[0]
+                                applyReplicationToForm(pendingReplication, {
+                                    mode: 'prefix',
+                                    storeId: only.id,
+                                    storeLabel: only.label,
+                                })
+                                return
+                            }
+                            if (trimmedQ) {
+                                applyReplicationToForm(pendingReplication, {
+                                    mode: 'prefix',
+                                    storeId: null,
+                                    storeLabel: trimmedQ,
+                                })
+                            }
+                        }
+
+                        const renderStoreButton = (s: BasecampStoreOption, highlight: boolean) => {
+                            const previewTitle = buildReplicatedTaskTitle(
+                                pendingReplication.rawTitle,
+                                s.label,
+                                storeCatalog
+                            )
+                            return (
+                                <button
+                                    key={s.id}
+                                    type="button"
+                                    onClick={() =>
+                                        applyReplicationToForm(pendingReplication, {
+                                            mode: 'prefix',
+                                            storeId: s.id,
+                                            storeLabel: s.label,
+                                        })
+                                    }
+                                    title={previewTitle}
+                                    className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left cursor-pointer transition-all min-w-0 ${
+                                        highlight
+                                            ? 'bg-sky-50/80 dark:bg-sky-950/40 border-sky-300 dark:border-sky-800 text-slate-900 dark:text-white hover:bg-sky-100/80 dark:hover:bg-sky-900/50'
+                                            : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-[#1D7DB5] hover:bg-slate-50 dark:hover:bg-slate-800'
+                                    }`}
+                                >
+                                    <span className="inline-flex items-center gap-2 min-w-0">
+                                        <Store
+                                            size={14}
+                                            className={
+                                                highlight
+                                                    ? 'text-[#1D7DB5] dark:text-sky-400 shrink-0'
+                                                    : 'text-slate-400 dark:text-slate-500 shrink-0'
+                                            }
+                                        />
+                                        <span className="text-[13px] font-bold truncate">{s.label}</span>
+                                    </span>
+                                </button>
+                            )
+                        }
+
+                        return (
+                            <div
+                                onClick={() => {
+                                    setPendingReplication(null)
+                                    setReplicateStoreQuery('')
+                                }}
+                                className="fixed inset-0 z-[130] bg-slate-900/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+                            >
+                                <div
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="w-full sm:max-w-[540px] max-h-[90dvh] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden"
+                                    style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+                                >
+                                    {/* Modal Header */}
+                                    <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                                        <div className="flex items-start gap-3 min-w-0">
+                                            <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 border border-red-200 dark:border-red-900/50 shrink-0">
+                                                <Store size={18} />
+                                            </div>
+                                            <div className="min-w-0">
+                                                <h3 className="text-[16px] font-bold text-slate-900 dark:text-white leading-snug">
+                                                    {t('basecamp.replicate_store_modal_title')}
+                                                </h3>
+                                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                                    {t('basecamp.replicate_store_modal_subtitle')}
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setPendingReplication(null)
+                                                setReplicateStoreQuery('')
+                                            }}
+                                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                                            title={t('basecamp.cancel')}
+                                        >
+                                            <X size={18} />
+                                        </button>
+                                    </div>
+
+                                    {/* Modal Body */}
+                                    <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+                                        {/* Original source summary */}
+                                        <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 text-xs flex flex-wrap items-center gap-1.5 min-w-0">
+                                            <span className="font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                                                {t('basecamp.replicating_in_list')} {pendingReplication.listName}:
+                                            </span>
+                                            <span className="font-bold text-slate-800 dark:text-slate-100 break-words">
+                                                {pendingReplication.rawTitle}
+                                            </span>
+                                        </div>
+
+                                        {/* Search store OR type custom prefix / exact title */}
+                                        <div className="space-y-2">
+                                            <div className="relative">
+                                                <Search
+                                                    size={15}
+                                                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                                                />
+                                                <input
+                                                    ref={replicateStoreInputRef}
+                                                    type="text"
+                                                    value={replicateStoreQuery}
+                                                    onChange={(e) => setReplicateStoreQuery(e.target.value)}
+                                                    onKeyDown={handleCustomKeyDown}
+                                                    placeholder={t('basecamp.replicate_store_search_placeholder')}
+                                                    className="w-full pl-9 pr-9 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-[16px] sm:text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]/30 focus:border-[#1D7DB5]"
+                                                />
+                                                {trimmedQ && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setReplicateStoreQuery('')}
+                                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                                                    >
+                                                        <X size={14} />
+                                                    </button>
+                                                )}
+                                            </div>
+
+                                            {/* Live custom actions when user types anything */}
+                                            {trimmedQ && (
+                                                <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 space-y-2">
+                                                    <div className="text-[11.5px] text-slate-600 dark:text-slate-300">
+                                                        <span className="font-semibold">
+                                                            {t('basecamp.replicate_store_preview_label')}
+                                                        </span>{' '}
+                                                        <strong className="text-slate-900 dark:text-white">
+                                                            {previewWithPrefix}
+                                                        </strong>
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                applyReplicationToForm(pendingReplication, {
+                                                                    mode: 'prefix',
+                                                                    storeId: null,
+                                                                    storeLabel: trimmedQ,
+                                                                })
+                                                            }
+                                                            className="px-3 py-1.5 rounded-lg bg-[#1D7DB5] hover:bg-[#155D8A] text-white text-xs font-bold cursor-pointer transition-colors"
+                                                        >
+                                                            {t('basecamp.replicate_store_use_prefix_btn')} &ldquo;{previewWithPrefix}&rdquo;
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                applyReplicationToForm(pendingReplication, {
+                                                                    mode: 'exact',
+                                                                    customTitle: trimmedQ,
+                                                                })
+                                                            }
+                                                            className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition-colors"
+                                                        >
+                                                            {t('basecamp.replicate_store_use_exact_title_btn')}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {/* Supervisor's assigned stores first */}
+                                        {myAssignedStores.length > 0 && (
+                                            <div className="space-y-2">
+                                                <div className="text-[11px] font-bold uppercase tracking-wider text-[#0369A1] dark:text-sky-400">
+                                                    {t('basecamp.replicate_store_my_stores')}
+                                                </div>
+                                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                                    {myAssignedStores.map((s) => renderStoreButton(s, true))}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* All stores / Other stores */}
+                                        {(remainingStores.length > 0 || showBodegaOption) && (
+                                            <div className="space-y-2">
+                                                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    {myAssignedStores.length > 0
+                                                        ? t('basecamp.replicate_store_other_stores')
+                                                        : t('basecamp.replicate_store_all_stores')}
+                                                </div>
+                                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                                    {remainingStores.map((s) => renderStoreButton(s, false))}
+                                                    {showBodegaOption && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                applyReplicationToForm(pendingReplication, {
+                                                                    mode: 'prefix',
+                                                                    storeId: null,
+                                                                    storeLabel: 'La Bodega',
+                                                                })
+                                                            }
+                                                            className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#1D7DB5] hover:bg-slate-100 dark:hover:bg-slate-800 text-left cursor-pointer transition-all min-w-0"
+                                                        >
+                                                            <span className="inline-flex items-center gap-2 min-w-0">
+                                                                <Store
+                                                                    size={14}
+                                                                    className="text-slate-400 dark:text-slate-500 shrink-0"
+                                                                />
+                                                                <span className="text-[13px] font-bold truncate">
+                                                                    La Bodega
+                                                                </span>
+                                                            </span>
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Modal Footer */}
+                                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70">
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                applyReplicationToForm(pendingReplication, { mode: 'free' })
+                                            }
+                                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition-colors"
+                                        >
+                                            <Pencil size={13} className="text-slate-500" />
+                                            <span>{t('basecamp.replicate_store_free_write_btn')}</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setPendingReplication(null)
+                                                setReplicateStoreQuery('')
+                                            }}
+                                            className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                                        >
+                                            {t('basecamp.cancel')}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )
+                    })(),
                     document.body
                 )}
         </div>
