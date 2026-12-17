@@ -228,8 +228,8 @@ const SETUP_TIMEOUT_MS = 15000
 export const KORE_DRIVER_LOOKUP_TIMEOUT_MS = 4500
 /** Colchón natural tras terminar audio de despedida cuando Kore invocó `end_session` explícito. */
 export const KORE_AUTO_END_EXPLICIT_CUSHION_MS = 650
-/** Silencio de respaldo tras enviar el auto a ventanilla (`isKoreClosingSendoffText`) sin pregunta abierta. */
-export const KORE_AUTO_END_SENDOFF_CUSHION_MS = 3200
+/** Silencio de respaldo tras enviar el auto a ventanilla (`isKoreClosingSendoffText`) sin pregunta abierta (`2.2 s` fluido, cancelable si el cliente habla). */
+export const KORE_AUTO_END_SENDOFF_CUSHION_MS = 2200
 
 export type KoreAutoEndMode = 'none' | 'explicit_tool' | 'confirmed_sendoff'
 
@@ -264,13 +264,13 @@ export const KORE_POST_SAVE_LEARNING_REFRESH_MS = 3500
 export const KORE_BARGE_IN_MIN_CONSECUTIVE_CHUNKS = 4
 export const KORE_BARGE_IN_THRESHOLD_MULTIPLIER = 1.15
 export const KORE_BARGE_IN_MAX_THRESHOLD_RMS = 0.048
-/** Piso RMS reducido en modo `noAec` cuando Kore NO emite audio activo fuera de la cola acústica de 240 ms (no bloquea finales suaves del conductor). */
-export const KORE_BARGE_IN_NO_AEC_FLOOR_RMS = 0.020
-/** Piso RMS activo en modo `noAec` mientras Kore emite audio o dentro de los `240 ms` de retorno acústico del poste HME. */
-export const KORE_BARGE_IN_NO_AEC_ACTIVE_ECHO_FLOOR_RMS = 0.036
+/** Piso RMS reducido en modo `noAec` cuando Kore NO emite audio activo fuera de la cola acústica de 140 ms (no bloquea finales suaves del conductor). */
+export const KORE_BARGE_IN_NO_AEC_FLOOR_RMS = 0.014
+/** Piso RMS activo en modo `noAec` mientras Kore emite audio o dentro de los `140 ms` de retorno acústico del poste HME. */
+export const KORE_BARGE_IN_NO_AEC_ACTIVE_ECHO_FLOOR_RMS = 0.030
 export const KORE_BARGE_IN_NO_AEC_MAX_THRESHOLD_RMS = 0.062
-/** Cola acústica física del poste exterior HME BS6200 (`240 ms`) durante la cual se aplica el techo pre-AGC `learnedEchoRms <= 0.075`. */
-export const KORE_HME_POST_ECHO_TAIL_SEC = 0.24
+/** Cola acústica física del poste exterior HME con Caja Negra Zulkit (`140 ms`; eco real cae a `0.0001` en `96 ms`). */
+export const KORE_HME_POST_ECHO_TAIL_SEC = 0.14
 /** Tope máximo del piso de auto-eco aprendido del poste HME (en unidades `rawBandRms` pre-AGC) en modo `noAec: true` durante reproducción activa + 240 ms. */
 export const KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS = 0.075
 /** Margen multiplicador sobre `learnedEchoRms` exigido junto con `>= 6` bloques para barge-in real del conductor sobre rebote HME. */

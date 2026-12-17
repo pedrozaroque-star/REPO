@@ -34,7 +34,7 @@
  *         explícitamente `"regular"` sin `"super"`, bloquea alucinaciones `Super`; si pide bebidas multi-tamaño (Aguas Frescas,
  *         sodas de fuente, Iced Tea) sin tamaño explícito, JAMÁS asume `Medium` y exige `clarify_drink_size` con precios reales
  *         de la tienda (bebidas de tamaño único como `Mexican Coke`, `Jarritos`, `Bottled Water` pasan directo).
- * - **Cantidades**: enteros de 1 a 50 por línea (`KORE_MAX_LINE_QUANTITY`) y máximo 200 piezas por orden; 0, negativos,
+ * - **Cantidades**: enteros de 1 a 999 por línea (`KORE_MAX_LINE_QUANTITY`) y máximo 2,000 piezas por orden (`KORE_MAX_ORDER_ITEMS`); 0, negativos,
  *   decimales, NaN o texto inválido se rechazan sin tocar el ticket.
  * - **Dinero en centavos enteros**: `computeKoreTotals` calcula subtotal/impuesto/total con enteros (tasa en puntos base,
  *   redondeo half-up), sin errores de punto flotante, sin NaN/Infinity; carrito vacío = 0.
@@ -103,6 +103,19 @@
  *   en todo `fail(...)`; anti-sobrecobro en corrección de cantidad (`7e02f040`); `1 Tortilla` vs `2 tortillas` / `doble tortilla`;
  *   modificadores inline (`queso fresco`, `tortilla sin grasa`, `una sola tortilla`); `agua al tiempo` -> `Bottled Water`;
  *   2da carne en `2/6/12 lb Meat` (`MITAD X / MITAD Y`); y sanitizador gramatical de `"papelito"`.
+ * - Blindaje Minería Histórica de 40,000 Tickets Toast POS + Campo #6 LA Central (2026-12-17):
+ *   (1) `Half Meat (50/50)` ($0.00, GUIDs reales Toast `Half Asada..Carnitas`) expandido de Burritos a TODAS las familias con carne
+ *       (`Burritos`, `Super Burritos`, `Meat Only`, `Platos`, `Quesadillas`, `Super Quesadillas`, `Mulitas`, `Super Mulitas`,
+ *       `Super Nachos` y `Tortas`, 330+ casos reales en tickets Toast);
+ *   (2) sustitución de quesos en todos los platillos (`Jack <-> Nacho Cheese / Queso Amarillo`, `Queso on the chips` mal enviado en
+ *       burritos, `Queso Cotija`, `Queso Fresco`, `Extra Queso Fresco` en Tortas/Sopes y `Queso Jack` en Super Nachos);
+ *   (3) mezclas de bebidas mitad y mitad ($0.00, ej. `Mitad Piña / Mitad Jamaica`, `Arnold Palmer` / `Mitad Iced Tea y Lemonade`);
+ *   (4) toppings gratis en `Frijol de la Olla` / `Beans`, ignorar modificadores literales `"None"`/`"Ninguno"`, `Todo Aparte` en
+ *       `Super Nachos` sin forzar `Con Todo`, `Aguacate/Crema/Queso/Carne/Arroz/Frijol Aparte` ($0.00) aun en SKUs sin botón `No X`,
+ *       `No Verdura`/`No Ensalada` en Platos, `No Queso En El Frijol`, `Mas Arroz/Frijol`, `Poca Carne`, `Poco Mayo`, `Sin Tortilla`,
+ *       empaque dividido (`3/3`, `2\2`, `4 y 4`, `3/3/1`, `Bolsa Separada`, `Marcar`), `"super sope"` -> `Sope`, `"Preparados"` -> `Con Todo`;
+ *   (5) localización 100% español en `buildSpokenBaseItemName` para `Rice`/`Beans`/`Chips`/`Guacamole`/`Sour Cream`/`Jack Cheese`/`Coffee`/
+ *       `Bottled Water` y lectura natural de `MITAD X / MITAD Y` en todas las familias + cierre fluido en 1 paso (`fastSendoff`).
  */
 
 import {
@@ -973,6 +986,7 @@ const PHRASE_REWRITES: Array<[RegExp, string]> = [
   [/\bal\s*pastor\b/g, 'pastor'],
   [/\b(?:cheese\s+nachos?|nachos?\s+(?:de\s+|solo\s+|con\s+solo\s+)?queso)\b/g, 'super nachos no carne'],
   [/(?<!super )\bnachos?\b(?!\s+cheese\b)/g, 'super nachos'],
+  [/\bsuper\s+sopes?\b/g, 'sope'],
   [/\bmuletas?\b/g, 'mulita'],
   [/\bcrema(?: agria)?\b/g, 'sour cream'],
   [/\b(?:chiles?\s+(?:jalapenos?|en\s+vinagre|curtidos?|en\s+escabeche|toreados?)|jalapenos?\s+(?:en\s+vinagre|curtidos?|en\s+escabeche|pickled))\b/g, 'pickled jalapenos'],
@@ -1442,11 +1456,13 @@ export function mapAppMenuRowsToKoreMenu(
       if (maxSelections > 0 && minSelections > maxSelections) minSelections = maxSelections
       groups.push({ guid: gGuid, name: gName, required: effRequired, minSelections, maxSelections, multiSelect, options })
     }
-    const isMeatBurritoForHalf =
-      /^(?:meat\s+only\s+)?(?:super\s+)?burritos$/i.test(category.trim()) &&
+    const isMeatDishForHalf =
+      /^(?:(?:meat\s+only\s+)?(?:super\s+)?burritos?|platos?|(?:super\s+)?quesadillas?|(?:super\s+)?mulitas?|super\s+nachos?|tortas?)$/i.test(
+        category.trim()
+      ) &&
       /\b(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas)\b/i.test(name) &&
       !groups.some((g) => g.guid === KORE_BURRITO_HALF_MEAT_GROUP_GUID)
-    if (isMeatBurritoForHalf) {
+    if (isMeatDishForHalf) {
       groups.push({
         guid: KORE_BURRITO_HALF_MEAT_GROUP_GUID,
         name: KORE_BURRITO_HALF_MEAT_GROUP_NAME,
@@ -2451,8 +2467,40 @@ function resolveModifiers(
     MODIFIER_INSIDE_RE.lastIndex = 0
 
     const normRestInitial = normalizeKoreText(rest)
+    // Ignorar modificadores vacíos o literales de relleno enviados por el LLM ("None", "Ninguno", "N/A", "Default") — Fix f5b69065
+    if (
+      /^(?:none|ningun[oa]?|n\/a|na|null|default|standard|estandar|sin\s+cambios?|no\s+changes?|no\s+modifiers?|sin\s+modificadores?)$/.test(
+        normRestInitial
+      )
+    ) {
+      continue
+    }
     const isChampOrOllaItem = /\b(?:champurrado|cafe\s+de\s+olla)\b/.test(normalizeKoreText(item.name))
     const isIcedTeaItem = /\biced\s+tea\b/.test(normalizeKoreText(item.name))
+    // Mezclas mitad y mitad / Arnold Palmer ($0.00) en bebidas frías y aguas frescas (Fix forense a58f6015: "Mezcla Mitad Piña y Mitad Jamaica", "Mitad Iced Tea y Mitad Lemonade")
+    if (
+      (isColdDrinkItem || isIcedTeaItem) &&
+      (/\b(?:arnold\s+palmer|mezcla|mezclad[oa]|mix|mixed|mitad|half|50\s*\/?\s*50|combinad[oa])\b/.test(normRestInitial) ||
+        /\b(?:horchata|jamaica|pina|tamarindo|lemonade|limonada|iced\s+tea|tea|coke|coca|sprite|fanta)\b.*\b(?:y|and|with|con|\/)\b.*\b(?:horchata|jamaica|pina|tamarindo|lemonade|limonada|iced\s+tea|tea|coke|coca|sprite|fanta)\b/.test(
+          normRestInitial
+        ))
+    ) {
+      pushPrepNote(raw.trim().slice(0, 80))
+      continue
+    }
+    // Toppings gratuitos ($0.00) en Frijol de la Olla (Cortesía) / Beans (Fix forense f8fb7e35: "Frijol de la Olla (Con Cebolla)")
+    const isWholeOrSideBeansItem = /^frijol(?:es)?\s+de\s+la\s+olla\b|^(?:whole\s+)?beans$/.test(
+      normalizeKoreText(item.name)
+    )
+    if (
+      isWholeOrSideBeansItem &&
+      /\b(?:cebolla|onion|cilantro|verdura|todo|everything|queso|cheese|cotija|fresco|salsa|chile|verde|roja|red|green|caldo|jugo|juice|broth|limon|lime|jalapeno|poco|sin|no|extra)\b/.test(
+        normRestInitial
+      )
+    ) {
+      pushPrepNote(raw.trim().slice(0, 80))
+      continue
+    }
     // Ignorar modificadores redundantes de tamaño pasados en bebida caliente 16 oz o side ("Medium" en Champurrado, "Small" en Side Order Beans/Rice)
     if (isChampOrOllaItem && /^(?:medium|mediano|mediana|large|grande|small|chico|chica|16\s*oz|regular)$/.test(normRestInitial)) {
       continue
@@ -2574,16 +2622,41 @@ function resolveModifiers(
         }
         return false
       }
-      if (/^(?:(?:puro|solo|doble|double|extra|all|only)\s+(?:arroz|rice)(?:\s+(?:sin|no)\s+(?:frijol(?:es)?|beans?))?|(?:arroz|rice)\s+(?:en\s+vez\s+de|instead\s+of)\s+(?:frijol(?:es)?|beans?))$/.test(normRestPlain)) {
-        const wantsNoBeans = !/^(?:extra|doble|double)\s+(?:arroz|rice)$/.test(normRestPlain)
+      if (/^(?:(?:puro|solo|doble|double|extra|mas|more|all|only)\s+(?:arroz|rice)(?:\s+(?:sin|no)\s+(?:frijol(?:es)?|beans?))?|(?:arroz|rice)\s+(?:en\s+vez\s+de|instead\s+of)\s+(?:frijol(?:es)?|beans?))$/.test(normRestPlain)) {
+        const wantsNoBeans = !/^(?:extra|mas|more|doble|double)\s+(?:arroz|rice)$/.test(normRestPlain)
         if (wantsNoBeans && !addNativeNoOpt('no beans')) pushPrepNote('Sin frijoles')
-        pushPrepNote(wantsNoBeans ? 'Puro arroz (extra arroz)' : raw.trim())
+        pushPrepNote(wantsNoBeans ? 'Puro arroz (extra arroz)' : 'Extra arroz')
         continue
       }
-      if (/^(?:(?:puro|puros|solo|doble|double|extra|all|only)\s+(?:frijol(?:es)?|beans?)(?:\s+(?:sin|no)\s+(?:arroz|rice))?|(?:frijol(?:es)?|beans?)\s+(?:en\s+vez\s+de|instead\s+of)\s+(?:arroz|rice))$/.test(normRestPlain)) {
-        const wantsNoRice = !/^(?:extra|doble|double)\s+(?:frijol(?:es)?|beans?)$/.test(normRestPlain)
+      if (/^(?:(?:puro|puros|solo|doble|double|extra|mas|more|all|only)\s+(?:frijol(?:es)?|beans?)(?:\s+(?:sin|no)\s+(?:arroz|rice))?|(?:frijol(?:es)?|beans?)\s+(?:en\s+vez\s+de|instead\s+of)\s+(?:arroz|rice))$/.test(normRestPlain)) {
+        const wantsNoRice = !/^(?:extra|mas|more|doble|double)\s+(?:frijol(?:es)?|beans?)$/.test(normRestPlain)
         if (wantsNoRice && !addNativeNoOpt('no rice')) pushPrepNote('Sin arroz')
-        pushPrepNote(wantsNoRice ? 'Puro frijol (extra frijol)' : raw.trim())
+        pushPrepNote(wantsNoRice ? 'Puro frijol (extra frijol)' : 'Extra frijol')
+        continue
+      }
+      // "No Verdura" / "Sin Ensalada" en Platos y Desayunos (30+ casos reales en Toast: excluye lechuga/tomate sin confundir con cebolla/cilantro)
+      if (
+        /\b(?:platos?|breakfast|huevos?)\b/i.test(`${item.category} ${item.name}`) &&
+        /^(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:verdura|verduras|ensalada|salad|veggies?)$/.test(normRestPlain)
+      ) {
+        const noLetRef = scopedRefs.find((r) => toKoreCents(r.option.price) === 0 && /^no\s+(?:lettuce|lechuga)\b/.test(normalizeKoreText(r.option.name)))
+        const noTomRef = scopedRefs.find((r) => toKoreCents(r.option.price) === 0 && /^no\s+(?:tomato|tomate)\b/.test(normalizeKoreText(r.option.name)))
+        if (noLetRef) counts.set(`${noLetRef.group.guid}|${noLetRef.option.guid}`, { ref: noLetRef, qty: 1 })
+        if (noTomRef) counts.set(`${noTomRef.group.guid}|${noTomRef.option.guid}`, { ref: noTomRef, qty: 1 })
+        if (!noLetRef && !noTomRef) pushPrepNote('Sin ensalada')
+        continue
+      }
+      // "No Queso En El Frijol" en Platos / Taco Plate (tickets reales Toast)
+      if (/^(?:sin|no|without)\s+(?:queso|cheese|cotija)(?:\s+(?:en|on)\s+(?:el\s+|los\s+|the\s+)?(?:frijol(?:es)?|beans?))$/.test(normRestPlain)) {
+        pushPrepNote('Sin queso en el frijol')
+        continue
+      }
+      // "Frijol de la Olla" adentro de Burrito/Plato (en vez de frijol refrito — tickets reales Toast)
+      if (
+        requestedInside &&
+        /\b(?:frijol(?:es)?\s+(?:de\s+(?:la\s+)?olla|enteros?)|whole\s+beans?)\b/.test(normRestPlain)
+      ) {
+        pushPrepNote('Frijol de la olla adentro')
         continue
       }
       if (/^(?:sin|no|without)\s+(?:frijol(?:es)?|beans?)$/.test(normRestPlain) && !scopedRefs.some((r) => /^no\s+(?:beans?|frijol(?:es)?)$/.test(normalizeKoreText(r.option.name)))) {
@@ -2683,22 +2756,125 @@ function resolveModifiers(
       }
     }
 
-    // Sustitución / petición de Queso Fresco en Sopes y Tortas (Fix forense 6c12c7fd):
-    // - En Sopes (que ya incluyen Queso Cotija en receta base y en Toast solo tienen "No Cotija Cheese" $0 y "Jack Cheese" $0.69):
-    //   aceptar "queso fresco" / "en vez de cotija quiero queso fresco" a $0.00 agregando "No Cotija Cheese" (al sustituir) +
-    //   nota limpia de cocina "Con Queso Fresco" (o "Queso Fresco aparte"), sin jamás rechazar ni cambiar Sope Asada -> Sope Queso.
-    // - En Tortas (que ya llevan Queso Fresco de receta base): aceptar positivo limpio y negativo como "No Cheese" $0.
-    const isSopeItemForQuesoFresco = /^sopes?$/i.test(item.category) || /\bsopes?\b/i.test(item.name)
-    const isTortaItemForQuesoFresco = /^tortas?$/i.test(item.category) || /\btortas?\b/i.test(item.name)
-    if ((isSopeItemForQuesoFresco || isTortaItemForQuesoFresco) && /\b(?:queso\s+fresco|fresh\s+cheese)\b/.test(normInitialRest)) {
-      const hasSideQfCue =
+    // Sustitución / petición de Queso Fresco o Queso Cotija en cualquier platillo salado (Fixes forenses 6c12c7fd + c9bf0977 + f5715f05):
+    const isSopeItemForQueso = /^sopes?$/i.test(item.category) || /\bsopes?\b/i.test(item.name)
+    const isTortaItemForQueso = /^tortas?$/i.test(item.category) || /\btortas?\b/i.test(item.name)
+    const mentionsQuesoFresco = /\b(?:queso\s+fresco|fresh\s+cheese)\b/.test(normInitialRest)
+    const mentionsCotijaCheese = /\b(?:queso\s+cotija|cotija(?:\s+cheese)?)\b/.test(normInitialRest)
+    if (isSavoryDishForLettuce && (mentionsQuesoFresco || mentionsCotijaCheese)) {
+      const hasSideAltCheeseCue =
         requestedOnTheSide ||
         /\b(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side|side\s+of)\b/.test(normInitialRest)
-      const isNegQfOnly =
-        /^\s*(?:sin|no|without|hold)\s+(?:nada\s+de\s+)?(?:queso\s+fresco|fresh\s+cheese)\b/.test(normInitialRest)
-      if (isNegQfOnly) {
+      const isNegAltCheeseOnly =
+        /^\s*(?:sin|no|without|hold)\s+(?:nada\s+de\s+)?(?:queso\s+fresco|fresh\s+cheese|queso\s+cotija|cotija(?:\s+cheese)?)\b/.test(
+          normInitialRest
+        )
+      if (isNegAltCheeseOnly) {
         const nativeNoCheeseOpt = scopedRefs.find(
           (r) => toKoreCents(r.option.price) === 0 && /^no\s+(?:cotija\s+)?cheese$/.test(normalizeKoreText(r.option.name))
+        )
+        if (nativeNoCheeseOpt) {
+          counts.set(`${nativeNoCheeseOpt.group.guid}|${nativeNoCheeseOpt.option.guid}`, { ref: nativeNoCheeseOpt, qty: 1 })
+        } else {
+          pushPrepNote(mentionsCotijaCheese ? 'Sin Queso Cotija' : 'Sin Queso Fresco')
+        }
+        continue
+      }
+      const cheeseLabel = mentionsCotijaCheese ? 'Queso Cotija' : 'Queso Fresco'
+      const isExtraAltCheese = /\b(?:extra|mas|more|mucho|bastante)\b/.test(normInitialRest)
+      const isLightAltCheese = /\b(?:poquit[oa]|poc[oa]|light|easy|little)\b/.test(normInitialRest)
+      const nativeNoCheeseRef = scopedRefs.find(
+        (r) => toKoreCents(r.option.price) === 0 && /^no\s+(?:cotija\s+)?cheese$/.test(normalizeKoreText(r.option.name))
+      )
+      const dishAlreadyIncludesCheese =
+        Boolean(nativeNoCheeseRef) ||
+        isSopeItemForQueso ||
+        isTortaItemForQueso ||
+        /\b(?:super\s+burritos?|quesadillas?|mulitas?|platos?|super\s+nachos?|huevos\s+con\s+queso|beans\/?\s*cheese|fri\/?\s*que)\b/i.test(
+          `${item.category} ${item.name}`
+        )
+      if (isSopeItemForQueso && mentionsQuesoFresco) {
+        const normTurnForQf = normalizeKoreText(String(modOpts?.customerTurnText || ''))
+        const wantsReplaceCotija =
+          /\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of|cambiar|cambio|switch|swap|sin\s+(?:queso\s+)?cotija|no\s+(?:cotija\s+)?cheese|no\s+cotija)\b/.test(
+            `${normInitialRest} ${normTurnForQf}`
+          )
+        if (wantsReplaceCotija && nativeNoCheeseRef) {
+          counts.set(`${nativeNoCheeseRef.group.guid}|${nativeNoCheeseRef.option.guid}`, { ref: nativeNoCheeseRef, qty: 1 })
+        }
+        pushPrepNote(
+          hasSideAltCheeseCue ? 'Queso Fresco aparte' : isExtraAltCheese ? 'Extra Queso Fresco' : isLightAltCheese ? 'Poco Queso Fresco' : 'Con Queso Fresco'
+        )
+        continue
+      }
+      if ((isTortaItemForQueso && mentionsQuesoFresco) || (isSopeItemForQueso && mentionsCotijaCheese)) {
+        if (hasSideAltCheeseCue) pushPrepNote(`${cheeseLabel} aparte`)
+        else if (isExtraAltCheese) pushPrepNote(`Extra ${cheeseLabel}`)
+        else if (isLightAltCheese) pushPrepNote(`Poco ${cheeseLabel}`)
+        continue
+      }
+      if (dishAlreadyIncludesCheese) {
+        const normTurnForSwap = normalizeKoreText(String(modOpts?.customerTurnText || ''))
+        const wantsSwapCheese =
+          !isExtraAltCheese &&
+          (/\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of|cambiar|cambio|switch|swap|reemplaz|sin\s+jack|no\s+jack|sin\s+queso\s+jack|no\s+cheese)\b/.test(
+            `${normInitialRest} ${normTurnForSwap}`
+          ) ||
+            /\b(?:super\s+burritos?|quesadillas?|mulitas?)\b/i.test(`${item.category} ${item.name}`))
+        if (wantsSwapCheese && nativeNoCheeseRef) {
+          counts.set(`${nativeNoCheeseRef.group.guid}|${nativeNoCheeseRef.option.guid}`, { ref: nativeNoCheeseRef, qty: 1 })
+        }
+        pushPrepNote(
+          hasSideAltCheeseCue
+            ? `${cheeseLabel} aparte`
+            : isExtraAltCheese
+              ? `Extra ${cheeseLabel}`
+              : isLightAltCheese
+                ? `Poco ${cheeseLabel}`
+                : wantsSwapCheese
+                  ? `${cheeseLabel} (en vez de Jack)`
+                  : `Con ${cheeseLabel}`
+        )
+        continue
+      }
+      const paidCheeseRef = scopedRefs.find(
+        (r) => toKoreCents(r.option.price) > 0 && /^(?:jack\s+cheese|cheese|queso)$/.test(normalizeKoreText(r.option.name))
+      )
+      if (paidCheeseRef) {
+        const k = `${paidCheeseRef.group.guid}|${paidCheeseRef.option.guid}`
+        const prev = counts.get(k)
+        counts.set(k, { ref: paidCheeseRef, qty: Math.min(25, (prev?.qty || 0) + times) })
+      }
+      pushPrepNote(hasSideAltCheeseCue ? `${cheeseLabel} aparte` : cheeseLabel)
+      continue
+    }
+
+    // Sustitución / petición de Queso Nacho (Queso Amarillo) en Burritos, Quesadillas, Mulitas y otros platillos (Regla dueño 2026-12-17 + Fix 5d35c82d):
+    // También rescata cuando Gemini pasa "Queso on the chips" en un platillo que NO es Super Nachos.
+    const isNachoPlateSku = /\bnachos?\b/i.test(`${item.category} ${item.name}`)
+    // En Super Nachos: permitir cambiar el queso amarillo de nachos por Queso Jack ($0.00 si sustituye; add-on si pide "extra jack cheese")
+    if (
+      isNachoPlateSku &&
+      !/\b(?:extra|doble|double|mas|more|add)\b/.test(normInitialRest) &&
+      /\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of|cambiar|swap|switch|es\s+con|con)\s+(?:queso\s+)?jack\b|\bjack\s+cheese\s+(?:instead|en\s+vez)\b/.test(
+        normInitialRest
+      )
+    ) {
+      pushPrepNote(requestedOnTheSide ? 'Queso Jack aparte (en vez de Nacho Cheese)' : 'Queso Jack (en vez de Nacho Cheese)')
+      continue
+    }
+    const mentionsNachoOrYellowCheese =
+      /\b(?:nacho\s*cheese|queso\s+(?:nacho|amarillo|derretido|de\s+nachos?|on\s+the\s+chips)|yellow\s+cheese|melted\s+cheese|cheese\s+sauce)\b/.test(
+        normInitialRest
+      )
+    if (!isNachoPlateSku && mentionsNachoOrYellowCheese) {
+      const isNegNachoOnly =
+        /^\s*(?:sin|no|without|hold)\s+(?:nada\s+de\s+)?(?:nacho\s*cheese|queso\s+(?:nacho|amarillo|derretido|de\s+nachos?)|yellow\s+cheese)\b/.test(
+          normInitialRest
+        )
+      if (isNegNachoOnly) {
+        const nativeNoCheeseOpt = scopedRefs.find(
+          (r) => toKoreCents(r.option.price) === 0 && /^no\s+cheese$/.test(normalizeKoreText(r.option.name))
         )
         if (nativeNoCheeseOpt) {
           const k = `${nativeNoCheeseOpt.group.guid}|${nativeNoCheeseOpt.option.guid}`
@@ -2706,42 +2882,35 @@ function resolveModifiers(
         }
         continue
       }
-      if (isSopeItemForQuesoFresco) {
-        const normTurnForQf = normalizeKoreText(String(modOpts?.customerTurnText || ''))
-        const wantsReplaceCotija =
-          /\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of|cambiar|cambio|switch|swap|sin\s+(?:queso\s+)?cotija|no\s+(?:cotija\s+)?cheese|no\s+cotija)\b/.test(
-            `${normInitialRest} ${normTurnForQf}`
-          )
-        if (wantsReplaceCotija) {
-          const noCotijaRef = scopedRefs.find(
-            (r) => toKoreCents(r.option.price) === 0 && /^no\s+cotija\s+cheese$/.test(normalizeKoreText(r.option.name))
-          )
-          if (noCotijaRef) {
-            const k = `${noCotijaRef.group.guid}|${noCotijaRef.option.guid}`
-            counts.set(k, { ref: noCotijaRef, qty: 1 })
-          }
+      const hasSideNachoCue =
+        requestedOnTheSide ||
+        /\b(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side|side\s+of)\b/.test(normInitialRest)
+      const nativeNoCheeseRef = scopedRefs.find(
+        (r) => toKoreCents(r.option.price) === 0 && /^no\s+cheese$/.test(normalizeKoreText(r.option.name))
+      )
+      const dishIncludesJackCheeseByDefault =
+        Boolean(nativeNoCheeseRef) ||
+        /\b(?:super\s+burritos?|quesadillas?|mulitas?)\b/i.test(`${item.category} ${item.name}`)
+      if (dishIncludesJackCheeseByDefault) {
+        if (nativeNoCheeseRef) {
+          const k = `${nativeNoCheeseRef.group.guid}|${nativeNoCheeseRef.option.guid}`
+          counts.set(k, { ref: nativeNoCheeseRef, qty: 1 })
         }
-        if (hasSideQfCue) {
-          pushPrepNote('Queso Fresco aparte')
-        } else if (/\b(?:extra|mas|more|mucho|bastante)\b/.test(normInitialRest)) {
-          pushPrepNote('Extra Queso Fresco')
-        } else if (/\b(?:poquit[oa]|poc[oa]|light|easy|little)\b/.test(normInitialRest)) {
-          pushPrepNote('Poco Queso Fresco')
-        } else {
-          pushPrepNote('Con Queso Fresco')
-        }
+        pushPrepNote(hasSideNachoCue ? 'Nacho Cheese aparte (en vez de Jack)' : 'Nacho Cheese (en vez de Jack)')
         continue
       }
-      if (isTortaItemForQuesoFresco) {
-        if (hasSideQfCue) {
-          pushPrepNote('Queso Fresco aparte')
-        } else if (/\b(?:extra|mas|more|mucho|bastante)\b/.test(normInitialRest)) {
-          pushPrepNote('Extra Queso Fresco')
-        } else if (/\b(?:poquit[oa]|poc[oa]|light|easy|little)\b/.test(normInitialRest)) {
-          pushPrepNote('Poco Queso Fresco')
-        }
+      const paidJackAddonRef = scopedRefs.find(
+        (r) => toKoreCents(r.option.price) > 0 && /^(?:jack\s+cheese|cheese|queso)$/.test(normalizeKoreText(r.option.name))
+      )
+      if (paidJackAddonRef) {
+        const k = `${paidJackAddonRef.group.guid}|${paidJackAddonRef.option.guid}`
+        const prev = counts.get(k)
+        counts.set(k, { ref: paidJackAddonRef, qty: Math.min(25, (prev?.qty || 0) + times) })
+        pushPrepNote(hasSideNachoCue ? 'Nacho Cheese aparte (Queso Amarillo)' : 'Nacho Cheese (Queso Amarillo)')
         continue
       }
+      pushPrepNote(hasSideNachoCue ? 'Nacho Cheese aparte (Queso Amarillo)' : 'Nacho Cheese (Queso Amarillo)')
+      continue
     }
 
     // "sin salsa roja" / "sin salsa verde" -> nota de exclusión por color (sin chocar con Salsa Verde/Roja ni activar Sin Salsa total)
@@ -2754,8 +2923,17 @@ function resolveModifiers(
       continue
     }
 
-    // "todo aparte" / "everything on the side" / "all on the side" -> Con Todo + needsSalsaChoice + nota aparte
-    if (requestedOnTheSide && /^(?:todo|con\s+todo|everything|all|condimentos?)$/.test(normRestPlain)) {
+    // "todo aparte" / "todo separado" / "everything on the side":
+    // - En Super Nachos (tickets reales Toast: "Todo Aparte" / "Todo Separado"): ingredientes separados de los chips ($0.00) SIN disparar Con Todo/salsa!
+    // - En otros platillos: Con Todo + needsSalsaChoice + nota aparte
+    if (
+      (requestedOnTheSide && /^(?:todo|con\s+todo|everything|all|condimentos?)$/.test(normRestPlain)) ||
+      /^(?:todo\s+(?:aparte|separado)|everything\s+(?:on\s+the\s+side|separate))$/.test(normInitialRest)
+    ) {
+      if (isNachoPlateSku) {
+        pushPrepNote('Todo aparte (ingredientes separados)')
+        continue
+      }
       conTodo = true
       needsSalsaChoice = true
       const onionsAndCilantroRef = refs.find((r) => /^onions?\s+and\s+cilantro$/.test(normalizeKoreText(r.option.name)))
@@ -2765,6 +2943,11 @@ function resolveModifiers(
         counts.set(key, { ref: onionsAndCilantroRef, qty: Math.min(25, (prev?.qty || 0) + times) })
       }
       pushPrepNote('Condimentos y salsa aparte')
+      continue
+    }
+    // "Sin tortilla" / "No tortilla" en Tacos (sin grupo Tortillas — tickets reales Toast) -> $0.00 nota cocina
+    if (!hasTortillasGroup && /^tacos?$/i.test(item.category.trim()) && /^(?:sin|no|without)\s+tortillas?$/.test(normRestPlain)) {
+      pushPrepNote('Sin tortilla')
       continue
     }
 
@@ -2801,13 +2984,20 @@ function resolveModifiers(
           const w = prevNegMatch[1]
           if (/tomat|jitomat/.test(w)) pushPrepNote('Sin tomate')
           else if (/mayo/.test(w)) pushPrepNote('Sin mayonesa')
+          else if (/queso|cheese/.test(w) && /\b(?:quesadillas?|mulitas?|taco\s+plate|platos?|tortas?|sopes?)\b/i.test(`${item.category} ${item.name}`)) {
+            pushPrepNote('Sin queso')
+          } else if (/crema|cream/.test(w) && /\b(?:super|sopes?)\b/i.test(`${item.category} ${item.name}`)) {
+            pushPrepNote('Sin crema')
+          } else if (/guac|aguacat|avocad/.test(w) && /\b(?:super|tortas?|platos?)\b/i.test(`${item.category} ${item.name}`)) {
+            pushPrepNote('Sin guacamole')
+          }
           continue
         }
       }
     }
 
-    // "todo" / "everything" desnudo (cuando Gemini omitió "con") -> equivalente a "Con Todo"
-    if (!requestedOnTheSide && isSavoryDishForLettuce && /^(?:todo|everything|all\s+the\s+way)$/.test(normRestPlain)) {
+    // "todo" / "everything" / "preparados" (jerga real de tickets Toast) -> equivalente a "Con Todo"
+    if (!requestedOnTheSide && isSavoryDishForLettuce && /^(?:todo|everything|all\s+the\s+way|preparad[oa]s?)$/.test(normRestPlain)) {
       conTodo = true
       needsSalsaChoice = true
       const onionsAndCilantroRef = refs.find((r) => /^onions?\s+and\s+cilantro$/.test(normalizeKoreText(r.option.name)))
@@ -2860,6 +3050,42 @@ function resolveModifiers(
           const cleanIncludedLabel = includedNoRef.option.name.replace(/^no\s+/i, '').trim()
           pushSideNote(cleanIncludedLabel)
           continue
+        }
+        // Respaldo de receta base cuando Toast online no expone botón "No <X>" (ej. Queso aparte en Mulita/Quesadilla, Carne/Arroz/Frijol aparte en Plato/Burrito/Nachos)
+        const dishCatName = `${item.category} ${item.name}`
+        if (restCanon.length === 1) {
+          const tok = restCanon[0]
+          if (tok === 'cheese' && /\b(?:quesadillas?|mulitas?|super\s+burritos?|super\s+nachos?|tortas?|sopes?|platos?)\b/i.test(dishCatName)) {
+            pushSideNote('Queso')
+            continue
+          }
+          if (tok === 'guacamole' && /\b(?:super\s+burritos?|super\s+quesadillas?|super\s+mulitas?|super\s+nachos?|tortas?|platos?)\b/i.test(dishCatName)) {
+            pushSideNote('Guacamole')
+            continue
+          }
+          if (tok === 'sour' && /\b(?:super\s+burritos?|super\s+quesadillas?|super\s+mulitas?|super\s+nachos?|sopes?)\b/i.test(dishCatName)) {
+            pushSideNote('Crema')
+            continue
+          }
+          if (tok === 'rice' && /\b(?:burritos?|platos?|taco\s+plate|breakfast)\b/i.test(dishCatName)) {
+            pushSideNote('Arroz')
+            continue
+          }
+          if (tok === 'bean' && /\b(?:burritos?|platos?|taco\s+plate|breakfast|tortas?|sopes?)\b/i.test(dishCatName)) {
+            pushSideNote('Frijoles')
+            continue
+          }
+          if (
+            (tok === 'carne' || tok === 'meat' || Boolean(findBurritoMeatDef(tok))) &&
+            isSavoryDishForLettuce
+          ) {
+            pushSideNote('Carne')
+            continue
+          }
+          if ((tok === 'mayo' || tok === 'lettuce' || tok === 'tomato') && /\b(?:tortas?|platos?)\b/i.test(dishCatName)) {
+            pushSideNote(tok === 'mayo' ? 'Mayonesa' : tok === 'lettuce' ? 'Lechuga' : 'Tomate')
+            continue
+          }
         }
       }
     }
@@ -3283,8 +3509,11 @@ function resolveModifiers(
                 /\b(?:light|easy|little|poquit[oa]|poc[oa]|menos|liger[oa]|aparte|separad[oa]s?|on\s+(?:the\s+)?side|adentro|inside|solo|only|bien\s+cocinad[oa]s?|well\s+done|tortilla\s+seca|sin\s+grasa|sin\s+aceite|no\s+oil|no\s+grease|sin\s+sal|no\s+salt|poca\s+sal|con\s+sal|bolsitas?\s+de\s+sal|paquetes?\s+de\s+sal|salt\s+packets?|extra\s+salt|servilletas?|napkins?|cubiertos?|utensils?|tenedor(?:es)?|forks?|cucharas?|spoons?|popotes?|straws?|ketchup|catsup|tortilla\s+fria|tortilla\s+suave|soft\s+tortilla|una\s+tortilla|single\s+tortilla|bien\s+picad[ao]|picad[ao]|chopped|para\s+(?:el\s+)?ni[nñ]o|no\s+partir|sin\s+partir|entera|uncut|preparad[oa]s?|unsweetened|sin\s+azucar|no\s+spicy|sin\s+picante|extra\s+(?:beans?|frijol(?:es)?|rice|arroz|mayo|mayonesa|tomates?|jitomates?|tomato(?:es)?|lechugas?|lettuce|cebollas?|onions?|cilantro|salsa|jalape[nñ]os?|chiles?|limon(?:es)?|limes?|repollo|cabbage|verduras?|veggies?)|bean\s+juice|jugo\s+de\s+frijol|caldo\s+de\s+frijol|sin\s+hielo|no\s+ice|poco\s+hielo|light\s+ice|cut\s+in\s+half|partido|dry|wet|wrapped\s+in\s+foil|aluminio|en\s+aluminio|para\s+llevar|to\s+go|en\s+otro\s+plato|bolsas?\s+separadas?|veggies?|verdura|salad|ensalada|mild\s+salsa|everything\s+inside|todo\s+adentro)\b/.test(
                   normRestPlain
                 ) ||
+                /\b(?:marcar|etiquetar|label|bolsa\s+(?:sep|separada|aparte)|separate\s+bag|todo\s+separado|en\s+plato|poca\s+carne|poco\s+(?:pollo|asada|pastor|mayo|chile|salsa)|poca\s+(?:mayonesa|salsa)|mas\s+(?:verdura|ensalada|lechuga|mayonesa)|extra\s+ensalada)\b/.test(
+                  normRestPlain
+                ) ||
                 /^(?:sal|salt)$/.test(normRestPlain) ||
-                /^\d{1,2}\s*(?:y|and|&)\s*\d{1,2}$/.test(normRestPlain))
+                /^\d{1,2}(?:\s*(?:y|and|&|\/|\\|-)\s*\d{1,2})+$/.test(raw.trim()))
             if (isFreeKitchenPrepRequest) {
               pushPrepNote(raw.trim().slice(0, 80))
               continue
@@ -3580,21 +3809,50 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
   const normName = normalizeKoreText(rawName)
   const noteStr = String(line.notes || '')
 
-  // Mitad y mitad en burritos:
+  // Mitad y mitad en burritos, platos, quesadillas, mulitas, super nachos y tortas:
   const halfNoteMatch = /\bMITAD\s+([A-ZÁÉÍÓÚÑ]+)\s*\/\s*MITAD\s+([A-ZÁÉÍÓÚÑ]+)\b/i.exec(noteStr)
-  if (halfNoteMatch && /burrito/i.test(rawName)) {
+  if (halfNoteMatch && /burrito|plato|quesadilla|mulita|nachos|torta/i.test(rawName)) {
     const m1 = halfNoteMatch[1].toLowerCase()
     const m2 = halfNoteMatch[2].toLowerCase()
-    const isSuper = /^super\b|\bsuper\s+burrito\b/i.test(rawName)
+    const isSuper = /^super\b|\bsuper\s+(?:burrito|quesadilla|mulita|nachos)\b/i.test(rawName)
     const isMeatOnly = /^meat\s+only\b/i.test(rawName)
-    if (lang === 'en') {
-      const tier = isSuper ? 'super' : 'regular'
-      const mo = isMeatOnly ? ' meat-only' : ''
-      return `${qty} ${tier}${mo} half ${localizeMeatWordEn(m1)} and half ${localizeMeatWordEn(m2)} ${plural ? 'burritos' : 'burrito'}`
+    if (/burrito/i.test(rawName)) {
+      if (lang === 'en') {
+        const tier = isSuper ? 'super' : 'regular'
+        const mo = isMeatOnly ? ' meat-only' : ''
+        return `${qty} ${tier}${mo} half ${localizeMeatWordEn(m1)} and half ${localizeMeatWordEn(m2)} ${plural ? 'burritos' : 'burrito'}`
+      }
+      const noun = isSuper ? (plural ? 'super burritos' : 'super burrito') : plural ? 'burritos regulares' : 'burrito regular'
+      const moEs = isMeatOnly ? ' de pura carne' : ''
+      return `${qty} ${noun}${moEs} mitad ${m1} y mitad ${m2}`
     }
-    const noun = isSuper ? (plural ? 'super burritos' : 'super burrito') : plural ? 'burritos regulares' : 'burrito regular'
-    const moEs = isMeatOnly ? ' de pura carne' : ''
-    return `${qty} ${noun}${moEs} mitad ${m1} y mitad ${m2}`
+    if (/nachos/i.test(rawName)) {
+      return lang === 'en'
+        ? `${qty} half ${localizeMeatWordEn(m1)} and half ${localizeMeatWordEn(m2)} super nachos`
+        : `${qty} super nachos mitad ${m1} y mitad ${m2}`
+    }
+    const famHit = /(quesadilla|mulita|plato|torta)/i.exec(rawName)
+    if (famHit) {
+      const fam = famHit[1].toLowerCase()
+      if (lang === 'en') {
+        const tier = fam === 'quesadilla' || fam === 'mulita' ? (isSuper ? 'super ' : 'regular ') : ''
+        const famEn = fam === 'plato' ? (plural ? 'plates' : 'plate') : plural ? `${fam}s` : fam
+        return `${qty} ${tier}half ${localizeMeatWordEn(m1)} and half ${localizeMeatWordEn(m2)} ${famEn}`
+      }
+      const famEs =
+        fam === 'quesadilla' || fam === 'mulita'
+          ? isSuper
+            ? plural
+              ? `super ${fam}s`
+              : `super ${fam}`
+            : plural
+              ? `${fam}s regulares`
+              : `${fam} regular`
+          : plural
+            ? `${fam}s`
+            : fam
+      return `${qty} ${famEs} mitad ${m1} y mitad ${m2}`
+    }
   }
 
   if (normName === 'cafe de olla') {
@@ -3798,6 +4056,19 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
   }
   if (/^cheesecake$/i.test(cleanedFallbackName)) {
     return `${qty} ${plural ? 'cheesecakes' : 'cheesecake'}`
+  }
+  if (lang === 'es') {
+    const cleanNorm = normalizeKoreText(cleanedFallbackName)
+    if (cleanNorm === 'rice') return `${qty} ${plural ? 'órdenes de arroz' : 'orden de arroz'}`
+    if (cleanNorm === 'beans') return `${qty} ${plural ? 'órdenes de frijoles' : 'orden de frijoles'}`
+    if (cleanNorm === 'side order beans rice') return `${qty} ${plural ? 'órdenes de arroz y frijoles' : 'orden de arroz y frijoles'}`
+    if (cleanNorm === 'side order carne') return `${qty} ${plural ? 'órdenes de carne' : 'orden de carne'}`
+    if (cleanNorm === 'chips') return `${qty} ${plural ? 'órdenes de chips' : 'orden de chips'}`
+    if (cleanNorm === 'guacamole') return `${qty} ${plural ? 'órdenes de guacamole' : 'orden de guacamole'}`
+    if (cleanNorm === 'sour cream') return `${qty} ${plural ? 'órdenes de crema' : 'orden de crema'}`
+    if (cleanNorm === 'jack cheese') return `${qty} ${plural ? 'órdenes de queso Jack' : 'orden de queso Jack'}`
+    if (cleanNorm === 'bottled water') return `${qty} ${plural ? 'aguas embotelladas' : 'agua embotellada'}`
+    if (cleanNorm === 'coffee') return `${qty} ${plural ? 'cafés regulares' : 'café regular'}`
   }
   return `${qty} ${cleanedFallbackName}`
 }
@@ -4508,11 +4779,12 @@ function resolveCustomerAskedTotal(opts?: KoreToolOptions): boolean {
  */
 export function formatKoreSpokenOrderReadback(
   state: KoreOrderState,
-  opts?: { lang?: 'es' | 'en'; taxRatePct?: number | null; includeTotal?: boolean }
+  opts?: { lang?: 'es' | 'en'; taxRatePct?: number | null; includeTotal?: boolean; fastSendoff?: boolean }
 ): { lineReadbacks: string[]; itemsReadback: string; fullConfirmScript: string } {
   const lang: 'es' | 'en' = opts?.lang === 'en' ? 'en' : 'es'
   const includeTotal =
     typeof opts?.includeTotal === 'boolean' ? opts.includeTotal : KORE_SPEAK_TOTAL_AT_SPEAKER_POST
+  const fastSendoff = opts?.fastSendoff === true
   const lineReadbacks = (state.lines || []).map((l) => formatKoreSpokenLineReadback(l, lang))
   const itemsReadback =
     lineReadbacks.length === 0
@@ -4530,17 +4802,29 @@ export function formatKoreSpokenOrderReadback(
   const fullConfirmScript =
     lineReadbacks.length === 0
       ? ''
-      : includeTotal
-        ? lang === 'en'
-          ? hasTax
-            ? `Got it: ${itemsReadback}. Your estimated total with tax is ${amountLabelEn}. Does everything look right?`
-            : `Got it: ${itemsReadback}. Your subtotal is ${amountLabelEn} plus tax. Does everything look right?`
-          : hasTax
-            ? `Perfecto, tengo: ${itemsReadback}. Su total estimado con impuesto es de ${amountLabelEs}. ¿Está todo correcto?`
-            : `Perfecto, tengo: ${itemsReadback}. Su subtotal es de ${amountLabelEs} más impuesto. ¿Está todo correcto?`
-        : lang === 'en'
-          ? `Got it: ${itemsReadback}. Does everything look right?`
-          : `Perfecto, tengo: ${itemsReadback}. ¿Está todo correcto?`
+      : fastSendoff
+        ? includeTotal
+          ? lang === 'en'
+            ? hasTax
+              ? `Awesome! I've got: ${itemsReadback}. Your estimated total with tax is ${amountLabelEn}. Thank you so much, please pull forward to the window!`
+              : `Awesome! I've got: ${itemsReadback}. Your subtotal is ${amountLabelEn} plus tax. Thank you so much, please pull forward to the window!`
+            : hasTax
+              ? `¡Perfecto! Tengo: ${itemsReadback}. Su total estimado con impuesto es de ${amountLabelEs}. ¡Muchas gracias, pase a la ventanilla por favor!`
+              : `¡Perfecto! Tengo: ${itemsReadback}. Su subtotal es de ${amountLabelEs} más impuesto. ¡Muchas gracias, pase a la ventanilla por favor!`
+          : lang === 'en'
+            ? `Awesome! I've got: ${itemsReadback}. Thank you so much, please pull forward to the window!`
+            : `¡Perfecto! Tengo: ${itemsReadback}. ¡Muchas gracias, pase a la ventanilla por favor!`
+        : includeTotal
+          ? lang === 'en'
+            ? hasTax
+              ? `Got it: ${itemsReadback}. Your estimated total with tax is ${amountLabelEn}. Does everything look right?`
+              : `Got it: ${itemsReadback}. Your subtotal is ${amountLabelEn} plus tax. Does everything look right?`
+            : hasTax
+              ? `Perfecto, tengo: ${itemsReadback}. Su total estimado con impuesto es de ${amountLabelEs}. ¿Está todo correcto?`
+              : `Perfecto, tengo: ${itemsReadback}. Su subtotal es de ${amountLabelEs} más impuesto. ¿Está todo correcto?`
+          : lang === 'en'
+            ? `Got it: ${itemsReadback}. Does everything look right?`
+            : `Perfecto, tengo: ${itemsReadback}. ¿Está todo correcto?`
   return { lineReadbacks, itemsReadback, fullConfirmScript }
 }
 
@@ -6070,7 +6354,11 @@ function reconcileBurritoHalfMeatAfterModifiers(params: {
   preferredPair?: [BurritoHalfMeatDef, BurritoHalfMeatDef] | null
 }): { item: KoreMenuItem; modifiers: KoreOrderModifier[]; notes: string | undefined } {
   let { item, modifiers, notes, menu, preferredPair } = params
-  if (!/^(?:meat\s+only\s+)?(?:super\s+)?burritos$/i.test(item.category.trim())) {
+  if (
+    !/^(?:(?:meat\s+only\s+)?(?:super\s+)?burritos?|platos?|(?:super\s+)?quesadillas?|(?:super\s+)?mulitas?|super\s+nachos?|tortas?)$/i.test(
+      item.category.trim()
+    )
+  ) {
     if (/^(?:2|6|12)\s*lb\s+meat$/i.test(normalizeKoreText(item.name))) {
       return { item, modifiers, notes }
     }
@@ -6217,7 +6505,7 @@ function isPreviousSkuOrMeatRemovalToken(rawRem: string, baseItem: KoreMenuItem)
 }
 
 const EXPLICIT_ORDER_COMPLETION_OR_TOTAL_RE =
-  /\b(?:ya\s+es\s+todo|eso\s+es\s+todo|es\s+todo(?!\s+lo\s+que)|seria\s+todo|eso\s+seria\s+todo|ya\s+con\s+eso|solo\s+eso|nomas\s+eso|namas\s+eso|asi\s+esta\s+bien|con\s+eso\s+(?:es\s+todo|esta\s+bien|basta)|(?:nada\s+mas|no\s+mas)(?!\s+(?:con|de|sin|un|una|dos|tres|cuatro|cinco|carne|cebolla|cilantro|queso|crema|guacamole|salsa|arroz|frijol))|cuanto\s+(?:va\s+a\s+ser|es|seria|sale)(?!\s+(?:el|la|un|una|los|las|por|de)\s+(?:tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|platos?|nachos?|horchata|jamaica|pina|tamarindo|agua|cafe|champurrado|flan|cheesecake|libra|caja|olla|galon|charola|orden))|cual\s+es\s+(?:el|mi)\s+total|thats\s+all(?!\s+you\s+(?:have|got|sell))|that\s+is\s+all(?!\s+you\s+(?:have|got|sell))|that\s*ll\s+be\s+(?:all|it)|that\s+will\s+be\s+(?:all|it)|thats\s+everything|that\s+is\s+everything|thats\s+it(?!\s+for\s+(?:drinks|the\s+first))|that\s+is\s+it(?!\s+for\s+(?:drinks|the\s+first))|nothing\s+else|no\s+more(?!\s+(?:onions?|cilantro|cheese|rice|beans?|salsa|guacamole|sour\s+cream|crema|meat|ice|sugar|cream|tacos?|burritos?|tortas?|sopes?|quesadillas?|mulitas?|drinks?|aguas?))|just\s+that|all\s+set|(?:im|i\s+am|were|we\s+are)\s+good|how\s+much\s+is\s+(?:it|that|my\s+total)(?!\s+for\s+(?:a|an|the|one|two|\d+))|whats\s+(?:the|my)\s+total)\b/i
+  /\b(?:ya\s+(?:es|esta)\s+todo|eso\s+(?:es|esta)\s+todo|es\s+todo(?!\s+lo\s+que)|es\s+completo|esta\s+completo|seria\s+todo|eso\s+seria\s+todo|no\s+(?:es|seria)\s+todo|eso\s+es\s+gracias|ya\s+con\s+eso|solo\s+eso|nomas\s+eso|namas\s+eso|asi\s+esta\s+bien|con\s+eso\s+(?:es\s+todo|esta\s+bien|basta)|(?:nada\s+mas|no\s+mas)(?!\s+(?:con|de|sin|un|una|dos|tres|cuatro|cinco|carne|cebolla|cilantro|queso|crema|guacamole|salsa|arroz|frijol))|cuanto\s+(?:va\s+a\s+ser|es|seria|sale)(?!\s+(?:el|la|un|una|los|las|por|de)\s+(?:tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|platos?|nachos?|horchata|jamaica|pina|tamarindo|agua|cafe|champurrado|flan|cheesecake|libra|caja|olla|galon|charola|orden))|cual\s+es\s+(?:el|mi)\s+total|thats\s+all(?!\s+you\s+(?:have|got|sell))|that\s+is\s+all(?!\s+you\s+(?:have|got|sell))|that\s*ll\s+be\s+(?:all|it)|that\s+will\s+be\s+(?:all|it)|thats\s+everything|that\s+is\s+everything|thats\s+it(?!\s+for\s+(?:drinks|the\s+first))|that\s+is\s+it(?!\s+for\s+(?:drinks|the\s+first))|nothing\s+else|no\s+more(?!\s+(?:onions?|cilantro|cheese|rice|beans?|salsa|guacamole|sour\s+cream|crema|meat|ice|sugar|cream|tacos?|burritos?|tortas?|sopes?|quesadillas?|mulitas?|drinks?|aguas?))|just\s+that|all\s+set|(?:im|i\s+am|were|we\s+are)\s+good|how\s+much\s+is\s+(?:it|that|my\s+total)(?!\s+for\s+(?:a|an|the|one|two|\d+))|whats\s+(?:the|my)\s+total)\b/i
 
 const MENU_INQUIRY_NOT_COMPLETION_RE =
   /\b(?:todo\s+lo\s+que\s+(?:tienes?|tienen|venden|hay|manejan)|all\s+(?:that\s+)?you\s+(?:guys\s+)?(?:have|got|sell|carry)|que\s+(?:mas\s+)?(?:tienes?|tienen|hay|venden|bebidas|aguas|carnes|postres|salsas)|what\s+(?:else|drinks|meats|desserts|salsas)\s+do\s+you\s+(?:guys\s+)?have)\b/i
@@ -9372,38 +9660,38 @@ function toolConfirm(state: KoreOrderState, opts?: KoreToolOptions): KoreToolOut
   const next = bump(state, effectiveLinesForConfirm, { status: 'confirmed', confirmedAtVersion: nextConfirmedVersion })
   const askedTotal = resolveCustomerAskedTotal(opts)
   const speakTotal = KORE_SPEAK_TOTAL_AT_SPEAKER_POST || askedTotal
-  const readbackEs = formatKoreSpokenOrderReadback(next, { lang: 'es', taxRatePct: opts?.taxRatePct, includeTotal: speakTotal })
-  const readbackEn = formatKoreSpokenOrderReadback(next, { lang: 'en', taxRatePct: opts?.taxRatePct, includeTotal: speakTotal })
+  const readbackEs = formatKoreSpokenOrderReadback(next, { lang: 'es', taxRatePct: opts?.taxRatePct, includeTotal: speakTotal, fastSendoff: true })
+  const readbackEn = formatKoreSpokenOrderReadback(next, { lang: 'en', taxRatePct: opts?.taxRatePct, includeTotal: speakTotal, fastSendoff: true })
   const activeReadback = isEn ? readbackEn : readbackEs
   return ok(
     next,
     'confirmed',
     thirdLang
       ? speakTotal
-        ? `Order confirmed (SIMULATION). Translate spoken_readback_script ONCE cleanly in natural ${thirdLang.nameEn} INCLUDING the exact estimated total with tax (NEVER repeat the order or total twice); wait for their confirmation before calling end_session.`
-        : `Order ready for quick readback (AGILE MODE). In natural ${thirdLang.nameEn}: read spoken_readback_script ONCE (NO unsolicited dollar total — EXCEPT if the customer asked how much it costs, give them the exact estimated total using spoken_total_en) and ask if everything looks right. Do NOT tell them to pull forward yet — wait for their "Yes" before calling end_session.`
+        ? `Order confirmed (FLUID 1-STEP CLOSE). Translate spoken_readback_script ONCE cleanly in natural ${thirdLang.nameEn} INCLUDING the exact estimated total with tax and warmly send them forward to the window — NO trailing question needed.`
+        : `Order confirmed (FLUID 1-STEP CLOSE). In natural ${thirdLang.nameEn}: speak spoken_readback_script ONCE briskly (NO unsolicited dollar total — if asked for cost, include spoken_total_en) and warmly send them forward to the window with NO trailing question.`
       : isEn
         ? speakTotal
-          ? 'Order ready for readback (customer asked for total). Read spoken_readback_script ONCE cleanly in 100% English ONLY INCLUDING the exact estimated total with tax (NEVER repeat twice). Do NOT say "pull forward to the window" yet — wait for their "Yes" and then call end_session.'
-          : 'Order ready for quick readback (AGILE MODE). In 100% English ONLY: read spoken_readback_script ONCE cleanly (NO unsolicited dollar total — EXCEPT if the customer asked how much their order costs, ALWAYS give them their exact estimated total with tax from spoken_total_en) and ask if everything looks right. STRICTLY DO NOT say "pull forward to the window" yet — wait for their "Yes" and then call end_session.'
+          ? 'Order confirmed (FLUID 1-STEP CLOSE — customer asked for total). Speak spoken_readback_script ONCE cleanly in 100% English ONLY including the exact estimated total with tax and send them forward to the window — NO trailing question.'
+          : 'Order confirmed (FLUID 1-STEP CLOSE). In 100% English ONLY: speak spoken_readback_script ONCE warmly and briskly (NO unsolicited dollar total — if they asked how much it costs, include spoken_total_en) sending them straight to the window with NO trailing question.'
         : speakTotal
-          ? 'Orden lista para lectura (el cliente pidió el costo/total). Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL INCLUYENDO el total estimado con impuesto usando spoken_total_es (NO repitas dos veces) y pregunta "¿Está todo correcto?". PROHIBIDO decir "pase a la ventanilla" todavía — espera el "Sí" del cliente para llamar end_session.'
-          : 'Orden lista para lectura rápida (MODO ÁGIL). En 100% ESPAÑOL: lee spoken_readback_script UNA SOLA VEZ (SIN decir el total de oficio — PERO si el cliente preguntó cuánto cuesta su orden, SÍ dale el total estimado con impuesto usando spoken_total_es) y pregunta "¿Está todo correcto?". PROHIBIDO decir "pase a la ventanilla" todavía — espera que el cliente diga "Sí" para llamar end_session.',
+          ? 'Orden confirmada (CIERRE FLUIDO EN 1 PASO — el cliente pidió el total). Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL incluyendo el total estimado con impuesto (spoken_total_es) y despídelo cálidamente a la ventanilla SIN pregunta final.'
+          : 'Orden confirmada (CIERRE FLUIDO EN 1 PASO). En 100% ESPAÑOL: lee spoken_readback_script UNA SOLA VEZ de forma ágil y cálida (SIN total de oficio — PERO si preguntó el costo, incluye spoken_total_es) y mándalo directo a la ventanilla SIN pregunta final.',
     opts,
     {
       spoken_readback_script: activeReadback.fullConfirmScript,
       omit_spoken_total: !speakTotal,
       instruction: thirdLang
         ? speakTotal
-          ? `Speak ONCE in 100% natural ${thirdLang.nameEn}, including every item, modifier/condiment, and exact estimated USD total with tax from spoken_readback_script, then ask if everything looks right.`
-          : `Speak ONCE briskly in 100% natural ${thirdLang.nameEn} using spoken_readback_script (items + modifiers ONLY, NO unsolicited dollar total — if the customer asked for the cost, include the exact estimated total from spoken_total_en) and ask if everything looks right. Do NOT say pull forward yet.`
+          ? `Speak ONCE in natural ${thirdLang.nameEn} reading every item, modifier, and exact estimated USD total from spoken_readback_script, then send them forward to the window with NO trailing question.`
+          : `Speak ONCE briskly in natural ${thirdLang.nameEn} reading spoken_readback_script (items + modifiers ONLY, plus spoken_total_en if asked) and send them forward to the window with NO trailing question.`
         : isEn
           ? speakTotal
-            ? 'Speak spoken_readback_script ONCE cleanly in 100% English ONLY including the exact estimated total with tax. Do NOT say "pull forward to the window" until the customer confirms and you call end_session.'
-            : 'Speak spoken_readback_script ONCE briskly in 100% English ONLY (NO unsolicited dollar total — if the customer asked how much it costs, include spoken_total_en as estimated total with tax). Do NOT say "pull forward to the window" until the customer confirms and you call end_session.'
+            ? 'Speak spoken_readback_script ONCE cleanly in 100% English ONLY including exact estimated total with tax and send them forward to the window — NO trailing question.'
+            : 'Speak spoken_readback_script ONCE briskly in 100% English ONLY (items + modifiers, plus spoken_total_en if asked) and send them forward to the window — NO trailing question.'
           : speakTotal
-            ? 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL incluyendo el total estimado con impuesto (spoken_total_es). PROHIBIDO decir "pase a la ventanilla" en este turno — espera el "Sí" del cliente y entonces llama end_session.'
-            : 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (SIN decir el total de oficio — PERO si el cliente preguntó el costo/total, SÍ dáselo usando spoken_total_es con impuesto estimado). PROHIBIDO decir "pase a la ventanilla" en este turno — espera el "Sí" del cliente y entonces llama end_session.'
+            ? 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL incluyendo el total estimado con impuesto (spoken_total_es) y despacha directo a la ventanilla SIN pregunta final.'
+            : 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (artículos + modificadores, más spoken_total_es si preguntó) y despacha directo a la ventanilla SIN pregunta final.'
     }
   )
 }

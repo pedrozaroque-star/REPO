@@ -100,6 +100,10 @@
  * - Calibración fricativa `/sh/` en campo `#6 LA Central` (`2026-12-17`, sesión `336ceae0`): `KORE_VOICE_BAND_LP_HZ` elevado
  *   de `3800 Hz` a `4600 Hz` para preservar la fricativa `/sh/` y `/s/` (`3.5–4.6 kHz`) y evitar confusión `"DoorDash" → "tortas"`
  *   sobre el poste exterior HME manteniendo rechazo de siseo `> 4.6 kHz`.
+ * - Calibración osciloscopio en vivo `#6 LA Central` (`2026-12-17`, clips `131449`, `131016`, `130741` con Caja Negra Zulkit):
+ *   eco real del poste cae a `0.0001` en `96 ms` -> `KORE_ECHO_TAIL_SEC` reducido `0.36 -> 0.18 s`, `KORE_DEFAULT_NOISE_GATE_RMS`
+ *   bajado `0.008 -> 0.0055`, `KORE_TURN_END_MIN_VOICED_CHUNKS` bajado `5 -> 2` (`voiced >= baseThr * 1.15`), y `companionOpenFloor`
+ *   desacoplado de `openThreshold` en modo passthrough (`enabled: false`) para jamás tragarse respuestas cortas/suaves (`"Sí."`, `"No. Es todo."`, `"Es todo."`).
  */
 
 /** Nombre registrado del procesador AudioWorklet. */
@@ -123,8 +127,8 @@ export const KORE_MAX_PLAYBACK_RATE = 1.18
 /** Muestras por bloque enviado (512 @ 16 kHz = 32 ms). */
 export const KORE_CHUNK_SAMPLES = 512
 
-/** Colchón inicial (jitter buffer) para streaming WebSocket en vivo: 75 ms mantiene audio fluido con menor latencia de turno. */
-export const KORE_INITIAL_JITTER_SEC = 0.075
+/** Colchón inicial (jitter buffer) para streaming WebSocket en vivo: 55 ms maximiza fluidez Drive-Thru (adapta a 135 ms si hay underrun). */
+export const KORE_INITIAL_JITTER_SEC = 0.055
 
 /** Colchón adaptativo elevado (135 ms) cuando ocurre >= 1 underrun de red dentro de la misma respuesta en vivo. */
 export const KORE_ADAPTIVE_HIGH_JITTER_SEC = 0.135
@@ -132,11 +136,11 @@ export const KORE_ADAPTIVE_HIGH_JITTER_SEC = 0.135
 /** Colchón ultrarrápido (20 ms) para clips pregrabados completos ya decodificados en RAM (`localCompleteClip: true`). */
 export const KORE_LOCAL_CLIP_JITTER_SEC = 0.020
 
-/** Ventana de cola acústica post-playback (360 ms + latencia real de hardware) mientras el último sample sale del altavoz y viaja al mic. */
-export const KORE_ECHO_TAIL_SEC = 0.36
+/** Ventana de cola acústica post-playback (180 ms + latencia real de hardware; medido en osciloscopio Zulkit que el eco cae a 0.0001 en 96 ms). */
+export const KORE_ECHO_TAIL_SEC = 0.18
 
-/** Umbral RMS por defecto del Noise Gate en cuarto silencioso (con `autoGainControl: false` preserva sensibilidad suave 0.008+). */
-export const KORE_DEFAULT_NOISE_GATE_RMS = 0.008
+/** Umbral RMS por defecto del Noise Gate en línea HME limpia (`0.0055`, 5× sobre piso de silencio `0.0005–0.0011`, captura `"No."`/`"Es todo."` suaves). */
+export const KORE_DEFAULT_NOISE_GATE_RMS = 0.0055
 
 /** Bloques de pre-roll circular guardados al cerrar el Noise Gate (6 × 32 ms = 192 ms) para preservar íntegras sílabas iniciales y ataque. */
 export const KORE_NOISE_GATE_PREROLL_CHUNKS = 6
@@ -144,8 +148,8 @@ export const KORE_NOISE_GATE_PREROLL_CHUNKS = 6
 /** Bloques consecutivos sobre el umbral requeridos para ABRIR el Noise Gate (2 × 32 ms = 64 ms) bloqueando clics/hiss aislados sin recortar "Sí"/"No". */
 export const KORE_NOISE_GATE_ATTACK_CHUNKS = 2
 
-/** Bloques de retención (hangover) al bajar del umbral (19 × 32 ms = 608 ms) protegiendo deletreo pausado de códigos DoorDash ("0 E de elefante y B") con baja latencia fin de turno. */
-export const KORE_NOISE_GATE_HOLD_CHUNKS = 19
+/** Bloques de retención (hangover) al bajar del umbral (14 × 32 ms = 448 ms): conserva fluidez rápida sin cortar sílabas finales ni deletreos. */
+export const KORE_NOISE_GATE_HOLD_CHUNKS = 14
 
 /** Factor de histéresis Schmitt-Trigger para mantener abierto el Noise Gate una vez iniciada la frase del cliente. */
 export const KORE_NOISE_GATE_SUSTAIN_RATIO = 0.40
@@ -226,11 +230,11 @@ export const KORE_SERIAL_HEARTBEAT_INTERVAL_MS = 2000
 /** Tiempo máximo (ms) sin latido `serial_state` tras el cual la pestaña hermana expira `remoteSerialConnected` y rescata `COM3`. */
 export const KORE_SERIAL_REMOTE_LEASE_TIMEOUT_MS = 5000
 
-/** Bloques mínimos con voz activa en un turno antes de armar el envío determinista de `audioStreamEnd: true`. */
-export const KORE_TURN_END_MIN_VOICED_CHUNKS = 5
+/** Bloques mínimos con voz activa en un turno antes de armar `audioStreamEnd: true` (`2 × 32 ms = 64 ms`, asegura cierre limpio en `"Sí."`, `"No."` y `"Ya es todo."`). */
+export const KORE_TURN_END_MIN_VOICED_CHUNKS = 2
 
-/** Bloques cerrados post-hangover (`10 × 32 ms = 320 ms` tras `512 ms` de hangover = `832 ms` totales de pausa vocal limpia) para emitir `audioStreamEnd: true`. */
-export const KORE_TURN_END_POST_HANGOVER_CHUNKS = 10
+/** Bloques cerrados post-hangover (`5 × 32 ms = 160 ms` tras `448 ms` de hangover = `608 ms` totales de pausa vocal limpia) para emitir `audioStreamEnd: true` con respuesta fluida. */
+export const KORE_TURN_END_POST_HANGOVER_CHUNKS = 5
 
 /** Bloques continuos abiertos (`297 × 32 ms = 9,504 ms >= 9.5 s`) a partir de los cuales una pausa vocal sobre fondo de tráfico fuerza cierre limpio de segmento. */
 export const KORE_LONG_SEGMENT_OPEN_CHUNKS = 297
@@ -2051,7 +2055,9 @@ export class KoreNoiseGate {
 
         const baseOpenThreshold = this.effectiveThresholdRms
         const companionOpenFloor = this.getCompanionBargeInFloorRms()
-        const openThreshold = Math.max(baseOpenThreshold, companionOpenFloor)
+        // En modo passthrough real de Drive-Thru (`enabled: false`), no inflar openThreshold con companionOpenFloor
+        // para que una frase fuerte del conductor nunca bloquee sus propias respuestas cortas/suaves ("Sí.", "No. Es todo.")
+        const openThreshold = passthroughAllAudio ? baseOpenThreshold : Math.max(baseOpenThreshold, companionOpenFloor)
         const sustainThreshold = this.sustainThresholdRms
         const activeThreshold = this.open ? sustainThreshold : openThreshold
 
@@ -2384,7 +2390,7 @@ export class KoreTurnEndVadTracker {
             }
             this.continuousOpenChunks += 1
 
-            const isVoicedBlock = safeRms >= safeBaseThr * 1.35
+            const isVoicedBlock = safeRms >= safeBaseThr * 1.15
             if (isVoicedBlock) {
                 // Al abrir el gate tras attackChunks=2, acredita el bloque de ataque previo guardado en pre-roll
                 this.voicedChunksInSegment += justOpened ? 2 : 1
