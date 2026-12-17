@@ -505,6 +505,8 @@ export interface KoreToolOptions {
   acceptsEbt?: boolean
   /** Idioma activo detectado en el turno del cliente (`'es' | 'en'`); inyecta `reply_language` + `language_directive` en el resultado. */
   lang?: 'es' | 'en'
+  /** `false` mientras el idioma del cliente aún no ha sido confirmado en Turno 1 (evita imponer "PROHIBIDO inglés" antes de oír al conductor — Fix Orden #489). */
+  customerLangLocked?: boolean
   /** `true` cuando `confirm_order` se ejecutó en este mismo turno del modelo sin respuesta verbal posterior del cliente; bloquea `end_session` prematuro para obligar a leer el total en USD primero. */
   confirmedInCurrentTurn?: boolean
   /** `true` cuando Kore ya leyó verbalmente en un turno previo el nuevo total exacto tras una edición post-confirmación (o el total en centavos no cambió tras un ajuste de $0.00) y el cliente ya aceptó; permite auto-confirmar al cerrar sesión sin doble rechazo. */
@@ -10229,15 +10231,17 @@ function attachToolLanguageDirective(outcome: KoreToolOutcome, opts?: KoreToolOp
     }
   }
   const effectiveLang: 'es' | 'en' = opts?.lang === 'en' ? 'en' : 'es'
-  const languageDirective =
-    effectiveLang === 'en'
-      ? 'CRITICAL: Customer is speaking ENGLISH. Reply 100% in natural English ONLY (NEVER in Spanish).'
-      : 'CRÍTICO: El cliente habló en ESPAÑOL. Responde ESTRICTAMENTE 100% en ESPAÑOL (PROHIBIDO usar frases en inglés como "Sure thing", "Got it" o "Does everything look right?").'
+  const isLocked = opts?.customerLangLocked !== false
+  const languageDirective = !isLocked
+    ? 'BILINGUAL TURN-1 CHECK (language not locked yet): Reply 100% in the exact language the driver is speaking in the live audio right now (100% natural English if they spoke English even with Mexican dish names like "burrito al pastor"; 100% Spanish if they spoke Spanish — NEVER force Spanish onto English audio!).'
+    : effectiveLang === 'en'
+      ? 'CRITICAL: Customer selected language is LOCKED to ENGLISH. Keep replying 100% in natural English ONLY (NEVER drift to Spanish unless the customer explicitly asks to switch to Spanish).'
+      : 'CRÍTICO: El idioma seleccionado del cliente está BLOQUEADO en ESPAÑOL. Mantente 100% en ESPAÑOL (PROHIBIDO cambiar a inglés salvo que el cliente pida cambiar de idioma explícitamente).'
   return {
     state: outcome.state,
     result: {
       ...outcome.result,
-      reply_language: effectiveLang,
+      reply_language: isLocked ? effectiveLang : 'auto_bilingual',
       language_directive: languageDirective
     }
   }

@@ -1821,8 +1821,8 @@ export const KORE_SEEDED_GREETING_CUE: Record<'es' | 'en', string> = {
 
 /** Directiva silenciosa para conmutar o bloquear idioma en caliente (solo cuando Kore no está reproduciendo audio). */
 export const KORE_SYSTEM_LANG_SWITCH_CUE: Record<'es' | 'en', string> = {
-    en: '[SYSTEM LANGUAGE SWITCH -> ENGLISH] Customer is speaking English. Respond strictly in 100% English from now on.',
-    es: '[SYSTEM LANGUAGE LOCK -> SPANISH] El cliente está hablando en ESPAÑOL. PROHIBIDO responder en inglés. Responde estrictamente 100% en español.',
+    en: '[SYSTEM LANGUAGE LOCK -> ENGLISH] Selected language is ENGLISH. Respond strictly 100% in English from now on and keep it locked unless the customer explicitly asks to switch languages.',
+    es: '[SYSTEM LANGUAGE LOCK -> SPANISH] Idioma seleccionado: ESPAÑOL. Mantente estrictamente 100% en español y no cambies de idioma salvo que el cliente pida cambiar explícitamente.',
 }
 
 /** Evalúa el siguiente idioma activo de la sesión a partir de lo hablado por el cliente (ignorando basura STT no latina). */
@@ -1851,7 +1851,7 @@ const NEUTRAL_MENU_LOANWORD_ONLY_RE =
 
 /** Evidencia clara de saludo, cortesía, pedido o gramática real en inglés (incluye frases cuyo verbo inicial fue recortado en el poste HME: 5bab69b2, d82f6d51). */
 const CLEAR_ENGLISH_AUTO_SWITCH_INTENT_RE =
-    /\b(?:hi|hello|hey(?:\s+there)?|yeah|how\s+are\s+you|good\s+(?:morning|afternoon|evening)|excuse\s+me|please|thank\s+you|thanks|sure|sounds\s+good|i['’]?m\s+ready|im\s+ready|what\s+do\s+you\s+have|two\s+of\s+them|one\s+of\s+them|three\s+of\s+them|can\s+i\s+(?:get|have|order|add|do)|could\s+i\s+(?:get|have|order|add)|may\s+i\s+(?:get|have|order)|let\s+me\s+(?:get|have|do)|give\s+me|gimme|i\s+(?:want|would\s+like|need|ordered|will\s+take)|i['’]?d\s+like|i['’]?ll\s+(?:take|have|do|get)|we['’]?ll\s+(?:take|have|get)|we\s+(?:want|would\s+like|need)|make\s+it|add\s+(?:some|extra|a|one|two|three)|take\s+off|remove\s+the|with\s+cheese|tacos?\s+with|rice(?:,\s*|\s+)and\s+beans|beans(?:,\s*|\s+)and\s+rice|(?:one|two|three|four|five|six)\s+(?:carne\s+asada|steak|chicken|chorizo|carnitas|cabeza|lengua|al\s+pastor)|(?:chicken|steak)\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|plates?)|grilled\s+onions?|on\s+the\s+side|sour\s+cream|however\s+it\s+(?:usually|normally)\s+comes|that(?:['’]?ll|\s+will)\s+be\s+(?:all|it|everything)|without\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|cream|sour\s+cream|guacamole)|no\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|sour\s+cream|guacamole)|that['’]?s\s+(?:all|it|everything|right|correct)|nothing\s+else|all\s+set|hold\s+on|wait\s+a\s+(?:second|sec|moment|minute)|one\s+(?:moment|second|minute)|just\s+a\s+(?:moment|second|minute)|cancel\s+(?:my|the)\s+order|never\s+mind|how\s+much|what['’]?s\s+my\s+total|my\s+order|the\s+menu|pick\s+up|picking\s+up|drive[\s-]*thru|apple\s+pay|hear\s+me)\b/i
+    /\b(?:hi|hello|hey(?:\s+there)?|yeah|yep|how\s+are\s+you|good\s+(?:morning|afternoon|evening)|excuse\s+me|please|thank\s+you|thanks|sure|sounds\s+good|i['’]?m\s+ready|im\s+ready|what\s+do\s+you\s+have|two\s+of\s+them|one\s+of\s+them|three\s+of\s+them|can\s+i\s+(?:get|have|order|add|do)|could\s+i\s+(?:get|have|order|add)|may\s+i\s+(?:get|have|order)|let\s+me\s+(?:get|have|do)|give\s+me|gimme|i\s+(?:want|would\s+like|need|ordered|will\s+take)|i['’]?d\s+like|i['’]?ll\s+(?:take|have|do|get)|we['’]?ll\s+(?:take|have|get)|we\s+(?:want|would\s+like|need)|make\s+it|add\s+(?:some|extra|a|one|two|three)|take\s+off|remove\s+the|a\s+(?:sprite|coke|diet\s+coke|lemonade|iced\s+tea|fanta|horchata|jamaica|burrito|super\s+burrito|taco|quesadilla|mulita|torta|sope|medium|large)|with\s+cheese|tacos?\s+with|rice(?:,\s*|\s+)and\s+beans|beans(?:,\s*|\s+)and\s+rice|(?:one|two|three|four|five|six)\s+(?:carne\s+asada|steak|chicken|chorizo|carnitas|cabeza|lengua|al\s+pastor)|(?:chicken|steak)\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|plates?)|grilled\s+onions?|on\s+the\s+side|sour\s+cream|however\s+it\s+(?:usually|normally)\s+comes|that(?:['’]?ll|\s+will)\s+be\s+(?:all|it|everything)|without\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|cream|sour\s+cream|guacamole)|no\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|sour\s+cream|guacamole)|that['’]?s\s+(?:all|it|everything|right|correct)|nothing\s+else|all\s+set|hold\s+on|wait\s+a\s+(?:second|sec|moment|minute)|one\s+(?:moment|second|minute)|just\s+a\s+(?:moment|second|minute)|cancel\s+(?:my|the)\s+order|never\s+mind|how\s+much|what['’]?s\s+my\s+total|my\s+order|the\s+menu|pick\s+up|picking\s+up|drive[\s-]*thru|apple\s+pay|hear\s+me)\b/i
 
 const SPANISH_SPANGLISH_CONNECTOR_RE = /\b(?:de\s+asada|de\s+pastor|de\s+pollo|de\s+chorizo|de\s+carnitas|de\s+cabeza|de\s+lengua|de\s+buche|con\s+todo|sin\s+cebolla|sin\s+cilantro|por\s+favor|quiero|dame|deme|voy\s+a|para\s+llevar)\b/i
 const SPANISH_SYMMETRIC_SWITCH_RE = /\b(?:hola|buenos\s+d[ií]as|buenas\s+(?:tardes|noches)|quiero|quisiera|dame|deme|ponme|me\s+das?|por\s+favor|gracias|cu[aá]nto|es\s+todo|nada\s+m[aá]s|sin\s+cebolla|sin\s+cilantro|con\s+todo|uno|una|dos|tres|cuatro|cinco|para\s+llevar|est[aá]\s+bien|correcto|esp[eé]rame|cancela)\b/i
@@ -1907,22 +1907,29 @@ export interface KoreLiveLanguageResolution {
     baseLang: 'es' | 'en'
     thirdLang: KoreThirdLanguageMatch | null
     switchCue: string | null
+    /** `true` cuando el idioma del cliente ya fue establecido en Turno 1 o seleccionado explícitamente (queda bloqueado hasta nueva petición). */
+    langLocked: boolean
+    /** `true` cuando el idioma fue fijado por petición explícita del cliente o botón manual. */
+    explicitlyLocked: boolean
 }
 
 export interface ResolveKoreLiveLanguageOptions {
     hadRecentNonLatinNoise?: boolean
+    /** Si `true`, el idioma actual ya fue seleccionado/establecido y NO debe auto-cambiar sin petición explícita del cliente (Regla dueño Orden #489). */
+    langLocked?: boolean
+    /** Si `true`, el bloqueo vino de petición explícita o selector manual. */
+    explicitlyLocked?: boolean
 }
 
 /**
- * Resuelve y mantiene bloqueado el session_language del vehículo o llamada actual:
- * - Ignora vacíos y basura STT no latina (isNonLatinNoiseTranscript(clean, activeThirdCode)).
- * - Si ya hay un currentThirdLang fijado (ej. ja, ko, zh, pt, fr), mantiene bloqueado currentThirdLang
- *   durante toda la atención de ese auto/llamada; voces externas sin comando explícito de cambio de idioma
- *   (ej. "Las dos se quedaron calladas.", "Asada, por favor") JAMÁS rompen currentThirdLang.
- * - Solo cambia desde currentThirdLang si isExplicitBaseLanguageSwitchRequest(clean) pide explícitamente 'es' / 'en'
- *   (ej. "En español por favor", "In English please") o si detectKoreThirdLanguage(clean) detecta otro 3.er idioma.
- * - En sesión 'es' (`currentThirdLang === null`), exige intención real de restaurante/saludo (`hasClearEnglishCustomerIntentForAutoSwitch`)
- *   antes de auto-cambiar a 'en', y re-bloquea 'es' si tras ruido no latino ("저리서" / "哇") entra una palabra neutra del menú ("chorizo").
+ * Resuelve y mantiene bloqueado el idioma seleccionado del vehículo actual (Regla dueño 2026-12-17 Orden #489):
+ * 1. Petición explícita de cambio de idioma (`isExplicitBaseLanguageSwitchRequest` ES↔EN o petición de 3.er idioma):
+ *    siempre cambia al instante (ilimitadas veces ES ↔ EN ↔ 3.er idioma) y bloquea el nuevo idioma elegido.
+ * 2. Antes de establecer idioma en Turno 1 (`langLocked === false`): escucha de forma neutral ES/EN;
+ *    detecta inglés o español real en el primer turno del cliente y bloquea ese idioma (palabras neutras del menú
+ *    como "regular"/"Sprite"/"al pastor" o ruido corto "lo" mantienen `langLocked: false` hasta escuchar idioma real).
+ * 3. Una vez establecido o seleccionado (`langLocked === true`): MANTIENE BLOQUEADO ese idioma durante toda la orden
+ *    sin deriva por nombres del menú ni frases sueltas; únicamente cambia si el cliente pide cambiar de idioma.
  */
 export function resolveKoreLiveLanguageState(
     text: string,
@@ -1931,64 +1938,53 @@ export function resolveKoreLiveLanguageState(
     opts?: ResolveKoreLiveLanguageOptions
 ): KoreLiveLanguageResolution {
     const activeCode = currentThirdLang?.code ?? null
+    const wasLocked = opts?.langLocked === true
+    const wasExplicit = opts?.explicitlyLocked === true
     const clean = String(text ?? '').trim()
     if (!clean || isNonLatinNoiseTranscript(clean, activeCode)) {
-        return { baseLang: currentBaseLang, thirdLang: currentThirdLang, switchCue: null }
+        return {
+            baseLang: currentBaseLang,
+            thirdLang: currentThirdLang,
+            switchCue: null,
+            langLocked: wasLocked,
+            explicitlyLocked: wasExplicit,
+        }
     }
 
-    // Evaluar cambio explícito a ES/EN ANTES de detectar 3.er idioma (evita "I don't want Japanese, speak Spanish" -> ja)
+    // 1) Cambio explícito solicitado por el cliente (ES <-> EN): permitido ilimitadas veces y bloquea el nuevo idioma elegido.
     const explicitBaseSwitch = isExplicitBaseLanguageSwitchRequest(clean)
     if (explicitBaseSwitch !== null) {
-        const changed = currentThirdLang !== null || explicitBaseSwitch !== currentBaseLang
+        const changed = currentThirdLang !== null || explicitBaseSwitch !== currentBaseLang || !wasLocked
         return {
             baseLang: explicitBaseSwitch,
             thirdLang: null,
             switchCue: changed ? KORE_SYSTEM_LANG_SWITCH_CUE[explicitBaseSwitch] : null,
+            langLocked: true,
+            explicitlyLocked: true,
         }
     }
 
+    // 2) Petición o habla clara de 3.er idioma: solo cambia si no hay candado base activo O si es una petición explícita de idioma
     const detectedThird = detectKoreThirdLanguage(clean)
     if (detectedThird) {
-        const changed = currentThirdLang?.code !== detectedThird.code
-        return {
-            baseLang: currentBaseLang,
-            thirdLang: detectedThird,
-            switchCue: changed ? buildKoreThirdLangSwitchCue(detectedThird) : null,
+        const isExplicitThirdReq =
+            /\b(?:do\s+you\s+speak|can\s+(?:you|we)\s+speak|speak(?:\s+in)?|switch(?:\s+to)?|hablas?|hablan|puedes?\s+hablar|cambia(?:me|r)?|cambie(?:mos)?|fala(?:m)?|parlez|sprechen|parla|marunong)\b/i.test(
+                clean
+            )
+        if (!wasLocked || currentThirdLang !== null || isExplicitThirdReq) {
+            const changed = currentThirdLang?.code !== detectedThird.code
+            return {
+                baseLang: currentBaseLang,
+                thirdLang: detectedThird,
+                switchCue: changed ? buildKoreThirdLangSwitchCue(detectedThird) : null,
+                langLocked: true,
+                explicitlyLocked: isExplicitThirdReq || wasExplicit,
+            }
         }
     }
 
+    // 3) Si hay un 3.er idioma bloqueado, mantenerlo firme salvo petición explícita arriba
     if (currentThirdLang !== null) {
-        // Recuperación inteligente (Incidente Orden 1239): si un 3.er idioma quedó bloqueado pero el cliente habla una
-        // frase completa con verbo inequívoco de pedido en español o inglés (jamás ruido o loanword suelto "Asada, por favor"
-        // ni cháchara de terceros "Las dos se quedaron calladas"), desbloquear y regresar al idioma real al instante!
-        const hasFullSpanishOrderRecovery =
-            /\b(?:me\s+(?:da|das|puede\s+dar|pone|pones)|quiero|quisiera|dame|deme|ponme|pongame|voy\s+a\s+(?:llevar|pedir|querer))\b/i.test(
-                clean
-            ) &&
-            /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|flan(?:es)?|cheesecake|horchata|jamaica|tamarindo|pina|piña|champurrado|cafe|café|coca|agua|soda|bebida|asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|milanesa|regular|super|mediano|mediana|grande|azucar|azúcar)\b/i.test(
-                clean
-            )
-        const hasFullEnglishOrderRecovery =
-            /\b(?:can\s+i\s+(?:get|have|order)|could\s+i\s+(?:get|have|order)|i\s+(?:want|would\s+like)|i['’]?d\s+like|i['’]?ll\s+(?:take|have|get)|let\s+me\s+(?:get|have)|give\s+me)\b/i.test(
-                clean
-            ) &&
-            /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|plates?|flan|cheesecake|horchata|jamaica|coffee|coke|water|soda|drink|asada|pastor|chicken|steak|pork|regular|super|medium|large)\b/i.test(
-                clean
-            )
-        if (hasFullSpanishOrderRecovery) {
-            return {
-                baseLang: 'es',
-                thirdLang: null,
-                switchCue: KORE_SYSTEM_LANG_SWITCH_CUE.es,
-            }
-        }
-        if (hasFullEnglishOrderRecovery) {
-            return {
-                baseLang: 'en',
-                thirdLang: null,
-                switchCue: KORE_SYSTEM_LANG_SWITCH_CUE.en,
-            }
-        }
         const isNonLatinSession = NON_LATIN_THIRD_LANG_CODES.has(currentThirdLang.code)
         const hasLatinChars = /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(clean)
         const hasClientScript = matchesThirdLanguageScript(clean, currentThirdLang.code)
@@ -2001,63 +1997,77 @@ export function resolveKoreLiveLanguageState(
             baseLang: currentBaseLang,
             thirdLang: currentThirdLang,
             switchCue: shouldReinforceLock ? buildKoreThirdLangLockCue(currentThirdLang) : null,
+            langLocked: true,
+            explicitlyLocked: wasExplicit,
         }
     }
 
+    // 4) Si el idioma base (ES o EN) YA está bloqueado: MANTENERLO FIRME (cambio únicamente por petición explícita arriba!)
+    if (wasLocked) {
+        const reinforceAfterNoise =
+            currentBaseLang === 'es' &&
+            opts?.hadRecentNonLatinNoise === true &&
+            NEUTRAL_MENU_LOANWORD_ONLY_RE.test(clean)
+        return {
+            baseLang: currentBaseLang,
+            thirdLang: null,
+            switchCue: reinforceAfterNoise ? KORE_SYSTEM_LANG_SWITCH_CUE.es : null,
+            langLocked: true,
+            explicitlyLocked: wasExplicit,
+        }
+    }
+
+    // 5) Turno 1 sin idioma bloqueado todavía: detección bilingüe neutral ES/EN
     const loanwordNeutralizedForDetect = clean.replace(/\bal\s+pastor\b/gi, 'pastor')
     const rawDetectedBase = detectKoreSpokenLanguage(loanwordNeutralizedForDetect, currentBaseLang)
     const hasClearSpanishMarkers =
         SPANISH_SPANGLISH_CONNECTOR_RE.test(clean) || SPANISH_SYMMETRIC_SWITCH_RE.test(clean)
-    const nextBase =
-        currentBaseLang === 'es' &&
-        rawDetectedBase === 'es' &&
-        !hasClearSpanishMarkers &&
-        hasClearEnglishCustomerIntentForAutoSwitch(clean)
-            ? 'en'
-            : rawDetectedBase
-    if (nextBase !== currentBaseLang) {
-        if (
-            currentBaseLang === 'es' &&
-            nextBase === 'en' &&
-            (!hasClearEnglishCustomerIntentForAutoSwitch(clean) || hasClearSpanishMarkers)
-        ) {
-            return {
-                baseLang: 'es',
-                thirdLang: null,
-                switchCue: opts?.hadRecentNonLatinNoise ? KORE_SYSTEM_LANG_SWITCH_CUE.es : null,
-            }
-        }
-        if (
-            currentBaseLang === 'en' &&
-            nextBase === 'es' &&
-            clean.split(/\s+/).filter(Boolean).length < 2 &&
-            !SPANISH_SYMMETRIC_SWITCH_RE.test(clean)
-        ) {
-            return {
-                baseLang: 'en',
-                thirdLang: null,
-                switchCue: null,
-            }
-        }
+    const hasClearEnglishIntent = hasClearEnglishCustomerIntentForAutoSwitch(clean)
+    const isNeutralOrShortOnly =
+        NEUTRAL_MENU_LOANWORD_ONLY_RE.test(clean) || clean.replace(/[^\p{L}]/gu, '').length <= 3
+
+    // Palabras sueltas neutras ("lo", "regular", "Sprite", "al pastor") NO bloquean idioma todavía: esperan el siguiente turno
+    if (isNeutralOrShortOnly && !hasClearEnglishIntent && !hasClearSpanishMarkers) {
         return {
-            baseLang: nextBase,
+            baseLang: currentBaseLang,
             thirdLang: null,
-            switchCue: KORE_SYSTEM_LANG_SWITCH_CUE[nextBase],
+            switchCue: opts?.hadRecentNonLatinNoise && currentBaseLang === 'es' ? KORE_SYSTEM_LANG_SWITCH_CUE.es : null,
+            langLocked: false,
+            explicitlyLocked: false,
         }
     }
 
-    if (
-        currentBaseLang === 'es' &&
-        opts?.hadRecentNonLatinNoise === true &&
-        NEUTRAL_MENU_LOANWORD_ONLY_RE.test(clean)
-    ) {
+    // Si en Turno 1 el cliente habla claro inglés (sin gramática española real) -> cambiar y BLOQUEAR en inglés al instante
+    if ((rawDetectedBase === 'en' || hasClearEnglishIntent) && !hasClearSpanishMarkers) {
+        const switched = currentBaseLang !== 'en'
+        return {
+            baseLang: 'en',
+            thirdLang: null,
+            switchCue: switched ? KORE_SYSTEM_LANG_SWITCH_CUE.en : null,
+            langLocked: true,
+            explicitlyLocked: false,
+        }
+    }
+
+    // Si en Turno 1 el cliente habla claro español (marcadores reales de español, evitando bloquear por gibberish sin intención de restaurante) -> BLOQUEAR en español
+    if (hasClearSpanishMarkers || (rawDetectedBase === 'es' && !hasClearEnglishIntent && !isNeutralOrShortOnly)) {
+        const switched = currentBaseLang !== 'es'
         return {
             baseLang: 'es',
             thirdLang: null,
-            switchCue: KORE_SYSTEM_LANG_SWITCH_CUE.es,
+            switchCue: switched || opts?.hadRecentNonLatinNoise ? KORE_SYSTEM_LANG_SWITCH_CUE.es : null,
+            langLocked: true,
+            explicitlyLocked: false,
         }
     }
-    return { baseLang: currentBaseLang, thirdLang: null, switchCue: null }
+
+    return {
+        baseLang: currentBaseLang,
+        thirdLang: null,
+        switchCue: null,
+        langLocked: false,
+        explicitlyLocked: false,
+    }
 }
 
 /** Valor centinela en el selector de canal secundario para leer el Canal 2 (Right) de una interfaz USB estéreo. */
@@ -3851,6 +3861,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     // un cliente en inglés JAMÁS contamina el saludo inicial del siguiente carro (Incidente Orden 1239).
     const langTouchedRef = useRef(false)
     const preferredStartLangRef = useRef<KoreLang>(language === 'en' ? 'en' : 'es')
+    const customerLangLockedRef = useRef(false)
+    const customerLangExplicitLockRef = useRef(false)
     useEffect(() => {
         if (!langTouchedRef.current && !isBusy) {
             const nextDefault: KoreLang = language === 'en' ? 'en' : 'es'
@@ -5376,10 +5388,20 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         }
     }
 
-    const applyLiveLanguageResolution = (resolved: KoreLiveLanguageResolution, gen: number) => {
+    const applyLiveLanguageResolution = (
+        resolved: KoreLiveLanguageResolution,
+        gen: number,
+        opts?: { allowAutoLock?: boolean }
+    ) => {
         const prevThirdCode = activeThirdLangRef.current?.code ?? null
         const nextThirdCode = resolved.thirdLang?.code ?? null
         activeThirdLangRef.current = resolved.thirdLang
+        if (resolved.explicitlyLocked) {
+            customerLangLockedRef.current = true
+            customerLangExplicitLockRef.current = true
+        } else if (resolved.langLocked && (opts?.allowAutoLock !== false || resolved.baseLang !== sessionMetaRef.current.lang || resolved.thirdLang !== null)) {
+            customerLangLockedRef.current = true
+        }
         if (resolved.baseLang !== sessionMetaRef.current.lang) {
             applyLiveLanguageSwitch(resolved.baseLang, { gen })
         }
@@ -5398,6 +5420,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const handleManualLanguageSelect = (code: KoreLang) => {
         langTouchedRef.current = true
         preferredStartLangRef.current = code
+        customerLangLockedRef.current = true
+        customerLangExplicitLockRef.current = true
         activeThirdLangRef.current = null
         sawRecentNonLatinNoiseRef.current = false
         sessionMetaRef.current = { ...sessionMetaRef.current, lang: code }
@@ -5742,9 +5766,13 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                         currentCustomerTurnTextRef.current,
                         sessionMetaRef.current.lang,
                         activeThirdLangRef.current,
-                        { hadRecentNonLatinNoise: sawRecentNonLatinNoiseRef.current }
+                        {
+                            hadRecentNonLatinNoise: sawRecentNonLatinNoiseRef.current,
+                            langLocked: customerLangLockedRef.current,
+                            explicitlyLocked: customerLangExplicitLockRef.current,
+                        }
                     )
-                    applyLiveLanguageResolution(resolvedLang, gen)
+                    applyLiveLanguageResolution(resolvedLang, gen, { allowAutoLock: true })
                 }
                 if (inspected.role === 'cashier') {
                     finalizeSpeech('customer')
@@ -5912,10 +5940,14 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                             combinedPreview,
                             sessionMetaRef.current.lang,
                             null,
-                            { hadRecentNonLatinNoise: sawRecentNonLatinNoiseRef.current }
+                            {
+                                hadRecentNonLatinNoise: sawRecentNonLatinNoiseRef.current,
+                                langLocked: customerLangLockedRef.current,
+                                explicitlyLocked: customerLangExplicitLockRef.current,
+                            }
                         )
                         if (resolvedLang.thirdLang === null) {
-                            applyLiveLanguageResolution(resolvedLang, gen)
+                            applyLiveLanguageResolution(resolvedLang, gen, { allowAutoLock: false })
                         }
                     }
                 }
@@ -6118,11 +6150,21 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                                 scheduleSilentCueTextWhenIdle(buildKoreThirdLangLockCue(lockedThird), lockedThird.code, gen)
                             }
                         } else if (
+                            !customerLangLockedRef.current &&
+                            sessionMetaRef.current.lang === 'es' &&
+                            detectKoreSpokenLanguage(spokenKoreTurn, 'es') === 'en'
+                        ) {
+                            // Turno 1 sin candado aún: los oídos nativos de Gemini oyeron inglés y respondieron en inglés — sincronizar y bloquear EN en vez de forzar regreso a español (Fix Orden #489)
+                            customerLangLockedRef.current = true
+                            applyLiveLanguageSwitch('en', { sendCueWhenIdle: true, gen })
+                        } else if (
+                            customerLangLockedRef.current &&
                             sessionMetaRef.current.lang === 'es' &&
                             detectKoreSpokenLanguage(spokenKoreTurn, 'es') === 'en'
                         ) {
                             scheduleSilentLangCueWhenIdle('es', gen)
                         } else if (
+                            customerLangLockedRef.current &&
                             sessionMetaRef.current.lang === 'en' &&
                             detectKoreSpokenLanguage(spokenKoreTurn, 'en') === 'es'
                         ) {
@@ -6578,6 +6620,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                         taxRatePct: sessionRef.current?.store.taxRatePct ?? null,
                         customerAskedTotal: customerAskedOrderTotal(activeTurnCustomerText),
                         lang: activeLang,
+                        customerLangLocked: customerLangLockedRef.current,
                         thirdLanguage: activeThirdLangRef.current,
                         confirmedInCurrentTurn: confirmedOrderInCurrentTurnRef.current,
                         mutatedInCurrentTurn: mutatedOrderInCurrentTurnRef.current,
@@ -7256,6 +7299,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             sawRecentNonLatinNoiseRef.current = false
         }
         const startLang: KoreLang = resetToSpanishForNewCar ? 'es' : preferredStartLangRef.current
+        customerLangLockedRef.current = !resetToSpanishForNewCar && langTouchedRef.current
+        customerLangExplicitLockRef.current = !resetToSpanishForNewCar && langTouchedRef.current
         if (lang !== startLang) setLang(startLang)
         const meta = { storeId: selectedStore.id, lang: startLang }
         sessionMetaRef.current = meta

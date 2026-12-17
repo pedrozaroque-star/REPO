@@ -139,8 +139,8 @@ export const KORE_LOCAL_CLIP_JITTER_SEC = 0.020
 /** Ventana de cola acústica post-playback (180 ms + latencia real de hardware; medido en osciloscopio Zulkit que el eco cae a 0.0001 en 96 ms). */
 export const KORE_ECHO_TAIL_SEC = 0.18
 
-/** Umbral RMS por defecto del Noise Gate en línea HME limpia (`0.0055`, 5× sobre piso de silencio `0.0005–0.0011`, captura `"No."`/`"Es todo."` suaves). */
-export const KORE_DEFAULT_NOISE_GATE_RMS = 0.0055
+/** Umbral RMS por defecto del Noise Gate en línea HME limpia (`0.0040`, >3× sobre piso de silencio `0.0004–0.0013`, captura `"That's it."`/`"Thank you."`/`"No."`/`"Es todo."` suaves — Fix Orden #489). */
+export const KORE_DEFAULT_NOISE_GATE_RMS = 0.0040
 
 /** Bloques de pre-roll circular guardados al cerrar el Noise Gate (6 × 32 ms = 192 ms) para preservar íntegras sílabas iniciales y ataque. */
 export const KORE_NOISE_GATE_PREROLL_CHUNKS = 6
