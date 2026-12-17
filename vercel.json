@@ -32,6 +32,10 @@
             "schedule": "18 17 * * *"
         },
         {
+            "path": "/api/cron/daily-asada-supervisors-digest",
+            "schedule": "28 17 * * 1-6"
+        },
+        {
             "path": "/api/cron/check-missing-meat-modifiers",
             "schedule": "33 17 * * *"
         },

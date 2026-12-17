@@ -1,0 +1,338 @@
+/**
+ * @module app/api/cron/daily-asada-supervisors-digest/route
+ * @description Cron diario automatizado (**Lunes a Sábado**, `28 17 * * 1-6` UTC — **09:28 AM PST** en invierno /
+ *   10:28 AM PDT en verano, 10 minutos después de `/api/cron/sync-pmix?batch=2` y libre de colisión con `sync-accounting`
+ *   y `check-missing-meat-modifiers`) que audita exclusivamente el consumo real de **Carne Asada (en bolsas)** del cierre
+ *   anterior en las 15 sucursales de **Tacos Gavilan** (**sin envío los domingos**, porque los sábados no se capturan
+ *   sobrantes; el lunes audita el bloque consolidado `Sáb–Dom`) y envía un único correo bilingüe (`ES` + `EN` para Estefani)
+ *   a los Supervisores Regionales (`CC`: Roberto y Gonzalo; `BCC`: Carlos + supervisores en vacaciones vigentes; jamás Raquel,
+ *   Erick Velazquez ni Eliseo).
+ *
+ * @businessRules
+ *   - **Ventana diaria segura y ligera**: audita `targetDate = yesterdayBusinessDateLA` (o `?date=YYYY-MM-DD` manual
+ *     `<= yesterdayLA`), comparado contra `prevDayDate = targetDate - 1` y el acumulado semanal `weekStart..targetDate`
+ *     reutilizando **un único `ctx` en memoria** (`loadToastMeatContext` de máx. 9 días, fragmentado `<= 15` filas/lote).
+ *   - **Idempotencia fail-closed**: persiste `lastSentKey = targetDate` en `public.integrations`
+ *     (`service_name = 'daily_asada_supervisors_digest_state'`) propagando errores de DB (nunca silenciados) para
+ *     evitar reenvíos duplicados.
+ *   - **Guardia de integridad PMIX**: en ejecución automática, si alguna tienda todavía tiene `hasIncompletePmix` para
+ *     `targetDate`, aborta sin enviar correo incompleto y reporta `skipped: true, reason: 'incomplete_pmix'`.
+ *   - **Seguridad Fail-Closed**: protegido por `verifyStaffAuth(..., { allowedRoles: ['admin', 'supervisor'], allowCron: true })`,
+ *     con soporte seguro para `?dry_run=true`, `?test_to=...@tacosgavilan.com` y `?force_resend=true`.
+ *   - **Remitente institucional**: despacha vía `sendSystemEmail()` desde `noreply@tacosgavilan.com` con
+ *     `replyTo: carlos@tacosgavilan.com` (cumpliendo `lib/system-mailer.ts`).
+ *
+ * @dataFlow
+ *   Vercel Cron (`28 17 * * *`) → `GET/POST /api/cron/daily-asada-supervisors-digest`
+ *   → `loadToastMeatContext` (1 sola lectura) → `computeToastVsFridgeForIngredient` (ayer, anteayer, semana)
+ *   → `dispatchDailyAsadaSupervisorsDigest()` → `sendSystemEmail()` → `public.integrations`.
+ *
+ * @notes
+ *   - [2026-12-16] Creado a petición de Carlos Velazquez para despachar diariamente a las ~9:30 AM California
+ *     el reporte bilingüe ES/EN de Carne Asada.
+ */
+
+import { NextResponse } from 'next/server'
+import { verifyStaffAuth } from '@/lib/auth-server'
+import { getSupabaseAdminClient } from '@/lib/supabase'
+import { ACTIVE_PROTEIN_IDS } from '@/lib/inventory/meat-allocation'
+import {
+  addDaysIso,
+  getBusinessDateLA,
+  isValidIsoDate,
+} from '@/lib/inventory/food-cost-sales-resolver'
+import {
+  computeToastVsFridgeForIngredient,
+  loadToastMeatContext,
+} from '@/lib/inventory/toast-meat-sold-resolver'
+import {
+  dispatchDailyAsadaSupervisorsDigest,
+  getMondayOfWeekIso,
+  validateDailyAsadaTestTo,
+} from '@/lib/inventory/daily-asada-supervisors-email'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 300
+
+const DIGEST_STATE_SERVICE_NAME = 'daily_asada_supervisors_digest_state'
+
+interface DailyAsadaDigestState {
+  lastSentKey?: string
+  lastSentAt?: string
+  lastMessageId?: string
+  to?: string[]
+  cc?: string[]
+  bcc?: string[]
+}
+
+async function readDigestState(): Promise<DailyAsadaDigestState | null> {
+  const supabase = await getSupabaseAdminClient()
+  const { data, error } = await supabase
+    .from('integrations')
+    .select('access_token')
+    .eq('service_name', DIGEST_STATE_SERVICE_NAME)
+    .maybeSingle()
+  if (error) {
+    throw new Error(`Error leyendo estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${error.message}`)
+  }
+  if (!data?.access_token) return null
+  try {
+    return JSON.parse(String(data.access_token)) as DailyAsadaDigestState
+  } catch (parseErr: any) {
+    throw new Error(
+      `Estado de idempotencia corrupto (${DIGEST_STATE_SERVICE_NAME}): ${parseErr?.message || String(parseErr)}`
+    )
+  }
+}
+
+async function persistDigestState(payload: DailyAsadaDigestState): Promise<void> {
+  const supabase = await getSupabaseAdminClient()
+  const nowIso = new Date().toISOString()
+  const serialized = JSON.stringify(payload)
+
+  const { data: existing, error: selectErr } = await supabase
+    .from('integrations')
+    .select('id')
+    .eq('service_name', DIGEST_STATE_SERVICE_NAME)
+    .maybeSingle()
+
+  if (selectErr) {
+    throw new Error(`Error consultando estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${selectErr.message}`)
+  }
+
+  if (existing?.id) {
+    const { error: updateErr } = await supabase
+      .from('integrations')
+      .update({
+        realm_id: payload.lastSentKey || null,
+        access_token: serialized,
+        refresh_token: serialized,
+        token_type: 'JSON',
+        updated_at: nowIso,
+      })
+      .eq('id', existing.id)
+    if (updateErr) {
+      throw new Error(`Error actualizando estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${updateErr.message}`)
+    }
+  } else {
+    const { error: insertErr } = await supabase.from('integrations').insert({
+      service_name: DIGEST_STATE_SERVICE_NAME,
+      realm_id: payload.lastSentKey || null,
+      access_token: serialized,
+      refresh_token: serialized,
+      token_type: 'JSON',
+      expires_at: '2036-12-31T00:00:00.000Z',
+      updated_at: nowIso,
+    })
+    if (insertErr) {
+      throw new Error(`Error insertando estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${insertErr.message}`)
+    }
+  }
+}
+
+async function handleDailyAsadaSupervisorsDigest(req: Request) {
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
+  if (!auth.authorized) {
+    return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
+  }
+
+  const startedAt = Date.now()
+  try {
+    const url = new URL(req.url)
+    const dryRun = url.searchParams.get('dry_run') === 'true'
+    const forceResend = url.searchParams.get('force_resend') === 'true' || url.searchParams.get('force') === 'true'
+    const rawDate = url.searchParams.get('date')?.trim() || null
+    const rawTestTo = url.searchParams.get('test_to')?.trim() || null
+
+    const testCheck = validateDailyAsadaTestTo(rawTestTo)
+    if (!testCheck.valid) {
+      return NextResponse.json({ success: false, error: testCheck.error }, { status: 400 })
+    }
+
+    const todayLA = getBusinessDateLA()
+    const yesterdayLA = addDaysIso(todayLA, -1)
+
+    if (rawDate && !isValidIsoDate(rawDate)) {
+      return NextResponse.json(
+        { success: false, error: `Fecha inválida: ${rawDate} (usa formato YYYY-MM-DD)` },
+        { status: 400 }
+      )
+    }
+    if (rawDate && rawDate > yesterdayLA) {
+      return NextResponse.json(
+        { success: false, error: `Solo se pueden auditar días cerrados (<= ${yesterdayLA}).` },
+        { status: 400 }
+      )
+    }
+
+    const targetDate = rawDate || yesterdayLA
+    const targetDow = new Date(`${targetDate}T12:00:00Z`).getUTCDay() // 0=Dom, 1=Lun .. 6=Sáb
+
+    // Regla operativa: los sábados por la noche NO se capturan sobrantes físicos, por lo tanto los domingos NO hay reporte
+    if (targetDow === 6 && !forceResend) {
+      return NextResponse.json(
+        {
+          success: true,
+          skipped: true,
+          reason: `Sin envío para ${targetDate} (sábado): los sábados no se capturan sobrantes físicos; el fin de semana (Sáb–Dom) se reporta el lunes.`,
+          targetDate,
+          elapsedMs: Date.now() - startedAt,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      )
+    }
+
+    // Lunes (targetDate = Domingo): audita el bloque Sáb–Dom (2 días) y compara contra Viernes (prevDayDate = targetDate - 2)
+    // Martes (targetDate = Lunes): audita Lunes (1 día) y compara contra el bloque Sáb–Dom (prevStart = targetDate - 2 .. prevEnd = targetDate - 1)
+    // Mié–Sáb (targetDate = Mar–Vie): audita 1 día y compara contra anteayer (1 día)
+    const auditStartDate = targetDow === 0 ? addDaysIso(targetDate, -1) : targetDate
+    const prevDayDate = targetDow === 0 ? addDaysIso(targetDate, -2) : addDaysIso(targetDate, -1)
+    const prevStartDate = targetDow === 1 ? addDaysIso(targetDate, -2) : prevDayDate
+    const weekStartDate = getMondayOfWeekIso(targetDate)
+    const minNeededDate = weekStartDate < prevStartDate ? weekStartDate : prevStartDate
+
+    // Idempotencia (solo en envío oficial en vivo)
+    if (!dryRun && !testCheck.email && !forceResend) {
+      const prevState = await readDigestState()
+      if (prevState?.lastSentKey === targetDate) {
+        return NextResponse.json(
+          {
+            success: true,
+            skipped: true,
+            reason: `El reporte diario de Carne Asada para ${targetDate} ya fue enviado a las ${prevState.lastSentAt || 'hoy'}.`,
+            targetDate,
+            lastMessageId: prevState.lastMessageId || null,
+            elapsedMs: Date.now() - startedAt,
+          },
+          { headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
+    }
+
+    // 1 sola carga en memoria (máx. ~9 días, fragmentado <= 15 filas/lote)
+    const ctx = await loadToastMeatContext({
+      minDate: addDaysIso(minNeededDate, -2),
+      maxDate: targetDate,
+      reconcileQbInvoices: true,
+    })
+
+    const asadaId = ACTIVE_PROTEIN_IDS.asada
+    const [dayMeter, prevDayMeter, weekMeter] = [
+      await computeToastVsFridgeForIngredient({
+        inventoryItemId: asadaId,
+        proteinKey: 'asada',
+        startDate: auditStartDate,
+        endDate: targetDate,
+        ctx,
+      }),
+      await computeToastVsFridgeForIngredient({
+        inventoryItemId: asadaId,
+        proteinKey: 'asada',
+        startDate: prevStartDate,
+        endDate: prevDayDate,
+        ctx,
+      }),
+      await computeToastVsFridgeForIngredient({
+        inventoryItemId: asadaId,
+        proteinKey: 'asada',
+        startDate: weekStartDate,
+        endDate: targetDate,
+        ctx,
+      }),
+    ]
+
+    // Guardia de integridad PMIX (en modo automático no enviar correo con PMIX faltante)
+    const incompletePmixStores = dayMeter.storesSummaries
+      .filter((s) => s.hasIncompletePmix)
+      .map((s) => s.storeName)
+    if (incompletePmixStores.length > 0 && !dryRun && !testCheck.email && !forceResend) {
+      return NextResponse.json(
+        {
+          success: false,
+          skipped: true,
+          reason: 'incomplete_pmix',
+          targetDate,
+          incompletePmixStores,
+          elapsedMs: Date.now() - startedAt,
+        },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } }
+      )
+    }
+
+    // Conteo ligero de cortes de cambio de turno 5:00 PM registrados el targetDate
+    const supabase = await getSupabaseAdminClient()
+    const { count: handoverCount, error: handoverErr } = await supabase
+      .from('meat_shift_handover_counts')
+      .select('id', { count: 'exact', head: true })
+      .eq('business_date', targetDate)
+    if (handoverErr) {
+      throw new Error(`Error consultando cortes de cambio de turno (${targetDate}): ${handoverErr.message}`)
+    }
+
+    const dispatch = await dispatchDailyAsadaSupervisorsDigest({
+      auditStartDate,
+      targetDate,
+      prevDayDate,
+      prevStartDate,
+      weekStartDate,
+      todayDateLA: todayLA,
+      dayMeter,
+      prevDayMeter,
+      weekMeter,
+      handoverCountTargetDate: handoverCount ?? 0,
+      dryRun,
+      testTo: testCheck.email,
+    })
+
+    if (dispatch.sent && !dispatch.isTest) {
+      await persistDigestState({
+        lastSentKey: targetDate,
+        lastSentAt: new Date().toISOString(),
+        lastMessageId: dispatch.mailRes?.messageId,
+        to: dispatch.to,
+        cc: dispatch.cc,
+        bcc: dispatch.bcc,
+      })
+    }
+
+    return NextResponse.json(
+      {
+        success: true,
+        mode: dispatch.isTest ? 'test' : dryRun ? 'dry_run' : 'live',
+        sent: dispatch.sent,
+        auditStartDate,
+        targetDate,
+        prevStartDate,
+        prevDayDate,
+        weekStartDate,
+        handoverCountTargetDate: handoverCount ?? 0,
+        incompletePmixStores,
+        subject: dispatch.subject,
+        to: dispatch.to,
+        cc: dispatch.cc,
+        bcc: dispatch.bcc,
+        fromEmail: dispatch.mailRes?.fromEmail || null,
+        providerUsed: dispatch.mailRes?.providerUsed || null,
+        messageId: dispatch.mailRes?.messageId || null,
+        htmlBytes: dispatch.htmlBytes,
+        stats: dispatch.stats,
+        elapsedMs: Date.now() - startedAt,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
+  } catch (err: any) {
+    console.error('[CRON /api/cron/daily-asada-supervisors-digest] Error:', err)
+    return NextResponse.json(
+      { success: false, error: err?.message || 'Internal Server Error' },
+      { status: 500 }
+    )
+  }
+}
+
+export async function GET(req: Request) {
+  return handleDailyAsadaSupervisorsDigest(req)
+}
+
+export async function POST(req: Request) {
+  return handleDailyAsadaSupervisorsDigest(req)
+}
