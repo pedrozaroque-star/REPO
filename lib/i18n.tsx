@@ -849,7 +849,15 @@ export const dictionaries: Record<Language, Dictionary> = {
             push_banner_btn: 'Activar Alertas Push',
             push_banner_enabling: 'Activando...',
             push_banner_enabled_ok: '¡Alertas Push activadas! Recibirás notificaciones inmediatas de tu sucursal.',
-            push_banner_err_default: 'No se pudo activar Push en este navegador. Verifica los permisos del sitio.'
+            push_banner_err_default: 'No se pudo activar Push en este navegador. Verifica los permisos del sitio.',
+            banner_view_call_btn: 'Ver llamada',
+            banner_view_call_tooltip: 'Abrir transcripción completa de la llamada para mayor contexto antes de atender',
+            transcript_modal_title: 'Transcripción de la Llamada',
+            transcript_modal_callback_box: 'Recado registrado para el Manager:',
+            transcript_modal_show_system: 'Ver validaciones del sistema ({n})',
+            transcript_modal_hide_system: 'Ocultar validaciones del sistema',
+            transcript_modal_close_btn: 'Cerrar transcripción',
+            transcript_modal_in_progress_note: 'Llamada en curso o recién finalizada — pulsa Actualizar para cargar los últimos turnos.'
         },
         // HOME HUB (/inicio)
         home_hub: {
@@ -14638,7 +14646,15 @@ export const dictionaries: Record<Language, Dictionary> = {
             push_banner_btn: 'Enable Push Alerts',
             push_banner_enabling: 'Enabling...',
             push_banner_enabled_ok: 'Push Alerts enabled! You will receive instant notifications for your location.',
-            push_banner_err_default: 'Could not enable Push in this browser. Check site notification permissions.'
+            push_banner_err_default: 'Could not enable Push in this browser. Check site notification permissions.',
+            banner_view_call_btn: 'View Call',
+            banner_view_call_tooltip: 'Open full call transcript for complete context before resolving',
+            transcript_modal_title: 'Call Transcript',
+            transcript_modal_callback_box: 'Callback recorded for Manager:',
+            transcript_modal_show_system: 'Show system checks ({n})',
+            transcript_modal_hide_system: 'Hide system checks',
+            transcript_modal_close_btn: 'Close transcript',
+            transcript_modal_in_progress_note: 'Call in progress or just ended — click Refresh to load the latest turns.'
         },
         // HOME HUB (/inicio)
         home_hub: {

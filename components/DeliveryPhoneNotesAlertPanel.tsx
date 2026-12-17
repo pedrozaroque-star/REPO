@@ -47,12 +47,15 @@
 'use client'
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowRightLeft, BellRing, CheckCircle2, ChefHat, ChevronLeft, ChevronRight, Clock, PhoneCall, Utensils, Volume2, X } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, BellRing, CheckCircle2, ChefHat, ChevronLeft, ChevronRight, Clock, MessageSquareText, PhoneCall, Utensils, Volume2, X } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { createClient } from '@/lib/supabase-client'
 import { ensureFreshTabletAuth, getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner'
 import { useKitchenTapGuard } from '@/lib/kitchen-touch'
 import { formatCustomerStoreName, resolveCustomerStoreMeta } from '@/lib/customer-store-names'
+import PhoneCallTranscriptModal, {
+  type TranscriptCallbackContextMeta,
+} from '@/components/PhoneCallTranscriptModal'
 import type { DeliveryArmorNoteRequestType, DeliveryArmorPhoneNote } from '@/lib/delivery-armor-phone-notes'
 import type { DeliveryPlatform } from '@/lib/delivery-armor'
 
@@ -222,6 +225,10 @@ export default function DeliveryPhoneNotesAlertPanel({
   const [pendingNotes, setPendingNotes] = useState<DeliveryArmorPhoneNote[]>([])
   const [activeNoteIdx, setActiveNoteIdx] = useState<number>(0)
   const [busyNoteId, setBusyNoteId] = useState<string | null>(null)
+  const [activeTranscript, setActiveTranscript] = useState<{
+    callId: string
+    meta: TranscriptCallbackContextMeta
+  } | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [nowTick, setNowTick] = useState<number>(() => Date.now())
@@ -848,8 +855,32 @@ export default function DeliveryPhoneNotesAlertPanel({
                     )}
                   </div>
 
-                  {/* Tiempo + Botón circular rojo de cerrar (✕ 48×48px apto para guante) */}
+                  {/* Tiempo + Botón Ver llamada (solo PC Manager variant=board) + Botón circular rojo de cerrar */}
                   <div className="flex items-center gap-2 shrink-0">
+                    {variant === 'board' && note.callId && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setActiveTranscript({
+                            callId: String(note.callId),
+                            meta: {
+                              callerName: note.orderCustomerName || note.callerName,
+                              callerPhone: note.callerPhone,
+                              reasonSummary: summaryText,
+                              ticketOrOrderNumber: note.shortOrderKey || note.toastDisplayNumber,
+                              targetStoreId: note.storeId,
+                              originStoreId: note.originStoreId ?? null,
+                            },
+                          })
+                        }}
+                        title={t('phone_agent.banner_view_call_tooltip')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-extrabold shadow-2xs cursor-pointer transition-colors"
+                      >
+                        <MessageSquareText className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                        <span>{t('phone_agent.banner_view_call_btn')}</span>
+                      </button>
+                    )}
                     <span className="text-xs font-bold tabular-nums text-[#5C574F] dark:text-[#9CA3AF]">
                       {formatElapsed(note.updatedAt || note.createdAt)}
                     </span>
@@ -1018,6 +1049,13 @@ export default function DeliveryPhoneNotesAlertPanel({
           })}
         </div>
       </div>
+      {variant === 'board' && (
+        <PhoneCallTranscriptModal
+          callId={activeTranscript?.callId || null}
+          contextMeta={activeTranscript?.meta || null}
+          onClose={() => setActiveTranscript(null)}
+        />
+      )}
     </section>
   )
 }

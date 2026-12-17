@@ -431,7 +431,8 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: 'callId inválido' }, { status: 400 })
       }
       const auth = await authorizePhoneModuleRequest(request, {
-        permission: 'read_dashboard'
+        permission: 'read_callbacks',
+        allowLongLivedStoreTerminal: true
       })
       if (!auth.authorized || !auth.user) {
         return auth.response || NextResponse.json({ error: auth.error || 'No autorizado' }, { status: auth.status || 401 })
@@ -449,13 +450,42 @@ export async function GET(request: NextRequest) {
       if (!callRow) {
         return NextResponse.json({ error: 'Llamada no encontrada' }, { status: 404 })
       }
-      if (
-        !auth.user.isGlobalAdmin &&
-        (callRow.store_id === null ||
-          callRow.store_id === undefined ||
-          !auth.user.allowedStoreIds.includes(Number(callRow.store_id)))
-      ) {
-        return NextResponse.json({ error: 'No tienes autorización para consultar llamadas de otra sucursal.' }, { status: 403 })
+
+      if (!auth.user.isGlobalAdmin) {
+        const directStoreAllowed =
+          callRow.store_id !== null &&
+          callRow.store_id !== undefined &&
+          auth.user.allowedStoreIds.includes(Number(callRow.store_id))
+
+        let routedStoreAllowed = false
+        if (!directStoreAllowed && auth.user.allowedStoreIds.length > 0) {
+          // Permitir consultar la transcripción si un recado (`phone_callback_requests`) o nota telefónica
+          // (`delivery_armor_phone_notes`) de esta llamada fue enrutado a la sucursal del Manager.
+          const [routedCbRes, routedNoteRes] = await Promise.all([
+            supabaseAdmin
+              .from('phone_callback_requests')
+              .select('id')
+              .eq('call_id', callIdParam)
+              .in('store_id', auth.user.allowedStoreIds)
+              .limit(1),
+            supabaseAdmin
+              .from('delivery_armor_phone_notes')
+              .select('id')
+              .eq('call_id', callIdParam)
+              .in('store_id', auth.user.allowedStoreIds)
+              .limit(1)
+          ])
+          routedStoreAllowed =
+            (Array.isArray(routedCbRes.data) && routedCbRes.data.length > 0) ||
+            (Array.isArray(routedNoteRes.data) && routedNoteRes.data.length > 0)
+        }
+
+        if (!directStoreAllowed && !routedStoreAllowed) {
+          return NextResponse.json(
+            { error: 'No tienes autorización para consultar llamadas de otra sucursal.' },
+            { status: 403 }
+          )
+        }
       }
 
       return NextResponse.json({ call: sanitizeNestedStore(callRow) })

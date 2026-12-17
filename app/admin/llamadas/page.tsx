@@ -7594,6 +7594,21 @@ export default function ContestadoraIaPage() {
                               {t('phone_agent.banner_ticket_prefix')} {cb.ticket_or_order_number}
                             </span>
                           )}
+                          {cb.call_id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCallId(String(cb.call_id))
+                                const existing = calls.find((c) => c.id === cb.call_id) || null
+                                setSelectedCallFallback(existing)
+                              }}
+                              title={t('phone_agent.banner_view_call_tooltip')}
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
+                            >
+                              <MessageSquare size={11} className="text-red-600 dark:text-red-400 shrink-0" />
+                              <span>{t('phone_agent.banner_view_call_btn')}</span>
+                            </button>
+                          )}
                         </div>
 
                         {cb.status === 'pending' ? (

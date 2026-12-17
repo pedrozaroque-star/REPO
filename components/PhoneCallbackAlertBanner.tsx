@@ -42,6 +42,8 @@
  *   (`phone-callbacks-alert-${storeId}`), chips bilingües de resultado en 1 toque (`resolution_outcome`), validación obligatoria
  *   de PIN de empleado de 4 dígitos (RONOS / `toast_employees.passcode`) al resolver/descartar desde la PC compartida de tienda,
  *   e insignia pulsante `⚠️ DÍA ANTERIOR SIN ATENDER` cuando `business_date < todayBusinessDate`.
+ * - Upgrade 2026-12-17: Botón `Ver llamada` (`PhoneCallTranscriptModal`) integrado directamente en cada recado con `call_id`
+ *   para que el Manager en la PC de tienda lea la transcripción completa de la conversación antes de atender o devolver la llamada.
  */
 
 'use client'
@@ -51,7 +53,11 @@ import { useLanguage } from '@/lib/i18n'
 import { createClient } from '@/lib/supabase-client'
 import { formatCustomerStoreName, resolveCustomerStoreMeta } from '@/lib/customer-store-names'
 import { formatStoreDisplayName, stripStoreNumberTokensInText } from '@/lib/store-display'
-import { PhoneCall, CheckCircle2, AlertTriangle, Copy, Check, ShoppingBag, KeyRound, X } from 'lucide-react'
+import { getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner'
+import PhoneCallTranscriptModal, {
+  type TranscriptCallbackContextMeta,
+} from '@/components/PhoneCallTranscriptModal'
+import { PhoneCall, CheckCircle2, AlertTriangle, Copy, Check, ShoppingBag, KeyRound, MessageSquareText, X } from 'lucide-react'
 
 const STORE_ID_BY_CODE: Record<string, number> = {
   RIALTO: 1,
@@ -74,6 +80,7 @@ const STORE_ID_BY_CODE: Record<string, number> = {
 
 interface CallbackAlert {
   id: string
+  call_id?: string | null
   store_id: number
   origin_store_id?: number | null
   source?: string
@@ -189,6 +196,10 @@ export default function PhoneCallbackAlertBanner({
   const [todayBusinessDate, setTodayBusinessDate] = useState<string>(() => getLocalBusinessDateYmdLA())
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null)
+  const [activeTranscript, setActiveTranscript] = useState<{
+    callId: string
+    meta: TranscriptCallbackContextMeta
+  } | null>(null)
 
   const resolvingRef = useRef(false)
   const copiedPhoneTimerRef = useRef<number | null>(null)
@@ -208,10 +219,9 @@ export default function PhoneCallbackAlertBanner({
   activeIncludeSimRef.current = includeSimulator
 
   const getAuthHeaders = useCallback((): Record<string, string> => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('teg_token') : null
     return {
+      ...getTabletNoCacheHeaders(),
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {})
     }
   }, [])
 
@@ -404,6 +414,7 @@ export default function PhoneCallbackAlertBanner({
     setPendingCallbacks([])
     setPaginationMeta(null)
     setErrorMsg(null)
+    setActiveTranscript(null)
     seenIdsRef.current.clear()
     initializedStoreRef.current = null
     pendingInitialChimeRef.current = false
@@ -811,6 +822,33 @@ export default function PhoneCallbackAlertBanner({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {cb.call_id && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setActiveTranscript({
+                    callId: String(cb.call_id),
+                    meta: {
+                      callerName: cb.caller_name,
+                      callerPhone: cb.caller_phone,
+                      reasonSummary: cb.reason_summary,
+                      ticketOrOrderNumber: cb.ticket_or_order_number,
+                      badgeLabel: isPacking
+                        ? reasonLabel || getCallerTypeLabel(cb.caller_type)
+                        : `${getCallerTypeLabel(cb.caller_type)} • ${getUrgencyLabel(cb.urgency)}${reasonLabel ? ` • ${reasonLabel}` : ''}`,
+                      targetStoreId: cb.store_id,
+                      originStoreId: cb.origin_store_id ?? null,
+                    },
+                  })
+                }}
+                title={t('phone_agent.banner_view_call_tooltip')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 border border-white/45 text-white text-xs font-extrabold shadow-2xs transition shrink-0 cursor-pointer"
+              >
+                <MessageSquareText size={13} />
+                <span>{t('phone_agent.banner_view_call_btn')}</span>
+              </button>
+            )}
             <div className="relative flex items-center">
               <KeyRound size={12} className="absolute left-2 text-white/80 pointer-events-none" />
               <input
@@ -942,6 +980,11 @@ export default function PhoneCallbackAlertBanner({
           </div>
         </div>
       )}
+      <PhoneCallTranscriptModal
+        callId={activeTranscript?.callId || null}
+        contextMeta={activeTranscript?.meta || null}
+        onClose={() => setActiveTranscript(null)}
+      />
     </div>
   )
 }
