@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.51.0',
-    versionNumber: '2.51.0',
+    version: 'v2.52.0',
+    versionNumber: '2.52.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.51.0',
-    labelEn: 'December 2026 • SM TEG v2.51.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.52.0',
+    labelEn: 'December 2026 • SM TEG v2.52.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-14'
+    lastUpdated: '2026-12-17'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.52.0',
+        date: '17-Dic-2026',
+        titleEs: 'Kore Drive-Thru Caja Relevadores HME en Vivo #6 LA Central + Blindaje Forense 36 Archivos (84e22ed2) & Calibración 4600Hz/DoorDash (e3d4f8de), Control Remoto Acceso Auto-Revocable Managers + Cron #47 (739e872e), Cron #48 Diario Carne Asada Supervisores (10698dee) y Actividades Brand Tacos Gavilan (112.7h)',
+        titleEn: 'Live Kore Drive-Thru HME Relay Box Commissioning at #6 LA Central + 36-File Forensic Hardening (84e22ed2) & 4600Hz/DoorDash Calibration (e3d4f8de), Remote Control Auto-Revoking Manager Access + Cron #47 (739e872e), Daily Carne Asada Supervisors Cron #48 (10698dee) & Tacos Gavilan Brand Activities Board (112.7h)',
+        highlightsEs: [
+            'Kore Drive-Thru Puesta en Marcha Física Caja Conmutadora HME #6 LA Central, Blindaje Forense 36 Archivos (84e22ed2) & Calibración en Vivo (e3d4f8de): armado, pruebas 12V/USB, re-instalación limpia en pared/J6 con manual fotográfico de 9 láminas HD y corrección física de canales L/R en Torre 1; endurecimiento integral de DSP, motor POS, tableta cajera 24/7, manual HME y 14 APIs para Supabase ci_small; guardia fonética DoorDash vs. tortas, filtro vocal 4600 Hz, saludo con reloj oficial de California, sobres de sal y escudo anti-tercer idioma falso',
+            'Control Remoto PCs Acceso Temporal Auto-Revocable para Managers, Cron #47 de Seguimiento & Pausa del Centinela Mini PC (739e872e — 17 archivos): nueva vista guiada ManagerPcInstallView.tsx y endpoints /api/remote-control/manager-access con revocación automática al quedar enlazada la PC de sucursal, Cron #47 (/api/cron/remote-pc-install-followup cada 2 días), 3 capturas reales integradas y pausa controlada del centinela térmico Mini PC durante reinstalación',
+            'Food Cost Nuevo Cron #48 Diario de Carne Asada para Supervisores (10698dee — Lun–Sáb 9:28 AM PT) & Auditoría Exacta de Recuperación Financiera: nuevo motor lib/inventory/daily-asada-supervisors-email.ts y endpoint /api/cron/daily-asada-supervisors-digest enviando el consumo del día anterior en bolsas de 10 lb a supervisores (omitiendo domingo), respaldado por reporte ejecutivo exacto de bolsas y dólares recuperados en las 15 sucursales',
+            'Actividades Tablero de Posiciones Paleta BRAND Tacos Gavilan (a13aa99f) & Consolidado Diciembre 2026: renovación de AsignacionDiariaTab.tsx con la identidad oficial Tacos Gavilan y actualización de Diciembre 2026 a 112.7h auditadas en 16 días activos (228/228 RLS, 31 migraciones Dic, 48 crons sin colisiones, Edge phone-live-bridge v37)'
+        ],
+        highlightsEn: [
+            'Kore Drive-Thru Live HME Relay Switcher Box Launch at #6 LA Central, 36-File Forensic Hardening (84e22ed2) & Post-Launch Calibration (e3d4f8de): assembled, bench-tested (12V/USB) & wall-mounted clean J6/Wago switcher with 9-plate photo-real manual and corrected Lane 1 L/R channels under live car traffic; hardened DSP, POS engine, 24/7 cashier board, HME manual & 14 APIs for Supabase ci_small; added DoorDash vs. tortas phonetic guard, 4600 Hz vocal DSP, California clock greeting, salt packets & anti-false 3rd-language shield',
+            'Remote Control PCs Auto-Revoking Manager Install Access, Follow-Up Cron #47 & Mini PC Sentinel Pause (739e872e — 17 files): shipped guided ManagerPcInstallView.tsx and /api/remote-control/manager-access auto-revoking branch access once enrolled, new Cron #47 (/api/cron/remote-pc-install-followup every 2 days), 3 real guide screenshots & clean thermal sentinel pause during Central relocation',
+            'Food Cost New Mon–Sat 9:28 AM Daily Carne Asada Supervisors Cron #48 (10698dee) & Exact Financial Recovery Executive Audit: built lib/inventory/daily-asada-supervisors-email.ts and /api/cron/daily-asada-supervisors-digest emailing previous-day 10 lb bag performance to supervisors (skipping Sundays), paired with exact 15-store historical loss & dollar-recovery executive reporting',
+            'Activities Positions Board Official Tacos Gavilan BRAND Palette (a13aa99f) & December 2026 Ledger: restyled AsignacionDiariaTab.tsx to official brand colors and updated December 2026 to 112.7 audited hours across 16 active days (228/228 RLS, 31 Dec migrations, 48 collision-free crons, Edge phone-live-bridge v37)'
+        ]
+    },
     {
         version: 'v2.51.0',
         date: '14-Dic-2026',
