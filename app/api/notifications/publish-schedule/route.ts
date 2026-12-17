@@ -848,8 +848,12 @@ export async function POST(req: Request) {
                 }
             }
 
-            let stationDisplay =
-                cleanStationLabels.length > 0 ? cleanStationLabels.join(' + ') : jobTitle
+            // Regla de negocio multi-sucursal (15 tiendas):
+            // Solo se muestran puesto y actividades cuando el colaborador tiene una estación
+            // explícitamente asignada en `/actividades` (`station_assignments`). Si la tienda
+            // aún no asigna posiciones (o este turno no tiene estación asignada), el correo y
+            // el calendario envían únicamente horarios y descansos — sin adivinar puestos ni tareas.
+            const stationDisplay = cleanStationLabels.length > 0 ? cleanStationLabels.join(' + ') : ''
             let positionBadgeHtml = ''
 
             if (stationDisplay) {
@@ -862,96 +866,42 @@ export async function POST(req: Request) {
 
             let resolvedActivities: ResolvedActivityItem[] = []
 
-            if (isActivitiesEnabled) {
-                if (myPositions.length > 0) {
-                    const stationLists: ResolvedActivityItem[][] = []
-                    for (const pos of myPositions) {
-                        const subRaw = String(pos.sub_position || '')
-                        const mainRaw = String(pos.main_station || '')
-                        const cleanMain = mainRaw.replace(/\s*_(AM|PM)$/i, '').trim()
-                        const cleanSub = subRaw.replace(/\s*_(AM|PM)$/i, '').trim()
+            if (isActivitiesEnabled && myPositions.length > 0) {
+                const stationLists: ResolvedActivityItem[][] = []
+                for (const pos of myPositions) {
+                    const subRaw = String(pos.sub_position || '')
+                    const mainRaw = String(pos.main_station || '')
+                    const cleanMain = mainRaw.replace(/\s*_(AM|PM)$/i, '').trim()
+                    const cleanSub = subRaw.replace(/\s*_(AM|PM)$/i, '').trim()
 
-                        const posPeriods: Array<'AM' | 'PM'> =
-                            subRaw.endsWith('_PM') || mainRaw.endsWith('_PM')
-                                ? ['PM']
-                                : subRaw.endsWith('_AM') || mainRaw.endsWith('_AM')
-                                  ? ['AM']
-                                  : effectivePeriods
+                    const posPeriods: Array<'AM' | 'PM'> =
+                        subRaw.endsWith('_PM') || mainRaw.endsWith('_PM')
+                            ? ['PM']
+                            : subRaw.endsWith('_AM') || mainRaw.endsWith('_AM')
+                              ? ['AM']
+                              : effectivePeriods
 
-                        for (const pShift of posPeriods) {
-                            stationLists.push(
-                                resolveStationActivities({
-                                    mainStation: cleanMain,
-                                    subPosition: cleanSub || null,
-                                    shift: pShift,
-                                    businessDateStr: dayStr,
-                                    store,
-                                    procedures: allProcedures,
-                                    positionActivities,
-                                    legacyTasks: Array.isArray(pos.tasks) ? pos.tasks : [],
-                                    isCallback: false,
-                                    shiftStartTime: s.start_time,
-                                    shiftEndTime: s.end_time,
-                                    enforceShiftWindow: posPeriods.length > 1,
-                                    isClosingShift: Boolean(pos.is_closing),
-                                })
-                            )
-                        }
-                    }
-                    resolvedActivities = mergeAndDeduplicateActivities(stationLists)
-                } else if (jobTitle) {
-                    // Fallback por rol de Toast cuando no hay estación manual asignada (solo si no es ausente)
-                    const roleKey = resolvePositionKey(jobTitle, undefined, undefined)
-                    const mappedStation = mapRoleKeyToCatalogPositionKey(roleKey)
-
-                    const getFriendlyRoleName = (key: string): string => {
-                        switch (key) {
-                            case 'MANAGER':
-                                return 'Gerente / Manager'
-                            case 'ASSISTANT':
-                                return 'Asistente / Assistant'
-                            case 'SHIFT_LEADER_MALE':
-                                return 'Shift Leader - Cocina'
-                            case 'SHIFT_LEADER_FEMALE':
-                                return 'Shift Leader - Servicio'
-                            case 'COOK_MALE':
-                                return 'Cocinero / Cook'
-                            case 'CASHIER':
-                                return 'Cajera / Cashier'
-                            default:
-                                return 'Colaborador'
-                        }
-                    }
-
-                    const displayRoleName = getFriendlyRoleName(roleKey)
-                    stationDisplay = displayRoleName
-                    positionBadgeHtml = `
-                        <div style="margin-top: 4px; font-size: 13px; font-weight: 800; color: #0f766e; background: #f0fdfa; padding: 4px 10px; border-radius: 6px; display: inline-block; border: 1px solid #99f6e4;">
-                            <span style="font-size: 10px; color: #0d9488; text-transform: uppercase;">Rol:</span> ${escapeHtml(displayRoleName)}
-                        </div>
-                    `
-
-                    const roleLists: ResolvedActivityItem[][] = []
-                    for (const pShift of effectivePeriods) {
-                        roleLists.push(
+                    for (const pShift of posPeriods) {
+                        stationLists.push(
                             resolveStationActivities({
-                                mainStation: mappedStation.mainStation,
-                                subPosition: mappedStation.subPosition,
+                                mainStation: cleanMain,
+                                subPosition: cleanSub || null,
                                 shift: pShift,
                                 businessDateStr: dayStr,
                                 store,
                                 procedures: allProcedures,
                                 positionActivities,
-                                legacyTasks: [],
+                                legacyTasks: Array.isArray(pos.tasks) ? pos.tasks : [],
                                 isCallback: false,
                                 shiftStartTime: s.start_time,
                                 shiftEndTime: s.end_time,
-                                enforceShiftWindow: true,
+                                enforceShiftWindow: posPeriods.length > 1,
+                                isClosingShift: Boolean(pos.is_closing),
                             })
                         )
                     }
-                    resolvedActivities = mergeAndDeduplicateActivities(roleLists)
                 }
+                resolvedActivities = mergeAndDeduplicateActivities(stationLists)
             }
 
             let tasksHtml = ''
