@@ -121,6 +121,10 @@
  *   mide el silencio real desde el fin del último audio de Kore (`lastKorePlaybackEndedMsRef`, evitando que el saludo de 6 s
  *   recorte la ventana de 15 s a 9 s) y bloquea el nudge cuando el micrófono detectó voz sostenida (`>= 3` bloques) en los
  *   últimos `4 s` (`KORE_IDLE_NUDGE_MIC_SPEECH_GUARD_MS`), impidiendo hablar encima del cliente mientras termina su frase.
+ * - [2026-12-17 Fix Voz Suave #6 LA Central (`f4bf4582`, `99e1ca35`, `3454d2f5`, `faecd96c`)] Recorte de silencio final en Fast Clips
+ *   (`decodeKoreFastClipVariant` a `16 ms`), reducción del puente `koreModelStreamingRef` (`450 -> 160 ms`), liberación anticipada
+ *   `postPlaybackLineCleared` tras `64 ms` de silencio real en línea HME (evita tragarse `"No, that's it."` / `"Solamente."` / `"No."`
+ *   / `"Es todo."` al responder rápido) y techo `KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS = 0.155` para tolerar `+8 dB` en micrófono USB.
  */
 'use client'
 
@@ -273,10 +277,10 @@ export const KORE_BARGE_IN_NO_AEC_FLOOR_RMS = 0.014
 /** Piso RMS activo en modo `noAec` mientras Kore emite audio o dentro de los `140 ms` de retorno acústico del poste HME. */
 export const KORE_BARGE_IN_NO_AEC_ACTIVE_ECHO_FLOOR_RMS = 0.030
 export const KORE_BARGE_IN_NO_AEC_MAX_THRESHOLD_RMS = 0.062
-/** Cola acústica física del poste exterior HME con Caja Negra Zulkit (`140 ms`; eco real cae a `0.0001` en `96 ms`). */
-export const KORE_HME_POST_ECHO_TAIL_SEC = 0.14
-/** Tope máximo del piso de auto-eco aprendido del poste HME (en unidades `rawBandRms` pre-AGC) en modo `noAec: true` durante reproducción activa + 240 ms. */
-export const KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS = 0.075
+/** Cola acústica física del poste exterior HME con Caja Negra Zulkit (`90 ms`; medido en 4 WAVs reales que el eco cae a `0.0001` en `<= 96 ms`). */
+export const KORE_HME_POST_ECHO_TAIL_SEC = 0.09
+/** Tope máximo del piso de auto-eco aprendido del poste HME (en unidades `rawBandRms` pre-AGC) en modo `noAec: true` (tolera hasta `+8 dB` en Windows Capture sin auto-barge-in). */
+export const KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS = 0.155
 /** Margen multiplicador sobre `learnedEchoRms` exigido junto con `>= 6` bloques para barge-in real del conductor sobre rebote HME. */
 export const KORE_HME_NO_AEC_ECHO_MARGIN_MULTIPLIER = 1.22
 export const KORE_BARGE_IN_PRE_ONSET_CHUNKS = 7
@@ -509,14 +513,11 @@ export function buildKoreInactivityNudgeCue(
     if (thirdLang) {
         return `[SYSTEM INACTIVITY NUDGE -> ${thirdLang.nameEn.toUpperCase()} (${thirdLang.code})] Customer has been quiet. Say ONE very brief, warm line 100% in ${thirdLang.nameEn} letting them know you are listening and ready to take their order. Do NOT add or confirm any item.`
     }
-    if (lang === 'en') {
-        if (initialRegreet) {
-            return '[SYSTEM INITIAL RE-GREET — ENGLISH ONLY] The customer has not spoken yet (they may have missed the first greeting while rolling down their window). Say ONE brief, warm greeting 100% in ENGLISH inviting them to order right now (e.g., "Hi there! I am right here whenever you are ready — what can we get started for you?"). Do NOT say "take your time" and do NOT add or confirm any item.'
-        }
-        return '[SYSTEM INACTIVITY NUDGE — ENGLISH ONLY] The customer has been silent for 40 seconds. Say ONE very brief, warm line 100% in ENGLISH (e.g., "Take your time, I am right here whenever you are ready."). Do NOT add or confirm any item.'
-    }
     if (initialRegreet) {
-        return '[SYSTEM INITIAL RE-GREET — ESPAÑOL OBLIGATORIO] El cliente todavía no ha hablado (pudo no haber escuchado el primer saludo mientras bajaba su ventana). Di UNA sola frase cálida y directa 100% en ESPAÑOL invitándolo a ordenar ahora mismo (ej. "¡Hola! Aquí estoy lista para tomarle su orden, ¿qué le servimos hoy?"). NO digas "tómese su tiempo" y NO agregues ni confirmes ningún producto.'
+        return '[SYSTEM INITIAL RE-GREET — BILINGUAL] The customer has not spoken yet (they may have missed the first greeting while rolling down their window, and we do not know yet if they prefer English or Spanish). Say ONE brief, warm bilingual greeting inviting them to order right now: "Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?" Do NOT say "take your time" and do NOT add or confirm any item.'
+    }
+    if (lang === 'en') {
+        return '[SYSTEM INACTIVITY NUDGE — ENGLISH ONLY] The customer has been silent for 40 seconds. Say ONE very brief, warm line 100% in ENGLISH (e.g., "Take your time, I am right here whenever you are ready."). Do NOT add or confirm any item.'
     }
     return '[SYSTEM INACTIVITY NUDGE — ESPAÑOL OBLIGATORIO] El cliente lleva 40 segundos en silencio. Di UNA sola frase muy breve y amable 100% en ESPAÑOL (ej. "Tómese su tiempo, aquí sigo lista cuando guste ordenar."). NUNCA respondas en inglés y NO agregues ni confirmes ningún producto.'
 }
@@ -1580,6 +1581,8 @@ export interface KorePlaybackBargeInGuardOptions {
     activePostEchoWindow?: boolean
     /** Piso RMS aprendido del hablante principal (`<= 0.025`) para que voces lejanas de acompañante no disparen barge-in. */
     companionFloorRms?: number
+    /** `true` mientras hay audio de Kore reproduciéndose activamente; `false` durante la cola silenciosa post-playback. */
+    playbackActive?: boolean
 }
 
 export class KorePlaybackBargeInGuard {
@@ -1589,6 +1592,8 @@ export class KorePlaybackBargeInGuard {
     private preOnsetQueue: ArrayBuffer[] = []
     private onsetChunks: ArrayBuffer[] = []
     private learnedEchoRms = 0
+    private postPlaybackQuietChunks = 0
+    private postPlaybackLineCleared = false
     private silenceCache = new Map<number, ArrayBuffer>()
 
     get isLatched(): boolean {
@@ -1641,6 +1646,8 @@ export class KorePlaybackBargeInGuard {
         this.lastRegime = 3
         this.preOnsetQueue = []
         this.onsetChunks = []
+        this.postPlaybackQuietChunks = 0
+        this.postPlaybackLineCleared = false
     }
 
     /** Limpieza completa al iniciar o cerrar sesión de un vehículo (borra también learnedEchoRms). */
@@ -1715,7 +1722,7 @@ export class KorePlaybackBargeInGuard {
             // Régimen 2: sílabas activas en bocina — techo en escala rawBandRms pre-AGC coherente con learnedEchoRms <= 0.075 * 1.22 = 0.0915
             currentRegime = 2
             autoThreshold = Math.min(
-                noAec && activePostEchoWindow ? 0.115 : noAec ? 0.105 : 0.095,
+                noAec && activePostEchoWindow ? 0.195 : noAec ? 0.145 : 0.095,
                 Math.max(
                     baseThreshold,
                     safeOutputRms * (noAec ? 0.52 : 0.38),
@@ -1770,6 +1777,38 @@ export class KorePlaybackBargeInGuard {
         }
 
         const safeRms = Number.isFinite(rms) && rms >= 0 ? rms : 0
+        if (opts?.playbackActive === true) {
+            this.postPlaybackQuietChunks = 0
+            this.postPlaybackLineCleared = false
+        } else if (opts?.playbackActive === false) {
+            if (this.postPlaybackLineCleared) {
+                return {
+                    suppressed: false,
+                    justTriggeredBargeIn: false,
+                    bargeInLatched: false,
+                    bargeInThresholdRms: effectiveGateThresholdRms,
+                    chunksToForward: [pcm],
+                }
+            }
+            if (safeRms < 0.0038) {
+                this.postPlaybackQuietChunks += 1
+                if (this.postPlaybackQuietChunks >= 2) {
+                    this.postPlaybackLineCleared = true
+                    this.preOnsetQueue = []
+                    this.onsetChunks = []
+                    this.consecutiveAbove = 0
+                    return {
+                        suppressed: false,
+                        justTriggeredBargeIn: false,
+                        bargeInLatched: false,
+                        bargeInThresholdRms: effectiveGateThresholdRms,
+                        chunksToForward: [pcm],
+                    }
+                }
+            } else {
+                this.postPlaybackQuietChunks = 0
+            }
+        }
         if (safeRms >= threshold) {
             this.consecutiveAbove += 1
             this.onsetChunks.push(pcm.slice(0))
@@ -1838,16 +1877,16 @@ export function shouldSuppressLocalFastClipSpeakerEcho(params: {
 /** Si el socket acumula más de esto sin enviar, se descartan bloques de mic (backpressure). */
 const WS_BACKPRESSURE_BYTES = 512 * 1024
 
-/** Señal de llegada del carro cuando no hay saludo pregrabado en caché. */
+/** Señal de llegada del carro cuando no hay saludo pregrabado en caché (saludo oficial bilingüe del dueño). */
 const ARRIVAL_CUE: Record<KoreLang, string> = {
-    es: '[SIMULACIÓN DRIVE-THRU — IDIOMA ACTIVO: ESPAÑOL] Un cliente acaba de llegar a la bocina. Salúdalo ahora 100% en español.',
-    en: '[DRIVE-THRU SIMULATION — ACTIVE LANGUAGE: ENGLISH] A customer just pulled up to the speaker. Greet them now 100% in English.',
+    es: '[DRIVE-THRU ARRIVAL] A customer just pulled up to the speaker. Greet them NOW with the exact bilingual greeting: "Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?"',
+    en: '[DRIVE-THRU ARRIVAL] A customer just pulled up to the speaker. Greet them NOW with the exact bilingual greeting: "Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?"',
 }
 
-/** Contexto inicial fonéticamente neutral bilingüe (ES/EN) inyectado en `clientContent` junto al saludo pregrabado para eliminar sesgo español en Turno 1. */
+/** Contexto inicial fonéticamente neutral bilingüe (ES/EN) inyectado en `clientContent` junto al saludo pregrabado bilingüe. */
 export const KORE_SEEDED_GREETING_CUE: Record<'es' | 'en', string> = {
-    es: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded Spanish greeting shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing Spanish words onto English audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
-    en: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded English greeting shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing English words onto Spanish audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
+    es: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded bilingual greeting ("Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?") shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing Spanish words onto English audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
+    en: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded bilingual greeting ("Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?") shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing English words onto Spanish audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
 }
 
 /** Directiva silenciosa para conmutar o bloquear idioma en caliente (solo cuando Kore no está reproduciendo audio). */
@@ -2652,7 +2691,14 @@ export function decodeKoreFastClipVariant(raw: unknown): KoreDecodedFastClipVari
         typeof raw.sampleRate === 'number' && Number.isFinite(raw.sampleRate) && raw.sampleRate >= 8000 && raw.sampleRate <= 192000
             ? Math.round(raw.sampleRate)
             : 24000
-    return { text, samples, sampleRate: rate }
+    // Recortar cola muda (>16 ms bajo 0.008) para liberar el micrófono justo al concluir la última sílaba de Kore
+    let lastAudibleIdx = samples.length - 1
+    while (lastAudibleIdx > 0 && Math.abs(samples[lastAudibleIdx]) < 0.008) {
+        lastAudibleIdx -= 1
+    }
+    const keepEnd = Math.min(samples.length, lastAudibleIdx + Math.round(rate * 0.016) + 1)
+    const trimmed = keepEnd < samples.length && keepEnd > Math.round(rate * 0.12) ? samples.subarray(0, keepEnd) : samples
+    return { text, samples: trimmed, sampleRate: rate }
 }
 
 /** Límite seguro por página (36 situaciones = máx 72 clips <= 2.6 MB, bajo el tope de 4.5 MB de Vercel). */
@@ -4538,8 +4584,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         }
         const echoWindowActive =
             Boolean(playbackRef.current?.isEchoShieldActive()) ||
-            (koreModelStreamingRef.current && nowMicMs - lastModelAudioChunkMsRef.current < 450)
-        const pbActive = echoWindowActive
+            (koreModelStreamingRef.current && nowMicMs - lastModelAudioChunkMsRef.current < 160)
+        let pbActive = echoWindowActive
         if (echoWindowActive && Number.isFinite(rawBandRms) && rawBandRms >= 0) {
             lastEchoMicPeakRmsRef.current = Math.max(lastEchoMicPeakRmsRef.current * 0.96, rawBandRms)
         }
@@ -4596,9 +4642,13 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     noAec: noAecMode,
                     activePostEchoWindow,
                     companionFloorRms: noiseGateRef.current.getCompanionBargeInFloorRms({ noAec: noAecMode }),
+                    playbackActive: Boolean(playbackRef.current?.isActive),
                 }
             )
             customerBargeInActiveRef.current = bgStep.bargeInLatched
+            if (!bgStep.suppressed && !bgStep.bargeInLatched) {
+                pbActive = false
+            }
 
             if (bgStep.suppressed) {
                 // Congelar adaptación del AGC durante eco suprimido para que la voz de Kore no hunda ni infle agcGain/agcNoiseFloorRms

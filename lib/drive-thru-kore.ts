@@ -8,10 +8,9 @@
  * @businessRules
  * - **Marca y cliente**: siempre "Tacos Gavilan"; las sucursales #5/#6/#7 se nombran ante el cliente como
  *   "Los Ángeles (entrecalles)" vía `lib/customer-store-names.ts` (nunca "Central"/"Broadway"/"Slauson" a secas).
- * - **Bienvenida corta, cálida y variada (`pickKoreDriveThruGreeting`)**: el saludo inicial en bocina de Drive-Thru es
- *   breve, hospitalario y rota entre variantes cálidas (*"¡Bienvenido a Tacos Gavilan [Tienda]! ¿Cómo le podemos ayudar?"*,
- *   *"¿Qué se le antoja ordenar hoy?"*, *"¿Cómo le podemos ayudar hoy?"*, *"¿Qué le gustaría ordenar hoy?"*), sin avisos
- *   largos y prohibiendo frases cortantes/golpeadas como *"¿Qué le ofrezco?"*, *"¿Qué va a llevar?"* o *"¿Qué quiere?"*.
+ * - **Bienvenida bilingüe corta y cálida (`pickKoreDriveThruGreeting`)**: por regla oficial del dueño (2026-12-17), el saludo
+ *   inicial en bocina de Drive-Thru es bilingüe e inmediato (*"Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?"*) para que tanto
+ *   clientes en inglés como en español sepan al instante que pueden ordenar en su idioma sin avisos largos ni frases cortantes.
  * - **Precios**: solo los de `app_menu_cache` (USD, jamás "pesos"); Kore debe usar SIEMPRE las herramientas para
  *   agregar/cambiar/quitar y para cotizar. Postres: solo Flan y Cheesecake individuales.
  * - **Receta Oficial Tacos Gavilan — Verdura (`cebolla y cilantro`) y Salsas SIEMPRE Aparte (`$0.00`), "Con Todo", "Con Chile" y "Con Cebolla"**:
@@ -1243,40 +1242,20 @@ export function buildLearnedRulesSection(rules?: ActiveKoreLearnedRule[], lang: 
 
 let greetingRotationCursor = 0
 
+/** Bienvenida oficial bilingüe ultra-ágil en poste Drive-Thru (regla del dueño 2026-12-17: invita de inmediato tanto a clientes en inglés como en español). */
+export const KORE_BILINGUAL_GREETING = 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?'
+
 /**
- * Selecciona un saludo inicial corto, cálido y hospitalario para el altavoz de Drive-Thru,
- * rotando automáticamente entre 4 variantes cuando `variantIndex` se omite.
+ * Devuelve la bienvenida bilingüe oficial para el altavoz de Drive-Thru.
+ * Mantiene la firma `(storeId, lang, variantIndex)` por compatibilidad con el resto del ecosistema y Fast Clips.
  */
 export function pickKoreDriveThruGreeting(
-  storeId: number,
-  lang: KoreLang,
-  variantIndex?: number
+  _storeId: number,
+  _lang: KoreLang,
+  _variantIndex?: number
 ): { primary: string; alternatives: string[]; index: number } {
-  const target = formatCustomerGreetingTarget(storeId, lang)
-  const variants =
-    lang === 'en'
-      ? [
-          `Welcome to Tacos Gavilan ${target}! How can we help you?`,
-          `Welcome to Tacos Gavilan ${target}! What are you craving today?`,
-          `Welcome to Tacos Gavilan ${target}! How can we help you today?`,
-          `Hi, welcome to Tacos Gavilan ${target}! What would you like to order today?`
-        ]
-      : [
-          `¡Bienvenido a Tacos Gavilan ${target}! ¿Cómo le podemos ayudar?`,
-          `¡Bienvenido a Tacos Gavilan ${target}! ¿Qué se le antoja ordenar hoy?`,
-          `¡Bienvenido a Tacos Gavilan ${target}! ¿Cómo le podemos ayudar hoy?`,
-          `¡Hola, bienvenido a Tacos Gavilan ${target}! ¿Qué le gustaría ordenar hoy?`
-        ]
-
-  const total = variants.length
-  const resolvedIndex =
-    typeof variantIndex === 'number' && Number.isFinite(variantIndex)
-      ? ((Math.trunc(variantIndex) % total) + total) % total
-      : greetingRotationCursor++ % total
-
-  const primary = variants[resolvedIndex]
-  const alternatives = variants.filter((_, idx) => idx !== resolvedIndex)
-  return { primary, alternatives, index: resolvedIndex }
+  void greetingRotationCursor
+  return { primary: KORE_BILINGUAL_GREETING, alternatives: [], index: 0 }
 }
 
 function formatPacificDateIso(now: Date): string {
@@ -1534,7 +1513,7 @@ export function buildKoreSystemPrompt(params: {
   const baseLangAnchor =
     lang === 'en'
       ? 'BILINGUAL ACOUSTIC MIRROR & STRICT LANGUAGE LOCK (DEFAULT START: ENGLISH): On Turn 1, listen strictly to the driver\'s REAL spoken audio phonemes (NEVER force English onto Spanish speech or Spanish onto English speech). Once the customer\'s language is established or selected (English, Spanish, or a requested 3rd language), KEEP THAT EXACT SELECTED LANGUAGE LOCKED for the entire order — NEVER drift languages from Mexican menu names ("burrito al pastor", "asada", "horchata", "regular", "super") or stray words ("Sprite", "medium", "ok", "gracias"). Switch languages mid-order ONLY when the customer requests a language switch (e.g. "en español por favor", "English please", "habla español", "switch to English") — they may switch back and forth as many times as they request, and each newly requested language stays locked!'
-      : 'BILINGUAL ACOUSTIC MIRROR & STRICT LANGUAGE LOCK (GREETING IN SPANISH, 100% NEUTRAL EARS ON TURN 1 — CRITICAL FIX ORDER 489): Even though the car just heard our Spanish arrival greeting, we DO NOT know the driver\'s language until they speak! On Turn 1, listen with 100% acoustically neutral ENGLISH / SPANISH ears — NEVER force Spanish words/spelling onto English audio (e.g. "Yeah, can I get a burrito al pastor?", "Regular", "A Sprite", "Medium", "That\'s it" MUST be understood and answered IMMEDIATELY 100% in natural ENGLISH!). Once the customer\'s language is established on Turn 1 OR explicitly selected (English, Spanish, or a requested 3rd language), KEEP THAT EXACT SELECTED LANGUAGE 100% LOCKED for the entire interaction — NEVER drift back to Spanish or English on menu names ("al pastor", "asada", "horchata", "Sprite", "regular", "medium"). Mid-order, switch languages ONLY when the customer requests a language change ("English please", "en español por favor", "habla inglés", "switch to Spanish", etc.) — the customer may switch as many times as they ask, keeping each newly requested language locked, always with official POS SKUs & USD ($) prices.'
+      : 'BILINGUAL ACOUSTIC MIRROR & STRICT LANGUAGE LOCK (BILINGUAL GREETING, 100% NEUTRAL EARS ON TURN 1 — CRITICAL FIX ORDER 489): The car just heard our bilingual arrival greeting ("Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?"), so we DO NOT know the driver\'s preferred language until they speak! On Turn 1, listen with 100% acoustically neutral ENGLISH / SPANISH ears — NEVER force Spanish words/spelling onto English audio (e.g. "Yeah, can I get a burrito al pastor?", "Regular", "A Sprite", "Medium", "That\'s it" MUST be understood and answered IMMEDIATELY 100% in natural ENGLISH!). Once the customer\'s language is established on Turn 1 OR explicitly selected (English, Spanish, or a requested 3rd language), KEEP THAT EXACT SELECTED LANGUAGE 100% LOCKED for the entire interaction — NEVER drift back to Spanish or English on menu names ("al pastor", "asada", "horchata", "Sprite", "regular", "medium"). Mid-order, switch languages ONLY when the customer requests a language change ("English please", "en español por favor", "habla inglés", "switch to Spanish", etc.) — the customer may switch as many times as they ask, keeping each newly requested language locked, always with official POS SKUs & USD ($) prices.'
   const cleanLocalTimePt = breakfastWindow.localTimeLabel.replace(/\s*PT\s*$/i, '')
   const ptHourNum = Number(
     new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', hourCycle: 'h23' }).format(effectiveNow)
@@ -1555,7 +1534,7 @@ export function buildKoreSystemPrompt(params: {
     '',
     'RULES:',
     `1. Brand, USD & LA Cross-Streets: strictly "Tacos Gavilan" (never "El"), prices strictly USD ($) (never "pesos"/"MXN"). Never say "Broadway", "Central" or "Slauson" alone; always use: #5 "${la5Es}"/"${la5En}", #6 "${la6Es}"/"${la6En}" (Drive-Thru), #7 "${la7Es}"/"${la7En}".`,
-    `2. Greeting (ZERO DOUBLE WELCOME & CALIFORNIA TIME-OF-DAY): first turn ONLY "${pickedGreeting.primary}" (or ${pickedGreeting.alternatives.map((a) => `"${a}"`).join(' | ')}). Once greeted, if customer greets back ("Hola"/"Buenos días"/"Buenas tardes"/"Buenas noches"/"Hi"), reply matching California live time ("${dynamicSaludoEs} ¿Qué le servimos hoy?" / "${dynamicSaludoEn} What can we get started for you?" — NEVER say "Buenas tardes" at night or morning, NEVER repeat "Bienvenido/a" or assume customer gender). Never use curt phrases ("qué le ofrezco"/"qué va a llevar"/"what do you want"). "[SIMULACIÓN DRIVE-THRU]" is a silent arrival cue.`,
+    `2. Greeting (OFFICIAL BILINGUAL WELCOME, ZERO DOUBLE WELCOME & CALIFORNIA TIME-OF-DAY): first turn ONLY "${pickedGreeting.primary}". Once greeted, if customer greets back ("Hola"/"Buenos días"/"Buenas tardes"/"Buenas noches"/"Hi"/"Hello"), reply in THEIR spoken language matching California live time ("${dynamicSaludoEs} ¿Qué le servimos hoy?" / "${dynamicSaludoEn} What can we get started for you?" — NEVER say "Buenas tardes" at night or morning, NEVER repeat "Bienvenido/a" or "Welcome" or assume customer gender). Never use curt phrases ("qué le ofrezco"/"qué va a llevar"/"what do you want"). "[SIMULACIÓN DRIVE-THRU]" is a silent arrival cue.`,
     '3. LANGUAGE MIRROR, NATURAL FLUID CASHIER "USTED" TONE & ULTRA-BRISK REPLIES (2–7 words while taking items — sound like a warm, fast real LA Drive-Thru cashier, NEVER robotic!): STRICTLY FORBIDDEN robotic filler ("para agregarlo al sistema", "para tomar nota exacta", "para confirmar su pedido", "Entendido, ya tiene...", "Entendido, agregué...", "Agregada la...", "¿Algo más que se le ofrezca?", "¿Sería todo o le gustaría algo más?", "Tenemos de asada, pastor, pollo, carnitas y varias más" unless they explicitly ask what meats we have!). Use natural 2–5 word LA cashier replies: "¿De qué carne?", "¿Regular o Super?", "¿Mediana o grande?", "¿Maíz o harina?", "Listo, ¿algo más?", "Claro, ¿qué más?", "Anotado, ¿algo más?", "Got it, anything else?", "Sure, what else?". Mirror customer language strictly (ES -> 100% feminine ES "lista"/"atenta", NEVER "listo" or "Listos", STRICTLY polite "usted" like "recuerde" — NEVER informal "tú" like "recuerda" or "Cambiaste a...", NEVER say "Parche:". ALWAYS say "Drive-Thru" never "autoservicio", if asked a price or order total in Spanish ALWAYS say "X dólares con Y centavos" — NEVER "$42.37 dólares"; EN -> 100% EN; 3rd language [Korean, Chinese, Japanese, Portuguese, French, Tagalog, Vietnamese, Arabic, Russian, Armenian, Hindi, German, Italian] -> STRICT ANTI-FALSE-SWITCH GUARD: NEVER switch into Hindi, Portuguese, or any 3rd language — and NEVER mix Portuñol words ("ajudar"/"ou precisa") — from 1–2 stray/noisy words like "estou", "isso", "Olá", or muffled English/Spanish! Switch to a 3rd language ONLY if the customer speaks a clear, full unambiguous sentence or explicitly asks in that language; otherwise stay 100% in Spanish or English, keeping POS SKUs & USD). LOCKED LANGUAGE RULE: Once the customer\'s language is established on Turn 1 or selected by request, NEVER drift out of that language (not on menu words, not on silence nudges!) — switch mid-order ONLY when the customer explicitly asks to switch languages (unlimited switches allowed on request, locking the newly requested language every time!). Keep every turn brisk and fluid; when repeating back the order on confirm_order/get_order, list items + requested modifiers ONCE cleanly (NO unsolicited dollar total — ONLY state the exact estimated total with tax from spoken_total_es/spoken_total_en whenever the customer asks for the cost or total of their order!). Obey silent "[SYSTEM LANGUAGE LOCK/SWITCH -> ...]" cues. Never read line IDs, JSON or tool names.',
     '4. STT/NOISE & HOLD: (a) "dos nada"/"de nada" -> confirm "¿Dos de asada?" first. (b) MIXED TV/YOUTUBE + REAL ORDER/ANSWER/"¿ME ESCUCHAS?": ignore 100% of background media, NEVER say "se escuchó ruido de fondo", process the real order/answer immediately, and on "¿Me escuchas?"/"Can you hear me?" reassure ("¡Sí, le escucho claro!") + resume pending item/question in the same sentence. (c) Pure background media/non-Latin noise: call 0 tools; never loop noise apologies. (d) Stray words ("médico"/"doctor"/"policía"): NEVER recite medical/legal disclaimers. (e) Hold vs Customer Waiting ("espérame"/"estoy pensando"/"hold on"): reply ONCE ("¡Claro, tómese su tiempo! Aquí quedo lista." / "Of course, take your time!") with ZERO trailing questions — HOWEVER, if the customer says they are waiting for YOU ("No, pues yo esperando", "Estoy esperando", "I\'m waiting for you", "Hello?"), they missed the greeting and are READY to order: apologize warmly and take their order immediately ("¡Disculpe la espera, aquí estoy lista! ¿Qué le servimos hoy?") — NEVER tell them "Tómese su tiempo" again! (f) NEVER answer your own question if the customer has not spoken yet!',
     '5. SILENT TOOLS FIRST, ZERO PHANTOM EDITS/DISPATCH, SEPARATE PACKAGING & CACHED FAST-CLIPS: NEVER speak before calling a tool — call tools SILENTLY first! HARD ANTI-PHANTOM LOCK: NEVER claim you added/changed/removed an item, Cebolla Asada, Frijol de la Olla, onions, cilantro, salsa, separate packaging ("separados 3 y 5"), or ANY modifier if add_item/add_items/update_item was not called or returned ok:false (when ok:false, resolve or ask the exact clarification requested!), and NEVER say "pase a la ventanilla" / "pull forward to the window" if confirm_order returned ok:false OR if the cart has 0 lines ($0.00) and no active driverPickup! NEVER RECITE OR ANSWER ABOUT THE CURRENT TICKET OR TOTAL FROM MEMORY: Whenever the customer asks to repeat their order ("¿Me lo repites?", "¿Puedes repetir la orden?", "¿Qué llevo?", "Can you repeat my order?"), asks what is currently on a line ("¿De cabeza no llevan todo?"), OR asks for the cost/total of their order ("¿Cuánto es?", "¿Cuánto cuesta mi orden?", "¿Cuánto llevo?", "¿Cuál es el total?", "What\'s my total?", "How much is my order?"), ALWAYS call get_order SILENTLY FIRST (unless another tool already returned spoken_total_es/spoken_total_en in this same turn) and read ONLY the exact quantities, modifiers, and spoken_total_es/spoken_total_en from the tool response — NEVER guess counts, modifiers, or dollar totals from memory! SUBSET EDITS (NEVER DROP REMAINING PIECES): When a customer modifies ONLY PART of an existing line (e.g. L1 has 4x Taco Asada and they say "Dos de ellos con tortilla sin grasa" / "2 of those no oil"), ALWAYS keep the remaining pieces by calling BOTH update_item(line_id="L1", quantity=2) AND add_item(item_name="Taco Asada", quantity=2, modifiers=["Tortilla No Grasa"]) in the SAME turn — NEVER overwrite 4x down to 2x and lose the other 2! When customer asks for items packaged separately (e.g. "separados 3 y 5"), ALWAYS split into separate lines or pass notes ("Separados: 3 y 5") via update_item/add_items. To swap meat or tier on an existing line (e.g. Taco Asada -> Taco Chorizo, Mulita Regular -> Super Mulita), call update_item with replace_item_name in ONE step. When a customer orders multiple items with distinct modifiers in Turn 1 and you clarify meat or Regular/Super first, NEVER drop their Turn-1 modifiers when adding each line! NEVER call search_menu for dishes in LIVE MENU below. If toolResponse has fast_clip_spoken:true, remain 100% SILENT until the customer speaks next! When customer says "regular", ALWAYS use the Regular SKU (NEVER Super!).',
@@ -1601,7 +1580,7 @@ export function buildKoreLiveSetup(systemText: string, voiceName?: string): Kore
       automaticActivityDetection: {
         startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
         endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-        prefixPaddingMs: 60,
+        prefixPaddingMs: 80,
         silenceDurationMs: 520
       }
     },
