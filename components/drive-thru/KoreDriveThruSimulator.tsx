@@ -514,7 +514,7 @@ export function buildKoreInactivityNudgeCue(
         return `[SYSTEM INACTIVITY NUDGE -> ${thirdLang.nameEn.toUpperCase()} (${thirdLang.code})] Customer has been quiet. Say ONE very brief, warm line 100% in ${thirdLang.nameEn} letting them know you are listening and ready to take their order. Do NOT add or confirm any item.`
     }
     if (initialRegreet) {
-        return '[SYSTEM INITIAL RE-GREET — BILINGUAL] The customer has not spoken yet (they may have missed the first greeting while rolling down their window, and we do not know yet if they prefer English or Spanish). Say ONE brief, warm bilingual greeting inviting them to order right now: "Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?" Do NOT say "take your time" and do NOT add or confirm any item.'
+        return '[SYSTEM INITIAL RE-GREET — BILINGUAL] The customer has not spoken yet (they may have missed the first greeting while rolling down their window, and we do not know yet if they prefer English or Spanish). Say ONE brief, warm bilingual greeting inviting them to order right now: "Welcome to Tacos Gavilan, how can I help you? ¿Cómo te puedo ayudar?" Do NOT say "take your time" and do NOT add or confirm any item.'
     }
     if (lang === 'en') {
         return '[SYSTEM INACTIVITY NUDGE — ENGLISH ONLY] The customer has been silent for 40 seconds. Say ONE very brief, warm line 100% in ENGLISH (e.g., "Take your time, I am right here whenever you are ready."). Do NOT add or confirm any item.'
@@ -1879,14 +1879,14 @@ const WS_BACKPRESSURE_BYTES = 512 * 1024
 
 /** Señal de llegada del carro cuando no hay saludo pregrabado en caché (saludo oficial bilingüe del dueño). */
 const ARRIVAL_CUE: Record<KoreLang, string> = {
-    es: '[DRIVE-THRU ARRIVAL] A customer just pulled up to the speaker. Greet them NOW with the exact bilingual greeting: "Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?"',
-    en: '[DRIVE-THRU ARRIVAL] A customer just pulled up to the speaker. Greet them NOW with the exact bilingual greeting: "Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?"',
+    es: '[DRIVE-THRU ARRIVAL] A customer just pulled up to the speaker. Greet them NOW with the exact bilingual greeting: "Welcome to Tacos Gavilan, how can I help you? ¿Cómo te puedo ayudar?"',
+    en: '[DRIVE-THRU ARRIVAL] A customer just pulled up to the speaker. Greet them NOW with the exact bilingual greeting: "Welcome to Tacos Gavilan, how can I help you? ¿Cómo te puedo ayudar?"',
 }
 
 /** Contexto inicial fonéticamente neutral bilingüe (ES/EN) inyectado en `clientContent` junto al saludo pregrabado bilingüe. */
 export const KORE_SEEDED_GREETING_CUE: Record<'es' | 'en', string> = {
-    es: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded bilingual greeting ("Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?") shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing Spanish words onto English audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
-    en: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded bilingual greeting ("Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?") shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing English words onto Spanish audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
+    es: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded bilingual greeting ("Welcome to Tacos Gavilan, how can I help you? ¿Cómo te puedo ayudar?") shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing Spanish words onto English audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
+    en: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded bilingual greeting ("Welcome to Tacos Gavilan, how can I help you? ¿Cómo te puedo ayudar?") shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing English words onto Spanish audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
 }
 
 /** Directiva silenciosa para conmutar o bloquear idioma en caliente (solo cuando Kore no está reproduciendo audio). */

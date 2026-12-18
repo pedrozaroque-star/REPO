@@ -9,7 +9,7 @@
  * - **Marca y cliente**: siempre "Tacos Gavilan"; las sucursales #5/#6/#7 se nombran ante el cliente como
  *   "Los Ángeles (entrecalles)" vía `lib/customer-store-names.ts` (nunca "Central"/"Broadway"/"Slauson" a secas).
  * - **Bienvenida bilingüe corta y cálida (`pickKoreDriveThruGreeting`)**: por regla oficial del dueño (2026-12-17), el saludo
- *   inicial en bocina de Drive-Thru es bilingüe e inmediato (*"Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?"*) para que tanto
+ *   inicial en bocina de Drive-Thru es bilingüe e inmediato (*"Welcome to Tacos Gavilan, how can I help you? ¿Cómo te puedo ayudar?"*) para que tanto
  *   clientes en inglés como en español sepan al instante que pueden ordenar en su idioma sin avisos largos ni frases cortantes.
  * - **Precios**: solo los de `app_menu_cache` (USD, jamás "pesos"); Kore debe usar SIEMPRE las herramientas para
  *   agregar/cambiar/quitar y para cotizar. Postres: solo Flan y Cheesecake individuales.
@@ -1243,7 +1243,7 @@ export function buildLearnedRulesSection(rules?: ActiveKoreLearnedRule[], lang: 
 let greetingRotationCursor = 0
 
 /** Bienvenida oficial bilingüe ultra-ágil en poste Drive-Thru (regla del dueño 2026-12-17: invita de inmediato tanto a clientes en inglés como en español). */
-export const KORE_BILINGUAL_GREETING = 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?'
+export const KORE_BILINGUAL_GREETING = 'Welcome to Tacos Gavilan, how can I help you? ¿Cómo te puedo ayudar?'
 
 /**
  * Devuelve la bienvenida bilingüe oficial para el altavoz de Drive-Thru.
@@ -1513,7 +1513,7 @@ export function buildKoreSystemPrompt(params: {
   const baseLangAnchor =
     lang === 'en'
       ? 'BILINGUAL ACOUSTIC MIRROR & STRICT LANGUAGE LOCK (DEFAULT START: ENGLISH): On Turn 1, listen strictly to the driver\'s REAL spoken audio phonemes (NEVER force English onto Spanish speech or Spanish onto English speech). Once the customer\'s language is established or selected (English, Spanish, or a requested 3rd language), KEEP THAT EXACT SELECTED LANGUAGE LOCKED for the entire order — NEVER drift languages from Mexican menu names ("burrito al pastor", "asada", "horchata", "regular", "super") or stray words ("Sprite", "medium", "ok", "gracias"). Switch languages mid-order ONLY when the customer requests a language switch (e.g. "en español por favor", "English please", "habla español", "switch to English") — they may switch back and forth as many times as they request, and each newly requested language stays locked!'
-      : 'BILINGUAL ACOUSTIC MIRROR & STRICT LANGUAGE LOCK (BILINGUAL GREETING, 100% NEUTRAL EARS ON TURN 1 — CRITICAL FIX ORDER 489): The car just heard our bilingual arrival greeting ("Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?"), so we DO NOT know the driver\'s preferred language until they speak! On Turn 1, listen with 100% acoustically neutral ENGLISH / SPANISH ears — NEVER force Spanish words/spelling onto English audio (e.g. "Yeah, can I get a burrito al pastor?", "Regular", "A Sprite", "Medium", "That\'s it" MUST be understood and answered IMMEDIATELY 100% in natural ENGLISH!). Once the customer\'s language is established on Turn 1 OR explicitly selected (English, Spanish, or a requested 3rd language), KEEP THAT EXACT SELECTED LANGUAGE 100% LOCKED for the entire interaction — NEVER drift back to Spanish or English on menu names ("al pastor", "asada", "horchata", "Sprite", "regular", "medium"). Mid-order, switch languages ONLY when the customer requests a language change ("English please", "en español por favor", "habla inglés", "switch to Spanish", etc.) — the customer may switch as many times as they ask, keeping each newly requested language locked, always with official POS SKUs & USD ($) prices.'
+      : 'BILINGUAL ACOUSTIC MIRROR & STRICT LANGUAGE LOCK (BILINGUAL GREETING, 100% NEUTRAL EARS ON TURN 1 — CRITICAL FIX ORDER 489): The car just heard our bilingual arrival greeting ("Welcome to Tacos Gavilan, how can I help you? ¿Cómo te puedo ayudar?"), so we DO NOT know the driver\'s preferred language until they speak! On Turn 1, listen with 100% acoustically neutral ENGLISH / SPANISH ears — NEVER force Spanish words/spelling onto English audio (e.g. "Yeah, can I get a burrito al pastor?", "Regular", "A Sprite", "Medium", "That\'s it" MUST be understood and answered IMMEDIATELY 100% in natural ENGLISH!). Once the customer\'s language is established on Turn 1 OR explicitly selected (English, Spanish, or a requested 3rd language), KEEP THAT EXACT SELECTED LANGUAGE 100% LOCKED for the entire interaction — NEVER drift back to Spanish or English on menu names ("al pastor", "asada", "horchata", "Sprite", "regular", "medium"). Mid-order, switch languages ONLY when the customer requests a language change ("English please", "en español por favor", "habla inglés", "switch to Spanish", etc.) — the customer may switch as many times as they ask, keeping each newly requested language locked, always with official POS SKUs & USD ($) prices.'
   const cleanLocalTimePt = breakfastWindow.localTimeLabel.replace(/\s*PT\s*$/i, '')
   const ptHourNum = Number(
     new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', hourCycle: 'h23' }).format(effectiveNow)
