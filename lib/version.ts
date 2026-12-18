@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.52.0',
-    versionNumber: '2.52.0',
+    version: 'v2.53.0',
+    versionNumber: '2.53.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.52.0',
-    labelEn: 'December 2026 • SM TEG v2.52.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.53.0',
+    labelEn: 'December 2026 • SM TEG v2.53.0',
     brand: 'SM TEG',
     lastUpdated: '2026-12-17'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.53.0',
+        date: '17-Dic-2026',
+        titleEs: 'Actividades & Procedimientos Escalado a las 15 Sucursales (ALL + Tabletas 24/7 + Horarios por Cierre + 2 Migraciones), Kore Teléfono Edge v38 LIVE (Auditoría 550 Llamadas + Modal "Ver llamada" + Panel Nativo PC), Kore Drive-Thru 40k Tickets/Orden 489/Anti-Jugos y Basecamp Replicar Tarea Inteligente (115.6h)',
+        titleEn: 'Activities & Procedures 15-Store Chain-Wide Scale (ALL + 24/7 Tablets + Closing Anchors + 2 Migrations), Kore AI Phone Edge v38 LIVE (550-Call Audit + "Ver llamada" Modal + Native PC Panel), Kore Drive-Thru 40k Tickets/Order 489/Anti-Juice & Basecamp Smart Replicar Tarea (115.6h)',
+        highlightsEs: [
+            'Actividades & Procedimientos Escalado a las 15 Sucursales ALL (de09a008 & 0c67b33e — 23 archivos + migraciones 20261217221216 y 20261217230606 + anclas de cierre): graduación del piloto Slauson a toda la cadena, anclaje de 9 tareas nocturnas al cierre real de cada sucursal y Temperaturas PM fija, blindaje 24/7 de tabletas (REPLICA IDENTITY FULL), RPC get_station_assignments_revisions_bundle para ci_small y envío de puestos/actividades por correo solo en tiendas configuradas',
+            'Kore Contestadora Telefónica Edge v38 LIVE, Modal "Ver llamada" & Panel Nativo de Recados PC (96c5f5bf & 2b6c0448 — 16 archivos): nuevo modal PhoneCallTranscriptModal.tsx con SurpriseLoader y entrecalles Los Ángeles desde recados y notas Blindaje Delivery en PC, reorganización nativa SM TEG de PhoneCallbackAlertBanner.tsx, endurecimiento basado en auditoría de 550 llamadas reales (regla oficial de frijoles molidos con manteca vs. enteros con aceite vegetal) y despliegue en vivo de phone-live-bridge v38 ACTIVE',
+            'Kore Drive-Thru 40k Tickets Toast, Fluidez 1 Paso, Candado Idioma Orden 489 & Anti-Jugos (2dd4e34e, 9b161cd7 & 5f34c93c): patrones reales de customización de 40,000 tickets históricos Toast, cierre fluido en 1 paso y readback natural en español; oídos bilingües neutros Turno 1 con candado estricto + cambios ilimitados a petición y gate de voz suave 0.0040; prohibición de jugos inexistentes con guardia ASR "Es todo" ↔ "Tres jugos" y fix de solapamiento de micrófono en nudge de 15s',
+            'Basecamp Replicar Tarea Inteligente (05a8a505 — lib/basecamp-task-title.ts & ToolTodos.tsx) & Consolidado Diciembre 2026: auto-detección de tienda del manager (sin prefijo LA en Broadway/Central), selector de sucursal o texto libre para supervisores/admin, y Diciembre 2026 actualizado a 115.6h en 16 días activos (228/228 RLS, 33 migraciones Dic, 48 crons, Edge v38)'
+        ],
+        highlightsEn: [
+            'Activities & Procedures 15-Store Chain-Wide Scale ALL (de09a008 & 0c67b33e — 23 files + migrations 20261217221216 & 20261217230606 + closing anchors): graduated Slauson pilot to all 15 branches, anchored 9 overnight tasks to each store closing hour + fixed PM temp check, 24/7 tablet hardening (REPLICA IDENTITY FULL), ci_small-safe get_station_assignments_revisions_bundle RPC & smart schedule email filter for configured stores only',
+            'Kore AI Phone Agent Edge v38 LIVE, "Ver llamada" Transcript Modal & Native PC Callback Panel (96c5f5bf & 2b6c0448 — 16 files): added PhoneCallTranscriptModal.tsx with SurpriseLoader & LA cross-streets on Store PC callback/Delivery note alerts, reorganized PhoneCallbackAlertBanner.tsx into native SM TEG UI, hardened phone-live-bridge from a 550-call audit (verified refried beans lard vs. whole beans vegetable oil truth) & deployed phone-live-bridge v38 ACTIVE',
+            'Kore Drive-Thru 40k Historical Toast Tickets, 1-Step Fluid Close, Order 489 Language Lock & Anti-Juice Shield (2dd4e34e, 9b161cd7 & 5f34c93c): mined real customization patterns from 40,000 Toast tickets, tuned HME listening with 1-step close & natural Spanish readback; shipped neutral Turn-1 bilingual ears, strict language lock with unlimited user-requested switches & 0.0040 soft-voice gate; forbade non-existent juices with "Es todo" ↔ "Tres jugos" ASR guard & fixed 15s idle nudge mic overlap',
+            'Basecamp Smart Store Replicar Tarea (05a8a505 — lib/basecamp-task-title.ts & ToolTodos.tsx) & December 2026 Ledger: auto-rewrites duplicated task title to logged-in manager branch (stripping LA prefix on Broadway/Central), adds store picker/custom title for supervisors & admins, and updates December 2026 to 115.6h across 16 active days (228/228 RLS, 33 Dec migrations, 48 crons, Edge v38)'
+        ]
+    },
     {
         version: 'v2.52.0',
         date: '17-Dic-2026',
