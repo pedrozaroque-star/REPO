@@ -54,7 +54,7 @@ import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
 import {
     Timer, Trophy, Zap, Car, AlertTriangle, TrendingUp, Clock,
     ChevronLeft, ChevronRight, Search, Download, BarChart3, Calendar,
-    ArrowUp, ArrowDown, Minus, Maximize, Minimize, ArrowLeft, Bot
+    ArrowUp, ArrowDown, Minus, Maximize, Minimize, ArrowLeft, Bot, Headphones
 } from 'lucide-react'
 
 // ─────────────────────────────────────────────────────────
@@ -164,7 +164,7 @@ const DT_STORES = sortStoresAlphabetically(
     (s) => s.name
 )
 
-type TabId = 'leaderboard' | 'timeline' | 'lookup' | 'reports' | 'kore'
+type TabId = 'leaderboard' | 'timeline' | 'lookup' | 'reports' | 'kore' | 'audios'
 
 /** Simulador de voz Kore (Gemini Live): solo navegador (mic/WebSocket/AudioWorklet) → ssr:false */
 function KoreLoadingFallback() {
@@ -178,6 +178,25 @@ const KoreDriveThruSimulator = dynamic(() => import('@/components/drive-thru/Kor
     ssr: false,
     loading: () => <KoreLoadingFallback />,
 })
+
+const KorePrivateAudioVault = dynamic(() => import('@/components/drive-thru/KorePrivateAudioVault'), {
+    ssr: false,
+    loading: () => <KoreLoadingFallback />,
+})
+
+function isCarlosExclusiveAudioUser(): boolean {
+    if (typeof window === 'undefined') return false
+    try {
+        const raw = window.localStorage.getItem('teg_user')
+        if (!raw) return false
+        const parsed = JSON.parse(raw)
+        const email = String(parsed?.email || '').trim().toLowerCase()
+        const id = String(parsed?.id ?? '').trim()
+        return email === 'carlos@tacosgavilan.com' || id === '25'
+    } catch {
+        return false
+    }
+}
 
 // ─────────────────────────────────────────────────────────
 // Funciones helper
@@ -312,11 +331,15 @@ function resolveInitialDriveThruTab(
         return null
     }
     const tabParam = getParam('tab')
+    const audiosParam = getParam('audios')
     const laneParam = getParam('lane')
     const cashierParam = getParam('cashier')
     const kioskParam = getParam('kiosk')
     const storeParam = getParam('store')
 
+    if ((tabParam === 'audios' || audiosParam === '1') && isCarlosExclusiveAudioUser()) {
+        return 'audios'
+    }
     if (
         tabParam === 'kore' ||
         cashierParam === '1' ||
@@ -342,6 +365,18 @@ function DriveThruContent() {
 
     // ─── State global ───
     const [activeTab, setActiveTab] = useState<TabId>(() => resolveInitialDriveThruTab(searchParams))
+    const [isCarlosAudioViewer, setIsCarlosAudioViewer] = useState<boolean>(false)
+    useEffect(() => {
+        const allowed = isCarlosExclusiveAudioUser()
+        setIsCarlosAudioViewer(allowed)
+        const tabP = searchParams.get('tab')
+        const audP = searchParams.get('audios')
+        if (allowed && (tabP === 'audios' || audP === '1')) {
+            setActiveTab('audios')
+        } else if (!allowed) {
+            setActiveTab(prev => (prev === 'audios' ? 'leaderboard' : prev))
+        }
+    }, [searchParams])
     const hasKioskOrCashierParam = (() => {
         if (searchParams.get('kiosk') === '1' || searchParams.get('cashier') === '1') return true
         if (typeof window !== 'undefined' && window.location?.search) {
@@ -785,6 +820,7 @@ function DriveThruContent() {
         { id: 'lookup', icon: <Search size={16} />, label: t('drive_thru.lookup') },
         { id: 'reports', icon: <BarChart3 size={16} />, label: t('drive_thru.reports') },
         { id: 'kore', icon: <Bot size={16} />, label: t('drive_thru.kore_tab') },
+        ...(isCarlosAudioViewer ? [{ id: 'audios' as TabId, icon: <Headphones size={16} />, label: t('drive_thru.audios_tab') }] : []),
     ]
 
     // Click en tienda del leaderboard → Consultar Orden (Lookup)
@@ -1970,6 +2006,24 @@ function DriveThruContent() {
                             </div>
                         )}
                         <KoreDriveThruSimulator defaultStoreExternalId={searchParams.get('store')} />
+                    </div>
+                )}
+
+                {/* TAB 6: BÓVEDA PRIVADA DE AUDIOS TORRE 1 (EXCLUSIVO CARLOS) */}
+                {activeTab === 'audios' && isCarlosAudioViewer && (
+                    <div className="space-y-4">
+                        {!isFullscreen && (
+                            <div className="flex items-center justify-between">
+                                <button
+                                    onClick={() => setActiveTab('kore')}
+                                    className="inline-flex items-center gap-2 text-sm sm:text-base font-bold text-orange-600 dark:text-orange-400 hover:text-orange-700 dark:hover:text-orange-300 transition-colors cursor-pointer group"
+                                >
+                                    <ArrowLeft size={18} className="transition-transform group-hover:-translate-x-1" />
+                                    <span>{t('drive_thru.kore_tab')}</span>
+                                </button>
+                            </div>
+                        )}
+                        <KorePrivateAudioVault />
                     </div>
                 )}
 
