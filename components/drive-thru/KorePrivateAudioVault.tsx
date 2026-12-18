@@ -1,10 +1,10 @@
 /**
  * @module components/drive-thru/KorePrivateAudioVault
- * @description Bóveda privada de audios reales de Drive-Thru (Torre 1 / Torre 2) exclusiva para Carlos Velázquez
- * (`carlos@tacosgavilan.com`, `id = 25`) integrada dentro del mismo módulo `/drive-thru?tab=audios`.
+ * @description Bóveda privada de audios reales de Drive-Thru (Torre 1 / Torre 2) exclusiva para Roque (admin)
+ * (`roque@tacosgavilan.com`, `id = 47`) integrada dentro del mismo módulo `/drive-thru?tab=audios`.
  *
  * @businessRules
- * - **Exclusivo de Carlos**: oculto en UI para cualquier otro usuario y protegido en backend con `403 Forbidden`
+ * - **Exclusivo de Roque (admin)**: oculto en UI para cualquier otro usuario y protegido en backend con `403 Forbidden`
  *   en `GET /api/drive-thru/kore/audio-vault`.
  * - **Día laboral oficial Tacos Gavilan (`America/Los_Angeles`)**: `06:00 AM` a `05:59 AM` del día siguiente.
  * - **Diseño nativo SM TEG (claro)** + `<SurpriseLoader />` obligatorio + 100% bilingüe ES/EN vía `useLanguage()`.
@@ -36,6 +36,7 @@ import {
   Mic,
   Search,
   AlertCircle,
+  Loader2,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
@@ -67,6 +68,7 @@ interface TranscriptLine {
 interface ActiveAudioPlayback {
   item: AudioVaultListItem
   signedUrl: string
+  downloadUrl: string
   recordingTranscript: TranscriptLine[]
   koreTranscript: TranscriptLine[]
 }
@@ -111,7 +113,7 @@ function formatCentsUsd(cents: number | null): string {
   return `$${(cents / 100).toFixed(2)}`
 }
 
-export function isCarlosPrivateAudioVaultViewer(): boolean {
+export function isRoquePrivateAudioVaultViewer(): boolean {
   if (typeof window === 'undefined') return false
   try {
     const raw = window.localStorage.getItem('teg_user')
@@ -119,7 +121,7 @@ export function isCarlosPrivateAudioVaultViewer(): boolean {
     const parsed = JSON.parse(raw)
     const email = String(parsed?.email || '').trim().toLowerCase()
     const id = String(parsed?.id ?? '').trim()
-    return email === 'carlos@tacosgavilan.com' || id === '25'
+    return email === 'roque@tacosgavilan.com' || id === '47'
   } catch {
     return false
   }
@@ -135,6 +137,7 @@ export default function KorePrivateAudioVault() {
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
   const [loadingAudioPath, setLoadingAudioPath] = useState<string | null>(null)
+  const [downloadingAudioPath, setDownloadingAudioPath] = useState<string | null>(null)
   const [activePlayback, setActivePlayback] = useState<ActiveAudioPlayback | null>(null)
   const [playbackRate, setPlaybackRate] = useState<number>(1)
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -201,6 +204,7 @@ export default function KorePrivateAudioVault() {
       setActivePlayback({
         item,
         signedUrl: data.signedUrl,
+        downloadUrl: data.downloadUrl || data.signedUrl,
         recordingTranscript: Array.isArray(data.recording?.transcript) ? data.recording.transcript : [],
         koreTranscript: Array.isArray(data.pairedKore?.transcript) ? data.pairedKore.transcript : [],
       })
@@ -208,6 +212,35 @@ export default function KorePrivateAudioVault() {
       setError(err?.message || t('drive_thru.audios_play_error'))
     } finally {
       setLoadingAudioPath(null)
+    }
+  }
+
+  const handleDownloadItem = async (item: AudioVaultListItem) => {
+    setDownloadingAudioPath(item.audioPath)
+    setError(null)
+    try {
+      const params = new URLSearchParams({
+        mode: 'download',
+        audioPath: item.audioPath,
+      })
+      const res = await fetch(`/api/drive-thru/kore/audio-vault?${params.toString()}`, {
+        headers: getAuthHeaders(),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data?.downloadUrl) {
+        throw new Error(data?.error || t('drive_thru.audios_play_error'))
+      }
+      const a = document.createElement('a')
+      a.href = data.downloadUrl
+      a.download = item.fileName
+      a.rel = 'noopener noreferrer'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+    } catch (err: any) {
+      setError(err?.message || t('drive_thru.audios_play_error'))
+    } finally {
+      setDownloadingAudioPath(null)
     }
   }
 
@@ -413,9 +446,8 @@ export default function KorePrivateAudioVault() {
                 </button>
               ))}
               <a
-                href={activePlayback.signedUrl}
+                href={activePlayback.downloadUrl}
                 download={activePlayback.item.fileName}
-                target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50"
               >
@@ -524,6 +556,7 @@ export default function KorePrivateAudioVault() {
             {filteredItems.map((item) => {
               const isSelected = activePlayback?.item.audioPath === item.audioPath
               const isBusy = loadingAudioPath === item.audioPath
+              const isDownloading = downloadingAudioPath === item.audioPath
               return (
                 <div
                   key={item.audioPath}
@@ -583,6 +616,16 @@ export default function KorePrivateAudioVault() {
                         )}
                       </div>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadItem(item)}
+                      disabled={isDownloading}
+                      title={t('drive_thru.audios_download_wav')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isDownloading ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                      <span>{t('drive_thru.audios_download_wav')}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handlePlayItem(item)}

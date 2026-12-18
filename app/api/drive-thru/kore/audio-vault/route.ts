@@ -1,12 +1,12 @@
 /**
  * @module api/drive-thru/kore/audio-vault
  * @description Bóveda privada de grabaciones reales de Drive-Thru (`order-ready-tts/dt-training/...wav`)
- * y transcripciones emparejadas (Audio Real vs. Kore IA en vivo), restringida EXCLUSIVAMENTE a Carlos Velázquez
- * (`carlos@tacosgavilan.com`, `user_id = 25`) dentro del mismo módulo `/drive-thru`.
+ * y transcripciones emparejadas (Audio Real vs. Kore IA en vivo), restringida EXCLUSIVAMENTE a Roque (admin)
+ * (`roque@tacosgavilan.com`, `user_id = 47`) dentro del mismo módulo `/drive-thru`.
  *
  * @businessRules
- * - **Acceso estrictamente exclusivo a Carlos**: exige sesión JWT válida vía `authorizePhoneModuleRequest`
- *   y verifica `email === 'carlos@tacosgavilan.com'` o `id === '25'`; cualquier otro usuario (incluidos otros
+ * - **Acceso estrictamente exclusivo a Roque (admin)**: exige sesión JWT válida vía `authorizePhoneModuleRequest`
+ *   y verifica `email === 'roque@tacosgavilan.com'` o `id === '47'`; cualquier otro usuario (incluidos otros
  *   admins/managers) recibe `403 Forbidden`.
  * - **Día laboral oficial Tacos Gavilan (`America/Los_Angeles`)**: de `06:00:00 AM` del día `date` hasta
  *   `05:59:59 AM` del día siguiente (maneja PST/PDT automáticamente).
@@ -36,8 +36,8 @@ export const maxDuration = 30
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
 const STORAGE_BUCKET = 'order-ready-tts'
-const CARLOS_EXCLUSIVE_EMAIL = 'carlos@tacosgavilan.com'
-const CARLOS_EXCLUSIVE_USER_ID = '25'
+const ROQUE_EXCLUSIVE_EMAIL = 'roque@tacosgavilan.com'
+const ROQUE_EXCLUSIVE_USER_ID = '47'
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SAFE_AUDIO_PATH_RE = /^dt-training\/[A-Z0-9_-]{2,24}\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_.-]{3,120}\.wav$/
@@ -50,11 +50,11 @@ const DT_STORE_CODES: Readonly<Record<number, string>> = {
   15: 'SOUTHGATE',
 }
 
-export function isCarlosExclusiveAudioVaultUser(user: Pick<PhoneAuthorizedUser, 'id' | 'email'> | null | undefined): boolean {
+export function isRoqueExclusiveAudioVaultUser(user: Pick<PhoneAuthorizedUser, 'id' | 'email'> | null | undefined): boolean {
   if (!user) return false
   const email = String(user.email || '').trim().toLowerCase()
   const id = String(user.id || '').trim()
-  return email === CARLOS_EXCLUSIVE_EMAIL || id === CARLOS_EXCLUSIVE_USER_ID
+  return email === ROQUE_EXCLUSIVE_EMAIL || id === ROQUE_EXCLUSIVE_USER_ID
 }
 
 function getPacificBusinessDateIso(now = new Date()): string {
@@ -169,7 +169,7 @@ export async function GET(request: NextRequest) {
   if (!auth.authorized || !auth.user) {
     return auth.response || NextResponse.json({ error: 'No autenticado.' }, { status: 401, headers: NO_STORE_HEADERS })
   }
-  if (!isCarlosExclusiveAudioVaultUser(auth.user)) {
+  if (!isRoqueExclusiveAudioVaultUser(auth.user)) {
     return NextResponse.json(
       { error: 'Acceso restringido: esta bóveda de audios es privada.' },
       { status: 403, headers: NO_STORE_HEADERS }
@@ -178,6 +178,35 @@ export async function GET(request: NextRequest) {
 
   const sp = request.nextUrl.searchParams
   const mode = (sp.get('mode') || 'list').trim().toLowerCase()
+
+  // ─── MODO 0: DESCARGA DIRECTA DE 1 AUDIO WAV BAJO DEMANDA (Content-Disposition: attachment) ───
+  if (mode === 'download') {
+    const rawPath = (sp.get('audioPath') || '').trim()
+    if (!rawPath || !SAFE_AUDIO_PATH_RE.test(rawPath)) {
+      return NextResponse.json({ error: 'Ruta de audio inválida.' }, { status: 400, headers: NO_STORE_HEADERS })
+    }
+    const fileName = rawPath.split('/').pop() || 'drive_thru_audio.wav'
+    const dlRes = await supabaseAdmin.storage
+      .from(STORAGE_BUCKET)
+      .createSignedUrl(rawPath, 3600, { download: fileName })
+
+    if (dlRes.error || !dlRes.data?.signedUrl) {
+      return NextResponse.json(
+        { error: dlRes.error?.message || 'No se pudo generar el enlace de descarga.' },
+        { status: 404, headers: NO_STORE_HEADERS }
+      )
+    }
+
+    return NextResponse.json(
+      {
+        ok: true,
+        audioPath: rawPath,
+        fileName,
+        downloadUrl: dlRes.data.signedUrl,
+      },
+      { headers: NO_STORE_HEADERS }
+    )
+  }
 
   // ─── MODO 1: REPRODUCIR 1 AUDIO BAJO DEMANDA (+ TRANSCRIPCIÓN REAL Y DE KORE) ───
   if (mode === 'play') {
@@ -219,8 +248,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Ruta de audio inválida.' }, { status: 400, headers: NO_STORE_HEADERS })
     }
 
-    const [signedRes, koreRes] = await Promise.all([
+    const fileName = resolvedAudioPath.split('/').pop() || 'drive_thru_audio.wav'
+    const [signedRes, downloadRes, koreRes] = await Promise.all([
       supabaseAdmin.storage.from(STORAGE_BUCKET).createSignedUrl(resolvedAudioPath, 3600),
+      supabaseAdmin.storage.from(STORAGE_BUCKET).createSignedUrl(resolvedAudioPath, 3600, { download: fileName }),
       pairedKoreId && UUID_RE.test(pairedKoreId)
         ? supabaseAdmin
             .from('dt_kore_sim_sessions')
@@ -243,6 +274,7 @@ export async function GET(request: NextRequest) {
         ok: true,
         audioPath: resolvedAudioPath,
         signedUrl: signedRes.data.signedUrl,
+        downloadUrl: downloadRes.data?.signedUrl || signedRes.data.signedUrl,
         recording: recordingDetail,
         pairedKore: koreRow
           ? {
@@ -273,7 +305,8 @@ export async function GET(request: NextRequest) {
   const windowStartUtc = pacificLocalToUtcIso(dateStr, 6, 0, 0)
   const windowEndUtc = pacificLocalToUtcIso(nextDateStr, 5, 59, 59)
 
-  // Consulta escalar ligera (cero transcript, cero SELECT *) + 1 listado del folder del día en Storage
+  // Consulta escalar ligera (cero transcript, cero SELECT *) + listado ligero por carril en Storage
+  const storageSearchPrefix = laneFilter === '1' ? 'lane1_' : laneFilter === '2' ? 'lane2_' : undefined
   const [sessionsRes, storageDayRes, storageNextEarlyRes] = await Promise.all([
     supabaseAdmin
       .from('dt_kore_sim_sessions')
@@ -285,14 +318,16 @@ export async function GET(request: NextRequest) {
       .lte('created_at', windowEndUtc)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
-      .limit(180),
+      .limit(400),
     supabaseAdmin.storage.from(STORAGE_BUCKET).list(`dt-training/${storeCode}/${dateStr}`, {
-      limit: 120,
-      sortBy: { column: 'name', order: 'desc' },
+      limit: 400,
+      sortBy: { column: 'created_at', order: 'desc' },
+      ...(storageSearchPrefix ? { search: storageSearchPrefix } : {}),
     }),
     supabaseAdmin.storage.from(STORAGE_BUCKET).list(`dt-training/${storeCode}/${nextDateStr}`, {
-      limit: 60,
-      sortBy: { column: 'name', order: 'desc' },
+      limit: 200,
+      sortBy: { column: 'created_at', order: 'desc' },
+      ...(storageSearchPrefix ? { search: storageSearchPrefix } : {}),
     }),
   ])
 
@@ -439,7 +474,7 @@ export async function GET(request: NextRequest) {
     })
     .filter((it) => (laneFilter === 'all' ? true : String(it.lane || '') === laneFilter))
     .sort((a, b) => new Date(b.recordedAtUtc).getTime() - new Date(a.recordedAtUtc).getTime())
-    .slice(0, 120)
+    .slice(0, 350)
 
   return NextResponse.json(
     {

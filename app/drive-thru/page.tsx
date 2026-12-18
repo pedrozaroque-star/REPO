@@ -184,7 +184,7 @@ const KorePrivateAudioVault = dynamic(() => import('@/components/drive-thru/Kore
     loading: () => <KoreLoadingFallback />,
 })
 
-function isCarlosExclusiveAudioUser(): boolean {
+function isRoqueExclusiveAudioUser(): boolean {
     if (typeof window === 'undefined') return false
     try {
         const raw = window.localStorage.getItem('teg_user')
@@ -192,7 +192,7 @@ function isCarlosExclusiveAudioUser(): boolean {
         const parsed = JSON.parse(raw)
         const email = String(parsed?.email || '').trim().toLowerCase()
         const id = String(parsed?.id ?? '').trim()
-        return email === 'carlos@tacosgavilan.com' || id === '25'
+        return email === 'roque@tacosgavilan.com' || id === '47'
     } catch {
         return false
     }
@@ -337,7 +337,7 @@ function resolveInitialDriveThruTab(
     const kioskParam = getParam('kiosk')
     const storeParam = getParam('store')
 
-    if ((tabParam === 'audios' || audiosParam === '1') && isCarlosExclusiveAudioUser()) {
+    if ((tabParam === 'audios' || audiosParam === '1') && isRoqueExclusiveAudioUser()) {
         return 'audios'
     }
     if (
@@ -365,10 +365,10 @@ function DriveThruContent() {
 
     // ─── State global ───
     const [activeTab, setActiveTab] = useState<TabId>(() => resolveInitialDriveThruTab(searchParams))
-    const [isCarlosAudioViewer, setIsCarlosAudioViewer] = useState<boolean>(false)
+    const [isRoqueAudioViewer, setIsRoqueAudioViewer] = useState<boolean>(false)
     useEffect(() => {
-        const allowed = isCarlosExclusiveAudioUser()
-        setIsCarlosAudioViewer(allowed)
+        const allowed = isRoqueExclusiveAudioUser()
+        setIsRoqueAudioViewer(allowed)
         const tabP = searchParams.get('tab')
         const audP = searchParams.get('audios')
         if (allowed && (tabP === 'audios' || audP === '1')) {
@@ -820,7 +820,7 @@ function DriveThruContent() {
         { id: 'lookup', icon: <Search size={16} />, label: t('drive_thru.lookup') },
         { id: 'reports', icon: <BarChart3 size={16} />, label: t('drive_thru.reports') },
         { id: 'kore', icon: <Bot size={16} />, label: t('drive_thru.kore_tab') },
-        ...(isCarlosAudioViewer ? [{ id: 'audios' as TabId, icon: <Headphones size={16} />, label: t('drive_thru.audios_tab') }] : []),
+        ...(isRoqueAudioViewer ? [{ id: 'audios' as TabId, icon: <Headphones size={16} />, label: t('drive_thru.audios_tab') }] : []),
     ]
 
     // Click en tienda del leaderboard → Consultar Orden (Lookup)
@@ -2009,8 +2009,8 @@ function DriveThruContent() {
                     </div>
                 )}
 
-                {/* TAB 6: BÓVEDA PRIVADA DE AUDIOS TORRE 1 (EXCLUSIVO CARLOS) */}
-                {activeTab === 'audios' && isCarlosAudioViewer && (
+                {/* TAB 6: BÓVEDA PRIVADA DE AUDIOS TORRE 1 (EXCLUSIVO ROQUE ADMIN) */}
+                {activeTab === 'audios' && isRoqueAudioViewer && (
                     <div className="space-y-4">
                         {!isFullscreen && (
                             <div className="flex items-center justify-between">
