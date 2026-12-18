@@ -766,8 +766,10 @@ export function isBareMeatFragmentWithoutDishContext(
             ? opts.sessionCustomerTurns.slice(0, -1)
             : opts.sessionCustomerTurns
         ).slice(-8)
-        const hadPriorDishInSession = priorTurns.some(t =>
-            KORE_DISH_OR_DRINK_NOUN_NORM_RE.test(normalizeAsciiForDishCheck(t))
+        const hadPriorDishInSession = priorTurns.some(
+            t =>
+                KORE_DISH_OR_DRINK_NOUN_NORM_RE.test(normalizeAsciiForDishCheck(t)) ||
+                ANY_NON_LATIN_SCRIPT_CHAR_RE.test(String(t ?? ''))
         )
         if (hadPriorDishInSession && (opts.cartLinesCount === 0 || /[?¿]/.test(String(lastKoreText ?? '')))) {
             return false

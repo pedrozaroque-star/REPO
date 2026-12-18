@@ -195,7 +195,7 @@ export const KORE_VOICE_BAND_LP_HZ = 4600
 export const KORE_VOICE_BAND_Q = Math.SQRT1_2
 
 /** Umbral RMS base del expansor de piso en línea HME limpia (`0.0008`, 4–8× encima del silencio real `0.0001–0.0002` sin aplastar consonantes suaves `0.0015–0.0040`). */
-export const KORE_VOICE_AGC_FLOOR_EXPAND_RMS = 0.0008
+export const KORE_VOICE_AGC_FLOOR_EXPAND_RMS = 0.0006
 
 /** Techo máximo del expansor adaptativo cuando hay tráfico/motor constante en avenida diurna (`0.0065`). */
 export const KORE_VOICE_AGC_MAX_ADAPTIVE_EXPAND_RMS = 0.0065
@@ -204,16 +204,16 @@ export const KORE_VOICE_AGC_MAX_ADAPTIVE_EXPAND_RMS = 0.0065
 export const KORE_VOICE_AGC_FLOOR_ATTENUATION = 0.65
 
 /** Umbral RMS base de inicio de energía vocal en banda `110–4600 Hz` a partir del cual opera el AGC en línea limpia (`0.0015`). */
-export const KORE_VOICE_AGC_VOCAL_ONSET_RMS = 0.0015
+export const KORE_VOICE_AGC_VOCAL_ONSET_RMS = 0.0012
 
 /** Techo máximo del umbral de inicio vocal adaptativo en tráfico diurno intenso (`0.012`). */
 export const KORE_VOICE_AGC_MAX_ADAPTIVE_ONSET_RMS = 0.012
 
 /** Nivel RMS vocal objetivo (`-15.9 dBFS`) para que voces suaves o lejanas del poste HME lleguen cristalinas a Gemini Live ASR. */
-export const KORE_VOICE_AGC_TARGET_RMS = 0.16
+export const KORE_VOICE_AGC_TARGET_RMS = 0.20
 
 /** Ganancia máxima permitida del AGC vocal exterior en línea limpia (`13.5×` = `+22.6 dB`) para levantar voces bajas sin exigir que el cliente grite (en ruido diurno sigue topado en `3.8×`). */
-export const KORE_VOICE_AGC_MAX_GAIN = 13.5
+export const KORE_VOICE_AGC_MAX_GAIN = 18.0
 
 /** Bloques de retención de ganancia vocal (`14 × 32 ms = 448 ms`) entre sílabas/consonantes para evitar bombeo `-15 dB` cada `32 ms` en voces suaves. */
 export const KORE_VOICE_AGC_SYLLABLE_HOLD_CHUNKS = 14
