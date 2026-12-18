@@ -1,13 +1,13 @@
 /**
  * @module api/drive-thru/kore/audio-vault
  * @description Bóveda privada de grabaciones reales de Drive-Thru (`order-ready-tts/dt-training/...wav`)
- * y transcripciones emparejadas (Audio Real vs. Kore IA en vivo), restringida EXCLUSIVAMENTE a Roque (admin)
- * (`roque@tacosgavilan.com`, `user_id = 47`) dentro del mismo módulo `/drive-thru`.
+ * y transcripciones emparejadas (Audio Real vs. Kore IA en vivo), restringida EXCLUSIVAMENTE a usuarios
+ * con rol `admin` dentro del mismo módulo `/drive-thru`.
  *
  * @businessRules
- * - **Acceso estrictamente exclusivo a Roque (admin)**: exige sesión JWT válida vía `authorizePhoneModuleRequest`
- *   y verifica `email === 'roque@tacosgavilan.com'` o `id === '47'`; cualquier otro usuario (incluidos otros
- *   admins/managers) recibe `403 Forbidden`.
+ * - **Acceso estrictamente exclusivo a administradores (`role === 'admin'`)**: exige sesión JWT válida vía
+ *   `authorizePhoneModuleRequest` y verifica `role === 'admin'`; cualquier otro usuario (managers, asistentes,
+ *   supervisores, empleados) recibe `403 Forbidden`.
  * - **Día laboral oficial Tacos Gavilan (`America/Los_Angeles`)**: de `06:00:00 AM` del día `date` hasta
  *   `05:59:59 AM` del día siguiente (maneja PST/PDT automáticamente).
  * - **Protección `ci_small` (2 GB RAM)**:
@@ -36,8 +36,6 @@ export const maxDuration = 30
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
 const STORAGE_BUCKET = 'order-ready-tts'
-const ROQUE_EXCLUSIVE_EMAIL = 'roque@tacosgavilan.com'
-const ROQUE_EXCLUSIVE_USER_ID = '47'
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SAFE_AUDIO_PATH_RE = /^dt-training\/[A-Z0-9_-]{2,24}\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_.-]{3,120}\.wav$/
@@ -50,11 +48,9 @@ const DT_STORE_CODES: Readonly<Record<number, string>> = {
   15: 'SOUTHGATE',
 }
 
-export function isRoqueExclusiveAudioVaultUser(user: Pick<PhoneAuthorizedUser, 'id' | 'email'> | null | undefined): boolean {
+export function isAdminAudioVaultUser(user: Pick<PhoneAuthorizedUser, 'id' | 'email' | 'role'> | null | undefined): boolean {
   if (!user) return false
-  const email = String(user.email || '').trim().toLowerCase()
-  const id = String(user.id || '').trim()
-  return email === ROQUE_EXCLUSIVE_EMAIL || id === ROQUE_EXCLUSIVE_USER_ID
+  return String(user.role || '').trim().toLowerCase() === 'admin'
 }
 
 function getPacificBusinessDateIso(now = new Date()): string {
@@ -169,7 +165,7 @@ export async function GET(request: NextRequest) {
   if (!auth.authorized || !auth.user) {
     return auth.response || NextResponse.json({ error: 'No autenticado.' }, { status: 401, headers: NO_STORE_HEADERS })
   }
-  if (!isRoqueExclusiveAudioVaultUser(auth.user)) {
+  if (!isAdminAudioVaultUser(auth.user)) {
     return NextResponse.json(
       { error: 'Acceso restringido: esta bóveda de audios es privada.' },
       { status: 403, headers: NO_STORE_HEADERS }

@@ -1,10 +1,10 @@
 /**
  * @module components/drive-thru/KorePrivateAudioVault
- * @description Bóveda privada de audios reales de Drive-Thru (Torre 1 / Torre 2) exclusiva para Roque (admin)
- * (`roque@tacosgavilan.com`, `id = 47`) integrada dentro del mismo módulo `/drive-thru?tab=audios`.
+ * @description Bóveda privada de audios reales de Drive-Thru (Torre 1 / Torre 2) exclusiva para administradores
+ * (`role === 'admin'`) integrada dentro del mismo módulo `/drive-thru?tab=audios`.
  *
  * @businessRules
- * - **Exclusivo de Roque (admin)**: oculto en UI para cualquier otro usuario y protegido en backend con `403 Forbidden`
+ * - **Exclusivo de administradores (`admin`)**: oculto en UI para cualquier otro rol y protegido en backend con `403 Forbidden`
  *   en `GET /api/drive-thru/kore/audio-vault`.
  * - **Día laboral oficial Tacos Gavilan (`America/Los_Angeles`)**: `06:00 AM` a `05:59 AM` del día siguiente.
  * - **Diseño nativo SM TEG (claro)** + `<SurpriseLoader />` obligatorio + 100% bilingüe ES/EN vía `useLanguage()`.
@@ -113,15 +113,13 @@ function formatCentsUsd(cents: number | null): string {
   return `$${(cents / 100).toFixed(2)}`
 }
 
-export function isRoquePrivateAudioVaultViewer(): boolean {
+export function isAdminPrivateAudioVaultViewer(): boolean {
   if (typeof window === 'undefined') return false
   try {
     const raw = window.localStorage.getItem('teg_user')
     if (!raw) return false
     const parsed = JSON.parse(raw)
-    const email = String(parsed?.email || '').trim().toLowerCase()
-    const id = String(parsed?.id ?? '').trim()
-    return email === 'roque@tacosgavilan.com' || id === '47'
+    return String(parsed?.role || '').trim().toLowerCase() === 'admin'
   } catch {
     return false
   }
