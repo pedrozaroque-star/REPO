@@ -2074,8 +2074,34 @@ export function resolveKoreLiveLanguageState(
         }
     }
 
-    // 4) Si el idioma base (ES o EN) YA está bloqueado: MANTENERLO FIRME (cambio únicamente por petición explícita arriba!)
+    // 4) Si el idioma base (ES o EN) ya estaba activo:
+    // - Si fue bloqueado por petición EXPLÍCITA del cliente ("en español"/"speak English"): mantenerlo firme hasta otra petición explícita.
+    // - Si solo fue detectado automáticamente (ej. cliente dijo "Hello." en Turno 1 pero luego pidió "Dos tacos de carne asada" en español):
+    //   cambiar fluidamente al idioma claro que el cliente está hablando (ES ↔ EN), ignorando palabras neutras sueltas ("Regular", "Asada").
     if (wasLocked) {
+        if (!wasExplicit) {
+            const hasClearSpanish =
+                SPANISH_SPANGLISH_CONNECTOR_RE.test(clean) || SPANISH_SYMMETRIC_SWITCH_RE.test(clean)
+            const hasClearEnglish = hasClearEnglishCustomerIntentForAutoSwitch(clean)
+            if (currentBaseLang === 'en' && hasClearSpanish && !hasClearEnglish) {
+                return {
+                    baseLang: 'es',
+                    thirdLang: null,
+                    switchCue: KORE_SYSTEM_LANG_SWITCH_CUE.es,
+                    langLocked: true,
+                    explicitlyLocked: false,
+                }
+            }
+            if (currentBaseLang === 'es' && hasClearEnglish && !hasClearSpanish) {
+                return {
+                    baseLang: 'en',
+                    thirdLang: null,
+                    switchCue: KORE_SYSTEM_LANG_SWITCH_CUE.en,
+                    langLocked: true,
+                    explicitlyLocked: false,
+                }
+            }
+        }
         const reinforceAfterNoise =
             currentBaseLang === 'es' &&
             opts?.hadRecentNonLatinNoise === true &&
