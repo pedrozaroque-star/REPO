@@ -371,7 +371,7 @@ export const KORE_COURTESY_STANDALONE_ITEMS: Readonly<Record<string, KoreMenuIte
     name: 'Cebolla Asada (Cortesía)',
     category: 'Cortesías',
     price: 0,
-    description: 'Orden de cortesía sin costo de cebolla asada ($0.00).',
+    description: 'Orden de cortesía sin costo de cebolla asada con chiles jalapeños asados (vienen juntos, $0.00).',
     modifierGroups: []
   },
   'courtesy:item:frijol_de_la_olla': {
@@ -995,7 +995,10 @@ const PHRASE_REWRITES: Array<[RegExp, string]> = [
   [/\bsuper\s+sopes?\b/g, 'sope'],
   [/\bmuletas?\b/g, 'mulita'],
   [/\bcrema(?: agria)?\b/g, 'sour cream'],
-  [/\b(?:chiles?\s+(?:jalapenos?|en\s+vinagre|curtidos?|en\s+escabeche|toreados?)|jalapenos?\s+(?:en\s+vinagre|curtidos?|en\s+escabeche|pickled))\b/g, 'pickled jalapenos'],
+  // Pickled Jalapeños SOLO cuando el cliente dice explícitamente vinagre/curtidos/escabeche/pickled (regla dueño 2026-12-18).
+  [/\b(?:chiles?\s+(?:jalapenos?\s+)?(?:en\s+vinagre|curtidos?|en\s+escabeche)|jalapenos?\s+(?:en\s+vinagre|curtidos?|en\s+escabeche|pickled)|pickled\s+jalapenos?)\b/g, 'pickled jalapenos'],
+  // "Chiles jalapeños" / "jalapeños" / "chiles toreados" / "chiles asados" = jalapeños asados que vienen JUNTO con la Cebolla Asada (cortesía $0.00), NUNCA Pickled Jalapeños.
+  [/\b(?:chiles?\s+(?:jalapenos?|toreados?|asados?)(?:\s+asados?)?|jalapenos?\s+(?:asados?|toreados?)|(?<!pickled\s)jalapenos?)\b(?!\s+(?:en\s+vinagre|curtid|en\s+escabeche|pickled))/g, 'cebolla asada'],
   [/\b(?:chiles?\s+verdes?|picante\s+verde)\b/g, 'salsa verde'],
   [/\b(?:chiles?\s+roj[oa]s?|picante\s+roj[oa])\b/g, 'salsa roja'],
   [

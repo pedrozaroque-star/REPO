@@ -86,6 +86,7 @@ import {
 } from 'lucide-react'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
+import KoreOutOfStockButton from './KoreOutOfStockModal'
 import { formatStoreDisplayName } from '@/lib/store-display'
 import { createClient } from '@/lib/supabase-client'
 import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
@@ -969,12 +970,18 @@ export default function KoreCashierFullscreenBoard({
     const renderLineNotesAndAlerts = (line: KoreOrderLine) => {
         const noteText = typeof line.notes === 'string' ? line.notes.trim() : ''
         const noteAlerts = analyzeCashierLineNotes(noteText)
+        const isExtraCondimentNote = /\bextra\b/i.test(noteText)
         if (!noteText && !line.needsSalsaChoice) return null
 
         return (
             <div className="mt-2.5 flex flex-col items-start gap-1.5">
-                {(line.needsSalsaChoice || noteAlerts.hasSeparatePackaging || noteAlerts.hasCondimentExactQtyOverride) && (
+                {(line.needsSalsaChoice || noteAlerts.hasSeparatePackaging || noteAlerts.hasCondimentExactQtyOverride || isExtraCondimentNote) && (
                     <div className="flex flex-wrap items-center gap-1.5">
+                        {isExtraCondimentNote && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-600 text-white border border-red-700 text-xs sm:text-sm font-black shadow-2xs tracking-wide">
+                                <span>{t('drive_thru.kore_extra_badge')}</span>
+                            </span>
+                        )}
                         {line.needsSalsaChoice && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-100 dark:bg-amber-950/70 border border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-200 text-xs sm:text-sm font-black">
                                 <AlertTriangle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
@@ -1102,6 +1109,7 @@ export default function KoreCashierFullscreenBoard({
 
                 {/* Selector Torre 1 / Torre 2 + Iniciar/Detener en vivo + Estado + Botones */}
                 <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    <KoreOutOfStockButton storeId={storeId} compact />
                     {!isLiveNow ? (
                         <button
                             type="button"

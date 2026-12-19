@@ -31,6 +31,8 @@
 import { NextRequest, NextResponse, after } from 'next/server'
 import { authorizePhoneModuleRequest } from '@/lib/phone-agent-access'
 import { formatCustomerStoreName } from '@/lib/customer-store-names'
+import { getKorePacificBusinessDate } from '@/app/api/drive-thru/kore/out-of-stock/route'
+import { supabaseAdmin } from '@/lib/supabase'
 import {
   KORE_LIVE_MODEL,
   KORE_MAX_ACTIVE_LEARNED_RULES,
@@ -143,13 +145,25 @@ export async function POST(request: NextRequest) {
       if (r.syncedKbId) injectedSyncedKbIds.add(String(r.syncedKbId))
     }
 
-    // Lote 3 (2): KB del cliente + clips pregrabados del saludo inicial (solo cuando se usa la voz Kore para consistencia vocal)
-    const [rawKnowledge, initialGreetingClips] = await Promise.all([
+    // Lote 3 (3): KB del cliente + clips pregrabados del saludo inicial + agotados del día (86'd)
+    const todayBizDate = getKorePacificBusinessDate()
+    const [rawKnowledge, initialGreetingClips, outOfStockRes] = await Promise.all([
       loadKoreKnowledge(store.id, { injectedSyncedKbIds }),
       voiceName === KORE_VOICE_NAME
         ? getInitialGreetingFastClips(store.id, pickedGreeting.index, 650).catch(() => ({ es: null, en: null }))
-        : Promise.resolve({ es: null, en: null })
+        : Promise.resolve({ es: null, en: null }),
+      supabaseAdmin
+        .from('dt_kore_out_of_stock')
+        .select('item_key, label_es, label_en')
+        .eq('store_id', store.id)
+        .eq('business_date', todayBizDate)
+        .limit(50)
     ])
+    const outOfStockItems = (outOfStockRes.data || []).map((r) => ({
+      itemKey: r.item_key,
+      labelEs: r.label_es,
+      labelEn: r.label_en,
+    }))
 
     // Precalienta en background (after()) la cola de Blindaje Delivery sin competir con el arranque del token efímero
     after(() => {
@@ -177,7 +191,8 @@ export async function POST(request: NextRequest) {
       weeklyHours: store.weeklyHours,
       specialHours,
       ebtMatrixSummary: ebtMatrix,
-      greetingVariantIndex: pickedGreeting.index
+      greetingVariantIndex: pickedGreeting.index,
+      outOfStockItems
     })
     const setup = buildKoreLiveSetup(systemText, voiceName)
     const tok = await createKoreEphemeralToken(setup)
