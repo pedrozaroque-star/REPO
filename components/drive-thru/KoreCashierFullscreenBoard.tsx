@@ -857,9 +857,14 @@ export default function KoreCashierFullscreenBoard({
     const isLiveNow = activePhase === 'live' || activePhase === 'connecting' || activePhase === 'requesting'
     const isConnectingNow = activePhase === 'connecting' || activePhase === 'requesting' || remoteCmdPending === 'start'
     const isInitialMirrorLoading = !useLocalFeed && !mirrorConnected && remoteSnapshot === null
+    // Bloqueo temporal durante pruebas para evitar que en la tableta silencien o detengan a Kora
+    const isCashierStopLocked = true
 
     const handleTriggerLiveInteraction = (action: KoreLiveControlAction) => {
         nudgeWakeLock()
+        if (isCashierStopLocked && (action === 'stop' || action === 'takeover')) {
+            return
+        }
         // Solo corre Kore en este mismo dispositivo cuando ESTE dispositivo es el Anfitrión (Mini PC / simulador local activo).
         // En una tableta/pantalla de cajera (Espejo), JAMÁS abre el micrófono ni la voz en la tableta:
         // SIEMPRE envía el comando remoto por Broadcast a la Mini PC de Torre 1/Torre 2.
@@ -1133,9 +1138,9 @@ export default function KoreCashierFullscreenBoard({
                             {!activeCashierTakeover ? (
                                 <button
                                     type="button"
-                                    disabled={remoteCmdPending === 'takeover' || activePhase !== 'live'}
+                                    disabled={isCashierStopLocked || remoteCmdPending === 'takeover' || activePhase !== 'live'}
                                     onClick={() => handleTriggerLiveInteraction('takeover')}
-                                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+                                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                                 >
                                     {remoteCmdPending === 'takeover' ? (
                                         <Loader2 size={16} className="animate-spin shrink-0" />
@@ -1161,9 +1166,9 @@ export default function KoreCashierFullscreenBoard({
                             )}
                             <button
                                 type="button"
-                                disabled={remoteCmdPending === 'stop'}
+                                disabled={isCashierStopLocked || remoteCmdPending === 'stop'}
                                 onClick={() => handleTriggerLiveInteraction('stop')}
-                                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                                 {remoteCmdPending === 'stop' ? (
                                     <Loader2 size={16} className="animate-spin shrink-0" />
