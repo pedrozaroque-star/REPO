@@ -1587,7 +1587,7 @@ export function buildKoreLiveSetup(systemText: string, voiceName?: string): Kore
       automaticActivityDetection: {
         startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
         endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-        prefixPaddingMs: 80,
+        prefixPaddingMs: 200,
         silenceDurationMs: 750
       }
     },
