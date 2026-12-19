@@ -1587,6 +1587,11 @@ export interface KorePlaybackBargeInGuardOptions {
     playbackActive?: boolean
 }
 
+/** Orden 277: bloques de 32 ms de cola de eco del poste HME tras terminar Kore (8 ≈ 256 ms). */
+const KORE_POST_PLAYBACK_ECHO_TAIL_CHUNKS = 8
+/** Orden 277: bloques sostenidos de voz (3 ≈ 96 ms) después de la cola de eco para liberar la voz del cliente. */
+const KORE_POST_PLAYBACK_SUSTAINED_VOICE_CHUNKS = 3
+
 export class KorePlaybackBargeInGuard {
     private latched = false
     private consecutiveAbove = 0
@@ -1596,6 +1601,10 @@ export class KorePlaybackBargeInGuard {
     private learnedEchoRms = 0
     private postPlaybackQuietChunks = 0
     private postPlaybackLineCleared = false
+    /** Bloques (32 ms) transcurridos desde que Kore dejó de reproducir audio (orden 277). */
+    private postPlaybackChunks = 0
+    /** Voz sostenida del cliente capturada tras la cola de eco del poste (orden 277: no perder lo dicho al terminar Kore). */
+    private postPlaybackTailHeld: ArrayBuffer[] = []
     private silenceCache = new Map<number, ArrayBuffer>()
 
     get isLatched(): boolean {
@@ -1650,6 +1659,8 @@ export class KorePlaybackBargeInGuard {
         this.onsetChunks = []
         this.postPlaybackQuietChunks = 0
         this.postPlaybackLineCleared = false
+        this.postPlaybackChunks = 0
+        this.postPlaybackTailHeld = []
     }
 
     /** Limpieza completa al iniciar o cerrar sesión de un vehículo (borra también learnedEchoRms). */
@@ -1782,6 +1793,8 @@ export class KorePlaybackBargeInGuard {
         if (opts?.playbackActive === true) {
             this.postPlaybackQuietChunks = 0
             this.postPlaybackLineCleared = false
+            this.postPlaybackChunks = 0
+            this.postPlaybackTailHeld = []
         } else if (opts?.playbackActive === false) {
             if (this.postPlaybackLineCleared) {
                 return {
@@ -1790,6 +1803,27 @@ export class KorePlaybackBargeInGuard {
                     bargeInLatched: false,
                     bargeInThresholdRms: effectiveGateThresholdRms,
                     chunksToForward: [pcm],
+                }
+            }
+            this.postPlaybackChunks += 1
+            // Orden 277: el eco del poste HME se apaga en <= ~256 ms (8 bloques). Si después de eso sigue habiendo
+            // energía sostenida, es el cliente hablando: se libera su voz en lugar de reemplazarla por silencio.
+            if (safeRms >= 0.0038 && this.postPlaybackChunks > KORE_POST_PLAYBACK_ECHO_TAIL_CHUNKS) {
+                this.postPlaybackTailHeld.push(pcm.slice(0))
+                if (this.postPlaybackTailHeld.length >= KORE_POST_PLAYBACK_SUSTAINED_VOICE_CHUNKS) {
+                    this.latched = true
+                    const flushed = [...this.postPlaybackTailHeld]
+                    this.postPlaybackTailHeld = []
+                    this.preOnsetQueue = []
+                    this.onsetChunks = []
+                    this.consecutiveAbove = 0
+                    return {
+                        suppressed: false,
+                        justTriggeredBargeIn: false,
+                        bargeInLatched: true,
+                        bargeInThresholdRms: effectiveGateThresholdRms,
+                        chunksToForward: flushed,
+                    }
                 }
             }
             if (safeRms < 0.0038) {
@@ -1926,7 +1960,7 @@ const CLEAR_ENGLISH_AUTO_SWITCH_INTENT_RE =
     /\b(?:hi|hello|hey(?:\s+there)?|yeah|yep|how\s+are\s+you|good\s+(?:morning|afternoon|evening)|excuse\s+me|please|thank\s+you|thanks|sure|sounds\s+good|i['’]?m\s+ready|im\s+ready|what\s+do\s+you\s+have|two\s+of\s+them|one\s+of\s+them|three\s+of\s+them|can\s+i\s+(?:get|have|order|add|do)|could\s+i\s+(?:get|have|order|add)|may\s+i\s+(?:get|have|order)|let\s+me\s+(?:get|have|do)|give\s+me|gimme|i\s+(?:want|would\s+like|need|ordered|will\s+take)|i['’]?d\s+like|i['’]?ll\s+(?:take|have|do|get)|we['’]?ll\s+(?:take|have|get)|we\s+(?:want|would\s+like|need)|make\s+it|add\s+(?:some|extra|a|one|two|three)|take\s+off|remove\s+the|a\s+(?:sprite|coke|diet\s+coke|lemonade|iced\s+tea|fanta|horchata|jamaica|burrito|super\s+burrito|taco|quesadilla|mulita|torta|sope|medium|large)|with\s+cheese|tacos?\s+with|rice(?:,\s*|\s+)and\s+beans|beans(?:,\s*|\s+)and\s+rice|(?:one|two|three|four|five|six)\s+(?:carne\s+asada|steak|chicken|chorizo|carnitas|cabeza|lengua|al\s+pastor)|(?:chicken|steak)\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|plates?)|grilled\s+onions?|on\s+the\s+side|sour\s+cream|however\s+it\s+(?:usually|normally)\s+comes|that(?:['’]?ll|\s+will)\s+be\s+(?:all|it|everything)|without\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|cream|sour\s+cream|guacamole)|no\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|sour\s+cream|guacamole)|that['’]?s\s+(?:all|it|everything|right|correct)|nothing\s+else|all\s+set|hold\s+on|wait\s+a\s+(?:second|sec|moment|minute)|one\s+(?:moment|second|minute)|just\s+a\s+(?:moment|second|minute)|cancel\s+(?:my|the)\s+order|never\s+mind|how\s+much|what['’]?s\s+my\s+total|my\s+order|the\s+menu|pick\s+up|picking\s+up|drive[\s-]*thru|apple\s+pay|hear\s+me)\b/i
 
 const SPANISH_SPANGLISH_CONNECTOR_RE = /\b(?:de\s+asada|de\s+pastor|de\s+pollo|de\s+chorizo|de\s+carnitas|de\s+cabeza|de\s+lengua|de\s+buche|con\s+todo|sin\s+cebolla|sin\s+cilantro|por\s+favor|quiero|dame|deme|voy\s+a|para\s+llevar)\b/i
-const SPANISH_SYMMETRIC_SWITCH_RE = /\b(?:hola|buenos\s+d[ií]as|buenas\s+(?:tardes|noches)|quiero|quisiera|dame|deme|ponme|me\s+das?|por\s+favor|gracias|cu[aá]nto|es\s+todo|nada\s+m[aá]s|sin\s+cebolla|sin\s+cilantro|con\s+todo|uno|una|dos|tres|cuatro|cinco|para\s+llevar|est[aá]\s+bien|correcto|esp[eé]rame|cancela)\b/i
+const SPANISH_SYMMETRIC_SWITCH_RE = /\b(?:hola|buenos\s+d[ií]as|buenas\s+(?:tardes|noches)|quiero|quisiera|dame|deme|ponme|me\s+das?|queda|quedan|reg[aá]l[ea]me|me\s+pone|por\s+favor|gracias|cu[aá]nto|es\s+todo|nada\s+m[aá]s|sin\s+cebolla|sin\s+cilantro|con\s+todo|uno|una|dos|tres|cuatro|cinco|para\s+llevar|est[aá]\s+bien|correcto|esp[eé]rame|cancela)\b/i
 
 const ANY_NON_LATIN_SCRIPT_CHAR_RE =
     /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Arabic}\p{Script=Cyrillic}\p{Script=Devanagari}\p{Script=Armenian}]/u
