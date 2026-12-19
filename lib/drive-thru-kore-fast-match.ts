@@ -1034,6 +1034,9 @@ const SODA_FLAVOR_RE =
 const SINGLE_SIZE_BOTTLED_OR_HOT_DRINK_RE =
   /\b(?:champurrado|coffee|cafe|bottled\s+water|agua\s+embotellada|mexican\s+coke|coca\s+mexicana|de\s+vidrio|medio\s+litro|jarritos?)\b/i
 
+/** Regla dueño 2026-12-18: confirmaciones de platillo en vivo "Ok, 3 tacos de asada." (sin clips pregrabados con "¿algo más?"). */
+export const KORE_ITEM_ECHO_ACK_LIVE_ONLY: boolean = true
+
 export const TOP_SINGLE_LINE_ACKS: Readonly<Record<string, string>> = Object.freeze({
   // Tacos (30)
   '1|taco asada': 'ack_1_taco_asada',
@@ -2215,6 +2218,12 @@ export function matchKoreFastClipForToolOutcome(
         ) {
           return null
         }
+      }
+
+      // Regla dueño 2026-12-18 (ITEM ECHO ACK): tras agregar un platillo Kore responde en vivo SOLO "Ok, [cantidad] [platillo]."
+      // sin "¿algo más?". Los clips pregrabados de confirmación traen "¿algo más?", así que se desactivan para altas de platillos.
+      if (KORE_ITEM_ECHO_ACK_LIVE_ONLY) {
+        return null
       }
 
       if (newlyAdded.length === 1) {
