@@ -58,9 +58,11 @@ import {
 } from '@/lib/drive-thru-kore-learning'
 
 export const dynamic = 'force-dynamic'
-export const maxDuration = 60
+export const maxDuration = 180
 
 const MAX_AUDIO_BYTES = 4_200_000
+/** Tope de audio subido directo a Storage (~15 min a 16 kHz mono = ~28.8 MB; Gemini inline acepta < 20 MB -> ~10 min). */
+const MAX_DIRECT_STORAGE_AUDIO_BYTES = 19_000_000
 const TRANSCRIBE_MODELS = [
   'gemini-4-hydrogen',
   'gemini-4-neon',
@@ -336,21 +338,56 @@ export async function POST(request: Request) {
     const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.min(300, Math.round(rawDur)) : 15
 
     const arrayBuf = await request.arrayBuffer()
-    if (!arrayBuf || arrayBuf.byteLength < 4096) {
-      return NextResponse.json({ ok: true, skipped: true, reason: 'audio_too_short' })
+    // Modo directo a Storage (2026-12-19): audios largos (> límite 4.5 MB de Vercel) se suben directo a Supabase
+    // con URL firmada y luego se procesan desde Storage, para que cada carro quede en UN solo WAV sin importar la duración.
+    const teMode = (request.headers.get('x-teg-mode') || '').trim().toLowerCase()
+    const directDayYmd = getLaDateYmd(rawStartedAt ? new Date(rawStartedAt) : new Date())
+    const directStoragePath = `dt-training/${storeCode}/${directDayYmd}/${clipName}`
+    if (teMode === 'upload-url') {
+      const { data: signed, error: signErr } = await supabaseAdmin.storage
+        .from('order-ready-tts')
+        .createSignedUploadUrl(directStoragePath, { upsert: true })
+      if (signErr || !signed?.signedUrl) {
+        return NextResponse.json({ ok: false, error: signErr?.message || 'SIGN_FAILED' }, { status: 500 })
+      }
+      return NextResponse.json({ ok: true, uploadUrl: signed.signedUrl, audioStoragePath: directStoragePath })
     }
-    if (arrayBuf.byteLength > MAX_AUDIO_BYTES) {
-      return NextResponse.json(
-        { error: `Audio excede el límite seguro (${MAX_AUDIO_BYTES} bytes)` },
-        { status: 413 }
-      )
+    let fromStorage = false
+    let wavBytes: Buffer
+    if (teMode === 'ingest-from-storage') {
+      const { data: blob, error: dlErr } = await supabaseAdmin.storage.from('order-ready-tts').download(directStoragePath)
+      if (dlErr || !blob) {
+        return NextResponse.json({ ok: false, error: dlErr?.message || 'NOT_FOUND_IN_STORAGE' }, { status: 404 })
+      }
+      wavBytes = Buffer.from(await blob.arrayBuffer())
+      fromStorage = true
+      if (wavBytes.byteLength < 4096) {
+        await supabaseAdmin.storage.from('order-ready-tts').remove([directStoragePath])
+        return NextResponse.json({ ok: true, skipped: true, reason: 'audio_too_short' })
+      }
+      if (wavBytes.byteLength > MAX_DIRECT_STORAGE_AUDIO_BYTES) {
+        return NextResponse.json({ error: 'Audio excede el límite de transcripción' }, { status: 413 })
+      }
+    } else {
+      if (!arrayBuf || arrayBuf.byteLength < 4096) {
+        return NextResponse.json({ ok: true, skipped: true, reason: 'audio_too_short' })
+      }
+      if (arrayBuf.byteLength > MAX_AUDIO_BYTES) {
+        return NextResponse.json(
+          { error: `Audio excede el límite seguro (${MAX_AUDIO_BYTES} bytes)` },
+          { status: 413 }
+        )
+      }
+      wavBytes = Buffer.from(arrayBuf)
     }
 
-    const wavBytes = Buffer.from(arrayBuf)
+    const effectiveDurationSec = fromStorage
+      ? Math.max(durationSec, Math.round((wavBytes.byteLength - 44) / 32000))
+      : durationSec
     const now = new Date()
-    const parsedStart = rawStartedAt ? new Date(rawStartedAt) : new Date(now.getTime() - durationSec * 1000)
-    const startedAt = Number.isFinite(parsedStart.getTime()) ? parsedStart : new Date(now.getTime() - durationSec * 1000)
-    const endedAt = new Date(Math.max(startedAt.getTime() + 1000, startedAt.getTime() + durationSec * 1000))
+    const parsedStart = rawStartedAt ? new Date(rawStartedAt) : new Date(now.getTime() - effectiveDurationSec * 1000)
+    const startedAt = Number.isFinite(parsedStart.getTime()) ? parsedStart : new Date(now.getTime() - effectiveDurationSec * 1000)
+    const endedAt = new Date(Math.max(startedAt.getTime() + 1000, startedAt.getTime() + effectiveDurationSec * 1000))
     const dayYmd = getLaDateYmd(startedAt)
 
     // 1) Idempotencia por clipName acotada a las últimas 48h (aprovecha idx_dt_kore_sim_sessions_store_created)
@@ -367,7 +404,7 @@ export async function POST(request: Request) {
     }
 
     // 2) Transcribir y diarizar audio real con Gemini 4 (gemini-4-hydrogen -> gemini-4-neon)
-    const audioStoragePath = `dt-training/${storeCode}/${dayYmd}/${clipName}`
+    const audioStoragePath = fromStorage ? directStoragePath : `dt-training/${storeCode}/${dayYmd}/${clipName}`
     const tr = await transcribeShadowWav(wavBytes, lane, storeCode)
     if (!tr.parsed) {
       console.warn('[shadow-ingest] Transcription failed:', sanitizeInternalErrorLog(tr.error || 'TRANSCRIPTION_FAILED'))
@@ -394,6 +431,9 @@ export async function POST(request: Request) {
       .filter((t) => t.text.length >= 2)
 
     if (!tr.parsed.is_meaningful_conversation || cleanedTranscript.length === 0) {
+      if (fromStorage) {
+        await supabaseAdmin.storage.from('order-ready-tts').remove([directStoragePath])
+      }
       return NextResponse.json({
         ok: true,
         skipped: true,
@@ -404,8 +444,9 @@ export async function POST(request: Request) {
     }
 
     // 3) Archivar copia privada del audio WAV en Supabase Storage SOLO cuando hubo conversación real
-    let audioUploaded = false
+    let audioUploaded = fromStorage
     try {
+      if (fromStorage) throw new Error('__already_in_storage__')
       const { error: upErr } = await supabaseAdmin.storage
         .from('order-ready-tts')
         .upload(audioStoragePath, wavBytes, {
@@ -417,11 +458,13 @@ export async function POST(request: Request) {
       }
       audioUploaded = !upErr
     } catch (upCatch) {
-      console.warn(
-        '[shadow-ingest] Storage upload exception:',
-        upCatch instanceof Error ? upCatch.message : String(upCatch)
-      )
-      audioUploaded = false
+      if (!(upCatch instanceof Error && upCatch.message === '__already_in_storage__')) {
+        console.warn(
+          '[shadow-ingest] Storage upload exception:',
+          upCatch instanceof Error ? upCatch.message : String(upCatch)
+        )
+        audioUploaded = false
+      }
     }
 
     const lang: 'es' | 'en' = tr.parsed.lang === 'en' ? 'en' : 'es'
@@ -677,7 +720,7 @@ export async function POST(request: Request) {
         store_id: storeId,
         started_at: startedAt.toISOString(),
         ended_at: endedAt.toISOString(),
-        duration_sec: durationSec,
+        duration_sec: effectiveDurationSec,
         lang,
         transcript: cleanedTranscript,
         order_json: orderJson,
