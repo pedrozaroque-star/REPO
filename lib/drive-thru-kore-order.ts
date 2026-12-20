@@ -10304,8 +10304,8 @@ function attachToolLanguageDirective(outcome: KoreToolOutcome, opts?: KoreToolOp
   const languageDirective = !isLocked
     ? 'BILINGUAL TURN-1 CHECK (language not locked yet): Reply 100% in the exact language the driver is speaking in the live audio right now (100% natural English if they spoke English even with Mexican dish names like "burrito al pastor"; 100% Spanish if they spoke Spanish — NEVER force Spanish onto English audio!).'
     : effectiveLang === 'en'
-      ? 'CRITICAL: Customer selected language is LOCKED to ENGLISH. Keep replying 100% in natural English ONLY (NEVER drift to Spanish unless the customer explicitly asks to switch to Spanish).'
-      : 'CRÍTICO: El idioma seleccionado del cliente está BLOQUEADO en ESPAÑOL. Mantente 100% en ESPAÑOL (PROHIBIDO cambiar a inglés salvo que el cliente pida cambiar de idioma explícitamente).'
+      ? 'LANGUAGE MIRROR (last detected: ENGLISH): Reply 100% in natural English ONLY while the customer speaks English (do NOT switch on dish names like "mulita de chorizo" or "tacos de lengua"). HOWEVER, if the customer clearly speaks a full phrase in Spanish right now in the live audio, immediately mirror Spanish!'
+      : 'ESPEJO DE IDIOMA (último detectado: ESPAÑOL): Mantente 100% en ESPAÑOL mientras el cliente hable español. SIN EMBARGO, si el cliente habla claramente una frase en inglés en el audio en vivo ahora mismo, cambia de inmediato a inglés natural (no forces español sobre audio en inglés).'
   return {
     state: outcome.state,
     result: {
