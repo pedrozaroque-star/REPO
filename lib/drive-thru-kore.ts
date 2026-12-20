@@ -1588,7 +1588,7 @@ export function buildKoreLiveSetup(systemText: string, voiceName?: string): Kore
         startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
         endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
         prefixPaddingMs: 200,
-        silenceDurationMs: 950,
+        silenceDurationMs: 1200,
       }
     },
     systemInstruction: { parts: [{ text: systemText }] },
