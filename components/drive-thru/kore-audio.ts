@@ -219,7 +219,7 @@ export const KORE_VOICE_AGC_MAX_GAIN = 18.0
 export const KORE_VOICE_AGC_SYLLABLE_HOLD_CHUNKS = 14
 
 /** Techo conservador de ganancia AGC cuando el piso de ruido ambiental es alto (tráfico/motor diurno: `3.8×` = `+11.6 dB`). */
-export const KORE_VOICE_AGC_NOISY_MAX_GAIN = 3.8
+export const KORE_VOICE_AGC_NOISY_MAX_GAIN = 9.0
 
 /** Ganancia mínima suave cuando el cliente habla muy fuerte pegado al micrófono. */
 export const KORE_VOICE_AGC_MIN_VOCAL_GAIN = 0.78
@@ -420,7 +420,7 @@ export class KoreVoiceBandFilter {
                 ? opts.agcTargetRms
                 : KORE_VOICE_AGC_TARGET_RMS
         this.agcMaxGain =
-            typeof opts?.agcMaxGain === 'number' && opts.agcMaxGain >= 1 && opts.agcMaxGain <= 12
+            typeof opts?.agcMaxGain === 'number' && opts.agcMaxGain >= 1 && opts.agcMaxGain <= 24
                 ? opts.agcMaxGain
                 : KORE_VOICE_AGC_MAX_GAIN
         const sr = opts?.sampleRate ?? KORE_INPUT_SAMPLE_RATE
