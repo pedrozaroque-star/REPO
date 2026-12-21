@@ -1,14 +1,14 @@
 /**
  * @module services/kore-native/engine/types
- * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.1`
+ * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.2`
  *   (cero navegador Edge: capa C# WASAPI/COM3 + cerebro TypeScript/Node.js).
  *
  * @businessRules
  * - Soporta operación Single-Lane (Torre 1 = canal L / J7) y Dual-Lane (Torre 2 = canal R / J16).
  * - Soporta 3 modos explícitos: `shadow-only` (solo escucha, 0 audio a bocina), `live` (atención real),
  *   y `replay` (banco de pruebas offline sobre audios `.wav` reales).
- * - Incluye evento explícito `PlaybackAbortedEvent` (`0x05`) y flags de polaridad COM3 (`--invert-*`)
- *   para garantizar cero deadlocks de micrófono y fail-safe `<15 ms` en ambos carriles.
+ * - Incluye evento explícito `PlaybackAbortedEvent` (`0x05`), magic bytes `0x54 0x47` en IPC binario,
+ *   y flags de polaridad COM3 (`--invert-*`) para cero deadlocks de micrófono y fail-safe `<15 ms`.
  *
  * @dataFlow
  * - `TegKoreAudioIO.exe` <-> `AudioIoClient` <-> `KoreNativeTranscriber` <-> `KoreOrderBrain`
@@ -118,6 +118,7 @@ export interface PendingClarification {
     | 'sopes_confirm'
   rawDishName: string
   quantity: number
+  lineId?: string
   meat?: string
   tier?: 'regular' | 'super'
   modifiers?: string[]

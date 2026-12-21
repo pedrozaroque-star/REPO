@@ -1,37 +1,38 @@
 /**
  * @module services/kore-native/engine/index
- * @description Orquestador principal 24/7 de **TEG-KoreNative v1.1** (Servicio Nativo de Windows sin navegador Edge).
+ * @description Orquestador principal 24/7 de **TEG-KoreNative v1.2** (Servicio Nativo de Windows sin navegador Edge).
  *   Integra:
- *   - `TegKoreAudioIO.exe` (C# .NET 8 WASAPI Behringer UFO202 + `WdlResampling` + COM3 HME J1 CTS/DSR/DCD)
- *   - `KoreNativeTranscriber` (`gemini-transcribe-live-1` + vocabulario cerrado `<=100` + VAD piso adaptativo)
+ *   - `TegKoreAudioIO.exe` (C# `.NET 8` WASAPI `WaveFormatExtensible` + `NAudio.Dsp.WdlResampler` FeedMode + COM3 HME J1)
+ *   - `KoreNativeTranscriber` (`gemini-transcribe-live-1` + vocabulario cerrado `<=100` + VAD piso adaptativo + `connEpoch`)
  *   - `KoreOrderBrain` (Fast-Path determinista 0 ms + `gemini-3.5-flash-lite` + `lib/drive-thru-kore-order.ts`)
  *   - `KoreVoiceSynth` **por carril** (`0 ms` clips RAM/Storage + `~410 ms` streaming TTS `Kore` con rotación 7m/8t/goAway)
- *   - `KoreTabletSync` (Espejo en vivo con reconexión exponencial, heartbeat 15s, throttle 140ms, remote_control y clamps DB)
+ *   - `KoreTabletSync` (Espejo en vivo con reconexión exponencial, heartbeat 5s/12s, throttle 140ms, remote_control y clamps DB)
  *
  * @businessRules
- * - **Modo seguro por defecto (`--shadow-only`)**: escucha y construye tickets reales sin emitir audio a la bocina.
- * - **Modo producción (`--live`)**: atiende en vivo por Torre 1 / Torre 2 (canal L activa `TEG-DT-RelayBridge` en `<15 ms`).
- * - **Modo banco de pruebas (`--replay <file.wav>`)**: reproduce un audio real `.wav` a través del pipeline completo.
- * - **Cero Deadlock de Micrófono**: el micrófono se desmutea garantizado en `PLAYBACK_DONE`, `PLAYBACK_ABORTED`,
- *   liberación de `CTS=false`, `release_takeover`, fallo de TTS y watchdog de seguridad (`18 s`).
- * - **Cero Cierre Prematuro + `sessionEpoch`**: al confirmar la orden, espera a que la bocina termine de hablar
- *   (`PLAYBACK_DONE` con `utteranceId` coincidente) + ventana de cortesía (`2.2 s`) para escuchar `"Gracias"` o una
- *   corrección de último segundo antes de cerrar; `sessionEpoch` descarta turnos rezagados entre autos (*bumper-to-bumper*).
+ * - Carga `.env` vía `./env` ANTES de evaluar cualquier import de `lib/drive-thru-kore` o `lib/supabase`.
+ * - Comparte **1 solo `SupabaseClient`** (con `AbortSignal.timeout(15s)`) entre cerebro, voz y tableta.
+ * - Pre-genera `utteranceId` ANTES de `markSpeakingStarted(utteranceId)` (elimina ventana `activeUtteranceId === null`
+ *   y auto-eco en el saludo cuando llega un `PLAYBACK_ABORTED` rezagado del `flushOut` inicial).
+ * - Serializa saludo y turnos en `processingQueue`, valida `!isCashierTakeoverActive()` antes de `finalizeSession()`,
+ *   cancela `pendingClose` en `CTS`/nuevo turno, filtra drive-bys vacíos (sin habla cliente/cajera ni orden), protege
+ *   `remote_control 'start'` frente a `car1Present=false` de COM3 y garantiza `shutdown()` idempotente con timeout 5 s.
  *
  * @dataFlow
- * - Arranque: `node/tsx services/kore-native/engine/index.ts [--shadow-only | --live | --replay path.wav]`
+ * - Arranque: `node --env-file=.env --dns-result-order=ipv4first kore-native.bundle.cjs [--shadow-only | --live | --replay path.wav]`
  */
 
-import dns from 'node:dns'
+import './env'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { formatCustomerStoreName } from '../../../lib/customer-store-names'
 import type { KoreCashierInterventionMeta } from '../../../lib/drive-thru-kore-order'
 import type { KoreLiveControlPayload } from '../../../lib/kore-live-broadcast'
 import { AudioIoClient } from './audio-io-client'
+import { ensureKoreNativeEnvLoaded } from './env'
 import { KoreOrderBrain } from './order-brain'
-import { KoreTabletSync } from './tablet-sync'
+import { createTimeoutSupabaseClient, KoreTabletSync } from './tablet-sync'
 import { KoreNativeTranscriber } from './transcriber'
 import type {
   KoreLaneNum,
@@ -44,24 +45,8 @@ import type {
 import { buildTacosGavilanCustomVocabulary } from './vocab'
 import { KoreVoiceSynth } from './voice-synth'
 
-dns.setDefaultResultOrder('ipv4first')
-
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
-
-function loadEnvFile(filePath: string): void {
-  if (!fs.existsSync(filePath)) return
-  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/)
-  for (const raw of lines) {
-    const line = raw.trim()
-    if (!line || line.startsWith('#')) continue
-    const idx = line.indexOf('=')
-    if (idx <= 0) continue
-    const key = line.slice(0, idx).trim()
-    const val = line.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '')
-    if (!process.env[key]) process.env[key] = val
-  }
-}
 
 function log(msg: string): void {
   console.log(`[${new Date().toISOString()}] [KoreNative] ${msg}`)
@@ -79,9 +64,7 @@ function parseLaneList(raw: string): KoreLaneNum[] {
 
 export function parseCliConfig(argv: string[]): KoreNativeConfig {
   const repoRoot = process.cwd()
-  loadEnvFile(path.join(repoRoot, '.env'))
-  loadEnvFile(path.join(repoRoot, 'services', 'kore-native', '.env'))
-  loadEnvFile(path.join(repoRoot, '.env.local'))
+  ensureKoreNativeEnvLoaded(repoRoot)
 
   let mode: KoreNativeMode = 'shadow-only'
   let storeId = Number(process.env.KORE_STORE_ID || '6')
@@ -153,6 +136,18 @@ export function parseCliConfig(argv: string[]): KoreNativeConfig {
   }
 
   const standaloneExe = path.join(repoRoot, 'TegKoreAudioIO.exe')
+  const publishExe = path.join(
+    repoRoot,
+    'services',
+    'kore-native',
+    'audio-io',
+    'bin',
+    'Release',
+    'net8.0-windows',
+    'win-x64',
+    'publish',
+    'TegKoreAudioIO.exe'
+  )
   const devExe = path.join(
     repoRoot,
     'services',
@@ -164,7 +159,11 @@ export function parseCliConfig(argv: string[]): KoreNativeConfig {
     'win-x64',
     'TegKoreAudioIO.exe'
   )
-  const defaultExe = fs.existsSync(standaloneExe) ? standaloneExe : devExe
+  const defaultExe = fs.existsSync(standaloneExe)
+    ? standaloneExe
+    : fs.existsSync(publishExe)
+      ? publishExe
+      : devExe
   const defaultClipsDir = fs.existsSync(standaloneExe)
     ? path.join(repoRoot, 'cache', 'clips')
     : path.join(repoRoot, 'services', 'kore-native', 'cache', 'clips')
@@ -174,7 +173,6 @@ export function parseCliConfig(argv: string[]): KoreNativeConfig {
     storeId,
     storeCode,
     lanes,
-    // Por defecto el fail-safe de diadema humana (CTS) protege TODOS los carriles activos
     ctsLanes: ctsLanes ?? [...lanes],
     deviceFilter,
     comPort,
@@ -197,6 +195,7 @@ export class KoreLaneRunner {
   public readonly transcriber: KoreNativeTranscriber
   public readonly tabletSync: KoreTabletSync
   private carPresent = false
+  private manualSessionActive = false
   private sessionActive = false
   private sessionEpoch = 0
   private sessionStartedAtIso = ''
@@ -218,7 +217,8 @@ export class KoreLaneRunner {
     private readonly cfg: KoreNativeConfig,
     private readonly brain: KoreOrderBrain,
     private readonly voice: KoreVoiceSynth | null,
-    private readonly audioIo: AudioIoClient | null
+    private readonly audioIo: AudioIoClient | null,
+    sharedSupabase?: SupabaseClient
   ) {
     const vocab = buildTacosGavilanCustomVocabulary(brain.menu)
     this.transcriber = new KoreNativeTranscriber({
@@ -235,6 +235,7 @@ export class KoreLaneRunner {
     this.tabletSync = new KoreTabletSync({
       supabaseUrl: cfg.supabaseUrl,
       supabaseServiceKey: cfg.supabaseServiceKey,
+      supabaseClient: sharedSupabase,
       storeId: cfg.storeId,
       storeName: brain.store?.name || `Store #${cfg.storeId}`,
       customerStoreName,
@@ -246,7 +247,6 @@ export class KoreLaneRunner {
       onLog: log,
     })
 
-    // OBLIGATORIO: siempre escuchar 'error' en EventEmitter para evitar ERR_UNHANDLED_ERROR
     this.transcriber.on('error', (err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err)
       log(`[Lane ${this.lane}] Transcriber error (handled safely): ${msg}`)
@@ -254,11 +254,8 @@ export class KoreLaneRunner {
 
     this.transcriber.on('interim', (text: string) => {
       this.interimText = text
-      // Si el cliente empieza a hablar durante la ventana de cortesía post-confirmación, cancelar cierre automático
       if (this.postConfirmGraceTimer && text.trim().length >= 3) {
-        clearTimeout(this.postConfirmGraceTimer)
-        this.postConfirmGraceTimer = null
-        this.pendingClose = null
+        this.cancelPendingClose()
       }
       this.emitSnapshot()
     })
@@ -266,12 +263,8 @@ export class KoreLaneRunner {
     this.transcriber.on('final', ({ text, lang, receivedAtMs }) => {
       this.interimText = ''
       if (!this.sessionActive || this.isCashierTakeoverActive()) return
-      if (this.postConfirmGraceTimer) {
-        clearTimeout(this.postConfirmGraceTimer)
-        this.postConfirmGraceTimer = null
-      }
+      this.cancelPendingClose()
       const turnEpoch = this.sessionEpoch
-      // Proteger siempre con .catch() para que la cola jamás quede en estado rejected
       this.processingQueue = this.processingQueue
         .then(() => this.handleCustomerUtterance(text, lang, receivedAtMs, turnEpoch))
         .catch((err: unknown) => {
@@ -290,6 +283,7 @@ export class KoreLaneRunner {
     return {
       lane: this.lane,
       carPresent: this.carPresent,
+      manualSessionActive: this.manualSessionActive,
       sessionActive: this.sessionActive,
       sessionEpoch: this.sessionEpoch,
       koreSpeaking: this.koreSpeaking,
@@ -303,6 +297,18 @@ export class KoreLaneRunner {
   public async init(): Promise<void> {
     await this.tabletSync.connect()
     this.emitSnapshot('idle')
+  }
+
+  private nextUtteranceId(tag: string): string {
+    return `utt-L${this.lane}-${tag}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  }
+
+  private cancelPendingClose(): void {
+    this.pendingClose = null
+    if (this.postConfirmGraceTimer) {
+      clearTimeout(this.postConfirmGraceTimer)
+      this.postConfirmGraceTimer = null
+    }
   }
 
   private recordCashierTakeoverStart(source: 'headset_signal' | 'manual_button'): void {
@@ -329,17 +335,17 @@ export class KoreLaneRunner {
     }
   }
 
-  private markSpeakingStarted(utteranceId: string | null): void {
+  private markSpeakingStarted(utteranceId: string): void {
     this.koreSpeaking = true
     this.activeUtteranceId = utteranceId
     this.transcriber.setMuted(true)
     if (this.speakingWatchdog) clearTimeout(this.speakingWatchdog)
     const watchEpoch = this.sessionEpoch
     this.speakingWatchdog = setTimeout(() => {
-      if (this.koreSpeaking && this.sessionEpoch === watchEpoch) {
+      if (this.koreSpeaking && this.sessionEpoch === watchEpoch && this.activeUtteranceId === utteranceId) {
         log(`[Lane ${this.lane}] Speaking watchdog (${SPEAKING_WATCHDOG_MS}ms) fired -> forcing mic unmute`)
         this.clearSpeakingAndUnmute('watchdog')
-        this.maybeScheduleDeferredClose(watchEpoch, null)
+        this.maybeScheduleDeferredClose(watchEpoch, utteranceId)
       }
     }, SPEAKING_WATCHDOG_MS)
   }
@@ -360,19 +366,15 @@ export class KoreLaneRunner {
 
   private maybeScheduleDeferredClose(epoch: number, completedUtteranceId: string | null): void {
     const pc = this.pendingClose
-    if (!pc || pc.epoch !== epoch || !this.sessionActive) return
+    if (!pc || pc.epoch !== epoch || !this.sessionActive || this.isCashierTakeoverActive()) return
     if (pc.utteranceId && completedUtteranceId && pc.utteranceId !== completedUtteranceId) return
 
-    this.pendingClose = null
-    if (this.postConfirmGraceTimer) clearTimeout(this.postConfirmGraceTimer)
-
-    // Si el cliente canceló explícitamente, cerrar tras breve pausa de 400 ms;
-    // si confirmó la orden, dar 2.2 s de cortesía para escuchar "Gracias" o correcciones tardías.
+    this.cancelPendingClose()
     const graceMs = pc.outcome === 'cancelled' ? 400 : POST_CONFIRM_GRACE_MS
     log(`[Lane ${this.lane}] Playback finished -> closing session in ${graceMs}ms unless customer speaks (${pc.outcome})`)
     this.postConfirmGraceTimer = setTimeout(() => {
       this.postConfirmGraceTimer = null
-      if (this.sessionActive && this.sessionEpoch === epoch) {
+      if (this.sessionActive && this.sessionEpoch === epoch && !this.isCashierTakeoverActive()) {
         void this.finalizeSession(pc.outcome, epoch)
       }
     }, graceMs)
@@ -382,6 +384,7 @@ export class KoreLaneRunner {
     if (payload.action === 'takeover') {
       const wasActive = this.isCashierTakeoverActive()
       this.remoteTakeover = true
+      this.cancelPendingClose()
       if (!wasActive) {
         log(`[Lane ${this.lane}] REMOTE TAKEOVER from tablet -> Silencing Kore immediately`)
         this.voice?.cancelCurrent()
@@ -401,10 +404,12 @@ export class KoreLaneRunner {
       }
     } else if (payload.action === 'start') {
       if (!this.sessionActive) {
+        this.manualSessionActive = true
         this.carPresent = true
         void this.onCarArrived()
       }
     } else if (payload.action === 'stop') {
+      this.manualSessionActive = false
       this.carPresent = false
       void this.onCarDeparted()
     }
@@ -418,9 +423,9 @@ export class KoreLaneRunner {
 
       if (nextCombined && !prevCombined) {
         log(`[Lane ${this.lane}] CASHIER TAKEOVER (CTS=true) -> Silencing Kore immediately`)
+        this.cancelPendingClose()
         this.voice?.cancelCurrent()
         this.audioIo?.flushOut(this.lane)
-        // Garantizar siempre unmute limpio (evita deadlock cuando PLAYBACK_DONE no llegará por flush)
         this.clearSpeakingAndUnmute('cts_takeover')
         this.recordCashierTakeoverStart('headset_signal')
         this.emitSnapshot()
@@ -432,11 +437,18 @@ export class KoreLaneRunner {
       }
     }
 
-    const nextCar = this.lane === 1 ? Boolean(ev.car1Present) : Boolean(ev.car2Present)
-    if (nextCar && !this.carPresent) {
-      this.carPresent = true
-      void this.onCarArrived()
-    } else if (!nextCar && this.carPresent) {
+    const rawCar = this.lane === 1 ? ev.car1Present : ev.car2Present
+    if (rawCar === null) return
+    const nextCar = Boolean(rawCar)
+    if (nextCar) {
+      // Si llega un auto físico por COM3, toma el control normal de la sesión
+      this.manualSessionActive = false
+      if (!this.carPresent) {
+        this.carPresent = true
+        void this.onCarArrived()
+      }
+    } else if (!nextCar && this.carPresent && !this.manualSessionActive) {
+      // No matar una sesión arrancada manualmente desde `remote_control: 'start'` por un `car1Present=false` de COM3
       this.carPresent = false
       void this.onCarDeparted()
     }
@@ -449,7 +461,6 @@ export class KoreLaneRunner {
 
   public handlePlaybackDone(ev: PlaybackDoneEvent): void {
     if (ev.lane !== this.lane) return
-    // Si es un evento rezagado de otra utterance ya reemplazada, no desmutear la actual
     if (this.activeUtteranceId && ev.utteranceId && ev.utteranceId !== this.activeUtteranceId) {
       return
     }
@@ -460,19 +471,20 @@ export class KoreLaneRunner {
 
   public handlePlaybackAborted(ev: PlaybackAbortedEvent): void {
     if (ev.lane !== this.lane) return
-    if (this.activeUtteranceId && ev.utteranceId && ev.utteranceId !== this.activeUtteranceId) {
-      return
+    // Si tenemos una utterance activa con ID y el evento abortado corresponde a otra vieja (o vacía de un flush previo), ignorar!
+    if (this.activeUtteranceId) {
+      if (ev.reason === 'device_reset') {
+        // Un reset de dispositivo aborta TODO el carril -> desmutear siempre
+      } else if (!ev.utteranceId || ev.utteranceId !== this.activeUtteranceId) {
+        return
+      }
     }
     this.clearSpeakingAndUnmute(`playback_aborted:${ev.reason}`)
     this.emitSnapshot()
   }
 
   public async onCarArrived(): Promise<void> {
-    if (this.postConfirmGraceTimer) {
-      clearTimeout(this.postConfirmGraceTimer)
-      this.postConfirmGraceTimer = null
-    }
-    this.pendingClose = null
+    this.cancelPendingClose()
     const myEpoch = ++this.sessionEpoch
     log(`[Lane ${this.lane}] === CAR ARRIVED (${this.cfg.mode}, epoch=${myEpoch}) ===`)
 
@@ -495,6 +507,7 @@ export class KoreLaneRunner {
     } catch (e: unknown) {
       log(`[Lane ${this.lane}] Failed opening transcriber: ${e instanceof Error ? e.message : String(e)}`)
       if (this.sessionEpoch === myEpoch) {
+        this.sessionActive = false
         this.emitSnapshot('error')
       }
       return
@@ -502,33 +515,46 @@ export class KoreLaneRunner {
     if (this.sessionEpoch !== myEpoch || !this.sessionActive) return
     this.emitSnapshot('live')
 
+    // Serializar el saludo dentro de processingQueue para que no corra en paralelo con un turno temprano
     if (this.cfg.mode === 'live' && this.voice && !this.isCashierTakeoverActive()) {
-      this.markSpeakingStarted(null)
-      this.brain.history.push({
-        id: `k-greet-${Date.now()}`,
-        role: 'kore',
-        text: 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?',
-        final: true,
-        at: new Date().toISOString(),
-        lang: 'es',
-      })
-      this.emitSnapshot('live')
-      try {
-        const sp = await this.voice.speak(this.lane, 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?', {
-          clipKey: 'greeting',
+      this.processingQueue = this.processingQueue
+        .then(() => this.speakGreeting(myEpoch))
+        .catch((err: unknown) => {
+          log(`[Lane ${this.lane}] Greeting queue error (recovered): ${err instanceof Error ? err.message : String(err)}`)
+          this.clearSpeakingAndUnmute('greeting_queue_error')
         })
-        if (this.sessionEpoch !== myEpoch) return
-        if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
-          this.clearSpeakingAndUnmute('greeting_no_audio_or_cancelled')
-          this.emitSnapshot('live')
-        } else {
-          this.activeUtteranceId = sp.utteranceId
-        }
-      } catch (e: unknown) {
-        log(`[Lane ${this.lane}] Greeting speak error: ${e instanceof Error ? e.message : String(e)}`)
-        this.clearSpeakingAndUnmute('greeting_error')
+    }
+  }
+
+  private async speakGreeting(expectedEpoch: number): Promise<void> {
+    if (!this.sessionActive || this.sessionEpoch !== expectedEpoch || this.isCashierTakeoverActive() || !this.voice) return
+
+    // Pre-generar utteranceId ANTES de markSpeakingStarted (elimina ventana activeUtteranceId === null)
+    const greetUttId = this.nextUtteranceId('greet')
+    this.markSpeakingStarted(greetUttId)
+    this.brain.history.push({
+      id: `k-greet-${Date.now()}`,
+      role: 'kore',
+      text: 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?',
+      final: true,
+      at: new Date().toISOString(),
+      lang: 'es',
+    })
+    this.emitSnapshot('live')
+    try {
+      const sp = await this.voice.speak(this.lane, 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?', {
+        clipKey: 'greeting',
+        utteranceId: greetUttId,
+      })
+      if (this.sessionEpoch !== expectedEpoch) return
+      if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
+        this.clearSpeakingAndUnmute('greeting_no_audio_or_cancelled')
         this.emitSnapshot('live')
       }
+    } catch (e: unknown) {
+      log(`[Lane ${this.lane}] Greeting speak error: ${e instanceof Error ? e.message : String(e)}`)
+      this.clearSpeakingAndUnmute('greeting_error')
+      this.emitSnapshot('live')
     }
   }
 
@@ -555,18 +581,21 @@ export class KoreLaneRunner {
     let waitingForSpeakerDrain = false
 
     if (this.cfg.mode === 'live' && this.voice && !this.isCashierTakeoverActive() && res.replyText) {
-      this.markSpeakingStarted(null)
+      const replyUttId = this.nextUtteranceId('reply')
+      this.markSpeakingStarted(replyUttId)
       this.emitSnapshot('live')
       try {
-        const sp = await this.voice.speak(this.lane, res.replyText, { clipKey: res.clipKey })
+        const sp = await this.voice.speak(this.lane, res.replyText, {
+          clipKey: res.clipKey,
+          utteranceId: replyUttId,
+        })
         log(`[Lane ${this.lane}] TTS ttfa=${sp.ttfaMs}ms cache=${sp.fromCache} emitted=${sp.emittedAudio} cancelled=${sp.cancelled}`)
         if (this.sessionEpoch !== turnEpoch) return
         if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
           this.clearSpeakingAndUnmute('speak_no_audio_or_cancelled')
           this.emitSnapshot('live')
         } else {
-          spokenUtteranceId = sp.utteranceId
-          this.activeUtteranceId = sp.utteranceId
+          spokenUtteranceId = replyUttId
           waitingForSpeakerDrain = true
         }
       } catch (e: unknown) {
@@ -576,10 +605,9 @@ export class KoreLaneRunner {
       }
     }
 
-    if (res.shouldCloseSession && this.sessionEpoch === turnEpoch) {
+    if (res.shouldCloseSession && this.sessionEpoch === turnEpoch && !this.isCashierTakeoverActive()) {
       const closeOutcome = res.closeReason === 'customer_cancelled' ? 'cancelled' : 'confirmed'
       if (waitingForSpeakerDrain) {
-        // NO cerrar sesión todavía: esperar a que la bocina termine de hablar (`PLAYBACK_DONE`) + cortesía
         this.pendingClose = {
           epoch: turnEpoch,
           utteranceId: spokenUtteranceId,
@@ -595,32 +623,37 @@ export class KoreLaneRunner {
 
   public async onCarDeparted(): Promise<void> {
     log(`[Lane ${this.lane}] === CAR DEPARTED ===`)
-    if (this.postConfirmGraceTimer) {
-      clearTimeout(this.postConfirmGraceTimer)
-      this.postConfirmGraceTimer = null
-    }
-    this.pendingClose = null
+    this.manualSessionActive = false
+    this.cancelPendingClose()
     this.voice?.cancelCurrent()
     this.audioIo?.flushOut(this.lane)
     this.clearSpeakingAndUnmute('car_departed')
 
-    if (this.sessionActive) {
-      const outcome = this.brain.order.status === 'confirmed' ? 'confirmed' : 'abandoned'
-      await this.finalizeSession(outcome, this.sessionEpoch)
+    try {
+      if (this.sessionActive) {
+        const outcome = this.brain.order.status === 'confirmed' ? 'confirmed' : 'abandoned'
+        await this.finalizeSession(outcome, this.sessionEpoch)
+      }
+    } finally {
+      // SIEMPRE emitir snapshot `idle` con `vehiclePresent: false` incluso si falló finalizeSession
+      this.emitSnapshot('idle')
     }
-    // SIEMPRE emitir snapshot con `vehiclePresent: false` para que la tableta nunca quede congelada
-    this.emitSnapshot('idle')
+  }
+
+  /** Determina si la sesión tiene actividad real (evita contaminar DB con drive-bys vacíos que solo oyeron el saludo). */
+  public hasPersistableActivity(): boolean {
+    const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+    const hasLines = this.brain.order.lines.length > 0
+    const hasDriverPickup = (this.brain.order.driverPickup?.orders.length || 0) > 0
+    const hasCashierInt = Boolean(this.cashierIntervention?.triggered)
+    return hasHumanTurn || hasLines || hasDriverPickup || hasCashierInt
   }
 
   private async finalizeSession(outcome: 'confirmed' | 'abandoned' | 'cancelled', expectedEpoch: number): Promise<void> {
     if (!this.sessionActive || this.sessionEpoch !== expectedEpoch) return
     this.sessionActive = false
-    this.sessionEpoch++ // Invalida cualquier turno/callback residual del auto saliente
-    this.pendingClose = null
-    if (this.postConfirmGraceTimer) {
-      clearTimeout(this.postConfirmGraceTimer)
-      this.postConfirmGraceTimer = null
-    }
+    this.sessionEpoch++
+    this.cancelPendingClose()
     this.clearSpeakingAndUnmute('finalize_session')
 
     try {
@@ -634,9 +667,9 @@ export class KoreLaneRunner {
     const avgMs = sorted.length ? Math.round(sorted.reduce((a, b) => a + b, 0) / sorted.length) : null
     const p95Ms = sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] : null
 
-    if (this.brain.history.length > 0 || this.brain.order.lines.length > 0) {
+    if (this.hasPersistableActivity()) {
       const savedId = await this.tabletSync.saveCompletedSession({
-        modelTag: this.cfg.mode === 'shadow-only' ? 'kore-native-v1.1-shadow' : 'kore-native-v1.1',
+        modelTag: this.cfg.mode === 'shadow-only' ? 'kore-native-v1.2-shadow' : 'kore-native-v1.2',
         outcome,
         lang: this.brain.lang,
         startedAtIso: this.sessionStartedAtIso || new Date().toISOString(),
@@ -651,6 +684,8 @@ export class KoreLaneRunner {
       log(
         `[Lane ${this.lane}] Saved session id=${savedId ?? 'err'} outcome=${outcome} lines=${this.brain.order.lines.length} cashierInt=${Boolean(this.cashierIntervention?.triggered)} avgLat=${avgMs ?? '-'}ms`
       )
+    } else {
+      log(`[Lane ${this.lane}] Skipped saving empty drive-by session (0 customer turns, 0 items)`)
     }
   }
 
@@ -678,26 +713,55 @@ export class KoreLaneRunner {
   }
 }
 
-async function runOfflineReplay(cfg: KoreNativeConfig, brain: KoreOrderBrain): Promise<void> {
-  if (!cfg.replayWavPath || !fs.existsSync(cfg.replayWavPath)) {
-    throw new Error(`Replay WAV file not found: ${cfg.replayWavPath}`)
+/** Parsea un archivo WAV de prueba (leyendo `'fmt '` real) y lo normaliza a PCM16 mono 16 kHz. */
+function parseWavToPcm16kMono(rawWav: Buffer): Buffer {
+  if (rawWav.length < 44 || rawWav.toString('ascii', 0, 4) !== 'RIFF' || rawWav.toString('ascii', 8, 12) !== 'WAVE') {
+    throw new Error('Invalid WAV header (missing RIFF/WAVE)')
   }
-  log(`=== OFFLINE REPLAY BENCHMARK: ${cfg.replayWavPath} ===`)
-  const rawWav = fs.readFileSync(cfg.replayWavPath)
   let off = 12
+  let rate = 16000
+  let ch = 1
+  let bps = 16
   let dataStart = 44
   let dataLen = Math.max(0, rawWav.length - 44)
   while (off + 8 <= rawWav.length) {
     const id = rawWav.toString('ascii', off, off + 4)
     const sz = rawWav.readUInt32LE(off + 4)
-    if (id === 'data') {
+    if (id === 'fmt ' && off + 24 <= rawWav.length) {
+      ch = Math.max(1, rawWav.readUInt16LE(off + 10))
+      rate = Math.max(8000, rawWav.readUInt32LE(off + 12))
+      bps = rawWav.readUInt16LE(off + 22)
+    } else if (id === 'data') {
       dataStart = off + 8
       dataLen = Math.min(sz, Math.max(0, rawWav.length - dataStart))
       break
     }
     off += 8 + sz + (sz % 2)
   }
-  const pcm = rawWav.subarray(dataStart, dataStart + dataLen)
+  const raw = rawWav.subarray(dataStart, dataStart + dataLen)
+  if (rate === 16000 && ch === 1 && bps === 16) return Buffer.from(raw)
+  const frameBytes = Math.max(2, (bps / 8) * ch)
+  const inFrames = Math.floor(raw.length / frameBytes)
+  const outFrames = Math.max(1, Math.floor((inFrames * 16000) / rate))
+  const out = Buffer.allocUnsafe(outFrames * 2)
+  for (let i = 0; i < outFrames; i++) {
+    const pos = (i * rate) / 16000
+    const idx0 = Math.min(inFrames - 1, Math.floor(pos))
+    const idx1 = Math.min(inFrames - 1, idx0 + 1)
+    const frac = pos - idx0
+    const s0 = raw.readInt16LE(idx0 * frameBytes)
+    const s1 = raw.readInt16LE(idx1 * frameBytes)
+    out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(s0 + (s1 - s0) * frac))), i * 2)
+  }
+  return out
+}
+
+async function runOfflineReplay(cfg: KoreNativeConfig, brain: KoreOrderBrain): Promise<void> {
+  if (!cfg.replayWavPath || !fs.existsSync(cfg.replayWavPath)) {
+    throw new Error(`Replay WAV file not found: ${cfg.replayWavPath}`)
+  }
+  log(`=== OFFLINE REPLAY BENCHMARK: ${cfg.replayWavPath} ===`)
+  const pcm = parseWavToPcm16kMono(fs.readFileSync(cfg.replayWavPath))
 
   const vocab = buildTacosGavilanCustomVocabulary(brain.menu)
   const transcriber = new KoreNativeTranscriber({
@@ -715,10 +779,11 @@ async function runOfflineReplay(cfg: KoreNativeConfig, brain: KoreOrderBrain): P
   })
 
   await transcriber.openForCar()
-  const CHUNK = 1280 // 40ms @ 16kHz
+  const CHUNK = 1280 // 40 ms @ 16 kHz
+  const CHUNK_PACE_MS = 40 // Ritmo real 1:1 para VAD y `silenceFlushMs` fieles a producción
   for (let p = 0; p < pcm.length; p += CHUNK) {
     transcriber.pushPcm16(pcm.subarray(p, Math.min(pcm.length, p + CHUNK)), { silenceFlushMs: 900 })
-    await new Promise((r) => setTimeout(r, 14))
+    await new Promise((r) => setTimeout(r, CHUNK_PACE_MS))
   }
   transcriber.flushTurn()
   await new Promise((r) => setTimeout(r, 2500))
@@ -751,8 +816,11 @@ async function main(): Promise<void> {
   }
 
   log(
-    `Starting TEG-KoreNative v1.1 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}]`
+    `Starting TEG-KoreNative v1.2 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}]`
   )
+
+  // 1 solo cliente Supabase compartido con timeout de 15 s (protección ci_small)
+  const sharedSupabase = createTimeoutSupabaseClient(cfg.supabaseUrl, cfg.supabaseServiceKey, 15_000)
 
   const brainByLane = new Map<KoreLaneNum, KoreOrderBrain>()
   for (const ln of cfg.lanes) {
@@ -761,6 +829,7 @@ async function main(): Promise<void> {
       geminiApiKey: cfg.geminiApiKey,
       supabaseUrl: cfg.supabaseUrl,
       supabaseServiceKey: cfg.supabaseServiceKey,
+      supabaseClient: sharedSupabase,
       onLog: log,
     })
     await b.init()
@@ -785,7 +854,6 @@ async function main(): Promise<void> {
     onLog: log,
   })
 
-  // 1 instancia dedicada de KoreVoiceSynth POR CARRIL (cero cruce de audio en --lanes 1,2)
   const runners = new Map<KoreLaneNum, KoreLaneRunner>()
   for (let idx = 0; idx < cfg.lanes.length; idx++) {
     const ln = cfg.lanes[idx]
@@ -799,17 +867,17 @@ async function main(): Promise<void> {
         officialGreetingWavPath: cfg.officialGreetingWavPath,
         supabaseUrl: cfg.supabaseUrl,
         supabaseServiceKey: cfg.supabaseServiceKey,
+        supabaseClient: sharedSupabase,
         onAudioChunk: (lane, pcm) => audioIo.sendPcmOut(lane, pcm),
         onUtteranceEnd: (lane, id) => audioIo.markUtteranceEnd(lane, id),
         onLog: log,
       })
       await laneVoice.init()
-      // Solo pre-calentar faltantes una vez (los clips se comparten en cacheDir)
       if (idx === 0) {
         await laneVoice.prewarmMissingClips()
       }
     }
-    const r = new KoreLaneRunner(ln, cfg, brainByLane.get(ln)!, laneVoice, audioIo)
+    const r = new KoreLaneRunner(ln, cfg, brainByLane.get(ln)!, laneVoice, audioIo, sharedSupabase)
     await r.init()
     runners.set(ln, r)
   }
@@ -829,17 +897,28 @@ async function main(): Promise<void> {
 
   audioIo.start()
 
+  let shuttingDown = false
   const shutdown = async () => {
-    log('Shutting down TEG-KoreNative v1.1 cleanly...')
-    audioIo.stop()
-    for (const r of runners.values()) await r.stop()
-    process.exit(0)
+    if (shuttingDown) return
+    shuttingDown = true
+    log('Shutting down TEG-KoreNative v1.2 cleanly...')
+    const forceExit = setTimeout(() => {
+      log('Shutdown timeout (5s) -> forcing exit')
+      process.exit(0)
+    }, 5_000)
+    forceExit.unref()
+    try {
+      audioIo.stop()
+      for (const r of runners.values()) await r.stop()
+    } finally {
+      clearTimeout(forceExit)
+      process.exit(0)
+    }
   }
   process.on('SIGINT', () => void shutdown())
   process.on('SIGTERM', () => void shutdown())
 }
 
-// Solo ejecutar main() cuando se invoca directamente como CLI (soporta tsx ESM y bundle CJS)
 const isDirectEntry = (() => {
   if (process.env.KORE_FORCE_MAIN === '1') return true
   if (typeof process.argv[1] !== 'string') return false

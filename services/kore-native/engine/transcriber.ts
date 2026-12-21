@@ -1,16 +1,20 @@
 /**
  * @module services/kore-native/engine/transcriber
- * @description Cliente de transcripción streaming en tiempo real sobre `gemini-transcribe-live-1`
+ * @description Cliente de transcripción streaming en tiempo real v1.2 sobre `gemini-transcribe-live-1`
  *   (WebSocket `v1beta`) con vocabulario prioritario de Tacos Gavilan (`customVocabulary` <= 100 términos).
  *
  * @businessRules
  * - Solo mantiene la conexión WebSocket abierta mientras un auto está presente (`openForCar()` / `closeForCar()`).
- * - `SoftLinearLeveler` v1.1 usa **piso de ruido adaptativo** (absorbe motores diésel/música constante sin trabar
- *   el VAD), **amplificación lineal suave** para voces lejanas de pasajero y **techo instantáneo anti-clipping**
- *   (`0%` de muestras recortadas incluso ante picos súbitos).
- * - Hybrid VAD combina detección adaptativa de voz sobre piso + **temporizador de inactividad sobre `interim`**
- *   (`850 ms`) para cerrar el turno con fiabilidad incluso en tráfico pesado.
- * - Auto-reconexión segura si el WebSocket cae a mitad de un carro sin tirar `ERR_UNHANDLED_ERROR`.
+ * - `SoftLinearLeveler` v1.2:
+ *   1) Piso de ruido adaptativo acotado (`<= 0.042`) que absorbe motores diésel/estática estacionaria sin trabar
+ *      el cierre de turno ni amplificar ruido (`gain -> 1.0x`), pero **jamás absorbe voz humana** que sobresale
+ *      sobre el motor (`reset` inmediato de `steadyBlocks` al subir `> 1.45×` el piso o al variar la envolvente).
+ *   2) Amplificación lineal suave para voces lejanas de pasajero (`amp=0.01`).
+ *   3) Limitador instantáneo de pico por bloque + rodilla suave *soft-knee* (`0.0%` hard clipping ante `amp=0.70`).
+ * - Aislamiento estricto por `connEpoch` en `connectWebSocket`/`onmessage`/`onclose`/`reconnectTimer`: cero
+ *   cruces entre carros *bumper-to-bumper* y encadenamiento fiable de los 4 reintentos de reconexión mid-car.
+ * - `setMuted(true)` envía `audioStreamEnd: true` si había habla/interim abierto y limpia `lastInterim`.
+ * - Filtra transcripciones no vocales (`[noise]`, `[music]`, `(static)`, `[inaudible]`, solo puntuación).
  *
  * @dataFlow
  * - `AudioIoClient` (PCM16 16 kHz mono 40 ms) -> `KoreNativeTranscriber.pushPcm16()`
@@ -20,6 +24,11 @@
 import { EventEmitter } from 'node:events'
 import { AudioTranscriptionConfigMode, GoogleGenAI, Modality, type Session } from '@google/genai'
 import type { KoreLang } from './types'
+
+const NON_SPEECH_TAG_RE =
+  /^(?:\s*(?:\[[^\]]{1,40}\]|\([^)]{1,40}\)|<[^>]{1,40}>|[.,!?;:…\-—~*]+)\s*)+$/i
+const STRIP_INLINE_NOISE_TAG_RE =
+  /\s*(?:\[(?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind)\]|\((?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind)\))\s*/gi
 
 export interface KoreNativeTranscriberOptions {
   apiKey: string
@@ -42,12 +51,17 @@ export interface LevelerOutput {
   vadSpeech: boolean
 }
 
+const MAX_AMBIENT_FLOOR_RMS = 0.042
+const CLEAR_SPEECH_RMS_FLOOR = 0.048
+
 /**
- * Nivelador lineal suave con piso de ruido adaptativo y limitador instantáneo de pico (0% hard clipping):
- * - Si entra ruido estacionario constante (ej. motor diésel `amp=0.03` durante >= 600 ms), el piso adaptativo
- *   lo absorbe, frena la ganancia hacia `1.0x` y marca `vadSpeech=false` (`rms < 0.011`).
- * - Si entra voz suave de pasajero (`amp=0.01` sobre piso silencioso), eleva hasta `6.0x` y marca `vadSpeech=true`.
- * - Ante cualquier pico súbito (`amp=0.70`), clampa la ganancia del bloque al instante con `0.86 / peak` (cero clipping).
+ * Nivelador lineal suave v1.2 con piso de ruido adaptativo acotado y limitador instantáneo de pico (`0%` clipping):
+ * - Motor diésel estacionario (`amp=0.03..0.042`): `steadyBlocks >= 15` (600 ms) absorbe el piso hasta `<= 0.042`,
+ *   frena ganancia a `1.0x` y marca `vadSpeech=false` (`rms=0.0000 < 0.011`).
+ * - Voz humana sobre motor diésel (`amp=0.11`, ~2.6× el motor): el salto energético resetea `steadyBlocks = 0` en el
+ *   primer bloque (`<40 ms`) y congela `noiseFloorRms` (nunca absorbe voz clara `>= 0.048`) -> `vadSpeech=true`.
+ * - Voz suave de pasajero (`amp=0.01` sobre piso silencioso): eleva ganancia y marca `vadSpeech=true` (`rms >= 0.011`).
+ * - Pico súbito (`amp=0.70`): techo instantáneo `0.86 / peak` + rodilla *soft-knee* -> `0/640` muestras recortadas.
  */
 export class SoftLinearLeveler {
   private currentGain = 1.0
@@ -80,41 +94,48 @@ export class SoftLinearLeveler {
     }
     const rawRms = Math.sqrt(sumSq / samples)
 
-    // Detectar envolvente estacionaria (motor diésel / aire / estática constante: variación < 12% entre bloques de 40 ms)
+    // Detectar estacionariedad estricta de ruido de fondo (motor en ralentí / aire / estática) vs salto vocal.
+    // Cualquier salto energético brusco (`relDiff >= 0.12`) o señal vocal clara (`>= 0.048`) resetea `steadyBlocks` a 0
+    // en <40 ms para que el VAD jamás quede sordo después de varios segundos de motor diésel.
     const relDiff = Math.abs(rawRms - this.prevRawRms) / Math.max(0.0005, this.prevRawRms)
     this.prevRawRms = rawRms
-    if (relDiff < 0.12 && rawRms > 0.002 && rawRms < 0.15) {
-      this.steadyBlocks = Math.min(100, this.steadyBlocks + 1)
+
+    const isAboveFloorJump = rawRms > this.noiseFloorRms * 1.45 && rawRms >= CLEAR_SPEECH_RMS_FLOOR
+    if (relDiff >= 0.12 || isAboveFloorJump) {
+      this.steadyBlocks = 0
+    } else if (rawRms > 0.002 && rawRms < CLEAR_SPEECH_RMS_FLOOR) {
+      this.steadyBlocks = Math.min(25, this.steadyBlocks + 1)
     } else {
       this.steadyBlocks = Math.max(0, this.steadyBlocks - 2)
     }
 
-    // Actualizar piso de ruido adaptativo:
-    // - Baja rápido si el ambiente se vuelve más silencioso.
-    // - Sube hacia el ruido de motor solo cuando el nivel es estacionario sostenido (>= 15 bloques = 600 ms).
+    // Evaluar VAD ANTES de dejar que un ruido nuevo arrastre el piso hacia arriba
+    const preExcess = Math.max(0, rawRms - this.noiseFloorRms * 1.15)
+    const preThreshold = Math.max(0.0035, this.noiseFloorRms * 0.75)
+    const likelySpeech = preExcess >= preThreshold && (isAboveFloorJump || this.steadyBlocks < 15)
+
+    // Actualizar piso de ruido adaptativo (congelado durante voz activa y acotado a MAX_AMBIENT_FLOOR_RMS):
     if (rawRms < this.noiseFloorRms) {
       this.noiseFloorRms = this.noiseFloorRms * 0.8 + rawRms * 0.2
-    } else if (this.steadyBlocks >= 15) {
+    } else if (this.steadyBlocks >= 15 && rawRms < CLEAR_SPEECH_RMS_FLOOR) {
+      // Motor diésel o ruido de fondo estacionario sostenido (>= 600 ms) -> absorber rápido hacia el piso
       this.noiseFloorRms = this.noiseFloorRms * 0.82 + rawRms * 0.18
-    } else {
-      // Deriva ultra lenta para jamás tragarse voz humana modulada
-      this.noiseFloorRms = this.noiseFloorRms * 0.995 + Math.min(rawRms, this.noiseFloorRms * 1.5) * 0.005
+    } else if (!likelySpeech) {
+      this.noiseFloorRms = this.noiseFloorRms * 0.996 + Math.min(rawRms, MAX_AMBIENT_FLOOR_RMS) * 0.004
     }
-    this.noiseFloorRms = Math.max(0.0004, Math.min(0.12, this.noiseFloorRms))
+    this.noiseFloorRms = Math.max(0.0004, Math.min(MAX_AMBIENT_FLOOR_RMS, this.noiseFloorRms))
 
     const excessRawRms = Math.max(0, rawRms - this.noiseFloorRms * 1.15)
-    const dynamicThreshold = Math.max(0.0035, this.noiseFloorRms * 0.9)
-    const vadSpeech = excessRawRms >= dynamicThreshold && this.steadyBlocks < 18
+    const dynamicThreshold = Math.max(0.0035, this.noiseFloorRms * 0.75)
+    const vadSpeech = excessRawRms >= dynamicThreshold && (isAboveFloorJump || this.steadyBlocks < 18)
 
     // Ganancia objetivo: solo amplifica cuando hay señal vocal; bajo motor estacionario regresa a 1.0x
     const instantPeakCap = peak > 0.001 ? 0.86 / peak : this.maxGain
     if (vadSpeech && rawRms >= 0.002) {
       const desired = Math.max(1.0, Math.min(this.maxGain, this.targetRms / rawRms, instantPeakCap))
-      // Subida ágil para no perder la primera sílaba de voces suaves, bajada instantánea para picos
       const alpha = desired < this.currentGain ? 1.0 : 0.45
       this.currentGain = this.currentGain + (desired - this.currentGain) * alpha
     } else {
-      // Ruido estacionario o silencio -> bajar suavemente hacia 1.0x (jamás amplificar motor diésel a 6x)
       const targetIdle = this.steadyBlocks >= 15 ? 1.0 : 1.25
       this.currentGain = this.currentGain + (targetIdle - this.currentGain) * 0.15
     }
@@ -128,7 +149,6 @@ export class SoftLinearLeveler {
       outPcm = Buffer.allocUnsafe(pcm16.length)
       for (let i = 0; i < samples; i++) {
         const scaled = (pcm16.readInt16LE(i * 2) / 32768) * effectiveGain
-        // Soft-knee protector por encima de 0.92 para cero clipping digital duro
         const limited =
           Math.abs(scaled) <= 0.92
             ? scaled
@@ -137,7 +157,6 @@ export class SoftLinearLeveler {
       }
     }
 
-    // RMS útil sobre piso (escalado con la ganancia efectiva): < 0.011 en motor estacionario, >= 0.011 en voz suave
     const speechOutRms = vadSpeech ? rawRms * effectiveGain : excessRawRms * effectiveGain
     return {
       pcm: outPcm,
@@ -158,12 +177,26 @@ function normalizeGeminiLangCode(raw?: string | null): KoreLang | null {
   return null
 }
 
+/** Limpia etiquetas acústicas no verbales (`[noise]`, `[music]`, `(static)`) y descarta solo puntuación. */
+export function cleanTranscriptFragment(raw: string): string {
+  const stripped = String(raw || '')
+    .replace(/\u0000/g, '')
+    .replace(STRIP_INLINE_NOISE_TAG_RE, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  if (!stripped || NON_SPEECH_TAG_RE.test(stripped)) return ''
+  // Exigir al menos 1 letra o dígito real
+  if (!/[\p{L}\p{N}]/u.test(stripped)) return ''
+  return stripped
+}
+
 export class KoreNativeTranscriber extends EventEmitter {
   private readonly ai: GoogleGenAI
   private readonly leveler = new SoftLinearLeveler()
   private session: Session | null = null
   private active = false
   private muted = false
+  private connEpoch = 0
   private lastSentAtMs = 0
   private lastInterim = ''
   private interimIdleTimer: ReturnType<typeof setTimeout> | null = null
@@ -190,15 +223,28 @@ export class KoreNativeTranscriber extends EventEmitter {
   }
 
   public setMuted(muted: boolean): void {
+    const prevMuted = this.muted
     this.muted = muted
-    if (muted) {
+    if (muted && !prevMuted) {
+      const hadOpenAudio = this.speechOpen || this.lastInterim.trim().length > 0
       this.speechOpen = false
+      this.flushScheduled = false
+      this.lastInterim = ''
       this.clearInterimTimer()
+      if (hadOpenAudio && this.active && this.session) {
+        try {
+          this.session.sendRealtimeInput({ audioStreamEnd: true })
+          this.lastSentAtMs = Date.now()
+        } catch {
+          // noop
+        }
+      }
     }
   }
 
   public async openForCar(): Promise<void> {
     await this.closeForCar()
+    const myEpoch = ++this.connEpoch
     this.active = true
     this.muted = false
     this.leveler.reset()
@@ -206,11 +252,28 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.speechOpen = false
     this.flushScheduled = false
     this.reconnectAttempts = 0
-    await this.connectWebSocket()
+    await this.connectWebSocket(myEpoch)
   }
 
-  private async connectWebSocket(): Promise<void> {
-    if (!this.active) return
+  private scheduleReconnect(expectedEpoch: number): void {
+    if (!this.active || expectedEpoch !== this.connEpoch) return
+    if (this.reconnectTimer || this.reconnectAttempts >= 4) return
+    const delayMs = Math.min(4000, 600 * Math.pow(2, this.reconnectAttempts++))
+    this.opts.onLog?.(`[Transcriber] Reconnecting mid-car in ${delayMs}ms (attempt ${this.reconnectAttempts}/4)...`)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      if (!this.active || expectedEpoch !== this.connEpoch) return
+      void this.connectWebSocket(expectedEpoch).catch((e: unknown) => {
+        this.opts.onLog?.(`[Transcriber] Reconnect attempt ${this.reconnectAttempts} failed: ${e instanceof Error ? e.message : String(e)}`)
+        // Encadenar intentos #2..#4 si el intento actual falló antes de abrir el socket
+        this.scheduleReconnect(expectedEpoch)
+      })
+    }, delayMs)
+  }
+
+  private async connectWebSocket(expectedEpoch: number): Promise<void> {
+    if (!this.active || expectedEpoch !== this.connEpoch) return
+
     const session = await this.ai.live.connect({
       model: 'gemini-transcribe-live-1',
       config: {
@@ -223,33 +286,38 @@ export class KoreNativeTranscriber extends EventEmitter {
       },
       callbacks: {
         onopen: () => {
+          if (expectedEpoch !== this.connEpoch || !this.active) return
           this.reconnectAttempts = 0
           this.opts.onLog?.('[Transcriber] Connected to gemini-transcribe-live-1 (es-US/en-US + customVocab)')
         },
         onmessage: (msg) => {
-          if (!this.active) return
+          if (expectedEpoch !== this.connEpoch || !this.active || this.session !== session) return
           const sc = msg?.serverContent
           if (!sc) return
 
           if (sc.interimInputTranscription?.text) {
-            this.lastInterim = sc.interimInputTranscription.text
-            this.emit('interim', this.lastInterim)
-            // Respaldo Hybrid VAD: si llegan interims y pasan 900 ms sin cambios, flushear turno incluso con ruido de fondo
-            this.armInterimIdleFlush(900)
+            if (this.muted) return
+            const cleanedInterim = cleanTranscriptFragment(sc.interimInputTranscription.text)
+            if (cleanedInterim) {
+              this.lastInterim = cleanedInterim
+              this.emit('interim', this.lastInterim)
+              this.armInterimIdleFlush(900)
+            }
           }
 
           if (sc.inputTranscription && typeof sc.inputTranscription.text === 'string') {
-            const text = sc.inputTranscription.text.trim()
+            const text = cleanTranscriptFragment(sc.inputTranscription.text)
             const lang = normalizeGeminiLangCode(sc.inputTranscription.languageCode)
             this.lastInterim = ''
             this.flushScheduled = false
             this.clearInterimTimer()
-            if (text && text !== '.' && text.length > 0) {
+            if (text) {
               this.emit('final', { text, lang, receivedAtMs: Date.now() })
             }
           }
         },
         onerror: (err) => {
+          if (expectedEpoch !== this.connEpoch) return
           const msg = err?.message || String(err)
           this.opts.onLog?.(`[Transcriber] WS error: ${msg}`)
           if (this.listenerCount('error') > 0) {
@@ -257,23 +325,15 @@ export class KoreNativeTranscriber extends EventEmitter {
           }
         },
         onclose: (ev) => {
+          if (expectedEpoch !== this.connEpoch) return
           this.opts.onLog?.(`[Transcriber] WS closed (code=${ev?.code ?? '?'} reason=${ev?.reason ?? ''})`)
           if (this.session === session) this.session = null
-          // Si el carro sigue activo, reconectar automáticamente con backoff (máx 4 intentos)
-          if (this.active && this.reconnectAttempts < 4) {
-            const delayMs = Math.min(4000, 600 * Math.pow(2, this.reconnectAttempts++))
-            this.opts.onLog?.(`[Transcriber] Reconnecting mid-car in ${delayMs}ms (attempt ${this.reconnectAttempts}/4)...`)
-            this.reconnectTimer = setTimeout(() => {
-              void this.connectWebSocket().catch((e: unknown) => {
-                this.opts.onLog?.(`[Transcriber] Reconnect failed: ${e instanceof Error ? e.message : String(e)}`)
-              })
-            }, delayMs)
-          }
+          this.scheduleReconnect(expectedEpoch)
         },
       },
     })
 
-    if (!this.active) {
+    if (!this.active || expectedEpoch !== this.connEpoch) {
       try {
         session.close()
       } catch {
@@ -286,6 +346,7 @@ export class KoreNativeTranscriber extends EventEmitter {
   }
 
   public async closeForCar(): Promise<void> {
+    this.connEpoch++
     this.active = false
     this.clearInterimTimer()
     if (this.reconnectTimer) {
@@ -371,8 +432,9 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   private armInterimIdleFlush(delayMs: number): void {
     this.clearInterimTimer()
+    const expectedEpoch = this.connEpoch
     this.interimIdleTimer = setTimeout(() => {
-      if (this.active && !this.muted && this.lastInterim.trim() && !this.flushScheduled) {
+      if (expectedEpoch === this.connEpoch && this.active && !this.muted && this.lastInterim.trim() && !this.flushScheduled) {
         this.flushTurn()
       }
     }, delayMs)

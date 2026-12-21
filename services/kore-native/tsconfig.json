@@ -2,7 +2,10 @@
   "extends": "../../tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
-    "strict": true
+    "strict": true,
+    "incremental": false,
+    "tsBuildInfoFile": "./cache/kore-native.tsbuildinfo",
+    "plugins": []
   },
   "include": [
     "engine/**/*.ts"

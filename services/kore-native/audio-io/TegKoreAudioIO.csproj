@@ -13,7 +13,7 @@
     <IncludeNativeLibrariesForSelfExtract Condition="'$(SelfContained)' == 'true'">true</IncludeNativeLibrariesForSelfExtract>
     <AssemblyName>TegKoreAudioIO</AssemblyName>
     <RootNamespace>TegKoreAudioIO</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Company>Tacos Gavilan</Company>
     <Product>TEG Kore Native Audio &amp; Serial IO</Product>
   </PropertyGroup>

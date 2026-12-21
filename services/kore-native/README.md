@@ -1,30 +1,55 @@
-# TEG-KoreNative — Servicio Nativo Windows para Drive-Thru (Cero Edge)
+# TEG-KoreNative v1.2 — Servicio Nativo Windows 11 Drive-Thru (Sin Navegador Edge)
 
-Reemplazo 100% nativo de Windows para el navegador Edge en los Mini PCs de Drive-Thru de **Tacos Gavilan** (piloto `#6 LA Central`, `DESKTOP-93C0BMK`, Behringer UFO202 + HME J1 `COM3` + `TEG-DT-RelayBridge`).
+Servicio de producción 24/7 para los Mini PCs de Drive-Thru de **Tacos Gavilan** (ej. `#6 LA Central` / `Los Ángeles (Central y Washington)`), reemplazando por completo al navegador Microsoft Edge.
 
-## Arquitectura
-1. **Capa de Hardware Nativa C# (`.NET 8`)** — [`audio-io/Program.cs`](./audio-io/Program.cs) -> `TegKoreAudioIO.exe`
-   - **WASAPI Capture** directo sobre `"USB Audio CODEC"` (`Behringer UFO202`): separa **Canal L (Torre 1 / J7)** y **Canal R (Torre 2 / J16)** a PCM16 `16 kHz` limpio (idéntico al audio de las diademas y `dt-shadow`, sin filtros agresivos ni navegador).
-   - **WASAPI Render** con aislamiento estéreo estricto (`Canal L = Torre 1` para disparar `TEG-DT-RelayBridge` en `<15 ms`, `Canal R = Torre 2`).
-   - **Monitor RS-232 `COM3`** cada `15 ms`: `CTS` (diadema cajera A1 Talk -> **fail-safe hardware `<15 ms`** que vacía audio al instante), `DSR` (carro Torre 1, debounce `1100/1500 ms`), `DCD` (carro Torre 2).
-2. **Cerebro Nativo TypeScript / Node.js** — [`engine/`](./engine/)
-   - **Oído**: `gemini-transcribe-live-1` (`v1beta` WebSocket) con **`customVocabulary`** de Tacos Gavilan (`vocab.ts`).
-   - **Cerebro Determinista (`order-brain.ts`)**: Fast-Path `0 ms` (*"Es todo" -> cierre inmediato a ventanilla*, aclaraciones `Regular/Super/Grande/Chica`, guardia `Sopes` vs `sobres`, guardia cantidad `>=15`, `86'd` en tiempo real) + **`gemini-3.5-flash-lite`** ejecutando las herramientas oficiales de `lib/drive-thru-kore-order.ts`.
-   - **Voz Híbrida (`voice-synth.ts`)**: clips pre-cacheados en RAM (`0 ms`) + streaming TTS `Kore` sobre `gemini-4-live` (`~410 ms` TTFA).
-   - **Tableta Espejo (`tablet-sync.ts`)**: publica `KoreLiveBroadcastSnapshot` al canal exacto de `KoreCashierFullscreenBoard` sin cambiar nada a las cajeras.
+## Arquitectura Desacoplada (3 Capas)
 
-## Modos de ejecución
+1. **Capa Hardware C# `.NET 8`** (`audio-io/Program.cs` -> `TegKoreAudioIO.exe`):
+   - Captura y reproducción directa **WASAPI** sobre `"USB Audio CODEC"` (**Behringer UFO202**, `L = Torre 1 J7`, `R = Torre 2 J16`) con soporte nativo para **`WaveFormatExtensible` (`IEEE_FLOAT 32-bit`)** de Windows 11 y guardia estéreo (en Mono jamás clona Torre 1 sobre Torre 2).
+   - Remuestreo continuo profesional mediante **`NAudio.Dsp.WdlResampler`** en modo push (`SetFeedMode(true)`): `48/44.1 kHz -> 16 kHz` con filtro sinc *anti-aliasing* (`>40 dB` @ 14 kHz) y `24 kHz -> 44.1/48 kHz` con 0 clicks y 0 deriva.
+   - Protocolo binario framed con Magic Bytes **`0x54 0x47` (`'TG'`)** de 8 bytes (`[0x54][0x47][type][lane][len:4B LE]`), cola de control prioritaria separada de la cola `PCM_IN` (*drop-oldest*), rampa *fade-out* `4 ms` anti-POP y evento **`0x05 PLAYBACK_ABORTED`**.
+   - Monitor hardware **`COM3` (HME J1)** cada **`10 ms`** (con *settling delay* `80 ms`, ataque instantáneo `0 ms` y *hold* de liberación `200 ms` en `CTS`, protección multi-carril `--cts-lanes 1,2` y polaridad configurable `--invert-cts`, `--invert-dsr`, `--invert-dcd`).
+   - Supervisor WASAPI 24/7 con reconexión automática ante hot-plug USB o *boot race* de `Audiosrv`.
+
+2. **Oído Dedicado** (`engine/transcriber.ts` + `engine/vocab.ts`):
+   - `gemini-transcribe-live-1` (`es-US/en-US` + vocabulario cerrado `<=100` términos de Tacos Gavilan, 0 Tripa).
+   - `SoftLinearLeveler` v1.2 con piso de ruido adaptativo acotado (`<= 0.042`, absorbe motores diésel sin jamás tragarse voz humana), limitador instantáneo (`0.0%` clipping), `connEpoch` anti-cruces entre autos, `audioStreamEnd` al mutear y filtro de etiquetas `[noise]`/`[music]`.
+
+3. **Cerebro Determinista, Voz Híbrida y Espejo Tableta** (`engine/order-brain.ts`, `engine/voice-synth.ts`, `engine/tablet-sync.ts`, `engine/index.ts`):
+   - **Fast-Path `0 ms`** + **`gemini-3.5-flash-lite`** con `responseSchema` estricto (incluyendo `register_driver_pickup.orders[]`), despacho exacto por `error_code`, guardias `>=15` / `86'd` / `breakfast_closed` y sanitizador sin onzas ni totales no pedidos.
+   - **Voz `KoreVoiceSynth` aislada por carril**: clips en RAM (`0 ms`, hidratados desde WAV oficial o Supabase Storage `order-ready-tts`) + `gemini-4-live` con rotación proactiva (`7 min / 8 turnos / 95 s / goAway`) y presupuesto `<= 14 s < 18 s` watchdog.
+   - **Espejo `KoreTabletSync`**: 100% compatible con `KoreCashierFullscreenBoard` (`kore-dt-live:store-{id}:lane-{1|2}`), reconexión exponencial, heartbeat `5 s / 12 s` (`<= 17 s < 22 s` watchdog), throttle `140 ms`, `remote_control` (`start`/`stop`/`takeover`/`release_takeover`) y clamps CHECK en `dt_kore_sim_sessions`.
+
+## Compilación y Pruebas Locales
+
 ```powershell
-# 1. Compilar y autoverificar capa nativa C# (.NET 8)
+# Compilar y ejecutar auto-prueba C# (.NET 8)
 dotnet build services\kore-native\audio-io\TegKoreAudioIO.csproj -c Release
 .\services\kore-native\audio-io\bin\Release\net8.0-windows\win-x64\TegKoreAudioIO.exe --self-test
 
-# 2. Banco de pruebas offline sobre un audio real (.wav)
-npx tsx services\kore-native\engine\index.ts --replay path\to\lane1_order.wav
+# Publicar ejecutable autocontenido (cero .NET requerido en el Mini PC)
+dotnet publish services\kore-native\audio-io\TegKoreAudioIO.csproj -c Release -r win-x64 /p:SelfContained=true /p:PublishSingleFile=true
 
-# 3. Modo Sombra en tienda (escucha real + armado de ticket, 0 audio hacia la bocina)
-npx tsx services\kore-native\engine\index.ts --shadow-only --store 6 --store-code LACENTRAL --lanes 1
+# Verificar TypeScript estricto (aislado de .next/cache)
+npx tsc -p services/kore-native/tsconfig.json --noEmit
+```
 
-# 4. Modo Producción en vivo (Torre 1)
-npx tsx services\kore-native\engine\index.ts --live --store 6 --store-code LACENTRAL --lanes 1
+## Modos de Ejecución
+
+```powershell
+# 1. Modo Sombra Seguro (por defecto — 0 audio a bocina, opcional --broadcast-shadow para espejo en tableta)
+node --env-file=.env --dns-result-order=ipv4first --import tsx services/kore-native/engine/index.ts --shadow-only --broadcast-shadow --store 6 --lanes 1 --com COM3
+
+# 2. Modo Producción En Vivo (Torre 1 o Dual-Lane 1,2)
+node --env-file=.env --dns-result-order=ipv4first --import tsx services/kore-native/engine/index.ts --live --store 6 --lanes 1 --cts-lanes 1 --com COM3
+
+# 3. Banco de Pruebas Offline sobre audio real (.wav)
+node --env-file=.env --dns-result-order=ipv4first --import tsx services/kore-native/engine/index.ts --replay path\to\audio.wav --store 6
+```
+
+## Instalación como Servicio 24/7 en Windows 11
+
+```powershell
+# Ejecutar como Administrador en el Mini PC
+.\services\kore-native\install-windows-service.ps1 -Mode shadow-only -BroadcastShadow -StoreId 6 -StoreCode LACENTRAL -Lanes "1" -ComPort COM3
 ```
