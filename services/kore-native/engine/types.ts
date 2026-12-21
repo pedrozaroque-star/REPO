@@ -1,0 +1,139 @@
+/**
+ * @module services/kore-native/engine/types
+ * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.1`
+ *   (cero navegador Edge: capa C# WASAPI/COM3 + cerebro TypeScript/Node.js).
+ *
+ * @businessRules
+ * - Soporta operación Single-Lane (Torre 1 = canal L / J7) y Dual-Lane (Torre 2 = canal R / J16).
+ * - Soporta 3 modos explícitos: `shadow-only` (solo escucha, 0 audio a bocina), `live` (atención real),
+ *   y `replay` (banco de pruebas offline sobre audios `.wav` reales).
+ * - Incluye evento explícito `PlaybackAbortedEvent` (`0x05`) y flags de polaridad COM3 (`--invert-*`)
+ *   para garantizar cero deadlocks de micrófono y fail-safe `<15 ms` en ambos carriles.
+ *
+ * @dataFlow
+ * - `TegKoreAudioIO.exe` <-> `AudioIoClient` <-> `KoreNativeTranscriber` <-> `KoreOrderBrain`
+ *   <-> `KoreVoiceSynth` (por carril) + `KoreTabletSync`.
+ */
+
+import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
+
+export type KoreNativeMode = 'shadow-only' | 'live' | 'replay'
+export type KoreLaneNum = 1 | 2
+export type KoreLang = 'es' | 'en'
+
+export interface KoreNativeConfig {
+  mode: KoreNativeMode
+  storeId: number
+  storeCode: string
+  lanes: KoreLaneNum[]
+  ctsLanes: KoreLaneNum[]
+  deviceFilter: string
+  comPort: string | null
+  invertCts: boolean
+  invertDsr: boolean
+  invertDcd: boolean
+  fallbackDefaultAudio: boolean
+  supabaseUrl: string
+  supabaseServiceKey: string
+  geminiApiKey: string
+  audioIoExePath: string
+  clipsCacheDir: string
+  officialGreetingWavPath?: string
+  broadcastToTabletInShadow: boolean
+  replayWavPath?: string
+}
+
+export interface SerialSignalEvent {
+  comPort: string
+  cts: boolean
+  dsr: boolean
+  dcd: boolean
+  headsetTalkActive: boolean
+  car1Present: boolean | null
+  car2Present: boolean | null
+  tsMs: number
+}
+
+export interface AudioIoStatus {
+  ok: boolean
+  captureOk?: boolean
+  renderOk?: boolean
+  stereoVerified?: boolean
+  captureChannels?: number
+  renderChannels?: number
+  captureDevice: string
+  renderDevice: string
+  comPort: string
+  comOpen: boolean
+  lane1Rms: number
+  lane2Rms: number
+  playingLane1: boolean
+  playingLane2: boolean
+  headsetTalkActive: boolean
+  car1Present: boolean | null
+  car2Present: boolean | null
+  uptimeSec: number
+}
+
+export interface PlaybackDoneEvent {
+  lane: KoreLaneNum
+  utteranceId: string
+  playedMs: number
+  tsMs: number
+}
+
+export interface PlaybackAbortedEvent {
+  lane: KoreLaneNum
+  utteranceId: string
+  reason: 'cts_headset' | 'flush' | 'device_reset'
+  playedMs: number
+  tsMs: number
+}
+
+export interface OutOfStockItem {
+  itemKey: string
+  labelEs: string
+  labelEn: string
+}
+
+export interface TranscriptEntry {
+  id: string
+  role: 'customer' | 'kore' | 'cashier' | 'system'
+  text: string
+  final: boolean
+  at: string
+  lang?: KoreLang
+}
+
+export interface PendingClarification {
+  kind:
+    | 'tier'
+    | 'meat'
+    | 'drink_size'
+    | 'tortilla'
+    | 'salsa_color'
+    | 'condiment_placement'
+    | 'coffee_type_and_condiments'
+    | 'high_qty'
+    | 'sopes_confirm'
+  rawDishName: string
+  quantity: number
+  meat?: string
+  tier?: 'regular' | 'super'
+  modifiers?: string[]
+  notes?: string
+  askedAtMs: number
+}
+
+export interface BrainTurnResult {
+  replyText: string
+  clipKey?: string
+  lang: KoreLang
+  order: KoreOrderState
+  totals: KoreOrderTotals
+  toolsExecuted: string[]
+  shouldCloseSession: boolean
+  closeReason?: 'order_confirmed' | 'customer_cancelled'
+  usedFastPath: boolean
+  brainMs: number
+}

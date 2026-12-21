@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- Por defecto build rápido en desarrollo; en empaquetado de tienda usar:
+         dotnet publish -c Release -r win-x64 /p:SelfContained=true /p:PublishSingleFile=true -->
+    <SelfContained Condition="'$(SelfContained)' == ''">false</SelfContained>
+    <PublishSingleFile Condition="'$(SelfContained)' == 'true'">true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract Condition="'$(SelfContained)' == 'true'">true</IncludeNativeLibrariesForSelfExtract>
+    <AssemblyName>TegKoreAudioIO</AssemblyName>
+    <RootNamespace>TegKoreAudioIO</RootNamespace>
+    <Version>1.1.0</Version>
+    <Company>Tacos Gavilan</Company>
+    <Product>TEG Kore Native Audio &amp; Serial IO</Product>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="System.IO.Ports" Version="8.0.0" />
+  </ItemGroup>
+
+</Project>

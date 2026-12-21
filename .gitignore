@@ -84,3 +84,8 @@ public/tacosgavilan-web/e2e-compliance-verification.json
 public/tacosgavilan-web/wp-content/
 public/tacosgavilan-web/wp-includes/
 
+# TEG-KoreNative (.NET build artifacts & local audio clip cache)
+services/kore-native/audio-io/bin/
+services/kore-native/audio-io/obj/
+services/kore-native/cache/
+

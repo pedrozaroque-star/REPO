@@ -4059,7 +4059,14 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
     return `${qty} ${drinkEs} ${szEs}`
   }
 
-  const cleanedFallbackName = rawName.replace(/\s*\((?:cortes[ií]a|courtesy)\)/gi, '').trim()
+  const cleanedFallbackName = rawName
+    .replace(/\s*\((?:cortes[ií]a|courtesy)\)/gi, '')
+    .replace(/\b(?:16|20|22|32)\s*(?:oz\.?|onzas?)\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  if (/^champurrado$/i.test(cleanedFallbackName)) {
+    return `${qty} ${plural ? 'champurrados' : 'champurrado'}`
+  }
   if (/^flan$/i.test(cleanedFallbackName)) {
     return `${qty} ${plural ? (lang === 'en' ? 'flans' : 'flanes') : 'flan'}`
   }
