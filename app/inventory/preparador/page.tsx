@@ -114,7 +114,7 @@ import DuplicateTabBanner from '@/components/DuplicateTabBanner'
 import { useTabLeaderGuard } from '@/lib/tab-leader-guard'
 import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
 import { 
-    Loader2, ChevronLeft, ChevronRight, Flame, BarChart3, SlidersHorizontal, UtensilsCrossed, Maximize2
+    Loader2, ChevronLeft, ChevronRight, Flame, BarChart3, SlidersHorizontal, UtensilsCrossed, Maximize2, Moon, Sun
 } from 'lucide-react'
 import {
     getAdaptiveProximityRadiusPx,
@@ -154,6 +154,10 @@ import {
     getTabletNoCacheHeaders
 } from '@/lib/tablet-cache-cleaner'
 import { useWakeLock } from '@/lib/use-wake-lock'
+import {
+    evaluateStoreSleepWakeStatus,
+    type SpecialHourOverrideRow
+} from '@/lib/store-hours-schedule'
         
 
 interface MeatData {
@@ -235,12 +239,14 @@ function isDrinkItem(name: string | null | undefined): boolean {
 
 export default function PreparadorPage() {
     const { user, loading: authLoading } = useAuth()
-    const { t } = useLanguage()
+    const { t, language } = useLanguage()
     const supabase = useMemo(() => createClient(), [])
 
     const [mounted, setMounted] = useState(false)
     const [stores, setStores] = useState<any[]>([])
     const [storeId, setStoreId] = useState('')
+    const [specialHours, setSpecialHours] = useState<SpecialHourOverrideRow[]>([])
+    const [manualWakeUntilMs, setManualWakeUntilMs] = useState<number>(0)
     
     // Calendar Date Selector (Shift starts at 6:00 AM LA time — canonical helper)
     const getLAEffectiveBusinessDate = () => getCaliforniaBusinessDate()
@@ -276,6 +282,7 @@ export default function PreparadorPage() {
     const lastSaveTimeRef = useRef<number>(0)
     const [showWakeUpModal, setShowWakeUpModal] = useState(false)
     const showWakeUpModalRef = useRef(false)
+    const isStoreSleepingRef = useRef<boolean>(false)
     const [wakingUpTablet, setWakingUpTablet] = useState(false)
     const fetchReadyOrdersRef = useRef<((isManual?: boolean, syncToastExplicit?: boolean, skipCachePurge?: boolean) => Promise<void>) | null>(null)
     const fetchingReadyOrdersRef = useRef<boolean>(false)
@@ -384,8 +391,8 @@ export default function PreparadorPage() {
                 console.log(`[Preparador] Idle on past date. Auto-returning to current date: ${freshBusinessDate}`)
                 checkDateRollover(true)
             }
-            // Tras 3 horas de inactividad, mostrar modal para despertar tableta (exento en modo manos libres Smart Auto-Timer)
-            if (!isSmartAutoVoiceStoreRef.current && !showWakeUpModalRef.current && idleMs >= INACTIVITY_WAKE_MODAL_MS) {
+            // Tras 3 horas de inactividad, mostrar modal para despertar tableta (exento en modo manos libres Smart Auto-Timer o tienda dormida)
+            if (!isStoreSleepingRef.current && !isSmartAutoVoiceStoreRef.current && !showWakeUpModalRef.current && idleMs >= INACTIVITY_WAKE_MODAL_MS) {
                 console.log('[Preparador] 3+ hours of inactivity reached -> Showing Wake Up Tablet Modal')
                 showWakeUpModalRef.current = true
                 setShowWakeUpModal(true)
@@ -394,7 +401,7 @@ export default function PreparadorPage() {
 
         checkDateRollover()
         // Autolimpieza segura: NUNCA correr mientras !storeId y SIEMPRE preservar la fecha de HOY (jamás selectedDate histórica)
-        if (storeId) {
+        if (storeId && !isStoreSleepingRef.current) {
             const todayLA = getLAEffectiveBusinessDate()
             purgeTabletStaleCaches({
                 activeStoreId: storeId,
@@ -409,7 +416,7 @@ export default function PreparadorPage() {
         }, 10000)
 
         const cacheCleanupTimer = setInterval(() => {
-            if (!storeId) return
+            if (!storeId || isStoreSleepingRef.current) return
             const freshDate = getLAEffectiveBusinessDate()
             purgeTabletStaleCaches({
                 activeStoreId: storeId,
@@ -488,7 +495,89 @@ export default function PreparadorPage() {
     const [wakeToast, setWakeToast] = useState(false)
     const [mobileTab, setMobileTab] = useState<'parrilla' | 'insumos' | 'resumen'>('parrilla')
     const [showMobileSettingsDrawer, setShowMobileSettingsDrawer] = useState(false)
-    const wakeLock = useWakeLock(true)
+
+    // Ciclo automático de sueño/despertar por horario real de sucursal (`weekly_hours` + `phone_special_hours` + 7 festivos)
+    const activeStoreRecord = useMemo(
+        () => stores.find((s) => String(s.id) === String(storeId)) || null,
+        [stores, storeId]
+    )
+
+    const storeScheduleStatus = useMemo(() => {
+        if (!activeStoreRecord) return null
+        return evaluateStoreSleepWakeStatus({
+            storeId: activeStoreRecord.id,
+            weeklyHours: activeStoreRecord.weekly_hours,
+            openingTime: activeStoreRecord.opening_time,
+            closingTime: activeStoreRecord.closing_time,
+            specialHours,
+            now: new Date(elapsedNowMs),
+        })
+    }, [activeStoreRecord, specialHours, elapsedNowMs])
+
+    const hasManualWakeOverride = manualWakeUntilMs > elapsedNowMs
+    const isStoreSleeping = Boolean(storeScheduleStatus?.shouldSleep) && !hasManualWakeOverride
+    isStoreSleepingRef.current = isStoreSleeping
+    const prevStoreOpenRef = useRef<boolean | null>(null)
+
+    // WakeLock dinámico: ACTIVO mientras la sucursal esté abierta (o con despertar temporal), LIBERADO al cerrar
+    const wakeLock = useWakeLock(!isStoreSleeping)
+
+    // Cargar horario real de la sucursal (`weekly_hours` + `phone_special_hours` de días festivos) cada 60 min
+    useEffect(() => {
+        if (!storeId) return
+        let cancelled = false
+        const loadStoreSchedule = async () => {
+            try {
+                let res = await fetch(`/api/preparador/store-schedule?storeId=${storeId}`, {
+                    credentials: 'include',
+                    headers: getTabletNoCacheHeaders(),
+                    signal: AbortSignal.timeout(10_000),
+                })
+                if (res.status === 401) {
+                    const refreshed = await ensureFreshTabletAuth(true).catch(() => null)
+                    if (refreshed && !cancelled) {
+                        res = await fetch(`/api/preparador/store-schedule?storeId=${storeId}`, {
+                            credentials: 'include',
+                            headers: getTabletNoCacheHeaders(),
+                            signal: AbortSignal.timeout(10_000),
+                        })
+                    }
+                }
+                if (!res.ok || cancelled) return
+                const json = await res.json()
+                if (cancelled) return
+                if (Array.isArray(json?.specialHours)) {
+                    setSpecialHours(json.specialHours)
+                }
+                if (json?.store?.id) {
+                    setStores((prev) =>
+                        prev.map((s) =>
+                            String(s.id) === String(json.store.id)
+                                ? {
+                                      ...s,
+                                      opening_time: json.store.opening_time ?? s.opening_time,
+                                      closing_time: json.store.closing_time ?? s.closing_time,
+                                      weekly_hours: json.store.weekly_hours ?? s.weekly_hours,
+                                  }
+                                : s
+                        )
+                    )
+                }
+            } catch (err) {
+                console.warn('[Preparador] No se pudo cargar store-schedule (usando weekly_hours local + holidays.ts):', err)
+            }
+        }
+        void loadStoreSchedule()
+        const interval = setInterval(() => {
+            if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+                void loadStoreSchedule()
+            }
+        }, 60 * 60 * 1000)
+        return () => {
+            cancelled = true
+            clearInterval(interval)
+        }
+    }, [storeId, currentBusinessDate])
 
     // Manual/Explicit Tablet Wake-up & Full Daily Reconfiguration Handler (triggered by 3h modal or top bar button)
     const handleWakeUpTablet = async () => {
@@ -654,7 +743,7 @@ export default function PreparadorPage() {
         fetchManualScheduleRef.current = fetchManualSchedule
         fetchManualSchedule()
         const interval = setInterval(() => {
-            if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+            if (!isStoreSleepingRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
                 fetchManualSchedule()
             }
         }, 300000)
@@ -776,7 +865,18 @@ export default function PreparadorPage() {
         }
         updateClock()
         const id = setInterval(updateClock, 30_000)
-        return () => clearInterval(id)
+        const onVis = () => {
+            if (document.visibilityState === 'visible') updateClock()
+        }
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', onVis)
+        }
+        return () => {
+            clearInterval(id)
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', onVis)
+            }
+        }
     }, [])
 
     // Sincronizar configuración de Timer Inteligente desde /api/order-ready/settings (con timeout 6s y retry 401)
@@ -822,7 +922,7 @@ export default function PreparadorPage() {
     useEffect(() => {
         if (!currentStoreCode || !isPrepTabLeader) return
         const sendPrepHeartbeat = () => {
-            if (!isPrepTabLeaderRef.current) return
+            if (!isPrepTabLeaderRef.current || isStoreSleepingRef.current) return
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
             fetch('/api/order-ready/telemetry', {
                 method: 'POST',
@@ -1200,8 +1300,10 @@ export default function PreparadorPage() {
             }
         }
 
-        // Carga inicial (evitar syncToast inmediato durante horas muertas)
-        fetchReadyOrders(false, !isLosAngelesDeadHours())
+        // Carga inicial (evitar syncToast inmediato durante horas muertas o sucursal cerrada/dormida)
+        if (!isStoreSleepingRef.current) {
+            fetchReadyOrders(false, !isLosAngelesDeadHours())
+        }
 
         const setupRealtimeChannel = () => {
             if (unmounted) return
@@ -1302,6 +1404,9 @@ export default function PreparadorPage() {
 
         const pollTimer = setInterval(() => {
             if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+                return
+            }
+            if (isStoreSleepingRef.current) {
                 return
             }
 
@@ -2408,7 +2513,8 @@ export default function PreparadorPage() {
                 ])
                 const historyJson = resHistory.ok ? await resHistory.json() : []
                 const intelJson = resIntel.ok ? await resIntel.json() : { growth_factor: 1.0 }
-                const factor = Number(intelJson?.growth_factor || 1.0)
+                const rawFactor = Number(intelJson?.growth_factor)
+                const factor = Number.isFinite(rawFactor) ? rawFactor : 1.0
 
                 let wasteJwt = getValidBrowserTegToken()
                 if (!wasteJwt && realMeatAuthBackoffUntilRef.current <= Date.now()) {
@@ -2472,6 +2578,45 @@ export default function PreparadorPage() {
     const [nextBlockLabel, setNextBlockLabel] = useState('')
     const cookAlarmRef = useRef<HTMLAudioElement | null>(null)
     const lastCookAlertRef = useRef<string | null>(null)
+
+    // Transición automática de horario (despertar al abrir / silenciar alarmas y dormir al cerrar)
+    const handleWakeUpTabletRef = useRef(handleWakeUpTablet)
+    handleWakeUpTabletRef.current = handleWakeUpTablet
+    useEffect(() => {
+        if (!storeScheduleStatus) return
+        const isNowOpen = storeScheduleStatus.isOpenNow
+        const prevOpen = prevStoreOpenRef.current
+        prevStoreOpenRef.current = isNowOpen
+
+        if (prevOpen === false && isNowOpen === true) {
+            setManualWakeUntilMs(0)
+            void wakeLock.requestNow().catch(() => {})
+            void handleWakeUpTabletRef.current()
+        } else if (prevOpen === true && isNowOpen === false) {
+            setManualWakeUntilMs(0)
+            setShowCookAlert(false)
+            if (cookAlarmRef.current) {
+                cookAlarmRef.current.pause()
+                cookAlarmRef.current.currentTime = 0
+            }
+        }
+    }, [storeScheduleStatus?.isOpenNow, wakeLock])
+
+    // Al entrar en modo descanso, detener de inmediato cualquier alarma de parrilla en curso
+    useEffect(() => {
+        if (!isStoreSleeping) return
+        setShowCookAlert(false)
+        if (cookAlarmRef.current) {
+            cookAlarmRef.current.pause()
+            cookAlarmRef.current.currentTime = 0
+        }
+    }, [isStoreSleeping])
+
+    // Al cambiar de sucursal, reiniciar tracking de transición y despertar temporal
+    useEffect(() => {
+        prevStoreOpenRef.current = null
+        setManualWakeUntilMs(0)
+    }, [storeId])
 
     // Agrupación de datos para el Modal VIEW DAY
     // @businessRule: Solo se proyectan las carnes de PARRILLA (Asada, Pastor, Pollo, Cabeza, Lengua).
@@ -2754,7 +2899,7 @@ export default function PreparadorPage() {
         fetchRealD()
         if (isToday) {
             const int = setInterval(() => {
-                if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+                if (!isStoreSleepingRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
                     fetchRealD()
                 }
             }, 5 * 60 * 1000)
@@ -2780,7 +2925,13 @@ export default function PreparadorPage() {
                 })
                 if (res.ok && !cancelled) {
                     const data = await res.json()
-                    setIntelligenceAcelerador(data.growth_factor || 1.0)
+                    const gf =
+                        typeof data?.growth_factor === 'number' && Number.isFinite(data.growth_factor)
+                            ? data.growth_factor
+                            : data?.growth_factor !== undefined && data?.growth_factor !== null && Number.isFinite(Number(data.growth_factor))
+                            ? Number(data.growth_factor)
+                            : 1.0
+                    setIntelligenceAcelerador(gf)
                     setWeatherAlert(Boolean(data.weather_adjustment))
                     safeLocalStorageSet(`prep_intelligence_${storeId}`, JSON.stringify(data), {
                         activeStoreId: storeId,
@@ -2795,7 +2946,13 @@ export default function PreparadorPage() {
                     if (cached) {
                         try {
                             const data = JSON.parse(cached)
-                            setIntelligenceAcelerador(data.growth_factor || 1.0)
+                            const gf =
+                                typeof data?.growth_factor === 'number' && Number.isFinite(data.growth_factor)
+                                    ? data.growth_factor
+                                    : data?.growth_factor !== undefined && data?.growth_factor !== null && Number.isFinite(Number(data.growth_factor))
+                                    ? Number(data.growth_factor)
+                                    : 1.0
+                            setIntelligenceAcelerador(gf)
                             setWeatherAlert(Boolean(data.weather_adjustment))
                         } catch (e) {}
                     }
@@ -2803,9 +2960,11 @@ export default function PreparadorPage() {
             }
         }
         fetchIntelligenceRef.current = fetchIntelligence
-        fetchIntelligence()
+        if (!isStoreSleepingRef.current) {
+            fetchIntelligence()
+        }
         const int = setInterval(() => {
-            if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+            if (!isStoreSleepingRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
                 fetchIntelligence()
             }
         }, 10 * 60 * 1000)
@@ -2951,7 +3110,7 @@ export default function PreparadorPage() {
                 }
                 setCarouselBuckets(arr)
 
-                if ((m === 20 || m === 50) && arr.length > 1 && foundCurrentIndex < 47) {
+                if (!isStoreSleepingRef.current && (m === 20 || m === 50) && arr.length > 1 && foundCurrentIndex < 47) {
                     const signature = `${h}-${m}`
                     if (lastCookAlertRef.current !== signature) {
                         lastCookAlertRef.current = signature
@@ -3238,6 +3397,107 @@ export default function PreparadorPage() {
         >
             <audio ref={cookAlarmRef} src="/sounds/alarm.mp3" preload="auto" loop className="hidden" />
 
+            {/* BANNER DISCRETO SI ESTÁ EN DESPERTAR TEMPORAL FUERA DE HORARIO */}
+            {hasManualWakeOverride && storeScheduleStatus?.shouldSleep && (
+                <div
+                    data-no-proximity="true"
+                    data-no-touch-booster="true"
+                    className={`px-3 sm:px-4 py-1.5 border-b flex items-center justify-between gap-3 shrink-0 z-40 ${
+                        isDark
+                            ? 'bg-[#142442] border-[#1E3A8A] text-[#DBEAFE]'
+                            : 'bg-[#E8F0FE] border-[#BFDBFE] text-[#1E3A8A]'
+                    }`}
+                >
+                    <div className="flex items-center gap-2 min-w-0 text-xs font-bold">
+                        <Moon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{t('prep.bodegaWakeTempActiveBanner')}</span>
+                    </div>
+                    <button
+                        type="button"
+                        data-no-proximity="true"
+                        data-no-touch-booster="true"
+                        onClick={() => setManualWakeUntilMs(0)}
+                        className={`h-7 px-3 rounded-lg border text-xs font-black shrink-0 cursor-pointer ${
+                            isDark
+                                ? 'bg-[#111214] hover:bg-black border-[#3B82F6]/40 text-white'
+                                : 'bg-white hover:bg-[#F8FAFC] border-[#93C5FD] text-[#1E3A8A]'
+                        }`}
+                    >
+                        {t('prep.bodegaReturnSleepBtn')}
+                    </button>
+                </div>
+            )}
+
+            {/* PANTALLA DE DESCANSO AUTOMÁTICO OLED (SOLO CUANDO LA SUCURSAL ESTÁ CERRADA SEGÚN SU HORARIO Y 7 DÍAS FESTIVOS) */}
+            <AnimatePresence>
+                {isStoreSleeping && storeScheduleStatus && (
+                    <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        data-no-proximity="true"
+                        data-no-touch-booster="true"
+                        className="fixed inset-0 z-[999998] bg-black text-[#E5E7EB] flex flex-col items-center justify-center p-6 text-center select-none"
+                    >
+                        <div className="max-w-xl w-full flex flex-col items-center">
+                            <div className="w-16 h-16 rounded-2xl bg-[#111827] border border-[#1F2937] flex items-center justify-center mb-5">
+                                <Moon className="w-8 h-8 text-[#93C5FD]" />
+                            </div>
+
+                            {liveClockText && (
+                                <div className="text-5xl sm:text-6xl font-black tabular-nums tracking-tight text-white/90 mb-3">
+                                    {liveClockText}
+                                </div>
+                            )}
+
+                            <div className="text-sm sm:text-base font-black uppercase tracking-widest text-[#9CA3AF] mb-1">
+                                {currentStoreName || activeStoreRecord?.name || t('prep.title')}
+                            </div>
+
+                            <h2 className="text-xl sm:text-2xl font-black uppercase text-white/90 mb-2">
+                                {storeScheduleStatus.isClosedAllDayHoliday
+                                    ? t('prep.bodegaStoreClosedHolidayTitle')
+                                    : t('prep.bodegaStoreClosedTitle')}
+                            </h2>
+
+                            {storeScheduleStatus.isHoliday && (storeScheduleStatus.holidayNameEs || storeScheduleStatus.holidayNameEn) && (
+                                <div className="mb-4 px-3.5 py-1.5 rounded-full bg-[#1E293B] border border-[#334155] text-xs sm:text-sm font-extrabold text-[#FCD34D]">
+                                    {language === 'en'
+                                        ? storeScheduleStatus.holidayNameEn || storeScheduleStatus.holidayNameEs
+                                        : storeScheduleStatus.holidayNameEs || storeScheduleStatus.holidayNameEn}
+                                </div>
+                            )}
+
+                            {storeScheduleStatus.nextOpenFormattedEs && (
+                                <div className="mt-2 mb-8 px-5 py-3.5 rounded-2xl bg-[#0B0F17] border border-[#1F2937] text-sm sm:text-base font-bold text-[#D1D5DB]">
+                                    <span className="text-[#9CA3AF]">{t('prep.bodegaAutoWakeLabel')}: </span>
+                                    <span className="text-[#86EFAC] font-black">
+                                        {language === 'en'
+                                            ? `${storeScheduleStatus.nextOpenDayEn || ''} ${storeScheduleStatus.nextOpenFormattedEn || ''}`.trim()
+                                            : `${storeScheduleStatus.nextOpenDayEs || ''} · ${storeScheduleStatus.nextOpenFormattedEs || ''}`.trim()}
+                                    </span>
+                                </div>
+                            )}
+
+                            <button
+                                type="button"
+                                data-no-proximity="true"
+                                data-no-touch-booster="true"
+                                onClick={() => {
+                                    setManualWakeUntilMs(Date.now() + 2 * 60 * 60 * 1000)
+                                    void wakeLock.requestNow().catch(() => {})
+                                    void handleWakeUpTablet()
+                                }}
+                                className="h-12 px-6 rounded-xl bg-[#181A1F] hover:bg-[#23272F] border border-[#374151] text-[#D1D5DB] hover:text-white font-black text-xs sm:text-sm uppercase tracking-wide inline-flex items-center gap-2 cursor-pointer"
+                            >
+                                <Sun className="w-4 h-4 text-[#F59E0B]" />
+                                <span>{t('prep.bodegaWakeTempBtn')}</span>
+                            </button>
+                        </div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
             {/* 1. BARRA SUPERIOR INSTRUMENTAL ÚNICA (50px en Tableta/Desktop, 48px en Móvil) */}
             <PreparadorTopRail
                 isDark={isDark}
@@ -3311,7 +3571,7 @@ export default function PreparadorPage() {
                 storeId={Number.isInteger(numericStoreId) && numericStoreId > 0 ? numericStoreId : null}
                 storeCode={currentStoreCode || null}
                 ready={mounted && Boolean(storeId)}
-                soundEnabled={isPrepTabLeader}
+                soundEnabled={isPrepTabLeader && !isStoreSleeping}
                 variant="tablet"
             />
 

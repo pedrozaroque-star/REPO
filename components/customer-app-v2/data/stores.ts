@@ -67,6 +67,8 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-la-central-1900-s-central-ave',
     hoursEn: 'Sun–Wed: 8:00 AM – 2:00 AM | Thu: 8:00 AM – 3:00 AM | Fri–Sat: 8:00 AM – 4:00 AM (Dining Room closes 1 hr earlier; Drive-Thru open until close)',
     hoursEs: 'Dom–Mié: 8:00 AM – 2:00 AM | Jue: 8:00 AM – 3:00 AM | Vie–Sáb: 8:00 AM – 4:00 AM (Comedor cierra 1 h antes; Drive-Thru abierto hasta el cierre)',
+    hasDriveThru: true,
+    diningRoomClosesEarlyHours: 1,
     weeklySchedule: buildSchedule({
       0: W_8AM_2AM, 1: W_8AM_2AM, 2: W_8AM_2AM, 3: W_8AM_2AM, 4: W_8AM_3AM, 5: W_8AM_4AM, 6: W_8AM_4AM,
     }),
@@ -88,6 +90,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-lynwood-3220-e-imperial-hwy',
     hoursEn: 'Sun–Wed: 10:00 AM – 1:00 AM | Thu: 10:00 AM – 2:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Mié: 10:00 AM – 1:00 AM | Jue: 10:00 AM – 2:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
+    hasDriveThru: true,
     weeklySchedule: buildSchedule({
       0: W_10AM_1AM, 1: W_10AM_1AM, 2: W_10AM_1AM, 3: W_10AM_1AM, 4: W_10AM_2AM, 5: W_10AM_3AM, 6: W_10AM_3AM,
     }),
@@ -109,6 +112,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-la-broadway-4380-s-broadway-ave',
     hoursEn: 'Mon–Wed: 8:00 AM – 1:00 AM | Thu & Sun: 8:00 AM – 2:00 AM | Fri–Sat: 8:00 AM – 4:00 AM',
     hoursEs: 'Lun–Mié: 8:00 AM – 1:00 AM | Jue y Dom: 8:00 AM – 2:00 AM | Vie–Sáb: 8:00 AM – 4:00 AM',
+    hasDriveThru: false,
     weeklySchedule: buildSchedule({
       0: W_8AM_2AM, 1: W_8AM_1AM, 2: W_8AM_1AM, 3: W_8AM_1AM, 4: W_8AM_2AM, 5: W_8AM_4AM, 6: W_8AM_4AM,
     }),
@@ -130,6 +134,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-norwalk-10968-rosecrans-ave',
     hoursEn: 'Sun–Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
+    hasDriveThru: true,
     weeklySchedule: buildSchedule({
       0: W_10AM_1AM, 1: W_10AM_1AM, 2: W_10AM_1AM, 3: W_10AM_1AM, 4: W_10AM_1AM, 5: W_10AM_3AM, 6: W_10AM_3AM,
     }),
@@ -151,6 +156,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-slauson-5833-s-broadway',
     hoursEn: 'Sun–Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
+    hasDriveThru: false,
     weeklySchedule: buildSchedule({
       0: W_10AM_1AM, 1: W_10AM_1AM, 2: W_10AM_1AM, 3: W_10AM_1AM, 4: W_10AM_1AM, 5: W_10AM_3AM, 6: W_10AM_3AM,
     }),
@@ -172,6 +178,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-rialto-115-e-baseline-road',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 2:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 2:00 AM',
+    hasDriveThru: false,
     weeklySchedule: buildSchedule({
       0: W_10AM_12AM, 1: W_10AM_12AM, 2: W_10AM_12AM, 3: W_10AM_12AM, 4: W_10AM_12AM, 5: W_10AM_2AM, 6: W_10AM_2AM,
     }),
@@ -193,6 +200,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-west-covina',
     hoursEn: 'Sun–Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
+    hasDriveThru: true,
     weeklySchedule: buildSchedule({
       0: W_10AM_1AM, 1: W_10AM_1AM, 2: W_10AM_1AM, 3: W_10AM_1AM, 4: W_10AM_1AM, 5: W_10AM_3AM, 6: W_10AM_3AM,
     }),
@@ -214,6 +222,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-south-gate-5800-firestone-blvd',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
+    hasDriveThru: true,
     weeklySchedule: buildSchedule({
       0: W_10AM_12AM, 1: W_10AM_12AM, 2: W_10AM_12AM, 3: W_10AM_12AM, 4: W_10AM_12AM, 5: W_10AM_3AM, 6: W_10AM_3AM,
     }),
@@ -235,6 +244,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tegdowney',
     hoursEn: 'Sun–Wed: 10:00 AM – 12:00 AM | Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Mié: 10:00 AM – 12:00 AM | Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
+    hasDriveThru: false,
     weeklySchedule: buildSchedule({
       0: W_10AM_12AM, 1: W_10AM_12AM, 2: W_10AM_12AM, 3: W_10AM_12AM, 4: W_10AM_1AM, 5: W_10AM_3AM, 6: W_10AM_3AM,
     }),
@@ -256,6 +266,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-hollywood-7070-sunset-blvd',
     hoursEn: 'Sun–Thu: 9:00 AM – 12:00 AM | Fri–Sat: 9:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 9:00 AM – 12:00 AM | Vie–Sáb: 9:00 AM – 3:00 AM',
+    hasDriveThru: false,
     weeklySchedule: buildSchedule({
       0: W_9AM_12AM, 1: W_9AM_12AM, 2: W_9AM_12AM, 3: W_9AM_12AM, 4: W_9AM_12AM, 5: W_9AM_3AM, 6: W_9AM_3AM,
     }),
@@ -277,6 +288,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-santa-ana-1258-e-17th-st',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 2:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 2:00 AM',
+    hasDriveThru: false,
     weeklySchedule: buildSchedule({
       0: W_10AM_12AM, 1: W_10AM_12AM, 2: W_10AM_12AM, 3: W_10AM_12AM, 4: W_10AM_12AM, 5: W_10AM_2AM, 6: W_10AM_2AM,
     }),
@@ -298,6 +310,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-huntington-park-2425-e-florence',
     hoursEn: 'Sun–Wed: 10:00 AM – 12:00 AM | Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Mié: 10:00 AM – 12:00 AM | Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
+    hasDriveThru: false,
     weeklySchedule: buildSchedule({
       0: W_10AM_12AM, 1: W_10AM_12AM, 2: W_10AM_12AM, 3: W_10AM_12AM, 4: W_10AM_1AM, 5: W_10AM_3AM, 6: W_10AM_3AM,
     }),
@@ -319,6 +332,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-la-puente-13009-valley-blvd',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 2:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 2:00 AM',
+    hasDriveThru: true,
     weeklySchedule: buildSchedule({
       0: W_10AM_12AM, 1: W_10AM_12AM, 2: W_10AM_12AM, 3: W_10AM_12AM, 4: W_10AM_12AM, 5: W_10AM_2AM, 6: W_10AM_2AM,
     }),
@@ -340,6 +354,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-azusa-887-s-azusa',
     hoursEn: 'Sun–Thu: 10:00 AM – 11:00 PM | Fri–Sat: 10:00 AM – 12:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 11:00 PM | Vie–Sáb: 10:00 AM – 12:00 AM',
+    hasDriveThru: false,
     weeklySchedule: buildSchedule({
       0: W_10AM_11PM, 1: W_10AM_11PM, 2: W_10AM_11PM, 3: W_10AM_11PM, 4: W_10AM_11PM, 5: W_10AM_12AM, 6: W_10AM_12AM,
     }),
@@ -361,6 +376,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-bell-4406-e-florence-ave',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 2:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 2:00 AM',
+    hasDriveThru: false,
     weeklySchedule: buildSchedule({
       0: W_10AM_12AM, 1: W_10AM_12AM, 2: W_10AM_12AM, 3: W_10AM_12AM, 4: W_10AM_12AM, 5: W_10AM_2AM, 6: W_10AM_2AM,
     }),
@@ -426,77 +442,36 @@ function shiftCalendarDateStr(dateStr: string, deltaDays: number): string {
   return new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0)).toISOString().slice(0, 10)
 }
 
-interface EffectiveHolidayDayWindow {
+export interface EffectiveHolidayDayWindow {
   isClosedAllDay: boolean
   openHour: number
   closeHour: number
   labelEn: string
   labelEs: string
+  accordionLabelEn: string
+  accordionLabelEs: string
   isEarlyClose: boolean
   isLateOpen: boolean
   rule: OfficialStoreHolidayRule | null
 }
 
-function resolveEffectiveHolidayWindow(
-  base: DailyScheduleWindow,
-  dateStr: string
-): EffectiveHolidayDayWindow {
-  const rule = getOfficialStoreHolidaySchedule(dateStr)
-  if (!rule) {
-    return {
-      isClosedAllDay: false,
-      openHour: base.openHour,
-      closeHour: base.closeHour,
-      labelEn: base.labelEn,
-      labelEs: base.labelEs,
-      isEarlyClose: false,
-      isLateOpen: false,
-      rule: null,
-    }
-  }
-  if (rule.is_closed) {
-    return {
-      isClosedAllDay: true,
-      openHour: 0,
-      closeHour: 0,
-      labelEn: `Closed All Day (${rule.holiday_name_en})`,
-      labelEs: `Cerrado todo el día (${rule.holiday_name_es})`,
-      isEarlyClose: false,
-      isLateOpen: false,
-      rule,
-    }
-  }
-  const openHour = rule.open_time ? Number(rule.open_time.split(':')[0]) : base.openHour
-  const closeHour = rule.close_time ? Number(rule.close_time.split(':')[0]) : base.closeHour
-  const rangeStr = `${formatHour12V2(openHour)} – ${formatHour12V2(closeHour)}`
-  return {
-    isClosedAllDay: false,
-    openHour,
-    closeHour,
-    labelEn: rangeStr,
-    labelEs: rangeStr,
-    isEarlyClose: Boolean(rule.close_time && closeHour < base.closeHour),
-    isLateOpen: Boolean(rule.open_time && openHour > base.openHour),
-    rule,
-  }
+/**
+ * Elimina paréntesis internos repetidos (ej. "Christmas Day (Dec 25)" -> "Christmas Day")
+ * para evitar doble paréntesis como "Closed All Day (Christmas Day (Dec 25))".
+ */
+export function formatCleanHolidayDisplayName(rawName: string): string {
+  return String(rawName || '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
 }
 
-/**
- * Calcula si una sucursal se encuentra abierta en tiempo real en America/Los_Angeles,
- * respetando las 7 fechas festivas oficiales anuales (`lib/holidays.ts`: cierres totales,
- * cierres tempranos a las 4:00 PM, aperturas tarde a las 11:00 AM y cero derrame post-medianoche
- * tras cierres tempranos o días cerrados).
- */
-export function getStoreStatusInLA(
-  store: V2AuthoritativeStore,
-  lang: 'es' | 'en',
-  now: Date = new Date()
-): {
-  isOpen: boolean
-  badgeText: string
-  todayHours: string
-  holidayName?: string | null
-  isHolidaySpecial?: boolean
+export function getLaDateContext(now: Date = new Date()): {
+  todayDateStr: string
+  prevDateStr: string
+  dayIndex: DayOfWeekIndex
+  prevDayIndex: DayOfWeekIndex
+  decimalHour: number
 } {
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Los_Angeles',
@@ -519,67 +494,230 @@ export function getStoreStatusInLA(
   let hour = parseInt(hourStr, 10)
   if (Number.isNaN(hour) || hour === 24) hour = 0
   const decimalHour = hour + (parseInt(minuteStr, 10) || 0) / 60
-
   const todayDateStr = `${yearStr}-${monthStr}-${dayStr}`
   const prevDateStr = shiftCalendarDateStr(todayDateStr, -1)
   const prevDayIndex = ((dayIndex + 6) % 7) as DayOfWeekIndex
+  return { todayDateStr, prevDateStr, dayIndex, prevDayIndex, decimalHour }
+}
+
+export function resolveEffectiveHolidayWindow(
+  base: DailyScheduleWindow,
+  dateStr: string
+): EffectiveHolidayDayWindow {
+  const rule = getOfficialStoreHolidaySchedule(dateStr)
+  if (!rule) {
+    return {
+      isClosedAllDay: false,
+      openHour: base.openHour,
+      closeHour: base.closeHour,
+      labelEn: base.labelEn,
+      labelEs: base.labelEs,
+      accordionLabelEn: base.labelEn,
+      accordionLabelEs: base.labelEs,
+      isEarlyClose: false,
+      isLateOpen: false,
+      rule: null,
+    }
+  }
+  const cleanEn = formatCleanHolidayDisplayName(rule.holiday_name_en)
+  const cleanEs = formatCleanHolidayDisplayName(rule.holiday_name_es)
+  if (rule.is_closed) {
+    const labelEn = `Closed All Day (${cleanEn})`
+    const labelEs = `Cerrado todo el día (${cleanEs})`
+    return {
+      isClosedAllDay: true,
+      openHour: 0,
+      closeHour: 0,
+      labelEn,
+      labelEs,
+      accordionLabelEn: labelEn,
+      accordionLabelEs: labelEs,
+      isEarlyClose: false,
+      isLateOpen: false,
+      rule,
+    }
+  }
+  const openHour = rule.open_time ? Number(rule.open_time.split(':')[0]) : base.openHour
+  const closeHour = rule.close_time ? Number(rule.close_time.split(':')[0]) : base.closeHour
+  const rangeStr = `${formatHour12V2(openHour)} – ${formatHour12V2(closeHour)}`
+  return {
+    isClosedAllDay: false,
+    openHour,
+    closeHour,
+    labelEn: rangeStr,
+    labelEs: rangeStr,
+    accordionLabelEn: `${rangeStr} (${cleanEn})`,
+    accordionLabelEs: `${rangeStr} (${cleanEs})`,
+    isEarlyClose: Boolean(rule.close_time && closeHour < base.closeHour),
+    isLateOpen: Boolean(rule.open_time && openHour > base.openHour),
+    rule,
+  }
+}
+
+function buildAtTimeEs(hour24: number): string {
+  const formatted = formatHour12V2(hour24)
+  return /^1:/i.test(formatted) ? `a la ${formatted}` : `a las ${formatted}`
+}
+
+/**
+ * Calcula si una sucursal se encuentra abierta en tiempo real en America/Los_Angeles,
+ * respetando las 7 fechas festivas oficiales anuales (`lib/holidays.ts`: cierres totales,
+ * cierres tempranos a las 4:00 PM, aperturas tarde a las 11:00 AM, cero derrame post-medianoche
+ * tras cierres tempranos o días cerrados, y ventana exclusiva Solo Drive-Thru de `#6 LA Central`).
+ */
+export function getStoreStatusInLA(
+  store: V2AuthoritativeStore,
+  lang: 'es' | 'en',
+  now: Date = new Date()
+): {
+  isOpen: boolean
+  badgeText: string
+  todayHours: string
+  holidayName?: string | null
+  isHolidaySpecial?: boolean
+  isDriveThruOnlyNow?: boolean
+  serviceNote?: string | null
+} {
+  const { todayDateStr, prevDateStr, dayIndex, prevDayIndex, decimalHour } = getLaDateContext(now)
 
   const prevEff = resolveEffectiveHolidayWindow(store.weeklySchedule[prevDayIndex], prevDateStr)
   const todayEff = resolveEffectiveHolidayWindow(store.weeklySchedule[dayIndex], todayDateStr)
 
+  const earlyDiningHours =
+    store.hasDriveThru &&
+    typeof store.diningRoomClosesEarlyHours === 'number' &&
+    store.diningRoomClosesEarlyHours > 0
+      ? store.diningRoomClosesEarlyHours
+      : 0
+
   // 1. Verificar turno nocturno previo (00:00–04:59 AM PT): cero derrame tras cierre temprano (4 PM) o día cerrado
   if (decimalHour < 5 && !prevEff.isClosedAllDay && prevEff.closeHour > 24 && decimalHour + 24 < prevEff.closeHour) {
+    const currentEffectiveHour = decimalHour + 24
+    const diningRoomCloseHour = prevEff.closeHour - earlyDiningHours
+    const isDriveThruOnlyNow =
+      earlyDiningHours > 0 &&
+      !prevEff.isEarlyClose &&
+      currentEffectiveHour >= diningRoomCloseHour &&
+      currentEffectiveHour < prevEff.closeHour
+
     return {
       isOpen: true,
-      badgeText: lang === 'en' ? 'Open Now' : 'Abierto Ahora',
+      badgeText: isDriveThruOnlyNow
+        ? lang === 'en'
+          ? 'Drive-Thru Only Now'
+          : 'Solo Drive-Thru Ahora'
+        : lang === 'en'
+        ? 'Open Now'
+        : 'Abierto Ahora',
       todayHours: lang === 'en' ? prevEff.labelEn : prevEff.labelEs,
       holidayName: null,
       isHolidaySpecial: false,
+      isDriveThruOnlyNow,
+      serviceNote: isDriveThruOnlyNow
+        ? lang === 'en'
+          ? `Dining Room closed at ${formatHour12V2(diningRoomCloseHour)} · Drive-Thru open until ${formatHour12V2(prevEff.closeHour)}`
+          : `Comedor cerró ${buildAtTimeEs(diningRoomCloseHour)} · Drive-Thru abierto hasta ${buildAtTimeEs(prevEff.closeHour).replace(/^a /, '')}`
+        : null,
     }
   }
 
   // 2. Día festivo cerrado todo el día (Viernes Santo / Navidad)
   if (todayEff.isClosedAllDay) {
+    const cleanHolidayName = todayEff.rule
+      ? formatCleanHolidayDisplayName(lang === 'en' ? todayEff.rule.holiday_name_en : todayEff.rule.holiday_name_es)
+      : null
     return {
       isOpen: false,
       badgeText: lang === 'en' ? 'Closed for Holiday' : 'Cerrado por Día Festivo',
       todayHours: lang === 'en' ? todayEff.labelEn : todayEff.labelEs,
-      holidayName: todayEff.rule ? (lang === 'en' ? todayEff.rule.holiday_name_en : todayEff.rule.holiday_name_es) : null,
+      holidayName: cleanHolidayName,
       isHolidaySpecial: true,
+      isDriveThruOnlyNow: false,
+      serviceNote: null,
     }
   }
 
   const isOpen = decimalHour >= todayEff.openHour && decimalHour < todayEff.closeHour
   const holidayName = todayEff.rule
-    ? lang === 'en'
-      ? todayEff.rule.holiday_name_en
-      : todayEff.rule.holiday_name_es
+    ? formatCleanHolidayDisplayName(lang === 'en' ? todayEff.rule.holiday_name_en : todayEff.rule.holiday_name_es)
     : null
+
+  const earlyCloseTogetherNote = (closeStr: string) =>
+    store.hasDriveThru
+      ? lang === 'en'
+        ? `Dining Room & Drive-Thru close together at ${closeStr}`
+        : `Comedor y Drive-Thru cierran juntos a las ${closeStr}`
+      : null
 
   if (isOpen) {
     const closeStr = formatHour12V2(todayEff.closeHour)
+    const diningRoomCloseHour = todayEff.closeHour - earlyDiningHours
+    // En cierres tempranos de 4:00 PM (Thanksgiving, 24 dic, 31 dic), Comedor y Drive-Thru cierran juntos -> NUNCA Drive-Thru Only
+    const isDriveThruOnlyNow =
+      earlyDiningHours > 0 &&
+      !todayEff.isEarlyClose &&
+      decimalHour >= diningRoomCloseHour &&
+      decimalHour < todayEff.closeHour
+
+    let serviceNote: string | null = null
+    if (todayEff.isEarlyClose) {
+      serviceNote = earlyCloseTogetherNote(closeStr)
+    } else if (isDriveThruOnlyNow) {
+      serviceNote =
+        lang === 'en'
+          ? `Dining Room closed at ${formatHour12V2(diningRoomCloseHour)} · Drive-Thru open until ${closeStr}`
+          : `Comedor cerró ${buildAtTimeEs(diningRoomCloseHour)} · Drive-Thru abierto hasta ${buildAtTimeEs(todayEff.closeHour).replace(/^a /, '')}`
+    }
+
     return {
       isOpen: true,
       badgeText: todayEff.isEarlyClose
         ? lang === 'en'
           ? `Closes early ${closeStr}`
           : `Cierre temprano ${closeStr}`
+        : isDriveThruOnlyNow
+        ? lang === 'en'
+          ? 'Drive-Thru Only Now'
+          : 'Solo Drive-Thru Ahora'
         : lang === 'en'
         ? 'Open Now'
         : 'Abierto Ahora',
       todayHours: lang === 'en' ? todayEff.labelEn : todayEff.labelEs,
       holidayName,
       isHolidaySpecial: Boolean(todayEff.rule),
+      isDriveThruOnlyNow,
+      serviceNote,
+    }
+  }
+
+  // Antes de abrir en día de cierre temprano (ej. 24 dic 8:30 AM en Lynwood)
+  if (todayEff.isEarlyClose && decimalHour < todayEff.openHour) {
+    const openStr = formatHour12V2(todayEff.openHour)
+    const closeStr = formatHour12V2(todayEff.closeHour)
+    return {
+      isOpen: false,
+      badgeText:
+        lang === 'en'
+          ? `Opens ${openStr} · Closes ${closeStr}`
+          : `Abre ${openStr} · Cierra ${closeStr}`,
+      todayHours: lang === 'en' ? todayEff.labelEn : todayEff.labelEs,
+      holidayName,
+      isHolidaySpecial: true,
+      isDriveThruOnlyNow: false,
+      serviceNote: earlyCloseTogetherNote(closeStr),
     }
   }
 
   if (todayEff.isEarlyClose && decimalHour >= todayEff.closeHour) {
+    const closeStr = formatHour12V2(todayEff.closeHour)
     return {
       isOpen: false,
       badgeText: lang === 'en' ? 'Closed · Holiday' : 'Cerrado por Día Festivo',
       todayHours: lang === 'en' ? todayEff.labelEn : todayEff.labelEs,
       holidayName,
       isHolidaySpecial: true,
+      isDriveThruOnlyNow: false,
+      serviceNote: earlyCloseTogetherNote(closeStr),
     }
   }
 
@@ -591,6 +729,8 @@ export function getStoreStatusInLA(
       todayHours: lang === 'en' ? todayEff.labelEn : todayEff.labelEs,
       holidayName,
       isHolidaySpecial: true,
+      isDriveThruOnlyNow: false,
+      serviceNote: null,
     }
   }
 
@@ -600,6 +740,8 @@ export function getStoreStatusInLA(
     todayHours: lang === 'en' ? todayEff.labelEn : todayEff.labelEs,
     holidayName,
     isHolidaySpecial: Boolean(todayEff.rule),
+    isDriveThruOnlyNow: false,
+    serviceNote: null,
   }
 }
 

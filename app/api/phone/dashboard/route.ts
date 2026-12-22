@@ -714,7 +714,7 @@ export async function GET(request: NextRequest) {
         () => {
           let q = supabaseAdmin
             .from('stores')
-            .select('id, name, address, phone, has_drive_thru, weekly_hours, is_active')
+            .select('id, name, address, phone, has_drive_thru, weekly_hours, opening_time, closing_time, is_active')
             .order('name', { ascending: true })
           if (scopeStoreIds) {
             q = q.in('id', scopeStoreIds)

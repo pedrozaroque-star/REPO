@@ -41,6 +41,11 @@ import SurpriseLoader from '@/components/SurpriseLoader'
 import { useTabLeaderGuard, claimCrossTabVoiceSlot } from '@/lib/tab-leader-guard'
 import { getFullscreenElement, requestNativeFullscreen } from '@/lib/tablet-fullscreen'
 import { evaluateBulkPrepTimePolicy } from '@/lib/gavilan-pos/pos-engine'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
+import {
+  evaluateStoreSleepWakeStatus,
+  type SpecialHourOverrideRow
+} from '@/lib/store-hours-schedule'
 import {
   AlertTriangle,
   BellRing,
@@ -76,9 +81,63 @@ const STORES = DELIVERY_ARMOR_STORES
 const PIN_INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000 // 10 minutos sin actividad para cerrar sesión del PIN de la cajera
 const PIN_SESSION_DURATION_MS = PIN_INACTIVITY_TIMEOUT_MS
 const KDS_POLL_INTERVAL_MS = 8000 // 8 segundos en horario operativo para detectar cambios del KDS reduciendo carga en Vercel/Toast
-const KDS_CLOSED_HOURS_POLL_INTERVAL_MS = 60_000 // 60 segundos durante ventana cerrada sin ventas (4:15 AM - 6:59 AM LA)
+const KDS_CLOSED_HOURS_POLL_INTERVAL_MS = 60_000 // 60 segundos durante ventana cerrada regular (4:15 AM - 6:59 AM LA)
+const KDS_HOLIDAY_CLOSED_POLL_INTERVAL_MS = 180_000 // 180 segundos (3 min) cuando la sucursal está cerrada por festivo o fuera de horario
 const UNCLAIMED_DRIVER_TIMEOUT_MS = 2 * 60 * 60 * 1000 // 2 horas (120 min) sin que ningún chofer recoja la orden
 const INACTIVITY_WAKE_MODAL_MS = 3 * 60 * 60 * 1000 // 3 horas sin actividad en la tableta -> mostrar modal "Despertar Tableta"
+
+function isLAHolidayClosedNow(now: Date = new Date()): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(now)
+    const year = parts.find(p => p.type === 'year')?.value || '2026'
+    const month = parts.find(p => p.type === 'month')?.value || '01'
+    const day = parts.find(p => p.type === 'day')?.value || '01'
+    const rawHour = parseInt(parts.find(p => p.type === 'hour')?.value || '0', 10)
+    const hour = rawHour === 24 ? 0 : rawHour
+    const minute = parseInt(parts.find(p => p.type === 'minute')?.value || '0', 10)
+    const totalMinutes = hour * 60 + minute
+
+    const todayDateStr = `${year}-${month}-${day}`
+    const yDate = new Date(`${todayDateStr}T12:00:00Z`)
+    yDate.setUTCDate(yDate.getUTCDate() - 1)
+    const yesterdayDateStr = yDate.toISOString().slice(0, 10)
+
+    const todayHoliday = getOfficialStoreHolidaySchedule(todayDateStr)
+    const yesterdayHoliday = getOfficialStoreHolidaySchedule(yesterdayDateStr)
+
+    if (todayHoliday?.is_closed) {
+      if (yesterdayHoliday?.close_time || yesterdayHoliday?.is_closed || totalMinutes >= 4 * 60 + 15) {
+        return true
+      }
+    }
+    if (todayHoliday?.close_time) {
+      const [ch, cm = 0] = todayHoliday.close_time.split(':').map(Number)
+      if (Number.isFinite(ch) && totalMinutes >= ch * 60 + cm + 20) {
+        return true
+      }
+    }
+    if (todayHoliday?.open_time) {
+      const [oh, om = 0] = todayHoliday.open_time.split(':').map(Number)
+      if (Number.isFinite(oh) && totalMinutes < oh * 60 + om - 15) {
+        return true
+      }
+    }
+    if ((yesterdayHoliday?.close_time || yesterdayHoliday?.is_closed) && totalMinutes < 7 * 60) {
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
 
 function isLAClosedHours(now: Date = new Date()): boolean {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -574,6 +633,86 @@ export default function BlindajeDeliveryEmpaquePage() {
     const token = getEffectiveTabletStaffToken()
     if (token) headers.Authorization = `Bearer ${token}`
     return headers
+  }, [])
+
+  // Horario real de la sucursal (weekly_hours + phone_special_hours + 7 festivos) para desacelerar polling cuando está cerrada
+  const storeScheduleRef = useRef<{
+    store: { id: number; opening_time?: string | null; closing_time?: string | null; weekly_hours?: unknown } | null
+    specialHours: SpecialHourOverrideRow[]
+  }>({ store: null, specialHours: [] })
+
+  useEffect(() => {
+    if (!storeReady || !storeId) return
+    let cancelled = false
+    const loadStoreSchedule = async () => {
+      try {
+        const res = await fetch(`/api/preparador/store-schedule?storeId=${storeId}`, {
+          credentials: 'include',
+          headers: getTabletAuthHeaders(),
+          signal: AbortSignal.timeout(10_000)
+        })
+        if (!res.ok || cancelled) return
+        const json = await res.json()
+        if (cancelled) return
+        storeScheduleRef.current = {
+          store: json?.store || null,
+          specialHours: Array.isArray(json?.specialHours) ? json.specialHours : []
+        }
+      } catch {
+        // Fallback inmediato a isLAHolidayClosedNow() + isLAClosedHours()
+      }
+    }
+    void loadStoreSchedule()
+    const intervalId = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void loadStoreSchedule()
+      }
+    }, 60 * 60 * 1000)
+    return () => {
+      cancelled = true
+      window.clearInterval(intervalId)
+    }
+  }, [storeReady, storeId, getTabletAuthHeaders])
+
+  const getKdsPollDelayMs = useCallback((): number => {
+    const now = new Date()
+    if (isLAHolidayClosedNow(now)) {
+      return KDS_HOLIDAY_CLOSED_POLL_INTERVAL_MS
+    }
+    const sched = storeScheduleRef.current
+    if (sched.store) {
+      // Ventana de gracia: 20 min tras el cierre para completar entregas en curso y 15 min antes de abrir
+      const nowEval = evaluateStoreSleepWakeStatus({
+        storeId: sched.store.id,
+        weeklyHours: sched.store.weekly_hours,
+        openingTime: sched.store.opening_time,
+        closingTime: sched.store.closing_time,
+        specialHours: sched.specialHours,
+        now
+      })
+      if (nowEval.shouldSleep) {
+        const prevEval = evaluateStoreSleepWakeStatus({
+          storeId: sched.store.id,
+          weeklyHours: sched.store.weekly_hours,
+          openingTime: sched.store.opening_time,
+          closingTime: sched.store.closing_time,
+          specialHours: sched.specialHours,
+          now: new Date(now.getTime() - 20 * 60 * 1000)
+        })
+        const soonEval = evaluateStoreSleepWakeStatus({
+          storeId: sched.store.id,
+          weeklyHours: sched.store.weekly_hours,
+          openingTime: sched.store.opening_time,
+          closingTime: sched.store.closing_time,
+          specialHours: sched.specialHours,
+          now: new Date(now.getTime() + 15 * 60 * 1000)
+        })
+        if (prevEval.shouldSleep && soonEval.shouldSleep) {
+          return KDS_HOLIDAY_CLOSED_POLL_INTERVAL_MS
+        }
+      }
+    }
+    return isLAClosedHours(now) ? KDS_CLOSED_HOURS_POLL_INTERVAL_MS : KDS_POLL_INTERVAL_MS
   }, [])
   // Protección anti-pestañas duplicadas: una sola pestaña líder reproduce avisos de voz KDS y timbres por sucursal
   const {
@@ -1759,7 +1898,7 @@ export default function BlindajeDeliveryEmpaquePage() {
     }
   }, [storeReady, storeId, packer, getTabletAuthHeaders, persistAnnouncedGuid, persistStickyAudits, enqueueOrderAnnouncement, handleSessionReplacedError, playPhoneNoteAlertChime, t])
 
-  // Monitoreo continuo del KDS (8s activo, 60s en ventana cerrada 4:15-6:59 AM LA, pausado cuando la pestaña está oculta)
+  // Monitoreo continuo del KDS (8s activo, 60s madrugada 4:15-6:59 AM LA, 180s cerrada/festivo, pausado si pestaña oculta)
   useEffect(() => {
     if (!storeReady) return
     let cancelled = false
@@ -1767,7 +1906,7 @@ export default function BlindajeDeliveryEmpaquePage() {
 
     const scheduleNext = () => {
       if (cancelled) return
-      const delayMs = isLAClosedHours() ? KDS_CLOSED_HOURS_POLL_INTERVAL_MS : KDS_POLL_INTERVAL_MS
+      const delayMs = getKdsPollDelayMs()
       timeoutId = window.setTimeout(() => {
         if (cancelled) return
         if (typeof document === 'undefined' || document.visibilityState === 'visible') {
@@ -1798,7 +1937,7 @@ export default function BlindajeDeliveryEmpaquePage() {
       }
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [storeReady, fetchOrders])
+  }, [storeReady, fetchOrders, getKdsPollDelayMs])
 
   // Reconfiguración automática 24/7 a las 6:00 AM, autolimpieza de caché cada 15 min y detector de 3 horas de inactividad
   useEffect(() => {

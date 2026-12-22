@@ -33,6 +33,12 @@
  * - Creado 2026-12-03 tras el incidente recurrente de Lynwood (#14) donde Uber Eats inyectaba cierres alternados
  *   cada 2 días (`00:00–00:00`) y borraba los festivos restantes de 2026 mientras Toast POS y las otras 14 tiendas
  *   permanecían intactos.
+ * - Fix 2026-12-22:
+ *   1) Pasa `nowMinutesLA` y `allowedElapsedOvernightByDate` a `buildUberEatsExpectedHolidayMap` y
+ *      `analyzeUberEatsHolidayMap` para evitar cierre prematuro a las `00:58 AM PT` en Nochebuena/Fin de Año
+ *      (ej. #6 LA Central cierra 2:00 AM; #3/#5/#7/#12/#14 cierran 1:00 AM) y evitar falsas alertas después de esa hora.
+ *   2) Distingue el asunto/cuerpo del correo entre `unauthorized_closure` (cierre ilegal) y `official_holiday_drift`
+ *      (re-sincronización tras sobrescritura nocturna de Toast) y actualiza `email_sent` solo tras envío exitoso.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -42,6 +48,9 @@ import { decryptIntegrationSecret } from '@/lib/delivery-reconciliation'
 import { sendSystemEmail } from '@/lib/system-mailer'
 import {
     buildUberEatsExpectedHolidayMap,
+    getAllowedElapsedOvernightRecord,
+    getCurrentMinutesLA,
+    isUberEatsHolidayRecordsEquivalent,
     type StoreWeeklyWindow,
     type UberHolidayMap,
     type UberHourRecord,
@@ -118,7 +127,11 @@ export interface HolidayMapAnalysis {
 export function analyzeUberEatsHolidayMap(
     actualMap: UberHolidayMap,
     expectedMap: UberHolidayMap,
-    todayLA: string
+    todayLA: string,
+    options?: {
+        nowMinutesLA?: number
+        allowedElapsedOvernightByDate?: Record<string, UberHourRecord | null>
+    }
 ): HolidayMapAnalysis {
     const unauthorizedClosures: string[] = []
     const missingOrAlteredOfficialDates: string[] = []
@@ -146,7 +159,8 @@ export function analyzeUberEatsHolidayMap(
         const expVal = expectedMap[date]
         const actVal = actualMap?.[date]
         cleanMap[date] = expVal
-        if (!actVal || canonicalRecords(actVal.hourRecords) !== canonicalRecords(expVal.hourRecords)) {
+        const allowedElapsed = options?.allowedElapsedOvernightByDate?.[date] ?? null
+        if (!isUberEatsHolidayRecordsEquivalent(date, actVal?.hourRecords, expVal.hourRecords, todayLA, options?.nowMinutesLA, allowedElapsed)) {
             missingOrAlteredOfficialDates.push(date)
         }
     }
@@ -273,6 +287,7 @@ export async function runUberEatsHolidayWatchdog(
     const horizonDays = Math.min(360, Math.max(30, Math.trunc(options?.horizonDays ?? 330)))
     const now = options?.nowDate || new Date()
     const todayLA = getTodayDateLA(now)
+    const nowMinutesLA = getCurrentMinutesLA(now)
     const executedAtLA = formatLaTimestamp(now)
 
     const report: WatchdogRunReport = {
@@ -416,6 +431,7 @@ export async function runUberEatsHolidayWatchdog(
         repairError?: string
         forensics?: WatchdogStoreResult['forensics']
     }> = []
+    const insertedEventIds: number[] = []
 
     for (const s of targetStores) {
         const storeId = Number(s.id)
@@ -428,9 +444,15 @@ export async function runUberEatsHolidayWatchdog(
         const norm = normalizeWeeklyHours(s.weekly_hours)
         const weekly: Record<number, StoreWeeklyWindow> = {}
         for (let d = 0; d <= 6; d++) {
-            weekly[d] = { open: normalizeHHMM(norm[d].open), close: normalizeHHMM(norm[d].close) }
+            weekly[d] = {
+                open: normalizeHHMM(norm[d]?.open || '10:00'),
+                close: normalizeHHMM(norm[d]?.close || '00:00'),
+            }
         }
-        const expectedMap = buildUberEatsExpectedHolidayMap(weekly, holidays, todayLA)
+        const expectedMap = buildUberEatsExpectedHolidayMap(weekly, holidays, todayLA, nowMinutesLA)
+        const allowedElapsedOvernightByDate: Record<string, UberHourRecord | null> = {
+            [todayLA]: getAllowedElapsedOvernightRecord(todayLA, weekly, holidays, todayLA, nowMinutesLA),
+        }
 
         const getRes = await fetchUberJson('getHolidayHours', cleanCookie, uuid, { uuid })
         if (getRes.isAuthOrCf) {
@@ -459,7 +481,10 @@ export async function runUberEatsHolidayWatchdog(
         }
 
         const actualMap: UberHolidayMap = getRes.json?.data?.holidayHoursMap || {}
-        const analysis = analyzeUberEatsHolidayMap(actualMap, expectedMap, todayLA)
+        const analysis = analyzeUberEatsHolidayMap(actualMap, expectedMap, todayLA, {
+            nowMinutesLA,
+            allowedElapsedOvernightByDate,
+        })
 
         if (!analysis.needsRepair) {
             report.storesClean++
@@ -513,7 +538,10 @@ export async function runUberEatsHolidayWatchdog(
                 const verifyRes = await fetchUberJson('getHolidayHours', cleanCookie, uuid, { uuid })
                 if (verifyRes.status === 200 && verifyRes.json?.status === 'success') {
                     afterMap = verifyRes.json?.data?.holidayHoursMap || {}
-                    const postAnalysis = analyzeUberEatsHolidayMap(afterMap || {}, expectedMap, todayLA)
+                    const postAnalysis = analyzeUberEatsHolidayMap(afterMap || {}, expectedMap, todayLA, {
+                        nowMinutesLA,
+                        allowedElapsedOvernightByDate,
+                    })
                     verified = !postAnalysis.needsRepair
                     if (!verified) {
                         repairError = `Post-repair check still has diffs (unauth=${postAnalysis.unauthorizedClosures.join(',')}, missing=${postAnalysis.missingOrAlteredOfficialDates.join(',')})`
@@ -537,7 +565,7 @@ export async function runUberEatsHolidayWatchdog(
             : 'official_holiday_drift'
 
         if (!dryRun) {
-            const { error: insErr } = await supabase
+            const { data: insRow, error: insErr } = await supabase
                 .from('ubereats_holiday_watchdog_events')
                 .insert({
                     business_date_la: todayLA,
@@ -556,13 +584,17 @@ export async function runUberEatsHolidayWatchdog(
                     uber_update_raw_reason: forensics?.rawReason || null,
                     before_map: actualMap,
                     after_map: afterMap || analysis.cleanMap,
-                    email_sent: !skipEmail,
+                    email_sent: false,
                     notes: repaired && verified
                         ? 'Auto-reparado y verificado en vivo por el watchdog.'
                         : repairError || 'Solo detección (autoRepair=false).',
                 })
+                .select('id')
+                .maybeSingle()
             if (insErr) {
                 report.dbLogErrors.push(`Insert event failed for ${storeName}: ${insErr.message}`)
+            } else if (insRow?.id) {
+                insertedEventIds.push(Number(insRow.id))
             }
         }
 
@@ -619,19 +651,35 @@ export async function runUberEatsHolidayWatchdog(
                 .join('')
 
             const storeNames = sortedAnomalies.map((a) => a.storeName).join(', ')
+            const hasUnauthorizedClosures = sortedAnomalies.some((a) => a.analysis.unauthorizedClosures.length > 0)
+            const emailSubject = hasUnauthorizedClosures
+                ? `[Tacos Gavilan] 🛡️ Alerta Uber Eats (${storeNames}): Cierre no autorizado ${report.status === 'anomalies_repaired' ? 'BLOQUEADO y REPARADO' : 'DETECTADO'}`
+                : `[Tacos Gavilan] 📅 Aviso Uber Eats (${storeNames}): Horario festivo ${report.status === 'anomalies_repaired' ? 'RESTAURADO automáticamente' : 'con diferencia'}`
+            const emailIntro = hasUnauthorizedClosures
+                ? 'El monitor detectó cierres no autorizados en los horarios especiales de Uber Eats y registró la hora exacta como evidencia.'
+                : 'El monitor detectó diferencias en horarios festivos oficiales de Uber Eats (ej. tras sincronización nocturna de Toast) y restauró el calendario oficial.'
             try {
                 await sendSystemEmail({
                     to: 'carlos@tacosgavilan.com',
-                    subject: `[Tacos Gavilan] 🛡️ Alerta Uber Eats (${storeNames}): Cierre no autorizado ${report.status === 'anomalies_repaired' ? 'BLOQUEADO y REPARADO' : 'DETECTADO'}`,
+                    subject: emailSubject,
                     html: `
                         <h2>Escudo Automático de Horarios en Uber Eats — Tacos Gavilan</h2>
-                        <p>El monitor detectó cambios no autorizados en los horarios especiales de Uber Eats y registró la hora exacta como evidencia.</p>
+                        <p>${emailIntro}</p>
                         <p><strong>Hora exacta de detección (Los Ángeles):</strong> ${executedAtLA}</p>
                         <ul>${rowsHtml}</ul>
-                        <p style="font-size:12px;color:#666;">Este evento quedó guardado permanentemente en Supabase (<code>ubereats_holiday_watchdog_events</code>) para compartirlo con Ingeniería / Soporte Tier 2 de Uber Eats.</p>
+                        <p style="font-size:12px;color:#666;">Este evento quedó guardado permanentemente en Supabase (<code>ubereats_holiday_watchdog_events</code>) para auditoría e historial operativo.</p>
                     `,
                 })
                 report.emailAlertSent = true
+                if (insertedEventIds.length > 0) {
+                    const { error: updErr } = await supabase
+                        .from('ubereats_holiday_watchdog_events')
+                        .update({ email_sent: true })
+                        .in('id', insertedEventIds)
+                    if (updErr) {
+                        report.dbLogErrors.push(`Update email_sent failed: ${updErr.message}`)
+                    }
+                }
             } catch (e: any) {
                 report.dbLogErrors.push(`Anomaly alert email failed: ${e?.message || e}`)
             }

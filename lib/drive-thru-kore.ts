@@ -186,7 +186,8 @@ import {
   evaluateStoreSchedulePure,
   loadAllActiveStoresDirectory,
   loadAllSpecialHoursCached,
-  localizeHolidayLabel
+  localizeHolidayLabel,
+  normalizeWeeklyHours
 } from '@/lib/phone-agent'
 
 export {
@@ -1729,6 +1730,40 @@ function format12hSimple(hhmm: string | null | undefined): string {
   return `${h12}:${min} ${period}`
 }
 
+function buildDynamicDiningRoomCloseSummary(weeklyHours: unknown, earlyMinutes = 60): string {
+  const wh = normalizeWeeklyHours(weeklyHours)
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  const slots: Array<{ day: number; label: string }> = []
+  for (let d = 0; d < 7; d++) {
+    const entry = wh[String(d)]
+    if (!entry || /^closed$/i.test(entry.close)) continue
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(entry.close || '').trim())
+    if (!m) continue
+    const total = Number(m[1]) * 60 + Number(m[2])
+    const prev = (((total - earlyMinutes) % 1440) + 1440) % 1440
+    const hh = String(Math.floor(prev / 60)).padStart(2, '0')
+    const mm = String(prev % 60).padStart(2, '0')
+    slots.push({ day: d, label: format12hSimple(`${hh}:${mm}`) })
+  }
+  if (slots.length === 0) return '1h earlier than Drive-Thru'
+  const groups: Array<{ start: number; end: number; label: string }> = []
+  for (const s of slots) {
+    const last = groups[groups.length - 1]
+    if (last && last.label === s.label && last.end + 1 === s.day) {
+      last.end = s.day
+    } else {
+      groups.push({ start: s.day, end: s.day, label: s.label })
+    }
+  }
+  return groups
+    .map((g) =>
+      g.start === g.end
+        ? `${g.label} ${dayNames[g.start]}`
+        : `${g.label} ${dayNames[g.start]}-${dayNames[g.end]}`
+    )
+    .join(', ')
+}
+
 /**
  * Construye entradas sintéticas en RAM de `category: 'hours'` con el horario real de esta sucursal,
  * festivos próximos y directorio completo de las 15 sucursales para consultas `< 1 ms` en `search_menu`.
@@ -1834,8 +1869,14 @@ export function buildKoreHoursKnowledgeEntries(params: {
       const dtEn = s.has_drive_thru ? 'with Drive-Thru' : 'dining room only (no Drive-Thru)'
       const whEs = s.weekly_hours ? buildCompactWeeklyHours(s.weekly_hours, 'es') : ''
       const whEn = s.weekly_hours ? buildCompactWeeklyHours(s.weekly_hours, 'en') : ''
-      const extra6Es = sid === 6 ? ' Comedor cierra 1 hora antes que el Drive-Thru.' : ''
-      const extra6En = sid === 6 ? ' Dining room closes 1 hour earlier than the Drive-Thru.' : ''
+      const extra6Es =
+        sid === 6
+          ? ' Comedor cierra 1 hora antes que el Drive-Thru, excepto en Thanksgiving, 24 de diciembre y 31 de diciembre cuando ambos cierran juntos a las 4:00 PM.'
+          : ''
+      const extra6En =
+        sid === 6
+          ? ' Dining room closes 1 hour earlier than the Drive-Thru, except on Thanksgiving, Dec 24, and Dec 31 when both close together at 4:00 PM.'
+          : ''
       entries.push({
         id: `ram:hours:branch_${sid}`,
         category: 'hours',
@@ -1942,7 +1983,7 @@ export function buildKoreSystemPrompt(params: {
       .join('; ')
     const chRule =
       storeId === 6
-        ? 'EXCLUSIVE #6 Los Angeles (Central & Washington) rule: weekly hours above are Drive-Thru; Dining Room closes 1h earlier (1:00 AM Sun-Wed, 2:00 AM Thu, 3:00 AM Fri-Sat), EXCEPT on early-close holidays (Thanksgiving, Dec 24 & Dec 31) when BOTH close at 4:00 PM.'
+        ? `EXCLUSIVE #6 Los Angeles (Central & Washington) rule: weekly hours above are Drive-Thru; Dining Room closes 1h earlier (${buildDynamicDiningRoomCloseSummary(params.weeklyHours, 60)}), EXCEPT on early-close holidays (Thanksgiving, Dec 24 & Dec 31) when BOTH close at 4:00 PM.`
         : 'Dining Room & Drive-Thru share these EXACT SAME hours here (only #6 Los Angeles Central & Washington closes dining room 1h earlier).'
     const addrPart = params.address ? ` Address: ${params.address}.` : ''
     const branchLabel = lang === 'en' ? nameEn : nameEs

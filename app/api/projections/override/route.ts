@@ -228,8 +228,12 @@ export async function POST(request: NextRequest) {
             const freshForecast = await generateSmartForecast(externalStoreId, businessDate, true)
             aiBaseSales = Number(freshForecast.total_sales) || 0
             aiHourlyData = Object.fromEntries(freshForecast.hours.map(h => [String(h.hour), Number(h.projected_sales) || 0]))
+            const isBaseClosed =
+                aiBaseSales === 0 &&
+                (String(freshForecast.methodology || '').startsWith('closed') || freshForecast.hours.length === 0)
             baseMeta = {
                 model: 'Intelligence v3.1',
+                closed: isBaseClosed,
                 growth_factor: freshForecast.growth_factor_applied,
                 base_sales: freshForecast.base_sales,
                 base_tickets: freshForecast.base_tickets,
@@ -295,8 +299,13 @@ export async function POST(request: NextRequest) {
             const restoredSales = Number(freshAi.total_sales) || 0
             const restoredHourly = Object.fromEntries(freshAi.hours.map(h => [String(h.hour), Number(h.projected_sales) || 0]))
 
+            const isClosedForecast =
+                restoredSales === 0 &&
+                (String(freshAi.methodology || '').startsWith('closed') || freshAi.hours.length === 0)
+
             const unlockedMeta = {
                 model: 'Intelligence v3.1',
+                closed: isClosedForecast,
                 ai_base_sales: restoredSales,
                 ai_hourly_data: restoredHourly,
                 manual_override: false,
@@ -378,6 +387,7 @@ export async function POST(request: NextRequest) {
         const updatedMeta = {
             ...baseMeta,
             model: 'Intelligence v3.1',
+            closed: parsedTarget === 0 && Boolean(baseMeta.closed),
             ai_base_sales: aiBaseSales,
             ai_hourly_data: aiHourlyData,
             manual_override: true,

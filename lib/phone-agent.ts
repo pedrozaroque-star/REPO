@@ -263,6 +263,7 @@ import { PARTY_TRAY_GUIDELINES } from '@/lib/inventory/party-tray-guidelines'
 import { buildMeaningfulCallSummary, cleanAndHumanizeCnam, formatLast4ForSpeech, mergeCallbackReasonSummaries, normalizeUsPhoneDigits10 } from '@/lib/phone-caller-id'
 import {
   buildOfficialHolidayClosedGreeting,
+  computeEasterSundayDateStr,
   getOfficialStoreHolidaySchedule,
   getUpcomingOfficialStoreHolidays
 } from '@/lib/holidays'
@@ -1254,10 +1255,84 @@ export function resolveRequestedDateForStore(params: {
     const offset = Math.round((dt.getTime() - new Date(`${fromDateStr}T12:00:00Z`).getTime()) / 86400000)
     return buildEffectiveCalendarEntryForDate({ storeIdNum, wh, dateStr: raw, offset, specialHours })
   }
-  const norm = normalizeSearchText(raw)
+  const norm = normalizeSearchText(raw.replace(/_/g, ' '))
   if (/^(today|hoy)$/.test(norm)) return next7[0] || null
   if (/^(tomorrow|manana)$/.test(norm)) return next7[1] || null
   if (/^(day after tomorrow|pasado manana)$/.test(norm)) return next7[2] || null
+
+  // Evaluar festivos (y Domingo de Pascua) ANTES de días de la semana para que "black friday",
+  // "good friday", "viernes santo" o "easter sunday" nunca hagan match prematuro con "friday"/"viernes"/"sunday".
+  const upcoming = buildEffectiveUpcomingHolidaysForStore({
+    storeId: storeIdNum,
+    weeklyHours: params.weeklyHours,
+    specialHours,
+    fromDateStr,
+    daysAhead: 365
+  })
+  const holAliases: Array<{ re: RegExp; match: (h: any) => boolean }> = [
+    {
+      re: /\b(black friday|day after thanksgiving|despues de thanksgiving|despues de accion de gracias|viernes despues de thanksgiving|viernes despues de accion de gracias)\b/,
+      match: (h) => /black friday|despu[eé]s de (?:thanksgiving|acci[oó]n de gracias)|day after thanksgiving/i.test(`${h.holiday_name} ${h.holiday_name_en}`)
+    },
+    {
+      re: /\b(thanksgiving|accion de gracias)\b/,
+      match: (h) => /thanksgiving|acci[oó]n de gracias/i.test(`${h.holiday_name} ${h.holiday_name_en}`) && !/black friday|day after|despu[eé]s/i.test(`${h.holiday_name} ${h.holiday_name_en}`)
+    },
+    {
+      re: /\b(christmas eve|nochebuena|24 de diciembre|24 de dic|december 24(?:th)?|dec 24(?:th)?)\b/,
+      match: (h) => h.event_date.endsWith('-12-24')
+    },
+    {
+      re: /\b(christmas day|christmas|navidad|25 de diciembre|25 de dic|december 25(?:th)?|dec 25(?:th)?)\b/,
+      match: (h) => h.event_date.endsWith('-12-25')
+    },
+    {
+      re: /\b(new years? eve|fin de ano|vispera de ano nuevo|31 de diciembre|31 de dic|december 31(?:st)?|dec 31(?:st)?)\b/,
+      match: (h) => h.event_date.endsWith('-12-31')
+    },
+    {
+      re: /\b(new years? day|new year|ano nuevo|1 de enero|1 de ene|primero de enero|1ro de enero|first of january|january 1(?:st)?|jan 1(?:st)?)\b/,
+      match: (h) => h.event_date.endsWith('-01-01')
+    },
+    {
+      re: /\b(good friday|viernes santo)\b/,
+      match: (h) => /good friday|viernes santo/i.test(`${h.holiday_name} ${h.holiday_name_en}`)
+    }
+  ]
+  for (const ha of holAliases) {
+    if (ha.re.test(norm)) {
+      const found = upcoming.find(ha.match)
+      if (found) {
+        const dt = new Date(`${found.event_date}T12:00:00Z`)
+        const offset = Math.round((dt.getTime() - new Date(`${fromDateStr}T12:00:00Z`).getTime()) / 86400000)
+        return buildEffectiveCalendarEntryForDate({ storeIdNum, wh, dateStr: found.event_date, offset, specialHours })
+      }
+    }
+  }
+
+  // Domingo de Pascua / Easter Sunday: resolvemos la fecha oficial indicando que operamos en horario regular
+  if (/\b(pascua|domingo de pascua|easter(?:\s+sunday)?)\b/.test(norm)) {
+    const fromYear = Number(fromDateStr.slice(0, 4))
+    let easterDate = computeEasterSundayDateStr(fromYear)
+    if (easterDate && easterDate < fromDateStr) {
+      easterDate = computeEasterSundayDateStr(fromYear + 1)
+    }
+    if (easterDate) {
+      const dt = new Date(`${easterDate}T12:00:00Z`)
+      const offset = Math.round((dt.getTime() - new Date(`${fromDateStr}T12:00:00Z`).getTime()) / 86400000)
+      const entry = buildEffectiveCalendarEntryForDate({ storeIdNum, wh, dateStr: easterDate, offset, specialHours })
+      if (!entry.isSpecial) {
+        return {
+          ...entry,
+          holidayNameEs: 'Domingo de Pascua (horario regular)',
+          holidayNameEn: 'Easter Sunday (regular hours)',
+          summaryEs: `${entry.summaryEs} (Domingo de Pascua: operamos en horario regular)`,
+          summaryEn: `${entry.summaryEn} (Easter Sunday: we operate regular hours)`
+        }
+      }
+      return entry
+    }
+  }
 
   const weekdayAliases: Array<{ re: RegExp; dow: number }> = [
     { re: /\b(domingo|sunday|sun)\b/, dow: 0 },
@@ -1271,32 +1346,6 @@ export function resolveRequestedDateForStore(params: {
   for (const w of weekdayAliases) {
     if (w.re.test(norm)) {
       return next7.find((d) => d.offset >= 1 && d.dow === w.dow) || next7.find((d) => d.dow === w.dow) || null
-    }
-  }
-  const upcoming = buildEffectiveUpcomingHolidaysForStore({
-    storeId: storeIdNum,
-    weeklyHours: params.weeklyHours,
-    specialHours,
-    fromDateStr,
-    daysAhead: 365
-  })
-  const holAliases: Array<{ re: RegExp; match: (h: any) => boolean }> = [
-    { re: /\b(black friday|day after thanksgiving|despues de thanksgiving|despues de accion de gracias)\b/, match: (h) => /black friday|despu[eé]s de thanksgiving|day after thanksgiving/i.test(`${h.holiday_name} ${h.holiday_name_en}`) },
-    { re: /\b(thanksgiving|accion de gracias)\b/, match: (h) => /thanksgiving|acci[oó]n de gracias/i.test(`${h.holiday_name} ${h.holiday_name_en}`) && !/black friday|day after|despu[eé]s/i.test(`${h.holiday_name} ${h.holiday_name_en}`) },
-    { re: /\b(christmas eve|nochebuena|24 de dic|dec 24)\b/, match: (h) => h.event_date.endsWith('-12-24') },
-    { re: /\b(christmas|navidad|25 de dic|dec 25)\b/, match: (h) => h.event_date.endsWith('-12-25') },
-    { re: /\b(new year'?s? eve|fin de ano|31 de dic|dec 31)\b/, match: (h) => h.event_date.endsWith('-12-31') },
-    { re: /\b(new year|ano nuevo|1 de ene|jan 1)\b/, match: (h) => h.event_date.endsWith('-01-01') },
-    { re: /\b(good friday|viernes santo)\b/, match: (h) => /good friday|viernes santo/i.test(`${h.holiday_name} ${h.holiday_name_en}`) }
-  ]
-  for (const ha of holAliases) {
-    if (ha.re.test(norm)) {
-      const found = upcoming.find(ha.match)
-      if (found) {
-        const dt = new Date(`${found.event_date}T12:00:00Z`)
-        const offset = Math.round((dt.getTime() - new Date(`${fromDateStr}T12:00:00Z`).getTime()) / 86400000)
-        return buildEffectiveCalendarEntryForDate({ storeIdNum, wh, dateStr: found.event_date, offset, specialHours })
-      }
     }
   }
   return null
@@ -1585,10 +1634,10 @@ export function evaluateStoreSchedulePure(params: {
     const reopenSpokenEn = nextOpen ? `, and we reopen ${reopenDayPhraseEn} at ${nextOpenEn}` : ''
 
       const prevPrefixEs = prevJustClosedInfo
-        ? `Nuestro turno nocturno de ${prevJustClosedInfo.dayEs.toLowerCase()} ${prevJustClosedInfo.phraseEs}; hoy `
+        ? `Nuestro turno nocturno de ${prevJustClosedInfo.dayEs.toLowerCase()} ${prevJustClosedInfo.phraseEs}; `
         : ''
       const prevPrefixEn = prevJustClosedInfo
-        ? `Our ${prevJustClosedInfo.dayEn} late-night shift ${prevJustClosedInfo.phraseEn}; today `
+        ? `Our ${prevJustClosedInfo.dayEn} late-night shift ${prevJustClosedInfo.phraseEn}; `
         : ''
 
       const officialTodayRule = getOfficialStoreHolidaySchedule(pt.dateStr)
@@ -1600,7 +1649,8 @@ export function evaluateStoreSchedulePure(params: {
               todayDayEn: dayEn,
               nextOpenDayEs: nextOpen ? DAY_NAMES_ES[nextOpen.dow] : null,
               nextOpenDayEn: nextOpen ? DAY_NAMES_EN[nextOpen.dow] : null,
-              nextOpenFmt: nextOpen ? nextOpenEs : null
+              nextOpenFmt: nextOpen ? nextOpenEs : null,
+              tomorrowIsClosedHoliday: nextOpen ? nextOpen.offset > 1 : false
             })
           : null
 
@@ -1622,11 +1672,11 @@ export function evaluateStoreSchedulePure(params: {
         isSpecialHolidaySchedule: todaySched.isSpecial,
         specialHolidayName: todaySched.holidayName,
         statusMessageEs: todaySched.isSpecial
-          ? `${prevPrefixEs}Hoy (${formatHolidayForParenhEs(todaySched.holidayName) || dayEs}) la ${branchNounEs} permanece cerrada todo el día por día festivo.${reopenTailEs}`
-          : `${prevPrefixEs}Hoy (${dayEs}) la ${branchNounEs} permanece cerrada todo el día.${reopenTailEs}`,
+          ? `${prevPrefixEs}${prevPrefixEs ? 'hoy' : 'Hoy'} (${formatHolidayForParenhEs(todaySched.holidayName) || dayEs}) la ${branchNounEs} permanece cerrada todo el día por día festivo.${reopenTailEs}`
+          : `${prevPrefixEs}${prevPrefixEs ? 'hoy' : 'Hoy'} (${dayEs}) la ${branchNounEs} permanece cerrada todo el día.${reopenTailEs}`,
         statusMessageEn: todaySched.isSpecial
-          ? `${prevPrefixEn}Today (${formatHolidayForParenEn(todaySched.holidayNameEn) || dayEn}) ${ourLocLowEn} is closed all day for the holiday.${reopenTailEn}`
-          : `${prevPrefixEn}Today (${dayEn}) ${ourLocLowEn} is closed all day.${reopenTailEn}`,
+          ? `${prevPrefixEn}${prevPrefixEn ? 'today' : 'Today'} (${formatHolidayForParenEn(todaySched.holidayNameEn) || dayEn}) ${ourLocLowEn} is closed all day for the holiday.${reopenTailEn}`
+          : `${prevPrefixEn}${prevPrefixEn ? 'today' : 'Today'} (${dayEn}) ${ourLocLowEn} is closed all day.${reopenTailEn}`,
         closedGreetingPromptEs: canonicalClosed
           ? canonicalClosed.promptEs
           : todaySched.isSpecial
@@ -1635,8 +1685,8 @@ export function evaluateStoreSchedulePure(params: {
         closedGreetingPromptEn: canonicalClosed
           ? canonicalClosed.promptEn
           : todaySched.isSpecial
-            ? `Our location is currently closed; ${prevPrefixEn}we are closed all day for ${spokenHolEn}${reopenSpokenEn}. How can I help you?`
-            : `Our location is currently closed; ${prevPrefixEn}we are closed all day${reopenSpokenEn}. How can I help you?`,
+            ? `Our location is currently closed; ${prevPrefixEn}today we are closed all day for ${spokenHolEn}${reopenSpokenEn}. How can I help you?`
+            : `Our location is currently closed; ${prevPrefixEn}today we are closed all day${reopenSpokenEn}. How can I help you?`,
         weeklySummaryEs: buildWeeklySummary(wh, 'es'),
         weeklySummaryEn: buildWeeklySummary(wh, 'en')
       }
@@ -4515,6 +4565,8 @@ type ActiveStoreDirectoryItem = {
   phone: string
   has_drive_thru: boolean
   weekly_hours: any
+  opening_time: string | null
+  closing_time: string | null
   compactHoursEs: string
   compactHoursEn: string
 }
@@ -4542,7 +4594,7 @@ export async function loadAllActiveStoresDirectory(opts?: {
     const job = (async () => {
       const { data, error } = await db
         .from('stores')
-        .select('id, name, address, phone, has_drive_thru, weekly_hours, is_active')
+        .select('id, name, address, phone, has_drive_thru, weekly_hours, opening_time, closing_time, is_active')
         .eq('is_active', true)
         .order('id', { ascending: true })
       if (error || !data || data.length === 0) {
@@ -4555,6 +4607,8 @@ export async function loadAllActiveStoresDirectory(opts?: {
         phone: String(s.phone || ''),
         has_drive_thru: Boolean(s.has_drive_thru),
         weekly_hours: s.weekly_hours || null,
+        opening_time: s.opening_time ? String(s.opening_time) : null,
+        closing_time: s.closing_time ? String(s.closing_time) : null,
         compactHoursEs: buildCompactWeeklyHours(s.weekly_hours, 'es'),
         compactHoursEn: buildCompactWeeklyHours(s.weekly_hours, 'en')
       }))
@@ -4794,7 +4848,7 @@ export async function getStorePhoneContext(
       if (!store) {
         const { data: rawStore, error: rawStoreErr } = await db
           .from('stores')
-          .select('id, name, address, phone, has_drive_thru, weekly_hours')
+          .select('id, name, address, phone, has_drive_thru, weekly_hours, opening_time, closing_time')
           .eq('id', storeId)
           .single()
         if (rawStoreErr || !rawStore) {
@@ -4809,6 +4863,8 @@ export async function getStorePhoneContext(
           phone: String(rawStore.phone || ''),
           has_drive_thru: Boolean(rawStore.has_drive_thru),
           weekly_hours: rawStore.weekly_hours || null,
+          opening_time: rawStore.opening_time ? String(rawStore.opening_time) : null,
+          closing_time: rawStore.closing_time ? String(rawStore.closing_time) : null,
           compactHoursEs: buildCompactWeeklyHours(rawStore.weekly_hours, 'es'),
           compactHoursEn: buildCompactWeeklyHours(rawStore.weekly_hours, 'en')
         }
@@ -4838,6 +4894,7 @@ export async function getStorePhoneContext(
         manager_transfer_phone: null,
         allow_live_transfer: false,
         accepts_ebt: ![1, 9].includes(store.id),
+        dining_room_early_close_minutes: store.id === 6 ? 60 : 0,
         parking_notes_es: null,
         parking_notes_en: null
       }
@@ -5039,7 +5096,7 @@ export async function createManagerCallbackRequest(params: {
 /**
  * Devuelve la frase hablada posterior al aviso de apertura:
  * - Si la sucursal está ABIERTA: "¿En qué te ayudo hoy?" / "How can I help you today?"
- * - Si la sucursal está CERRADA (ej. Thanksgiving 6:00 PM, Navidad, Viernes Santo o madrugada): anuncia primero
+ * - Si la sucursal está CERRADA (ej. Thanksgiving 4:00 PM, Navidad, Viernes Santo o madrugada): anuncia primero
  *   con claridad que ya está cerrada + el motivo/hora y la reapertura, y luego ofrece ayudar en lo que necesite.
  */
 export function getPostDisclosurePrompt(lang: PhoneLang, scheduleEval?: StoreOpenEvaluation | null): string {
@@ -7626,7 +7683,7 @@ export async function fetchScopedCriticalPendingCallbacksWithCap(
 
 // Marca temporal del despliegue canónico actual; si el Admin edita o desactiva una regla en /admin/llamadas,
 // el motor cede automáticamente el turno a Gemini para aplicar el texto actualizado en vivo.
-const CANONICAL_KB_EPOCH_MS = Date.parse('2026-11-19T06:40:00Z')
+const CANONICAL_KB_EPOCH_MS = Date.parse('2026-12-22T20:00:00Z')
 
 const CONNECTION_FALLBACK_REPLY_RE =
   /problema t[eé]cnico moment[aá]neo|inconveniente t[eé]cnico|breve problema de conexi[oó]n|se cort[oó] un poco la se[nñ]al|mala se[nñ]al en la l[ií]nea|no alcanc[eé] a escucharte|brief technical issue|connection broke up|poor connection/i
@@ -7789,10 +7846,11 @@ function formatCanonicalScheduleForOffsetDay(params: {
   prefixLabelEn: string
   lang: PhoneLang
   isWeekendAsk?: boolean
+  now?: Date
 }): string {
   const { store, specialHours, offsetDays, prefixLabelEs, prefixLabelEn, lang } = params
   const weeklyMap = normalizeWeeklyHours(store.weekly_hours)
-  const ptNow = getPacificDateParts()
+  const ptNow = getPacificDateParts(params.now)
   const [y, m, d] = ptNow.dateStr.split('-').map(Number)
   const targetUtc = new Date(Date.UTC(y, m - 1, d + offsetDays))
   const dateStr = targetUtc.toISOString().slice(0, 10)
@@ -8046,7 +8104,7 @@ export function resolveCanonicalPreparedReply(params: {
   const isTodayHoursHit =
     /\b(a que hora (?:(?:van a |vuelven a )?(?:abrir|cerrar)|abren|cierran)|hora de (?:cierre|apertura)|(?:en que horario )?estan abiertos|(?:ahi )?esta abierto|tienen abierto|siguen abiertos|siguen dando servicio|estan dando servicio|ya abrieron|ya cerraron|todavia alcanzo|hasta que hora|cual es (?:su|el) horario(?: de hoy)?|que horario (?:tienen|manejan)(?: hoy)?|what time (?:do |does )?(?:you (?:guys )?|y\s*all |it |this (?:store|location) )?(?:open|close)|when (?:do |does )?(?:you |it )?(?:open|close)|are you (?:guys )?(?:still )?(?:open|closed)|still open|what(?:\s*s| is| are) your (?:hours|schedule)(?: today)?|your hours(?: today)?|(?:hoy|today).{0,18}(?:abren|cierran|horario|open|close|hours))\b/i.test(
       normUser
-    ) && !/\b(desayunos?|breakfast|manana|tomorrow|lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|fin de semana|weekend|festiv|holiday|thanksgiving|navidad|nochebuena|christmas|black friday|ano nuevo|new year|viernes santo|good friday|24 de diciembre|25 de diciembre|31 de diciembre|1 de enero|primero de enero|first of january|dec\w* 24|dec\w* 25|dec\w* 31|jan\w* 1)\b/i.test(normWithoutMorningPhrase)
+    ) && !/\b(desayunos?|breakfast|manana|tomorrow|lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|fin de semana|weekend|festiv\w*|holidays?|thanksgiving|accion de gracias|navidad|nochebuena|christmas|black friday|fin de ano|ano nuevo|new year|viernes santo|good friday|pascua|easter|cinco de mayo|4 de julio|july 4|labor day|dia de las madres|mothers day|24 de diciembre|25 de diciembre|31 de diciembre|1 de enero|primero de enero|1ro de enero|first of january|dec\w*\s*(?:24|25|31)(?:st|nd|rd|th)?|jan\w*\s*1(?:st)?)\b/i.test(normWithoutMorningPhrase)
   if (isTodayHoursHit) topics.add('today_hours')
 
   const weekdayTokens = [
@@ -8063,12 +8121,12 @@ export function resolveCanonicalPreparedReply(params: {
   const mentionsTodayWord = /\b(hoy|today)\b/i.test(normUser)
   const asksHoursWord = /\b(hora|horario|abren|cierran|abierto|cerrado|open|close|hours)\b/i.test(normUser)
   const isOfficialHolidayWord =
-    /\b(festiv|holiday|holidays|thanksgiving|accion de gracias|black friday|navidad|nochebuena|christmas|fin de ano|ano nuevo|new year|viernes santo|good friday|24 de diciembre|25 de diciembre|31 de diciembre|1 de enero|primero de enero|first of january|dec(?:ember)?\s*(?:24|25|31)|jan(?:uary)?\s*1)\b/i.test(
+    /\b(festiv\w*|holiday|holidays|thanksgiving|accion de gracias|black friday|navidad|nochebuena|christmas|fin de ano|ano nuevo|new year|viernes santo|good friday|24 de diciembre|25 de diciembre|31 de diciembre|1 de enero|primero de enero|1ro de enero|first of january|dec(?:ember)?\s*(?:24|25|31)(?:st|nd|rd|th)?|jan(?:uary)?\s*1(?:st)?)\b/i.test(
       normUser
     )
   const isMinorHolidayScheduleAsk =
     asksHoursWord &&
-    /\b(cinco de mayo|4 de julio|july 4|labor day|dia de las madres|mothers day)\b/i.test(normUser)
+    /\b(pascua|domingo de pascua|easter(?:\s+sunday)?|cinco de mayo|4 de julio|july 4|labor day|dia de las madres|mothers day)\b/i.test(normUser)
   const isSpecificHolidayWord = isOfficialHolidayWord || isMinorHolidayScheduleAsk
   const isFriSatPair =
     weekdayTokens.length === 2 &&
@@ -8572,19 +8630,28 @@ export function resolveCanonicalPreparedReply(params: {
             : `Disculpa, no tomamos órdenes por teléfono. Puedes hacer tu pedido fácilmente en tacosgavilan.com para pasar a recoger, o ${store.has_drive_thru ? 'pedir directamente en caja o por el Drive-Thru.' : 'pedir directamente en caja.'} ¿Te ayudo con algo más?`
       }
     case 'today_hours': {
+      const diningEarlyCloseMin =
+        typeof config?.dining_room_early_close_minutes === 'number' && Number.isFinite(config.dining_room_early_close_minutes)
+          ? Math.max(0, Math.round(config.dining_room_early_close_minutes))
+          : Number(store.id) === 6
+            ? 60
+            : 0
+      const isClosedAllDayToday = scheduleEval.todayClose === 'CLOSED' || scheduleEval.todayOpen === 'CLOSED'
       const isCentralEarlyHoliday =
-        Number(store.id) === 6 && scheduleEval.isSpecialHolidaySchedule && scheduleEval.todayClose === '16:00'
+        diningEarlyCloseMin > 0 && !isClosedAllDayToday && scheduleEval.isSpecialHolidaySchedule && scheduleEval.todayClose === '16:00'
+      const earlySpanEs = diningEarlyCloseMin === 60 ? '1 hora' : `${diningEarlyCloseMin} minutos`
+      const earlySpanEn = diningEarlyCloseMin === 60 ? '1 hour' : `${diningEarlyCloseMin} minutes`
       const centralNoteEs =
-        Number(store.id) === 6
+        diningEarlyCloseMin > 0 && !isClosedAllDayToday
           ? isCentralEarlyHoliday
             ? ' Hoy por día festivo tanto el comedor como el Drive-Thru cierran al mismo tiempo a las 4:00 PM.'
-            : ' Aquí el comedor cierra 1 hora antes y el Drive-Thru continúa abierto hasta el cierre.'
+            : ` Aquí el comedor cierra ${earlySpanEs} antes y el Drive-Thru continúa abierto hasta el cierre.`
           : ''
       const centralNoteEn =
-        Number(store.id) === 6
+        diningEarlyCloseMin > 0 && !isClosedAllDayToday
           ? isCentralEarlyHoliday
             ? ' Today for the holiday, both our dining room and Drive-Thru close together at 4:00 PM.'
-            : ' Here our dining room closes 1 hour earlier while the Drive-Thru stays open until closing.'
+            : ` Here our dining room closes ${earlySpanEn} earlier while the Drive-Thru stays open until closing.`
           : ''
       return {
         replyText:
@@ -8595,22 +8662,31 @@ export function resolveCanonicalPreparedReply(params: {
       }
     }
     case 'today_hours_and_drive_thru': {
+      const diningEarlyCloseMin =
+        typeof config?.dining_room_early_close_minutes === 'number' && Number.isFinite(config.dining_room_early_close_minutes)
+          ? Math.max(0, Math.round(config.dining_room_early_close_minutes))
+          : Number(store.id) === 6
+            ? 60
+            : 0
+      const isClosedAllDayToday = scheduleEval.todayClose === 'CLOSED' || scheduleEval.todayOpen === 'CLOSED'
       const isCentralEarlyHoliday =
-        Number(store.id) === 6 && scheduleEval.isSpecialHolidaySchedule && scheduleEval.todayClose === '16:00'
+        diningEarlyCloseMin > 0 && !isClosedAllDayToday && scheduleEval.isSpecialHolidaySchedule && scheduleEval.todayClose === '16:00'
+      const earlySpanEs = diningEarlyCloseMin === 60 ? '1 hora' : `${diningEarlyCloseMin} minutos`
+      const earlySpanEn = diningEarlyCloseMin === 60 ? '1 hour' : `${diningEarlyCloseMin} minutes`
       const dtSentence =
         lang === 'en'
           ? store.has_drive_thru
-            ? Number(store.id) === 6
+            ? diningEarlyCloseMin > 0 && !isClosedAllDayToday
               ? isCentralEarlyHoliday
                 ? 'Yes, this location has Drive-Thru service; today for the holiday, both our dining room and Drive-Thru close together at 4:00 PM.'
-                : 'Yes, this location has Drive-Thru service; our dining room closes 1 hour earlier while the Drive-Thru stays open until closing.'
+                : `Yes, this location has Drive-Thru service; our dining room closes ${earlySpanEn} earlier while the Drive-Thru stays open until closing.`
               : 'Yes, this location has Drive-Thru service.'
             : 'This location does not have a Drive-Thru, only counter and dining room service.'
           : store.has_drive_thru
-            ? Number(store.id) === 6
+            ? diningEarlyCloseMin > 0 && !isClosedAllDayToday
               ? isCentralEarlyHoliday
                 ? 'Sí contamos con Drive-Thru; hoy por día festivo tanto el comedor como el Drive-Thru cierran al mismo tiempo a las 4:00 PM.'
-                : 'Sí contamos con Drive-Thru; aquí el comedor cierra 1 hora antes y el Drive-Thru continúa abierto hasta el cierre.'
+                : `Sí contamos con Drive-Thru; aquí el comedor cierra ${earlySpanEs} antes y el Drive-Thru continúa abierto hasta el cierre.`
               : 'Sí contamos con servicio de Drive-Thru en esta sucursal.'
             : 'Esta sucursal no cuenta con Drive-Thru, solo servicio en caja y comedor.'
       return {
@@ -8622,7 +8698,7 @@ export function resolveCanonicalPreparedReply(params: {
       }
     }
     case 'weekday_hours': {
-      const ptNow = getPacificDateParts()
+      const ptNow = getPacificDateParts(params.now)
       if (isFriSatPair) {
         const weeklyMap = normalizeWeeklyHours(store.weekly_hours)
         const getEff = (off: number) => {
@@ -8738,8 +8814,16 @@ export function resolveCanonicalPreparedReply(params: {
       }
       if (mentionsTomorrow) {
         // Regla del día laboral 6:00 AM - 5:59 AM: en la madrugada (00:00-05:59 AM), la próxima apertura de "mañana"
-        // corresponde al turno diurno del día calendario actual (offsetDays = 0, ej. viernes 8:00 AM o Thanksgiving)
-        const isAfterMidnightBizDay = ptNow.hour < 6 || scheduleEval.isAfterMidnightSpillover
+        // corresponde al turno diurno del día calendario actual (offsetDays = 0), EXCEPTO cuando hoy es un festivo
+        // cerrado todo el día (ej. 25 dic Navidad o Viernes Santo), en cuyo caso "mañana" es tomOffset = 1 (el día siguiente).
+        const todayCalendarSched = resolveEffectiveDaySchedule({
+          storeIdNum: Number(store.id),
+          regular: normalizeWeeklyHours(store.weekly_hours)[String(ptNow.dayOfWeek)],
+          dateStr: ptNow.dateStr,
+          specialHours: storeSpecial
+        })
+        const isTodayClosedAllDay = scheduleEval.todayClose === 'CLOSED' || todayCalendarSched.isClosedAllDay
+        const isAfterMidnightBizDay = (ptNow.hour < 6 || scheduleEval.isAfterMidnightSpillover) && !isTodayClosedAllDay
         const tomOffset = isAfterMidnightBizDay ? 0 : 1
         const tomDow = (ptNow.dayOfWeek + tomOffset) % 7
         return {
@@ -8750,7 +8834,8 @@ export function resolveCanonicalPreparedReply(params: {
             explicitDow: tomDow,
             prefixLabelEs: `Mañana ${DAY_NAMES_ES[tomDow].toLowerCase()}`,
             prefixLabelEn: isAfterMidnightBizDay ? `Tomorrow morning (${DAY_NAMES_EN[tomDow]})` : `Tomorrow (${DAY_NAMES_EN[tomDow]})`,
-            lang
+            lang,
+            now: params.now
           }),
           toolsUsedToAdd: ['get_store_hours_and_status']
         }
@@ -8765,7 +8850,8 @@ export function resolveCanonicalPreparedReply(params: {
           explicitDow: targetDow,
           prefixLabelEs: '',
           prefixLabelEn: '',
-          lang
+          lang,
+          now: params.now
         }),
         toolsUsedToAdd: ['get_store_hours_and_status']
       }
@@ -8856,9 +8942,9 @@ export function resolveCanonicalPreparedReply(params: {
           }
         }
       }
-      if (/\b(cinco de mayo|4 de julio|july 4|labor day|dia de las madres|mothers day)\b/i.test(normUser)) {
+      if (/\b(pascua|domingo de pascua|easter(?:\s+sunday)?|cinco de mayo|4 de julio|july 4|labor day|dia de las madres|mothers day)\b/i.test(normUser)) {
         const hasMinorOverride = storeSpecial.some((sh: any) =>
-          /cinco de mayo|july 4|4 de julio|labor day|madres|mother/i.test(normalizeSearchText(String(sh?.holiday_name || '')))
+          /pascua|easter|cinco de mayo|july 4|4 de julio|labor day|madres|mother/i.test(normalizeSearchText(String(sh?.holiday_name || '')))
         )
         if (hasMinorOverride) return null
         return {
@@ -9131,7 +9217,7 @@ export function getStaticCanonicalWarmPhrases(): Array<{ text: string; lang: Pho
     ['Con gusto envío nota de empaque para incluirlos siempre que tu orden aún no haya salido. ¿Me das tu nombre, número de orden, qué condimentos deseas y tu teléfono de 10 dígitos?', 'I can send a packing note to include them as long as your order has not left yet. May I have your name, order number, which condiments you need, and your 10-digit phone number?'],
     ['Con gusto coordinamos alerta simultánea a ambas sucursales para que te la preparen donde quieres recoger. ¿En qué sucursal cayó por error, en cuál quieres recoger, y cuál es tu nombre, número de orden y teléfono?', 'I can gladly coordinate simultaneous alerts to both locations so it is prepared where you want to pick up. Which store did it go to by mistake, which location do you want to pick up from, and what is your name, order number, and phone?'],
     ['Tenemos aguas frescas naturales de Horchata, Jamaica, Piña y Tamarindo en 22 onzas, 32 onzas y galón de 128 onzas, además de Café de Olla, Café Regular y Champurrado en 16 onzas y caja de 96 onzas. ¿Algo más?', 'We serve fresh Horchata, Jamaica, Pineapple, and Tamarind aguas frescas in 22, 32, and 128 oz gallons, plus 16 oz Café de Olla, regular coffee, and Champurrado, and a 96 oz Champurrado box. Anything else?'],
-    ['En todas nuestras sucursales manejamos tanto Café de Olla tradicional como Café Regular en vaso térmico de 16 onzas durante todo el día ($2.59 dólares más impuestos). ¿Algo más?', 'At all our locations we serve both traditional spiced Café de Olla and regular coffee in a 16-ounce cup all day ($2.59 plus tax). Can I help with anything else?'],
+    ['En todas nuestras sucursales manejamos Café Regular ($2.59 dólares) y Café de Olla tradicional ($3.79 dólares) en vaso térmico de 16 onzas durante todo el día, más impuestos. ¿Algo más?', 'At all our locations we serve regular coffee ($2.59) and traditional spiced Café de Olla ($3.79) in a 16-ounce cup all day, plus tax. Can I help with anything else?'],
     ['En burritos Regular, Super y Meat Only sí puedes pedir la carne mitad y mitad de dos carnes sin cargo extra, directamente en caja o por el Drive-Thru. ¿Algo más?', 'On Regular, Super, and Meat Only burritos you can order half-and-half with any two meats at no extra charge, directly at the counter or Drive-Thru. Anything else?'],
     ['Manejamos Carne Asada, Al Pastor, Pollo, Cabeza, Lengua, Buche, Chorizo y Carnitas, con tortillas y salsas frescas todos los días. ¿Te ayudo con algún precio?', 'We serve Carne Asada, Al Pastor, Chicken, Cabeza, Tongue, Buche, Chorizo, and Carnitas, with freshly made salsas and tortillas daily. Would you like any prices?'],
     ['En quesadillas y mulitas, la Super añade guacamole y crema. En burritos, el Super Burrito añade queso Monterey Jack, guacamole y crema además de carne, arroz y frijol. ¿Algo más?', 'For quesadillas and mulitas, Super adds guacamole and sour cream. For burritos, Super adds Monterey Jack cheese, guacamole, and sour cream to the meat, rice, and beans. Anything else?'],
@@ -9522,6 +9608,33 @@ export async function processPhoneAgentTurn(params: {
     !hadPriorCallbackInCall &&
     !isPromptExpectingPhoneOrDetails(prevAssistantForTurn)
 
+  // Calendario real efectivo de los próximos 7 días (festivos y overrides ya aplicados)
+  const next7Days = isEarlyBgMediaFastPath
+    ? []
+    : buildEffectiveNext7DaysForStore({
+        storeId: Number(store.id),
+        weeklyHours: store.weekly_hours,
+        specialHours: ctx.specialHours || [],
+        fromDateStr: ptNow.dateStr
+      })
+  const next7CalendarBlock =
+    next7Days.length > 0
+      ? `- CALENDARIO REAL DE LOS PRÓXIMOS 7 DÍAS (FESTIVOS YA APLICADOS — PRIORIDAD ABSOLUTA SOBRE HORARIO SEMANAL REGULAR):\n` +
+        next7Days
+          .slice(0, 3)
+          .map((d) => `  * ${d.isSpecial ? '⚠️ ' : ''}${turnLangGuess === 'en' ? d.summaryEn : d.summaryEs}`)
+          .join('\n') +
+        `\n  * Resto de la semana: ` +
+        next7Days
+          .slice(3)
+          .map((d) =>
+            d.isSpecial
+              ? `⚠️ ${turnLangGuess === 'en' ? d.summaryEn : d.summaryEs}`
+              : `${turnLangGuess === 'en' ? d.dayEn : d.dayEs} ${d.dateStr}: ${d.isClosedAllDay ? (turnLangGuess === 'en' ? 'CLOSED' : 'CERRADO') : `${turnLangGuess === 'en' ? d.openFmtEn : d.openFmtEs}-${turnLangGuess === 'en' ? d.closeFmtEn : d.closeFmtEs}`}`
+          )
+          .join(' | ')
+      : ''
+
   // Días festivos próximos (anclado al día calendario en California ptNow.dateStr, límite exacto 365 días para incluir las 7 fechas oficiales)
   const upcomingHolidays = isEarlyBgMediaFastPath
     ? []
@@ -9794,8 +9907,8 @@ DATOS EN VIVO DE ESTA SUCURSAL (${customerBranchDisplay}):
 ${calendarDateLine}
 - Estado actual en vivo (Zona Horaria Pacífico): ${turnLangGuess === 'en' ? scheduleEval.statusMessageEn : scheduleEval.statusMessageEs}${!scheduleEval.isOpenNow ? '\n- **ALERTA ROJA — SUCURSAL CERRADA AHORA MISMO**: Si cualquier persona o bot automático (Uber Eats, DoorDash, Grubhub) pregunta si estamos abiertos ahora ("are you open right now?"), PROHIBIDO comenzar con "Yes"/"Sí" o decir "open for business". Responde rotundamente "No, we are currently CLOSED right now..." / "No, en este momento estamos CERRADOS..." y solo después indica la hora de apertura.' : ''}
 - Horario Oficial de Desayunos (las 15 sucursales): Disponibles todos los días desde la apertura hasta las ${KORE_BREAKFAST_CUTOFF_LABEL} (${liveBreakfastWin.localTimeLabel} ahora -> ${liveBreakfastWin.open && scheduleEval.isOpenNow ? 'DESAYUNOS DISPONIBLES AHORA' : liveBreakfastWin.open ? 'DESAYUNOS AL ABRIR HASTA LAS 2:00 PM' : 'DESAYUNOS YA TERMINARON POR HOY — ofrecer menú regular; Café y Champurrado sí siguen disponibles'}).
-- Horario de la semana: ${turnLangGuess === 'en' ? scheduleEval.weeklySummaryEn : scheduleEval.weeklySummaryEs}
-${holidaysContextLine ? holidaysContextLine + '\n' : ''}- Dirección exacta para decir por teléfono (SIN abreviaturas): ${spokenStoreAddress}${customerBranchCrossStreets ? ` (Entrecalles / esquina: ${customerBranchCrossStreets})` : ''}${storeZipCode ? ` (Código postal solo si lo piden: ${storeZipCode})` : ''}${laAddressReminder}
+- Horario de la semana (SOLO días SIN festivo): ${turnLangGuess === 'en' ? scheduleEval.weeklySummaryEn : scheduleEval.weeklySummaryEs}
+${next7CalendarBlock ? next7CalendarBlock + '\n' : ''}${holidaysContextLine ? holidaysContextLine + '\n' : ''}- Dirección exacta para decir por teléfono (SIN abreviaturas): ${spokenStoreAddress}${customerBranchCrossStreets ? ` (Entrecalles / esquina: ${customerBranchCrossStreets})` : ''}${storeZipCode ? ` (Código postal solo si lo piden: ${storeZipCode})` : ''}${laAddressReminder}
 - Teléfono: ${store.phone}
 - Drive-Thru: ${store.has_drive_thru ? 'Esta sucursal SÍ tiene Drive-Thru.' : 'Esta sucursal NO tiene Drive-Thru (solo Comedor y Para Llevar).'} Las únicas 6 sucursales con Drive-Thru son Los Ángeles (esquina de Central y Washington), West Covina, La Puente, Norwalk, Lynwood y South Gate.
 - Pagos / EBT: ${config.accepts_ebt ? (store.has_drive_thru ? 'Aceptamos efectivo, tarjetas y Apple Pay/Google Pay; EBT CalFresh se acepta ÚNICAMENTE adentro en el mostrador del comedor (NO disponible en la ventanilla de Drive-Thru).' : 'Aceptamos EBT CalFresh en el mostrador del comedor, efectivo, tarjetas y Apple Pay/Google Pay.') : 'NO aceptamos EBT CalFresh en esta sucursal; sí efectivo, tarjetas y Apple Pay/Google Pay.'}
@@ -10642,7 +10755,12 @@ ${postOrderRulesBlock}
   // Filtrar declaraciones redundantes cuyas respuestas ya fueron pre-inyectadas 100% en vivo en el systemInstruction
   // para evitar viajes dobles de functionCall (+900 ms por pregunta) sin perder ninguna herramienta cuando haga falta.
   const currentTurnMenuMatches = rankMenuItemsForPrompt(liveMenuItems, normalizedUserForMatch, 3)
-  const excludedToolNames = new Set<string>(['get_store_hours_and_status'])
+  const asksDayDateOrHoliday =
+    wantsHolidayContext ||
+    /\b(hoy|today|manana|tomorrow|pasado\s+manana|day\s+after\s+tomorrow|lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|fin\s+de\s+semana|weekend|fecha|fechas|date|dates|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec|horario|horarios|abren|cierran|abierto|cerrado|hours|schedule|open|close)\b/i.test(
+      normCombinedForScope
+    )
+  const excludedToolNames = new Set<string>(asksDayDateOrHoliday ? [] : ['get_store_hours_and_status'])
   if (
     Boolean(menuCatalogSummary) ||
     allMenuClausesResolved

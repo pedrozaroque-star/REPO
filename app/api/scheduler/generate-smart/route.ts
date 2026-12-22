@@ -147,7 +147,6 @@ export async function POST(req: NextRequest) {
         const { data: specialHoursRows } = await supabaseAdmin
             .from('phone_special_hours')
             .select('store_id, event_date, is_closed, open_time, close_time')
-            .eq('is_active', true)
             .gte('event_date', startDate)
             .lte('event_date', endDate)
 
@@ -199,7 +198,8 @@ export async function POST(req: NextRequest) {
         })
 
         // 2.4 Iterate by employee first (To handle rest days rule)
-        const targetStart = new Date(startDate + 'T00:00:00')
+        // Use UTC noon (12:00Z = 04:00/05:00 AM LA same calendar date) so Vercel (UTC) never shifts -1 day
+        const targetStartUtcNoon = new Date(`${startDate}T12:00:00Z`)
         const newShifts: any[] = []
 
         for (const guid in employeeHistory) {
@@ -208,8 +208,8 @@ export async function POST(req: NextRequest) {
             if (!profile) continue
 
             // Check inactivity (20 days)
-            const sorted = [...history].sort((a, b) => new Date(b.business_date).getTime() - new Date(a.business_date).getTime())
-            const lastWork = new Date(sorted[0].business_date + 'T12:00:00') // Use noon to avoid TZ flip
+            const sorted = [...history].sort((a, b) => b.business_date.localeCompare(a.business_date))
+            const lastWork = new Date(`${sorted[0].business_date}T12:00:00Z`) // UTC noon avoids TZ flip
             const diffDays = (new Date().getTime() - lastWork.getTime()) / (1000 * 3600 * 24)
             if (diffDays > 20) continue
 
@@ -221,9 +221,7 @@ export async function POST(req: NextRequest) {
             const counts = [0, 0, 0, 0, 0, 0, 0]
             try {
                 history.forEach(p => {
-                    // Use Noon to avoid TZ boundary issues when parsing business_date string
-                    // But specifically get the day of week in LA 
-                    const d = new Date(p.business_date + 'T12:00:00')
+                    const d = new Date(`${p.business_date}T12:00:00Z`)
                     const laDay = getLADayOfWeek(d)
                     if (laDay !== undefined) counts[laDay]++
                 })
@@ -233,11 +231,10 @@ export async function POST(req: NextRequest) {
 
             // Evaluate each of the 7 days
             for (let d = 0; d < 7; d++) {
-                const currentDay = new Date(targetStart)
-                currentDay.setDate(targetStart.getDate() + d)
-                const dateStr = currentDay.toISOString().split('T')[0]
+                const currentDay = new Date(targetStartUtcNoon.getTime() + d * 86_400_000)
+                const dateStr = currentDay.toISOString().slice(0, 10)
 
-                // CRITICAL FIX: Get actual day of week in LA
+                // CRITICAL FIX: 12:00Z guarantees identical calendar date in UTC and America/Los_Angeles
                 const dayOfWeek = getLADayOfWeek(currentDay)
 
                 const thisFreq = counts[dayOfWeek]
@@ -247,11 +244,11 @@ export async function POST(req: NextRequest) {
                 if (thisFreq === 0 || (maxFreq > 4 && thisFreq / maxFreq < 0.2)) continue
 
                 // Find Moda (Time Patterns) - Recent 45 days priority
-                const historyToday = history.filter(p => getLADayOfWeek(new Date(p.business_date + 'T12:00:00')) === dayOfWeek)
+                const historyToday = history.filter(p => getLADayOfWeek(new Date(`${p.business_date}T12:00:00Z`)) === dayOfWeek)
                 const analysisSet = historyToday.filter(p => {
-                    const diff = (new Date().getTime() - new Date(p.business_date + 'T12:00:00').getTime()) / (1000 * 3600 * 24)
+                    const diff = (new Date().getTime() - new Date(`${p.business_date}T12:00:00Z`).getTime()) / (1000 * 3600 * 24)
                     return diff <= 45
-                }).length > 0 ? historyToday.filter(p => (new Date().getTime() - new Date(p.business_date + 'T12:00:00').getTime()) / (1000 * 3600 * 24) <= 45) : historyToday
+                }).length > 0 ? historyToday.filter(p => (new Date().getTime() - new Date(`${p.business_date}T12:00:00Z`).getTime()) / (1000 * 3600 * 24) <= 45) : historyToday
 
                 const patterns: Record<string, number> = {}
                 analysisSet.forEach(p => {
@@ -407,33 +404,20 @@ function checkHoliday(d: Date) {
     const date = part('day');
     const year = part('year');
 
-    // Helper: Get Nth Weekday of Month (e.g. 2nd Sunday)
+    // Helper: Get Nth Weekday of Month (e.g. 2nd Sunday) — pure UTC noon math
     const getNthWeekday = (month: number, weekday: number, n: number) => {
-        // We construct dates using noon to avoid TZ boundary issues
-        // Javascript dates are browser-local or UTC. We need logical date.
-        // Let's iterate days of the target month in LA time.
-        let count = 0;
-        for (let i = 1; i <= 31; i++) {
-            const temp = new Date(year, month, i, 12, 0, 0);
-            if (temp.getMonth() !== month) break;
-
-            // Check day of week in LA for this operational logic
-            if (getLADayOfWeek(temp) === weekday) {
-                count++;
-                if (count === n) return i;
-            }
-        }
-        return 0;
+        const firstDay = new Date(Date.UTC(year, month, 1, 12, 0, 0)).getUTCDay();
+        const offset = (weekday - firstDay + 7) % 7;
+        return 1 + offset + (n - 1) * 7;
     }
 
-    // Helper: Get Last Weekday of Month (e.g. Last Monday)
+    // Helper: Get Last Weekday of Month (e.g. Last Monday) — pure UTC noon math
     const getLastWeekday = (month: number, weekday: number) => {
-        const lastDay = new Date(year, month + 1, 0).getDate();
-        for (let i = lastDay; i >= 1; i--) {
-            const temp = new Date(year, month, i, 12, 0, 0);
-            if (getLADayOfWeek(temp) === weekday) return i;
-        }
-        return 0;
+        const lastDayObj = new Date(Date.UTC(year, month + 1, 0, 12, 0, 0));
+        const lastDate = lastDayObj.getUTCDate();
+        const lastDow = lastDayObj.getUTCDay();
+        const offset = (lastDow - weekday + 7) % 7;
+        return lastDate - offset;
     }
 
     // --- 1. FIXED DATES ---
@@ -532,73 +516,44 @@ function formatTime(iso: string) {
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
 }
 
-function combine(dateStr: string, timeStr: string) {
-    // We have a date '2025-01-23' (which is the date in LA)
-    // And a time '09:00' (which is the time in LA)
-    // We need to return an ISO string that corresponds to '2025-01-23 09:00:00 PST'
-
-    // Simplest robust way without 3rd party libs:
-    // Create a date in browser/server current timezone
-    // then adjust raw milliseconds to match the target offset.
-    // BUT since we are on Vercel (UTC) or Local (Other), relying on defaults is flaky.
-
-    // Better strategy for Vercel/Node:
-    // Use the fact that `new Date(dateStr + 'T' + timeStr)` creates a date in LOCAL time of the server.
-    // If the server is UTC, '2025-01-23T09:00:00' becomes 9am UTC.
-    // But we want 9am PST (which is 17:00 UTC).
-
-    // Let's format manually to an ISO string with offset, IF we knew the offset.
-    // Since offset changes (DST), we use Intl to find the offset? No too complex.
-
-    // "Fake UTC" approach for simple storage, but Shifts need real timestamptz.
-
-    // Let's use a trick: 
-    // 1. Assume the Input Date+Time is correct for LA.
-    // 2. Parse it as if it were UTC '2025-01-23T09:00:00Z'.
-    // 3. Add 8 hours (or 7) to shift it? No, that's reverse.
-
-    // Correct way:
-    // "I want 9am LA". 
-    // If I create '2025-01-23T09:00:00' in UTC, that is 1am LA (prev day) or similar.
-    // We need to find the UTC timestamp that *results* in 9am LA.
-
-    // We can iterate/guess but that's slow. 
-    // Let's rely on the fact that we can construct a string that explicit libraries parse?
-    // We don't have libraries.
-
-    // Hack consistent with `formatTime`:
-    // `formatTime` extracts "09:00" from a timestamp using LA timezone.
-    // So `combine` is the inverse.
-    // We know the date (YYYY-MM-DD) and time (HH:mm). 
-    // Let's construct a "provisional" UTC ISO string: 'YYYY-MM-DDTHH:mm:00Z'
-    // Then measure what time that is in LA using Intl.
-    // Then adjust the difference.
-
-    // Target: 9:00
-    // Try UTC: 9:00Z -> Is 1:00 LA (diff -8h)
-    // So we need to add 8h to the UTC timestamp -> 17:00Z.
-
-    const [h, m] = timeStr.split(':').map(Number);
-    let probe = new Date(`${dateStr}T${timeStr}:00Z`); // Treat input as UTC first
-
-    // Check what time this "UTC" instant is in LA
-    const laTimeStr = new Intl.DateTimeFormat('en-GB', {
+function getLaUtcOffsetMinutes(utcDate: Date): number {
+    const parts = new Intl.DateTimeFormat('en-US', {
         timeZone: TIMEZONE,
-        hour: 'numeric',
-        minute: 'numeric',
-        hour12: false
-    }).format(probe); // "01:00"
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+    }).formatToParts(utcDate);
+    const get = (type: string) => Number(parts.find(p => p.type === type)?.value || '0');
+    const laAsUtcMs = Date.UTC(
+        get('year'),
+        get('month') - 1,
+        get('day'),
+        get('hour') % 24,
+        get('minute'),
+        get('second')
+    );
+    return Math.round((laAsUtcMs - utcDate.getTime()) / 60_000);
+}
 
-    const [laH, laM] = laTimeStr.split(':').map(Number);
+function combine(dateStr: string, timeStr: string) {
+    // 2-pass exact conversion from America/Los_Angeles wall time to UTC ISO string.
+    // Handles both PST (-08:00), PDT (-07:00), midnight ("00:00"), and Spring/Fall DST transition days.
+    const [year, month, day] = dateStr.split('-').map(Number);
+    const [h, m] = timeStr.split(':').map(Number);
+    const targetWallUtcMs = Date.UTC(year, month - 1, day, h, m, 0);
 
-    // Calculate difference in minutes
-    // (We treat input H as if it were on the same day, handling simple wrap around logic isn't strictly needed if we are close)
-    let diffMinutes = (h * 60 + m) - (laH * 60 + laM);
-    if (diffMinutes > 720) diffMinutes -= 1440; // Wrap around day
-    if (diffMinutes < -720) diffMinutes += 1440;
+    const offset1 = getLaUtcOffsetMinutes(new Date(targetWallUtcMs));
+    let candidateMs = targetWallUtcMs - offset1 * 60_000;
 
-    // Apply correction
-    probe.setMinutes(probe.getMinutes() + diffMinutes);
+    // Second pass at candidate instant resolves DST boundary crossings accurately
+    const offset2 = getLaUtcOffsetMinutes(new Date(candidateMs));
+    if (offset2 !== offset1) {
+        candidateMs = targetWallUtcMs - offset2 * 60_000;
+    }
 
-    return probe.toISOString();
+    return new Date(candidateMs).toISOString();
 }

@@ -785,16 +785,48 @@ document.addEventListener('DOMContentLoaded', () => {
                 background: #f87171;
             }
             .map-popup-hour-line.is-holiday {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 0.22rem;
                 background: rgba(255, 199, 44, 0.14);
                 border: 1px solid rgba(255, 199, 44, 0.42);
                 border-radius: 6px;
-                padding: 0.25rem 0.45rem;
+                padding: 0.3rem 0.45rem;
                 margin-bottom: 0.3rem;
+            }
+            .map-popup-hour-line.is-holiday.is-closed-day {
+                background: rgba(218, 41, 28, 0.18);
+                border-color: rgba(248, 113, 113, 0.5);
+            }
+            .map-popup-holiday-top {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 0.5rem;
+                width: 100%;
             }
             .map-popup-hour-line.is-holiday .map-popup-hour-day,
             .map-popup-hour-line.is-holiday .map-popup-hour-time {
                 color: #FFC72C;
                 font-weight: 800;
+            }
+            .map-popup-hour-line.is-holiday.is-closed-day .map-popup-hour-day,
+            .map-popup-hour-line.is-holiday.is-closed-day .map-popup-hour-time {
+                color: #fecaca;
+            }
+            .map-popup-holiday-meta {
+                display: inline-flex;
+                align-items: center;
+                gap: 0.32rem;
+                font-size: 0.68rem;
+                font-weight: 700;
+                line-height: 1.25;
+            }
+            .map-popup-holiday-meta.is-open {
+                color: #86efac;
+            }
+            .map-popup-holiday-meta.is-closed {
+                color: #fecaca;
             }
         `;
         document.head.appendChild(styleEl);
@@ -906,9 +938,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 const pill = document.createElement('div');
                 pill.className = 'tg-home-holiday-pill' + (info.isOpen ? '' : ' is-closed');
                 pill.setAttribute('data-tg-holiday-injected', '1');
-                const pillText = info.isClosedAllDay
-                    ? (info.dayLabel + ': ' + info.timeRange)
-                    : (info.dayLabel + ': ' + info.timeRange + ' · ' + info.statusLabel);
+                const pillText = (info.isOpen && info.isClosedAllDay)
+                    ? (info.dayLabel + ': ' + info.statusLabel + ' · ' + info.timeRange)
+                    : info.isClosedAllDay
+                        ? (info.dayLabel + ': ' + info.timeRange)
+                        : (info.dayLabel + ': ' + info.timeRange + ' · ' + info.statusLabel);
                 pill.innerHTML = '<span class="tg-holiday-status-dot" aria-hidden="true"></span><span>' + pillText + '</span>';
                 nameEl.insertAdjacentElement('afterend', pill);
             }

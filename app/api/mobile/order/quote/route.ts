@@ -40,6 +40,11 @@ import { checkRateLimit, getClientIp } from '@/lib/storefront/rate-limit'
 import { calculateToastPrices } from '@/lib/toast/prices-client'
 import { formatCustomerStoreName, getCustomerStoreCrossStreets } from '@/lib/customer-store-names'
 import { evaluateBulkPrepTimePolicy } from '@/lib/gavilan-pos/pos-engine'
+import { getCaliforniaBusinessDate } from '@/lib/business-date'
+import {
+  evaluateStoreSleepWakeStatus,
+  type SpecialHourOverrideRow,
+} from '@/lib/store-hours-schedule'
 import {
   UUID_REGEX,
   validateCartLineAgainstMenuV3,
@@ -145,6 +150,7 @@ interface QuoteRequestBody {
   pickupSubType?: 'IN_STORE' | 'CURBSIDE'
   items: QuoteItemInput[]
   tipAmount?: number
+  scheduledFor?: string | null
   deliveryAddress?: {
     street: string
     aptSuite?: string
@@ -202,6 +208,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       pickupSubType = 'IN_STORE',
       items,
       tipAmount = 0,
+      scheduledFor,
       deliveryAddress,
     } = body
 
@@ -259,18 +266,89 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       )
     }
 
-    const { data: store, error: storeErr } = await supabaseAdmin
-      .from('stores')
-      .select('id, name, address, phone, external_id')
-      .eq('id', storeId)
-      .eq('is_active', true)
-      .single()
+    // Validar fecha programada futura si se proporcionó scheduledFor
+    let scheduleEvalNow = new Date()
+    if (scheduledFor !== undefined && scheduledFor !== null && String(scheduledFor).trim() !== '') {
+      const parsedScheduled = new Date(String(scheduledFor))
+      if (Number.isNaN(parsedScheduled.getTime()) || parsedScheduled.getTime() < Date.now() - 60_000) {
+        return quoteError(
+          lang === 'es'
+            ? 'La hora programada de entrega/recolección no es válida o ya pasó.'
+            : 'The requested scheduled order time is invalid or in the past.',
+          400,
+          'VALIDATION_ERROR',
+          { retryable: false }
+        )
+      }
+      scheduleEvalNow = parsedScheduled
+    }
+
+    const evalDateLA = getCaliforniaBusinessDate(scheduleEvalNow)
+    const specialFrom = new Date(`${evalDateLA}T12:00:00Z`)
+    specialFrom.setUTCDate(specialFrom.getUTCDate() - 1)
+    const specialTo = new Date(`${evalDateLA}T12:00:00Z`)
+    specialTo.setUTCDate(specialTo.getUTCDate() + 10)
+
+    const [{ data: store, error: storeErr }, { data: specialHoursRows }] = await Promise.all([
+      supabaseAdmin
+        .from('stores')
+        .select('id, name, address, phone, external_id, opening_time, closing_time, weekly_hours')
+        .eq('id', storeId)
+        .eq('is_active', true)
+        .single(),
+      supabaseAdmin
+        .from('phone_special_hours')
+        .select('store_id, event_date, holiday_name, is_closed, open_time, close_time')
+        .gte('event_date', specialFrom.toISOString().slice(0, 10))
+        .lte('event_date', specialTo.toISOString().slice(0, 10))
+        .or(`store_id.is.null,store_id.eq.${storeId}`)
+        .limit(40),
+    ])
 
     if (storeErr || !store) {
       return quoteError(
         `Sucursal #${storeId} no encontrada`,
         404,
         'VALIDATION_ERROR',
+        { retryable: false }
+      )
+    }
+
+    // Validar horario de operación real (stores.weekly_hours + phone_special_hours + 7 festivos oficiales)
+    const storeOpenStatus = evaluateStoreSleepWakeStatus({
+      storeId: store.id,
+      weeklyHours: store.weekly_hours,
+      openingTime: store.opening_time,
+      closingTime: store.closing_time,
+      specialHours: (specialHoursRows || []) as SpecialHourOverrideRow[],
+      now: scheduleEvalNow,
+    })
+
+    if (!storeOpenStatus.isOpenNow) {
+      const storeLabel = formatCustomerStoreName(store, lang) || store.name
+      const nextOpenEs = [storeOpenStatus.nextOpenDayEs, storeOpenStatus.nextOpenFormattedEs]
+        .filter(Boolean)
+        .join(' ')
+      const nextOpenEn = [storeOpenStatus.nextOpenDayEn, storeOpenStatus.nextOpenFormattedEn]
+        .filter(Boolean)
+        .join(' ')
+      const closedMsg =
+        lang === 'es'
+          ? storeOpenStatus.isClosedAllDayHoliday
+            ? `La sucursal ${storeLabel} está cerrada todo el día por ${storeOpenStatus.holidayNameEs || 'día festivo'}.${nextOpenEs ? ` Reabrimos ${nextOpenEs}.` : ''}`
+            : storeOpenStatus.isHoliday
+            ? `La sucursal ${storeLabel} está cerrada en este horario por ${storeOpenStatus.holidayNameEs || 'horario especial'} (${storeOpenStatus.todayOpenFormattedEs} – ${storeOpenStatus.todayCloseFormattedEs}).${nextOpenEs ? ` Reabrimos ${nextOpenEs}.` : ''}`
+            : `La sucursal ${storeLabel} se encuentra cerrada en este momento.${nextOpenEs ? ` Reabrimos ${nextOpenEs}.` : ''}`
+          : storeOpenStatus.isClosedAllDayHoliday
+          ? `${storeLabel} is closed all day for ${storeOpenStatus.holidayNameEn || 'the holiday'}.${nextOpenEn ? ` We reopen ${nextOpenEn}.` : ''}`
+          : storeOpenStatus.isHoliday
+          ? `${storeLabel} is closed at this time for ${storeOpenStatus.holidayNameEn || 'special holiday hours'} (${storeOpenStatus.todayOpenFormattedEn} – ${storeOpenStatus.todayCloseFormattedEn}).${nextOpenEn ? ` We reopen ${nextOpenEn}.` : ''}`
+          : `${storeLabel} is currently closed.${nextOpenEn ? ` We reopen ${nextOpenEn}.` : ''}`
+
+      return quoteError(
+        closedMsg,
+        409,
+        storeOpenStatus.isHoliday ? 'STORE_CLOSED_HOLIDAY' : 'STORE_CLOSED',
         { retryable: false }
       )
     }

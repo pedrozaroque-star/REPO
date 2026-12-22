@@ -39,6 +39,17 @@ import {
   getActivePaymentProvider,
   type NativePaymentFinancialStatus,
 } from '@/lib/mobile/payment-provider'
+import { formatCustomerStoreName } from '@/lib/customer-store-names'
+import { getCaliforniaBusinessDate } from '@/lib/business-date'
+import {
+  evaluateStoreSleepWakeStatus,
+  type SpecialHourOverrideRow,
+} from '@/lib/store-hours-schedule'
+
+function pickCreateLang(request: NextRequest): 'es' | 'en' {
+  const header = (request.headers.get('accept-language') || '').toLowerCase()
+  return header.startsWith('es') ? 'es' : 'en'
+}
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
@@ -93,11 +104,13 @@ interface CreateOrderBody {
   deliveryAddress?: DeliveryAddressInput
   items: OrderItemInput[]
   tipAmount?: number
+  scheduledFor?: string | null
   paymentIntentId?: string
   idempotencyKey?: string
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
+  const lang = pickCreateLang(request)
   try {
     const authUser = await getAuthUser(request)
     if (!isAuthSuccess(authUser)) {
@@ -136,6 +149,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       deliveryAddress,
       items,
       tipAmount = 0,
+      scheduledFor,
       paymentIntentId,
       idempotencyKey,
     } = body
@@ -199,6 +213,91 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const parsedTipNum = Number(tipAmount ?? 0)
     if (!Number.isFinite(parsedTipNum) || parsedTipNum < 0 || parsedTipNum > MAX_TIP_USD) {
       return jsonError('Propina inválida.', 400, 'VALIDATION_ERROR')
+    }
+
+    // 0. Validar horario abierto/cerrado de la sucursal (weekly_hours + phone_special_hours + 7 festivos)
+    //    ANTES de autorizar cualquier pago. Permite órdenes explícitamente programadas dentro de horario abierto.
+    let scheduleEvalNow = new Date()
+    if (scheduledFor !== undefined && scheduledFor !== null && String(scheduledFor).trim() !== '') {
+      const parsedScheduled = new Date(String(scheduledFor))
+      if (Number.isNaN(parsedScheduled.getTime()) || parsedScheduled.getTime() < Date.now() - 60_000) {
+        return jsonError(
+          lang === 'es'
+            ? 'La hora programada de entrega/recolección no es válida o ya pasó.'
+            : 'The requested scheduled order time is invalid or in the past.',
+          400,
+          'VALIDATION_ERROR'
+        )
+      }
+      scheduleEvalNow = parsedScheduled
+    }
+
+    const evalDateLA = getCaliforniaBusinessDate(scheduleEvalNow)
+    const specialFrom = new Date(`${evalDateLA}T12:00:00Z`)
+    specialFrom.setUTCDate(specialFrom.getUTCDate() - 1)
+    const specialTo = new Date(`${evalDateLA}T12:00:00Z`)
+    specialTo.setUTCDate(specialTo.getUTCDate() + 10)
+
+    const [{ data: storeScheduleRow }, { data: specialHoursRows }] = await Promise.all([
+      supabaseAdmin
+        .from('stores')
+        .select('id, name, opening_time, closing_time, weekly_hours')
+        .eq('id', storeId)
+        .eq('is_active', true)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('phone_special_hours')
+        .select('store_id, event_date, holiday_name, is_closed, open_time, close_time')
+        .gte('event_date', specialFrom.toISOString().slice(0, 10))
+        .lte('event_date', specialTo.toISOString().slice(0, 10))
+        .or(`store_id.is.null,store_id.eq.${storeId}`)
+        .limit(40),
+    ])
+
+    if (!storeScheduleRow) {
+      return jsonError(
+        lang === 'es' ? `Sucursal #${storeId} no encontrada.` : `Store #${storeId} not found.`,
+        404,
+        'VALIDATION_ERROR'
+      )
+    }
+
+    const storeOpenStatus = evaluateStoreSleepWakeStatus({
+      storeId: storeScheduleRow.id,
+      weeklyHours: storeScheduleRow.weekly_hours,
+      openingTime: storeScheduleRow.opening_time,
+      closingTime: storeScheduleRow.closing_time,
+      specialHours: (specialHoursRows || []) as SpecialHourOverrideRow[],
+      now: scheduleEvalNow,
+    })
+
+    if (!storeOpenStatus.isOpenNow) {
+      const storeLabel = formatCustomerStoreName(storeScheduleRow, lang) || storeScheduleRow.name
+      const nextOpenEs = [storeOpenStatus.nextOpenDayEs, storeOpenStatus.nextOpenFormattedEs]
+        .filter(Boolean)
+        .join(' ')
+      const nextOpenEn = [storeOpenStatus.nextOpenDayEn, storeOpenStatus.nextOpenFormattedEn]
+        .filter(Boolean)
+        .join(' ')
+      const closedMsg =
+        lang === 'es'
+          ? storeOpenStatus.isClosedAllDayHoliday
+            ? `La sucursal ${storeLabel} está cerrada todo el día por ${storeOpenStatus.holidayNameEs || 'día festivo'}.${nextOpenEs ? ` Reabrimos ${nextOpenEs}.` : ''}`
+            : storeOpenStatus.isHoliday
+            ? `La sucursal ${storeLabel} está cerrada en este horario por ${storeOpenStatus.holidayNameEs || 'horario especial'} (${storeOpenStatus.todayOpenFormattedEs} – ${storeOpenStatus.todayCloseFormattedEs}).${nextOpenEs ? ` Reabrimos ${nextOpenEs}.` : ''}`
+            : `La sucursal ${storeLabel} se encuentra cerrada en este momento.${nextOpenEs ? ` Reabrimos ${nextOpenEs}.` : ''}`
+          : storeOpenStatus.isClosedAllDayHoliday
+          ? `${storeLabel} is closed all day for ${storeOpenStatus.holidayNameEn || 'the holiday'}.${nextOpenEn ? ` We reopen ${nextOpenEn}.` : ''}`
+          : storeOpenStatus.isHoliday
+          ? `${storeLabel} is closed at this time for ${storeOpenStatus.holidayNameEn || 'special holiday hours'} (${storeOpenStatus.todayOpenFormattedEn} – ${storeOpenStatus.todayCloseFormattedEn}).${nextOpenEn ? ` We reopen ${nextOpenEn}.` : ''}`
+          : `${storeLabel} is currently closed.${nextOpenEn ? ` We reopen ${nextOpenEn}.` : ''}`
+
+      return jsonError(
+        closedMsg,
+        409,
+        storeOpenStatus.isHoliday ? 'STORE_CLOSED_HOLIDAY' : 'STORE_CLOSED',
+        { retryable: false }
+      )
     }
 
     // 1. Verificar proveedor de pago activo (con cabeceras CORS completas)

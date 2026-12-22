@@ -43,6 +43,9 @@
  *   `time_anchor = 'CLOSING'`. No se convierten automáticamente en `CLOSING`.
  */
 
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays';
+import { getCaliforniaBusinessDate } from '@/lib/business-date';
+
 export type TimeAnchor = 'OPENING' | 'CLOSING' | 'FIXED';
 
 export type TemporalPolicy =
@@ -66,7 +69,7 @@ export interface StoreScheduleConfig {
     name?: string | null;
     opening_time?: string | null;
     closing_time?: string | null;
-    weekly_hours?: WeeklyHourConfig[] | string | null;
+    weekly_hours?: WeeklyHourConfig[] | Record<string, { open?: string; close?: string }> | string | null;
     has_drive_thru?: boolean | null;
 }
 
@@ -74,10 +77,12 @@ export interface StoreTimeOffsets {
     openingOffsetMinutes: number;
     closingOffsetMinutes: number;
     isValidConfig: boolean;
+    isClosedHoliday?: boolean;
+    holidayName?: string;
     effectiveOpeningTime?: string;
     effectiveClosingTime?: string;
     dayOfWeek?: number | null;
-    source?: 'weekly_hours' | 'general' | 'missing';
+    source?: 'weekly_hours' | 'general' | 'holiday' | 'missing';
 }
 
 export type StoreOffsets = StoreTimeOffsets;
@@ -168,50 +173,110 @@ export function resolveStoreHoursForDate(
     openingTime: string | null;
     closingTime: string | null;
     dayOfWeek: number | null;
-    source: 'weekly_hours' | 'general' | 'missing';
+    source: 'weekly_hours' | 'general' | 'holiday' | 'missing';
+    isClosedHoliday?: boolean;
+    holidayName?: string;
 } {
     if (!store) {
-        return { openingTime: null, closingTime: null, dayOfWeek: null, source: 'missing' };
+        return { openingTime: null, closingTime: null, dayOfWeek: null, source: 'missing', isClosedHoliday: false };
     }
 
-    const dayOfWeek = getDayOfWeekFromDateStr(businessDateStr);
-    let parsedWeeklyHours: WeeklyHourConfig[] | null = null;
-    if (Array.isArray(store.weekly_hours)) {
-        parsedWeeklyHours = store.weekly_hours;
-    } else if (typeof store.weekly_hours === 'string' && store.weekly_hours.trim().startsWith('[')) {
-        try {
-            const parsed = JSON.parse(store.weekly_hours);
-            if (Array.isArray(parsed)) parsedWeeklyHours = parsed;
-        } catch {
-            parsedWeeklyHours = null;
+    const hasExplicitDate = typeof businessDateStr === 'string' && businessDateStr.trim().length > 0;
+    const effectiveDateStr = hasExplicitDate
+        ? businessDateStr!.trim()
+        : getCaliforniaBusinessDate();
+    const dayOfWeek = getDayOfWeekFromDateStr(effectiveDateStr);
+
+    // 1. Resolver horario regular base (weekly_hours array u objeto -> respaldo general)
+    let baseOpeningTime: string | null = null;
+    let baseClosingTime: string | null = null;
+    let baseSource: 'weekly_hours' | 'general' | 'missing' = 'missing';
+
+    let parsedWeeklyRaw: unknown = store.weekly_hours;
+    if (typeof parsedWeeklyRaw === 'string') {
+        const trimmed = parsedWeeklyRaw.trim();
+        if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+            try {
+                parsedWeeklyRaw = JSON.parse(trimmed);
+            } catch {
+                parsedWeeklyRaw = null;
+            }
         }
     }
 
-    if (dayOfWeek !== null && parsedWeeklyHours && parsedWeeklyHours.length > 0) {
-        const dayEntry = parsedWeeklyHours.find((entry) => Number(entry?.day) === dayOfWeek);
+    if (dayOfWeek !== null && parsedWeeklyRaw) {
+        let dayEntry: { open?: string; close?: string } | undefined;
+        if (Array.isArray(parsedWeeklyRaw)) {
+            dayEntry = parsedWeeklyRaw.find((entry: any) => Number(entry?.day) === dayOfWeek);
+        } else if (typeof parsedWeeklyRaw === 'object') {
+            dayEntry = (parsedWeeklyRaw as Record<string, any>)[String(dayOfWeek)];
+        }
         if (
             dayEntry &&
             parseTimeToMinutesStrict(dayEntry.open) !== null &&
             parseTimeToMinutesStrict(dayEntry.close) !== null
         ) {
-            return {
-                openingTime: dayEntry.open.trim(),
-                closingTime: dayEntry.close.trim(),
-                dayOfWeek,
-                source: 'weekly_hours',
-            };
+            baseOpeningTime = dayEntry.open!.trim();
+            baseClosingTime = dayEntry.close!.trim();
+            baseSource = 'weekly_hours';
         }
     }
 
     if (
+        baseSource === 'missing' &&
         parseTimeToMinutesStrict(store.opening_time) !== null &&
         parseTimeToMinutesStrict(store.closing_time) !== null
     ) {
+        baseOpeningTime = store.opening_time!.trim();
+        baseClosingTime = store.closing_time!.trim();
+        baseSource = 'general';
+    }
+
+    // 2. Aplicar las 7 fechas oficiales de días festivos (cierre total, cierre temprano 4 PM, apertura tarde 11 AM)
+    const holidayRule = dayOfWeek !== null ? getOfficialStoreHolidaySchedule(effectiveDateStr) : null;
+    if (holidayRule) {
+        if (holidayRule.is_closed) {
+            return {
+                openingTime: null,
+                closingTime: null,
+                dayOfWeek,
+                source: 'holiday',
+                isClosedHoliday: true,
+                holidayName: holidayRule.holiday_name_es,
+            };
+        }
+
+        let effectiveOpen = baseOpeningTime;
+        let effectiveClose = baseClosingTime;
+
+        if (holidayRule.open_time) {
+            const holidayOpenMins = parseTimeToMinutesStrict(holidayRule.open_time);
+            const regularOpenMins = parseTimeToMinutesStrict(baseOpeningTime);
+            if (holidayOpenMins !== null && (regularOpenMins === null || holidayOpenMins > regularOpenMins)) {
+                effectiveOpen = holidayRule.open_time;
+            }
+        }
+        if (holidayRule.close_time) {
+            effectiveClose = holidayRule.close_time;
+        }
+
         return {
-            openingTime: store.opening_time!.trim(),
-            closingTime: store.closing_time!.trim(),
+            openingTime: effectiveOpen,
+            closingTime: effectiveClose,
             dayOfWeek,
-            source: 'general',
+            source: 'holiday',
+            isClosedHoliday: false,
+            holidayName: holidayRule.holiday_name_es,
+        };
+    }
+
+    if (baseSource !== 'missing') {
+        return {
+            openingTime: baseOpeningTime,
+            closingTime: baseClosingTime,
+            dayOfWeek,
+            source: baseSource,
+            isClosedHoliday: false,
         };
     }
 
@@ -220,6 +285,7 @@ export function resolveStoreHoursForDate(
         closingTime: store.closing_time ?? null,
         dayOfWeek,
         source: 'missing',
+        isClosedHoliday: false,
     };
 }
 
@@ -260,9 +326,22 @@ export function calculateStoreOffsetsForDate(
     businessDateStr?: string | null
 ): StoreTimeOffsets {
     const resolved = resolveStoreHoursForDate(store, businessDateStr);
+    if (resolved.isClosedHoliday) {
+        return {
+            openingOffsetMinutes: 0,
+            closingOffsetMinutes: 0,
+            isValidConfig: false,
+            isClosedHoliday: true,
+            holidayName: resolved.holidayName,
+            dayOfWeek: resolved.dayOfWeek,
+            source: 'holiday',
+        };
+    }
     const baseOffsets = calculateStoreOffsets(resolved.openingTime, resolved.closingTime);
     return {
         ...baseOffsets,
+        isClosedHoliday: false,
+        holidayName: resolved.holidayName,
         effectiveOpeningTime: resolved.openingTime || undefined,
         effectiveClosingTime: resolved.closingTime || undefined,
         dayOfWeek: resolved.dayOfWeek,

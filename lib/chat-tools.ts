@@ -89,7 +89,7 @@ import { enrichStoreAuditWithNhpPolicy } from '@/lib/ronos-nhp-audit'
 import { calculateCingularPayrollReport } from '@/lib/payroll-calculator'
 import { calculateTicketPackaging, type ToastTicketSelection } from '@/lib/inventory/ticket-packaging'
 import { getCaliforniaBusinessDate, getCaliforniaDate, getBusinessDayStartMs } from '@/lib/business-date'
-import { getUpcomingOfficialStoreHolidays } from '@/lib/holidays'
+import { getOfficialStoreHolidaySchedule, getUpcomingOfficialStoreHolidays } from '@/lib/holidays'
 import { resolveCustomerStoreMeta } from '@/lib/customer-store-names'
 import { normalizeRemoteStoreCode } from '@/lib/remote-control'
 import { formatStoreDisplayName } from '@/lib/store-display'
@@ -326,7 +326,7 @@ export const TOOL_DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {
-        store_name: { type: 'STRING', description: 'Store name filter (e.g. Lynwood, Huntington Park, El Monte)' },
+        store_name: { type: 'STRING', description: 'Store name filter (e.g. Lynwood, Huntington Park, South Gate)' },
         target_date: { type: 'STRING', description: 'Date YYYY-MM-DD' }
       },
       required: ['store_name', 'target_date']
@@ -659,7 +659,7 @@ export const TOOL_DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {
-        store_name: { type: 'STRING', description: 'Optional store name filter (e.g. "Lynwood", "Alamo")' },
+        store_name: { type: 'STRING', description: 'Optional store name filter (e.g. "Lynwood", "Slauson")' },
         category: { type: 'STRING', description: 'Optional category (hood_cleaning, refrigeration, grease_trap, pest_control, cooking_equipment, plumbing, electrical, power_washing, general)' },
         status: { type: 'STRING', description: 'Optional status filter (completed, pending_parts, follow_up_needed)' },
         limit: { type: 'NUMBER', description: 'Max number of logs to return (default 10)' }
@@ -741,7 +741,7 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'get_kore_drivethru_simulations',
-    description: 'Consultar en solo lectura el historial de simulaciones de voz de Kore Drive-Thru (/drive-thru pestaña "Kore IA", dt_kore_sim_sessions: Gemini Live gemini-4-live con respaldo gemini-3.8-live, voz Kore, estado analyzed_at, intervenciones de cajera por headset A1 / COM3 CTS order_json.cashierIntervention, ruteo Ventana 1 comida vs Ventana 2 repartidores driver_pickup, total hablado bajo solicitud del cliente spoken_total_es/spoken_total_en, alertas de Coffee > 7 condimentos y Empaque separado) y su Aprendizaje Continuo Bidireccional en Tiempo Real vía after() + cron diario 5:25 AM PT con Llamadas (dt_kore_learning_items <-> phone_learning_items <-> phone_knowledge_base) en las 6 sucursales con Drive-Thru (#3 West Covina, #6 LA Central, #10 La Puente, #12 Norwalk, #14 Lynwood y #15 South Gate).',
+    description: 'Consultar en solo lectura el historial de simulaciones de voz de Kore Drive-Thru (/drive-thru pestaña "Kore IA", dt_kore_sim_sessions: Gemini Live gemini-4-live con respaldo gemini-3.8-live, voz Kore, estado analyzed_at, intervenciones de cajera por headset A1 / COM3 CTS order_json.cashierIntervention, ruteo Ventana 1 comida vs Ventana 2 repartidores driver_pickup, total hablado bajo solicitud del cliente spoken_total_es/spoken_total_en, alertas de Coffee > 7 condimentos y Empaque separado) y su Aprendizaje Continuo Bidireccional en Tiempo Real vía after() + cron nocturno 3×/día (29 5,8,11 * * * UTC) con Llamadas (dt_kore_learning_items <-> phone_learning_items <-> phone_knowledge_base) en las 6 sucursales con Drive-Thru (#3 West Covina, #6 LA Central, #10 La Puente, #12 Norwalk, #14 Lynwood y #15 South Gate).',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -1878,24 +1878,99 @@ async function queryFeedback(args: any): Promise<string> {
 
 // ── 10. Stores ──
 async function queryStores(): Promise<string> {
-  const { data, error } = await supabaseAdmin.from('stores').select('id, name, code, external_id, address, city, state, zip_code, phone, is_active, has_drive_thru, opening_time, closing_time, weekly_hours, supervisor_name')
-  if (error) return `Error: ${error.message}`
-  if (!data?.length) return 'No stores found.'
+  const todayLA = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
+  const todayDowStr = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short' }).format(new Date())
+  const dowIdxMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+  const todayDow = dowIdxMap[todayDowStr] ?? 0
+  const officialToday = getOfficialStoreHolidaySchedule(todayLA)
+
+  const [storesRes, specialTodayRes, cfgRes] = await Promise.all([
+    supabaseAdmin
+      .from('stores')
+      .select('id, name, code, external_id, address, city, state, zip_code, phone, is_active, has_drive_thru, opening_time, closing_time, weekly_hours, supervisor_name')
+      .eq('is_active', true)
+      .order('id', { ascending: true }),
+    supabaseAdmin
+      .from('phone_special_hours')
+      .select('store_id, event_date, holiday_name, is_closed, open_time, close_time')
+      .eq('event_date', todayLA)
+      .limit(30),
+    supabaseAdmin
+      .from('phone_agent_config')
+      .select('store_id, dining_room_early_close_minutes')
+      .limit(30)
+  ])
+  if (storesRes.error) return `Error: ${storesRes.error.message}`
+  const data = storesRes.data || []
+  if (!data.length) return 'No active stores found.'
+
+  const specialRows = specialTodayRes.data || []
+  const earlyCloseByStore = new Map<number, number>()
+  for (const c of cfgRes.data || []) {
+    if (c?.store_id != null && typeof c.dining_room_early_close_minutes === 'number') {
+      earlyCloseByStore.set(Number(c.store_id), Math.max(0, Math.round(c.dining_room_early_close_minutes)))
+    }
+  }
 
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
   const formatWeekly = (wh: any): string => {
     if (!Array.isArray(wh) || wh.length === 0) return ''
     return [...wh]
       .sort((a, b) => Number(a?.day ?? 0) - Number(b?.day ?? 0))
-      .map((d: any) => `${dayNames[Number(d?.day)] ?? d?.day}:${d?.open || '-'}-${d?.close || '-'}`)
+      .map((d: any) => `${dayNames[Number(d?.day)] ?? d?.day}:${d?.is_closed ? 'CLOSED' : `${d?.open || '-'}-${d?.close || '-'}`}`)
       .join(', ')
   }
 
-  const lines = data.map(s => {
+  const resolveTodayEffective = (s: any): string => {
+    const sid = Number(s.id)
+    const whArr = Array.isArray(s.weekly_hours) ? s.weekly_hours : []
+    const regSlot = whArr.find((d: any) => Number(d?.day) === todayDow)
+    const regClosed = Boolean(regSlot?.is_closed) || /^closed$/i.test(String(regSlot?.open || '')) || /^closed$/i.test(String(regSlot?.close || ''))
+    const regOpen = regSlot?.open ? String(regSlot.open).slice(0, 5) : (s.opening_time ? String(s.opening_time).slice(0, 5) : '09:00')
+    const regClose = regSlot?.close ? String(regSlot.close).slice(0, 5) : (s.closing_time ? String(s.closing_time).slice(0, 5) : '00:00')
+
+    const sp =
+      specialRows.find((r: any) => r.store_id != null && Number(r.store_id) === sid) ||
+      specialRows.find((r: any) => r.store_id == null) ||
+      null
+
+    let isClosed = regClosed
+    let effOpen = regOpen
+    let effClose = regClose
+    let holidayTag = ''
+
+    if (sp) {
+      isClosed = Boolean(sp.is_closed)
+      effOpen = sp.open_time ? String(sp.open_time).slice(0, 5) : regOpen
+      effClose = sp.close_time ? String(sp.close_time).slice(0, 5) : regClose
+      holidayTag = sp.holiday_name || officialToday?.holiday_name_es || 'Horario especial'
+    } else if (officialToday) {
+      isClosed = officialToday.is_closed || regClosed
+      effOpen = officialToday.open_time || regOpen
+      effClose = officialToday.close_time || regClose
+      holidayTag = officialToday.holiday_name_es
+    }
+
+    if (isClosed) {
+      return `CLOSED ALL DAY${holidayTag ? ` (${holidayTag})` : ''}`
+    }
+    const earlyMin = earlyCloseByStore.has(sid) ? earlyCloseByStore.get(sid)! : sid === 6 ? 60 : 0
+    const isJointEarlyClose = Boolean(holidayTag) && effClose === '16:00'
+    const drNote =
+      earlyMin > 0
+        ? isJointEarlyClose
+          ? ' [Comedor y Drive-Thru cierran juntos 4:00 PM]'
+          : ` [Comedor cierra ${earlyMin === 60 ? '1h' : `${earlyMin}m`} antes que Drive-Thru]`
+        : ''
+    return `${effOpen}-${effClose}${holidayTag ? ` (${holidayTag})` : ''}${drNote}`
+  }
+
+  const lines = data.map((s: any) => {
     const weeklyStr = formatWeekly(s.weekly_hours)
-    return `${clean(s.name)} (Code: ${s.code || '-'}) | ID: ${s.id} | External: ${s.external_id || '-'} | Active: ${s.is_active} | Drive-Thru: ${s.has_drive_thru} | Hours: ${weeklyStr || `${s.opening_time || '-'}-${s.closing_time || '-'}`} | Supervisor: ${s.supervisor_name || '-'} | ${s.address || ''}, ${s.city || ''}, ${s.state || ''} ${s.zip_code || ''}`
+    const todayStr = resolveTodayEffective(s)
+    return `${clean(s.name)} (Code: ${s.code || '-'}) | ID: ${s.id} | External: ${s.external_id || '-'} | Active: ${s.is_active} | Drive-Thru: ${s.has_drive_thru} | Today (${todayLA}): ${todayStr} | Weekly: ${weeklyStr || `${s.opening_time || '-'}-${s.closing_time || '-'}`} | Supervisor: ${s.supervisor_name || '-'} | ${s.address || ''}, ${s.city || ''}, ${s.state || ''} ${s.zip_code || ''}`
   })
-  return `Stores (${data.length}):\n${lines.join('\n')}`
+  return `Active Stores (${data.length}) — Effective Date ${todayLA}:\n${lines.join('\n')}`
 }
 
 // ── 11. Menu & Recipes ──
@@ -2507,7 +2582,7 @@ async function queryUpcomingEvents(args: any): Promise<string> {
     const todayPST = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
     let query = supabaseAdmin
       .from('event_intelligence')
-      .select('*')
+      .select('event_date, event_name, event_type, event_scope, venue_name, impact_multiplier, description')
       .order('event_date', { ascending: true })
 
     if (args.target_date) {
@@ -2518,24 +2593,49 @@ async function queryUpcomingEvents(args: any): Promise<string> {
 
     const { data: events, error } = await query
     if (error) return `Error al consultar eventos: ${error.message}`
-    if (!events || events.length === 0) {
-      return `📅 No hay eventos especiales registrados ${args.target_date ? `para el ${args.target_date}` : 'para los próximos 14 días'}. La proyección operará bajo tráfico regular.`
+
+    const officialHolidays = args.target_date
+      ? (() => {
+          const hit = getOfficialStoreHolidaySchedule(String(args.target_date))
+          return hit ? [hit] : []
+        })()
+      : getUpcomingOfficialStoreHolidays(todayPST, 365)
+
+    const lines: string[] = []
+    if (events && events.length > 0) {
+      lines.push(
+        `🎉 **Eventos Detectados por Event Intelligence (${events.length})**`,
+        `================================================================`
+      )
+      for (const ev of events) {
+        const scopeBadge = ev.event_scope === 'national' ? '🇺🇸 Nacional' : ev.venue_name ? `📍 ${ev.venue_name}` : '🏙️ Regional'
+        const impactEmoji = ev.impact_multiplier > 1.05 ? '🔥 Boost Alto' : ev.impact_multiplier > 1.0 ? '📈 Boost Leve' : ev.impact_multiplier < 0.8 ? '📉 Caída Fuerte' : ev.impact_multiplier < 0.95 ? '⚠️ Baja' : '⚖️ Neutral'
+        lines.push(
+          `• **${ev.event_date}** — **${ev.event_name}** (${scopeBadge})`,
+          `  - Tipo: ${ev.event_type} | Impacto Base: **${ev.impact_multiplier}x** (${impactEmoji})`,
+          `  - ${ev.description || 'Sin descripción'}`
+        )
+      }
+    } else {
+      lines.push(`📅 No hay eventos especiales registrados en Event Intelligence ${args.target_date ? `para el ${args.target_date}` : 'para los próximos días'}.`)
     }
 
-    const lines = [
-      `🎉 **Eventos Detectados por Event Intelligence (${events.length})**`,
-      `================================================================`
-    ]
-
-    for (const ev of events) {
-      const scopeBadge = ev.event_scope === 'national' ? '🇺🇸 Nacional' : ev.venue_name ? `📍 ${ev.venue_name}` : '🏙️ Regional'
-      const impactEmoji = ev.impact_multiplier > 1.05 ? '🔥 Boost Alto' : ev.impact_multiplier > 1.0 ? '📈 Boost Leve' : ev.impact_multiplier < 0.8 ? '📉 Caída Fuerte' : ev.impact_multiplier < 0.95 ? '⚠️ Baja' : '⚖️ Neutral'
-      
+    if (officialHolidays.length > 0) {
       lines.push(
-        `• **${ev.event_date}** — **${ev.event_name}** (${scopeBadge})`,
-        `  - Tipo: ${ev.event_type} | Impacto Base: **${ev.impact_multiplier}x** (${impactEmoji})`,
-        `  - ${ev.description || 'Sin descripción'}`
+        '',
+        `🗓️ **Festivos Oficiales de Tacos Gavilan con Horario Especial (${officialHolidays.length})**`,
+        `================================================================`
       )
+      for (const h of officialHolidays) {
+        const schedLabel = h.is_closed
+          ? 'CERRADO TODO EL DÍA (15 sucursales)'
+          : h.close_time
+            ? `Apertura regular → Cierre temprano ${h.close_time} (#6 LA Central: Comedor y Drive-Thru cierran juntos 4:00 PM)`
+            : h.open_time
+              ? `Apertura tarde ${h.open_time} → Cierre regular`
+              : 'Horario regular'
+        lines.push(`• **${h.event_date}** — **${h.holiday_name_es}**: ${schedLabel}`)
+      }
     }
 
     return lines.join('\n')
@@ -5330,7 +5430,10 @@ async function queryPhoneAgentStatusTool(args: any, viewerUser?: any): Promise<s
 
     // 1. Resolver primero configuraciones y filtro de sucursal explícito para ejecutar conteos exactos en DB sin truncar por límite global
     const configsRes = await baseScopeQuery(
-      supabaseAdmin.from('phone_agent_config').select('*, stores(id, name, phone)').order('store_id')
+      supabaseAdmin
+        .from('phone_agent_config')
+        .select('store_id, is_enabled, routing_mode, carrier_type, twilio_phone_number, forwarding_status, voice_id, default_language, accepts_ebt, has_physical_delivery_armor_tablet, dining_room_early_close_minutes, stores(id, name, phone)')
+        .order('store_id')
     );
     if (configsRes.error) throw configsRes.error;
     const configs = configsRes.data || [];
@@ -5516,8 +5619,8 @@ async function queryPhoneAgentStatusTool(args: any, viewerUser?: any): Promise<s
       ? (kb || []).filter((r: any) => r.store_id == null || matchedStoreIds.has(Number(r.store_id)))
       : kb || [];
 
-    // Merge upcoming dynamic calendar holidays + manual DB overrides
-    const dynamicHolidays = getUpcomingOfficialStoreHolidays(todayIso, 150);
+    // Merge upcoming dynamic calendar holidays (365d) + manual DB overrides with clean :ALL vs :store_id deduplication
+    const dynamicHolidays = getUpcomingOfficialStoreHolidays(todayIso, 365);
     const mergedHolidayMap = new Map<string, any>();
     for (const dh of dynamicHolidays) {
       mergedHolidayMap.set(`${dh.event_date}:ALL`, {
@@ -5529,8 +5632,13 @@ async function queryPhoneAgentStatusTool(args: any, viewerUser?: any): Promise<s
         store_id: null,
       });
     }
+    const isSingleStoreScope = Boolean(matchedStoreIds && matchedStoreIds.size === 1);
     for (const sh of specialHours || []) {
       if (matchedStoreIds && sh.store_id != null && !matchedStoreIds.has(Number(sh.store_id))) continue;
+      if (isSingleStoreScope && sh.store_id != null) {
+        // Override específico de esta sucursal reemplaza la regla global :ALL para la misma fecha
+        mergedHolidayMap.delete(`${sh.event_date}:ALL`);
+      }
       const key = `${sh.event_date}:${sh.store_id ?? 'ALL'}`;
       mergedHolidayMap.set(key, sh);
     }
@@ -5572,7 +5680,13 @@ async function queryPhoneAgentStatusTool(args: any, viewerUser?: any): Promise<s
     out += `• **Voz y Operación**: Voz femenina Kore de respuesta rápida para llamadas telefónicas y simulador web\n`;
     out += `• **Sucursales Consultadas**: ${rows.length} (${activeStoresCount} activas, ${verifiedForwardingCount} desvíos verificados | ${spectrumCount} Spectrum Business fijo, ${attCount} celular Android AT&T; compatible con piloto de 1 número o líneas dedicadas)\n`;
     out += `• **Reglas Activas en Base de Conocimiento**: ${filteredKb.length}\n`;
-    out += `• **Próximos Horarios Festivos / Especiales (150 días)**: ${mergedHolidays.length}\n`;
+    const earlyDiningStores = rows
+      .filter((r: any) => Number(r.dining_room_early_close_minutes || 0) > 0)
+      .map((r: any) => `#${r.store_id} ${storeNameById.get(Number(r.store_id)) || ''} (-${Number(r.dining_room_early_close_minutes)} min comedor vs Drive-Thru, excepto cierre conjunto 4:00 PM en Thanksgiving/24 dic/31 dic)`.trim());
+    if (earlyDiningStores.length > 0) {
+      out += `• **Cierre Anticipado de Comedor (\`dining_room_early_close_minutes\`)**: ${earlyDiningStores.join('; ')}\n`;
+    }
+    out += `• **Próximos Horarios Festivos / Especiales (365 días)**: ${mergedHolidays.length}\n`;
     out += `• **Llamadas Reales (Twilio)**: ${realCallsCountOut} (${realStatsSummary}) | **Pruebas en Simulador**: ${simCallsCountOut}\n`;
     const truncatedNote =
       totalManagerPending > managerCallbacks.length
@@ -5590,7 +5704,9 @@ async function queryPhoneAgentStatusTool(args: any, viewerUser?: any): Promise<s
             ? `${sh.open_time} - ${sh.close_time}`
             : sh.close_time
               ? `Apertura regular → Cierre temprano ${sh.close_time}`
-              : `Apertura tarde ${sh.open_time} → Cierre regular`;
+              : sh.open_time
+                ? `Apertura tarde ${sh.open_time} → Cierre regular`
+                : 'Horario regular de la sucursal';
         const scopeTag =
           sh.store_id != null
             ? ` [Solo ${storeNameById.get(Number(sh.store_id)) || `Sucursal #${sh.store_id}`}]`
@@ -5944,7 +6060,7 @@ async function getKoreDrivethruSimulationsTool(args: any, viewerUser?: any): Pro
     let out = `🎙️ **Simulador Kore Drive-Thru + Aprendizaje Continuo Bidireccional en Tiempo Real (/drive-thru ↔ /admin/llamadas)**\n`;
     out += `• **Sucursales con Drive-Thru (${dtStores.length})**: ${dtStores.map((s: any) => `#${s.id} ${storeMap.get(Number(s.id))}`).join(', ')}\n`;
     out += `• **Simulaciones mostradas**: ${list.length} (Confirmadas: ${confirmedCount} | Canceladas: ${cancelledCount} | Abandonadas: ${abandonedCount} | Intervención Cajera A1: **${cashierCount}** | Analizadas: **${analyzedCount}/${list.length}**)\n`;
-    out += `• **Aprendizaje Continuo (\`after()\` post-sesión inmediato + cron 5:25 AM PT)**: Reglas activas = **${activeRules.length}** | Sincronizadas con Llamadas (\`phone_knowledge_base\`) = **${syncedToPhone.length}** | Dudas pendientes = **${pendingDoubts.length}**\n`;
+    out += `• **Aprendizaje Continuo (\`after()\` post-sesión inmediato + cron 29 5,8,11 * * * UTC)**: Reglas activas = **${activeRules.length}** | Sincronizadas con Llamadas (\`phone_knowledge_base\`) = **${syncedToPhone.length}** | Dudas pendientes = **${pendingDoubts.length}**\n`;
     out += `• **Modo**: 100% Simulación (Gemini Live \`gemini-4-live\`, voz \`Kore\`; no se envía a Toast POS)\n\n`;
 
     if (pendingDoubts.length > 0) {

@@ -440,45 +440,76 @@ export async function POST(request: NextRequest) {
             let endHour = shift.end_hour
             let endDateOffset = 0
 
-            // Handle overnight shifts (e.g., end_hour = 25 means 1am next day)
-            if (endHour > 24) {
+            // Handle overnight shifts (e.g., end_hour = 24 -> 00:00 next day, 25 -> 01:00 next day)
+            if (endHour >= 24) {
                 endHour = endHour - 24
                 endDateOffset = 1
             }
 
-            // Format hours for datetime string (HH:MM format like "08:00" or "16:00")
+            // Format hours for logs (HH:MM format like "08:00" or "16:00")
             const startTimeLocal = `${startHour.toString().padStart(2, '0')}:00`
             const endTimeLocal = `${endHour.toString().padStart(2, '0')}:00`
+
+            const addUtcDays = (isoDate: string, days: number): string => {
+                const d = new Date(`${isoDate}T12:00:00Z`)
+                d.setUTCDate(d.getUTCDate() + days)
+                return d.toISOString().slice(0, 10)
+            }
+
+            const getLaUtcOffsetMinutes = (utcDate: Date): number => {
+                const parts = new Intl.DateTimeFormat('en-US', {
+                    timeZone: 'America/Los_Angeles',
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hourCycle: 'h23',
+                }).formatToParts(utcDate)
+                const get = (type: string) => Number(parts.find((p) => p.type === type)?.value || '0')
+                const laAsUtcMs = Date.UTC(
+                    get('year'),
+                    get('month') - 1,
+                    get('day'),
+                    get('hour') % 24,
+                    get('minute'),
+                    get('second')
+                )
+                return Math.round((laAsUtcMs - utcDate.getTime()) / 60_000)
+            }
+
+            const laWallTimeToDate = (dateStr: string, hour: number, minute = 0): Date => {
+                const [y, mo, da] = dateStr.split('-').map(Number)
+                const wallUtcMs = Date.UTC(y, mo - 1, da, hour, minute, 0)
+                const off1 = getLaUtcOffsetMinutes(new Date(wallUtcMs))
+                let candidateMs = wallUtcMs - off1 * 60_000
+                const off2 = getLaUtcOffsetMinutes(new Date(candidateMs))
+                if (off2 !== off1) {
+                    candidateMs = wallUtcMs - off2 * 60_000
+                }
+                return new Date(candidateMs)
+            }
 
             // Calculate end date (might be next day for overnight shifts)
             let endDateStr = shift.shift_date
             if (endDateOffset > 0) {
-                const tempDate = new Date(shift.shift_date + 'T12:00:00') // noon to avoid TZ issues
-                tempDate.setDate(tempDate.getDate() + endDateOffset)
-                endDateStr = tempDate.toISOString().split('T')[0]
+                endDateStr = addUtcDays(shift.shift_date, endDateOffset)
             }
 
-            // TIMEZONE FIX: Build ISO strings with LA timezone offset
-            // LA is UTC-8 (PST) or UTC-7 (PDT). For simplicity, use PST (-08:00)
-            // This ensures the stored UTC time, when converted back to LA, shows correct hour
-            // Example: 08:00-08:00 → 16:00Z (UTC) → formatTime12h shows 8:00am LA ✓
-            const startTimeStr = `${shift.shift_date}T${startTimeLocal}:00.000-08:00`
-            let endTimeStr = `${endDateStr}T${endTimeLocal}:00.000-08:00`
+            // Real America/Los_Angeles conversion (handles PST -08:00 and PDT -07:00 + DST transitions)
+            const startDate = laWallTimeToDate(shift.shift_date, startHour, 0)
+            let fixedEnd = laWallTimeToDate(endDateStr, endHour, 0)
 
-            // Convert to actual Date objects to verify and handle edge cases
-            const startDate = new Date(startTimeStr)
-            const endDate = new Date(endTimeStr)
-
-            // If end is before start (edge case), add a day
-            if (endDate <= startDate) {
-                const fixedEnd = new Date(endDate)
-                fixedEnd.setDate(fixedEnd.getDate() + 1)
-                endTimeStr = fixedEnd.toISOString()
+            // If end is before or equal to start (overnight edge case), advance end by 1 calendar day in LA
+            if (fixedEnd <= startDate) {
+                endDateStr = addUtcDays(endDateStr, 1)
+                fixedEnd = laWallTimeToDate(endDateStr, endHour, 0)
             }
 
-            // Convert to proper ISO format for storage (toISOString gives UTC which is what DB expects)
+            // Convert to proper UTC ISO format for DB storage
             const finalStartTimeStr = startDate.toISOString()
-            const finalEndTimeStr = endDate.toISOString()
+            const finalEndTimeStr = fixedEnd.toISOString()
 
             console.log(`⏰ Time calculation:`)
             console.log(`   shift.start_hour: ${shift.start_hour}, shift.end_hour: ${shift.end_hour}`)

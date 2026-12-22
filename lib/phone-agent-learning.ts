@@ -53,6 +53,7 @@
 import { createHash } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase'
 import { formatCustomerStoreName, sanitizeCustomerStoreReferencesInText } from '@/lib/customer-store-names'
+import { getOfficialStoreHolidaySchedule, getUpcomingOfficialStoreHolidays } from '@/lib/holidays'
 import { evaluateLearningAutopilotDecision, shouldRejectCandidateLearningFinding } from '@/lib/kore-shared-speech'
 import {
   generateGeminiLearningJson,
@@ -982,37 +983,8 @@ export function extractForensicCallFindings(
     const normU = normalizeMatchToken(p.userText)
     const normA = normalizeMatchToken(p.assistantText)
 
-    // 2) Duda real detectada en Twilio: Horario de Desayunos (no documentado en phone_knowledge_base)
-    if (/\b(desayunos?|breakfast)\b/i.test(normU) && /\b(horarios?|hora|hasta que hora|todo el dia|all day|what time|when)\b/i.test(normU)) {
-      findings.push({
-        storeId: null,
-        sourceCallId: callId,
-        dedupeKey: 'doubt:breakfast_service_hours_policy',
-        sourceType,
-        itemKind: 'doubt_for_owner',
-        status: 'needs_owner_input',
-        category: 'hours',
-        questionOrTrigger: '¿En qué horario se sirven los desayunos en las sucursales de Tacos Gavilan?',
-        triggerKeywords: [
-          'horario de desayunos',
-          'horarios manejan los desayunos',
-          'a que hora venden desayuno',
-          'breakfast hours',
-          'serve breakfast'
-        ],
-        customerQuote: sanitizePhoneLearningText(p.userText, 260, 'es'),
-        koreQuote: sanitizePhoneLearningText(p.assistantText, 260, 'es'),
-        doubtForOwner:
-          'En una llamada real de Twilio en Los Ángeles (Central y Washington), un cliente preguntó "¿Qué horarios manejan los desayunos?" y Kore asumió que están disponibles todo el día (incluso en la madrugada hasta las 3:00 AM). ¿Los desayunos se sirven únicamente por la mañana (ej. apertura a 11:00 AM / 12:00 PM), todo el día, o varía por sucursal?',
-        proposedRuleEs:
-          'Confirmar el horario exacto oficial de desayunos en Tacos Gavilan (por ejemplo si tienen hora límite matutina o si están disponibles todo el horario) antes de responder.',
-        proposedRuleEn:
-          'Confirm the official breakfast serving hours at Tacos Gavilan (whether limited to morning hours or served all day) when callers ask.',
-        fastReplyEs: null,
-        fastReplyEn: null,
-        avgLatencyMs: p.latencyMs
-      })
-    }
+    // 2) Horario de desayunos ya está definido oficialmente (apertura hasta 2:00 PM en las 15 sucursales;
+    //    café y champurrado todo el día), por lo que se retiró el detector obsoleto de duda 11 AM / 12 PM.
 
     // 3) Duda / Sinónimo real en Twilio: "Supreme Burrito" / "Burrito Supremo" -> Super Burrito ($11.69 USD)
     if (/\b(supreme\s+(?:burritos?|quesadillas?|mulitas?)|(?:burritos?|quesadillas?|mulitas?)\s+suprem[oa]s?)\b/i.test(normU)) {
@@ -1576,6 +1548,103 @@ function formatCallStartedAtPacific(startedAt: unknown): string {
   }
 }
 
+interface LearningSpecialHourRow {
+  store_id: number | null
+  event_date: string
+  holiday_name: string | null
+  is_closed: boolean
+  open_time: string | null
+  close_time: string | null
+}
+
+let learningSpecialHoursCache: { expiresAt: number; rows: LearningSpecialHourRow[] } | null = null
+
+async function getLearningSpecialHoursRows(): Promise<LearningSpecialHourRow[]> {
+  if (learningSpecialHoursCache && Date.now() < learningSpecialHoursCache.expiresAt) {
+    return learningSpecialHoursCache.rows
+  }
+  try {
+    const { data } = await supabaseAdmin
+      .from('phone_special_hours')
+      .select('store_id, event_date, holiday_name, is_closed, open_time, close_time')
+      .order('event_date', { ascending: true })
+      .limit(120)
+    const rows: LearningSpecialHourRow[] = (data || []).map((r: any) => ({
+      store_id: r.store_id == null ? null : Number(r.store_id),
+      event_date: String(r.event_date || ''),
+      holiday_name: r.holiday_name ? String(r.holiday_name) : null,
+      is_closed: Boolean(r.is_closed),
+      open_time: r.open_time ? String(r.open_time).slice(0, 5) : null,
+      close_time: r.close_time ? String(r.close_time).slice(0, 5) : null
+    }))
+    learningSpecialHoursCache = { expiresAt: Date.now() + 5 * 60_000, rows }
+    return rows
+  } catch {
+    return learningSpecialHoursCache?.rows || []
+  }
+}
+
+function formatCallDateIsoPacific(startedAt: unknown): string {
+  const dt = startedAt ? new Date(String(startedAt)) : new Date()
+  const safeDt = Number.isNaN(dt.getTime()) ? new Date() : dt
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(safeDt)
+  } catch {
+    return safeDt.toISOString().slice(0, 10)
+  }
+}
+
+function buildHolidayAuditTruthSnippet(storeId: number | null, callDateIso: string, specialRows: LearningSpecialHourRow[]): string {
+  const baseRule =
+    'REGLA OFICIAL DE LOS 7 DÍAS FESTIVOS (15 SUCURSALES — VERDAD OFICIAL): (1) CERRADO TODO EL DÍA: Viernes Santo y Navidad (25 dic); (2) APERTURA REGULAR + CIERRE TEMPRANO 4:00 PM: Thanksgiving (4.º jueves nov), Nochebuena (24 dic) y Fin de Año (31 dic) — EN #6 LOS ÁNGELES (CENTRAL Y WASHINGTON) EN ESTOS 3 FESTIVOS TANTO COMEDOR COMO DRIVE-THRU CIERRAN JUNTOS A LAS 4:00 PM (NO aplica la hora extra de Drive-Thru); (3) APERTURA TARDE 11:00 AM + CIERRE REGULAR: Año Nuevo (1 ene) y Black Friday (viernes después de Thanksgiving). Todos los demás festivos (Pascua/Easter, Cinco de Mayo, Día de las Madres, Memorial Day, 4 de Julio, Labor Day, Halloween) abren en horario regular.'
+  const dt = new Date(`${callDateIso}T12:00:00Z`)
+  const nextDt = new Date(dt.getTime())
+  nextDt.setUTCDate(nextDt.getUTCDate() + 1)
+  const nextDateIso = Number.isNaN(nextDt.getTime()) ? callDateIso : nextDt.toISOString().slice(0, 10)
+  const relevantDates = [callDateIso, nextDateIso]
+  const activeNotes: string[] = []
+  for (const dStr of relevantDates) {
+    const labelTag = dStr === callDateIso ? 'FECHA DE LA LLAMADA' : 'DÍA SIGUIENTE'
+    const storeOv = storeId != null ? specialRows.find((r) => r.event_date === dStr && r.store_id === storeId) : undefined
+    const globalOv = specialRows.find((r) => r.event_date === dStr && r.store_id === null)
+    const ov = storeOv || globalOv
+    const off = getOfficialStoreHolidaySchedule(dStr)
+    if (ov) {
+      const desc = ov.is_closed
+        ? 'CERRADO TODO EL DÍA'
+        : `${ov.open_time || 'apertura regular'} a ${ov.close_time || 'cierre regular'}`
+      activeNotes.push(`${labelTag} ${dStr} [override phone_special_hours${ov.store_id != null ? ` #${ov.store_id}` : ' global'} — ${ov.holiday_name || off?.holiday_name_es || 'especial'}]: ${desc}`)
+    } else if (off) {
+      const desc = off.is_closed
+        ? 'CERRADO TODO EL DÍA'
+        : `${off.open_time || 'apertura regular'} a ${off.close_time || 'cierre regular'}`
+      activeNotes.push(`${labelTag} ${dStr} [${off.holiday_name_es}]: ${desc}`)
+    }
+  }
+  const upcomingOfficial = getUpcomingOfficialStoreHolidays(callDateIso, 365)
+    .slice(0, 4)
+    .map((h) => `${h.event_date} ${h.holiday_name_es}: ${h.is_closed ? 'CERRADO' : h.close_time ? `cierra ${h.close_time}` : `abre ${h.open_time}`}`)
+    .join('; ')
+  const storeOverridesSummary = specialRows
+    .filter((r) => r.event_date >= callDateIso && (r.store_id === null || (storeId != null && r.store_id === storeId)))
+    .slice(0, 6)
+    .map((r) => `${r.event_date} (${r.holiday_name || 'override'}${r.store_id != null ? ` #${r.store_id}` : ''}): ${r.is_closed ? 'CERRADO' : `${r.open_time || 'reg'}-${r.close_time || 'reg'}`}`)
+    .join('; ')
+  return [
+    baseRule,
+    activeNotes.length > 0 ? `FESTIVOS/OVERRIDES ACTIVOS EN ESTA LLAMADA: ${activeNotes.join(' | ')}.` : '',
+    storeOverridesSummary ? `OVERRIDES VIGENTES EN phone_special_hours: ${storeOverridesSummary}.` : '',
+    upcomingOfficial ? `PRÓXIMOS FESTIVOS OFICIALES DESDE ${callDateIso}: ${upcomingOfficial}.` : ''
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
 async function extractLlmPhoneCallDoubts(
   call: any,
   sourceType: PhoneLearningSourceType,
@@ -1584,12 +1653,18 @@ async function extractLlmPhoneCallDoubts(
   const pairs = extractTurnPairs(call.transcript)
   if (pairs.length === 0) return []
   try {
-    const storesMap = await getLearningStoresMetaMap()
-    const storeMeta = storesMap.get(Number(call.store_id))
+    const [storesMap, specialHoursRows] = await Promise.all([
+      getLearningStoresMetaMap(),
+      getLearningSpecialHoursRows()
+    ])
+    const storeIdNum = Number.isFinite(Number(call.store_id)) ? Number(call.store_id) : null
+    const storeMeta = storeIdNum != null ? storesMap.get(storeIdNum) : undefined
     const callStartedPt = formatCallStartedAtPacific(call.started_at)
+    const callDateIsoPt = formatCallDateIsoPacific(call.started_at)
+    const holidayTruth = buildHolidayAuditTruthSnippet(storeIdNum, callDateIsoPt, specialHoursRows)
     const storeTruthHeader = storeMeta
-      ? `CONTEXTO REAL VERIFICADO DE ESTA SUCURSAL Y LLAMADA (VERDAD OFICIAL — JAMÁS MARCAR ESTOS DATOS COMO ALUCINACIÓN): Sucursal #${storeMeta.id} ${storeMeta.customerDisplayEs} | Dirección oficial: ${storeMeta.address} | Drive-Thru: ${storeMeta.hasDriveThru ? 'SÍ' : 'NO'}${storeMeta.id === 6 ? ' (en #6 Los Ángeles Central y Washington el comedor cierra 1 hora antes que el Drive-Thru)' : ''} | Horario semanal oficial (weekly_hours): ${storeMeta.weeklyHoursSummary} | Fecha/hora real de inicio de la llamada en California: ${callStartedPt}.`
-      : `FECHA/HORA REAL DE INICIO DE LA LLAMADA EN CALIFORNIA: ${callStartedPt}.`
+      ? `CONTEXTO REAL VERIFICADO DE ESTA SUCURSAL Y LLAMADA (VERDAD OFICIAL — JAMÁS MARCAR ESTOS DATOS COMO ALUCINACIÓN): Sucursal #${storeMeta.id} ${storeMeta.customerDisplayEs} | Dirección oficial: ${storeMeta.address} | Drive-Thru: ${storeMeta.hasDriveThru ? 'SÍ' : 'NO'}${storeMeta.id === 6 ? ' (en #6 Los Ángeles Central y Washington el comedor cierra 1 hora antes que el Drive-Thru en días regulares/1 ene/Black Friday, PERO en Thanksgiving, 24 dic y 31 dic ambos cierran JUNTOS a las 4:00 PM)' : ''} | Horario semanal oficial (weekly_hours): ${storeMeta.weeklyHoursSummary} | Fecha/hora real de inicio de la llamada en California: ${callStartedPt}. ${holidayTruth}`
+      : `FECHA/HORA REAL DE INICIO DE LA LLAMADA EN CALIFORNIA: ${callStartedPt}. ${holidayTruth}`
 
     const transcriptCompact = pairs
       .slice(0, 22)

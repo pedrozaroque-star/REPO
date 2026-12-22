@@ -129,6 +129,7 @@ import { createClient } from '@supabase/supabase-js'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import { AVAILABLE_VOICES, VoiceId, isValidVoice, isForbiddenRaulVoice } from '@/lib/order-ready-tts'
 import { getCaliforniaBusinessDate, getCaliforniaShift } from '@/lib/business-date'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
 import { STORE_GUID_BY_CODE } from '@/lib/toast-stores'
 import { formatCustomerStoreName } from '@/lib/customer-store-names'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
@@ -2380,25 +2381,70 @@ function OrderReadyBoardContent() {
     }
   }, [])
 
-  // Detecta horas muertas (04:15–06:59 America/Los_Angeles) cuando las sucursales están cerradas
-  // para reducir el sondeo de kioskos 24/7 a >= 60s y proteger Supabase/Vercel.
-  const isLosAngelesDeadHours = useCallback((now = new Date()): boolean => {
+  // Detecta horas muertas (04:15–06:59 America/Los_Angeles) y ventanas cerradas de los 7 festivos oficiales
+  // (24/31 dic y Thanksgiving tras 4:20 PM, 25 dic y Viernes Santo todo el día, 1 ene y Black Friday antes 10:45 AM)
+  // para reducir el sondeo de kioskos 24/7 a >= 180s–300s en festivos cerrados y >= 60s en madrugada regular.
+  const getLosAngelesPollingQuietMode = useCallback((now = new Date()): 'holiday_closed' | 'dead_hours' | 'active' => {
     try {
       const parts = new Intl.DateTimeFormat('en-US', {
         timeZone: 'America/Los_Angeles',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
         hourCycle: 'h23'
       }).formatToParts(now)
+      const year = parts.find((p) => p.type === 'year')?.value || '2026'
+      const month = parts.find((p) => p.type === 'month')?.value || '01'
+      const day = parts.find((p) => p.type === 'day')?.value || '01'
       const rawHour = parseInt(parts.find((p) => p.type === 'hour')?.value || '0', 10)
       const minute = parseInt(parts.find((p) => p.type === 'minute')?.value || '0', 10)
       const hour = rawHour === 24 ? 0 : rawHour
       const totalMinutes = hour * 60 + minute
-      return totalMinutes >= 4 * 60 + 15 && totalMinutes <= 6 * 60 + 59
+
+      const todayDateStr = `${year}-${month}-${day}`
+      const yDate = new Date(`${todayDateStr}T12:00:00Z`)
+      yDate.setUTCDate(yDate.getUTCDate() - 1)
+      const yesterdayDateStr = yDate.toISOString().slice(0, 10)
+
+      const todayHoliday = getOfficialStoreHolidaySchedule(todayDateStr)
+      const yesterdayHoliday = getOfficialStoreHolidaySchedule(yesterdayDateStr)
+
+      if (todayHoliday?.is_closed) {
+        // 25 dic (ayer cerró 4 PM) -> cerrado 24h; Viernes Santo -> tras 4:15 AM cerrado resto del día
+        if (yesterdayHoliday?.close_time || yesterdayHoliday?.is_closed || totalMinutes >= 4 * 60 + 15) {
+          return 'holiday_closed'
+        }
+      }
+      if (todayHoliday?.close_time) {
+        const [ch, cm = 0] = todayHoliday.close_time.split(':').map(Number)
+        if (Number.isFinite(ch) && totalMinutes >= ch * 60 + cm + 20) {
+          return 'holiday_closed'
+        }
+      }
+      if (todayHoliday?.open_time) {
+        const [oh, om = 0] = todayHoliday.open_time.split(':').map(Number)
+        if (Number.isFinite(oh) && totalMinutes < oh * 60 + om - 15) {
+          return 'holiday_closed'
+        }
+      }
+      if ((yesterdayHoliday?.close_time || yesterdayHoliday?.is_closed) && totalMinutes < 7 * 60) {
+        return 'holiday_closed'
+      }
+
+      if (totalMinutes >= 4 * 60 + 15 && totalMinutes <= 6 * 60 + 59) {
+        return 'dead_hours'
+      }
+      return 'active'
     } catch {
-      return false
+      return 'active'
     }
   }, [])
+
+  const isLosAngelesDeadHours = useCallback((now = new Date()): boolean => {
+    return getLosAngelesPollingQuietMode(now) !== 'active'
+  }, [getLosAngelesPollingQuietMode])
 
   // Cargar órdenes desde el backend (por defecto solo lectura de BD: syncToast=false)
   const fetchOrders = useCallback(async (syncToast = false, forceToast = false) => {
@@ -2576,11 +2622,15 @@ function OrderReadyBoardContent() {
       if (fetchingRef.current) return
 
       const nowMs = Date.now()
-      const deadHours = isLosAngelesDeadHours()
-      const toastSyncIntervalMs = deadHours ? 60_000 : 10_000
-      const readOnlyIntervalMs = deadHours
-        ? 60_000
-        : realtimeSubscribedRef.current
+      const quietMode = getLosAngelesPollingQuietMode()
+      const toastSyncIntervalMs =
+        quietMode === 'holiday_closed' ? 300_000 : quietMode === 'dead_hours' ? 60_000 : 10_000
+      const readOnlyIntervalMs =
+        quietMode === 'holiday_closed'
+          ? 180_000
+          : quietMode === 'dead_hours'
+          ? 60_000
+          : realtimeSubscribedRef.current
           ? 15_000
           : 4_000
 
@@ -2605,7 +2655,7 @@ function OrderReadyBoardContent() {
         fetchingRef.current = false
       }
     }
-  }, [selectedStore, storeOk, isLosAngelesDeadHours])
+  }, [selectedStore, storeOk, isLosAngelesDeadHours, getLosAngelesPollingQuietMode])
 
   // Precargar la voz de las órdenes en preparación (las más antiguas en KDS primero) para que el anuncio sea instantáneo al primer toque
   useEffect(() => {

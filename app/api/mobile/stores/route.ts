@@ -27,13 +27,26 @@ import {
   type CustomerLang,
 } from '@/lib/customer-store-names'
 import { DOORDASH_STORES_BY_ID } from '@/lib/doordash-storefront'
-import { corsResponse, jsonOk, jsonError, PUBLIC_CACHE_HEADERS } from '../_helpers'
+import { getCaliforniaBusinessDate } from '@/lib/business-date'
+import {
+  evaluateStoreSleepWakeStatus,
+  normalizeStoreWeeklyHours,
+  type SpecialHourOverrideRow,
+} from '@/lib/store-hours-schedule'
+import { corsResponse, jsonOk, jsonError } from '../_helpers'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
-/** Columnas escalares públicas seleccionadas de la tabla stores */
-const STORE_SELECT_COLUMNS = 'id, name, address, city, latitude, longitude, phone' as const
+/** Columnas escalares públicas seleccionadas de la tabla stores (cero SELECT *) */
+const STORE_SELECT_COLUMNS =
+  'id, name, address, city, latitude, longitude, phone, opening_time, closing_time, weekly_hours, has_drive_thru' as const
+
+function shiftIsoDate(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T12:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + days)
+  return d.toISOString().slice(0, 10)
+}
 
 /** Orden operativo por volumen de tacosgavilan.com/locations/ */
 const CANONICAL_ORDER_INDEX_BY_ID: Readonly<Record<number, number>> = {
@@ -72,29 +85,92 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
     const lang = resolveLang(request)
 
-    const { data, error } = await supabaseAdmin
-      .from('stores')
-      .select(STORE_SELECT_COLUMNS)
-      .eq('is_active', true)
-      .order('name', { ascending: true })
-      .limit(50)
+    const todayLA = getCaliforniaBusinessDate()
+    const fromDate = shiftIsoDate(todayLA, -1)
+    const toDate = shiftIsoDate(todayLA, 14)
+
+    const [{ data, error }, { data: specialHoursRaw }] = await Promise.all([
+      supabaseAdmin
+        .from('stores')
+        .select(STORE_SELECT_COLUMNS)
+        .eq('is_active', true)
+        .order('name', { ascending: true })
+        .limit(50),
+      supabaseAdmin
+        .from('phone_special_hours')
+        .select('store_id, event_date, holiday_name, is_closed, open_time, close_time')
+        .gte('event_date', fromDate)
+        .lte('event_date', toDate)
+        .order('event_date', { ascending: true })
+        .limit(80),
+    ])
 
     if (error) {
       console.error('❌ [mobile/stores] Error al consultar tiendas:', error.message)
       return jsonError('Error al obtener las sucursales', 500)
     }
 
+    const specialHours = (specialHoursRaw || []) as SpecialHourOverrideRow[]
+    const evalNow = new Date()
+
     const enrichedStores = sortStoresAlphabetically(
       (data ?? []).map((row) => {
         const numericId = Number(row.id)
         const meta = CANONICAL_CUSTOMER_STORES_BY_ID[numericId]
         const dd = DOORDASH_STORES_BY_ID[numericId]
+        const normalizedWeeklyHours = normalizeStoreWeeklyHours(row.weekly_hours)
+        const liveSchedule = evaluateStoreSleepWakeStatus({
+          storeId: numericId,
+          weeklyHours: row.weekly_hours,
+          openingTime: row.opening_time,
+          closingTime: row.closing_time,
+          specialHours,
+          now: evalNow,
+        })
+        const formattedTodayHours = liveSchedule.isClosedAllDayHoliday
+          ? lang === 'es'
+            ? 'Cerrado todo el día'
+            : 'Closed All Day'
+          : lang === 'es'
+          ? `${liveSchedule.todayOpenFormattedEs} – ${liveSchedule.todayCloseFormattedEs}`
+          : `${liveSchedule.todayOpenFormattedEn} – ${liveSchedule.todayCloseFormattedEn}`
+        const nextOpenLabel = liveSchedule.isOpenNow
+          ? null
+          : (lang === 'es'
+              ? [liveSchedule.nextOpenDayEs, liveSchedule.nextOpenFormattedEs]
+              : [liveSchedule.nextOpenDayEn, liveSchedule.nextOpenFormattedEn]
+            )
+              .filter(Boolean)
+              .join(' ') || null
+
+        const scheduleFields = {
+          weekly_hours: row.weekly_hours ?? null,
+          weeklyHoursNormalized: normalizedWeeklyHours,
+          hasDriveThru: Boolean(row.has_drive_thru),
+          isOpenNow: liveSchedule.isOpenNow,
+          isHoliday: liveSchedule.isHoliday,
+          isClosedAllDayHoliday: liveSchedule.isClosedAllDayHoliday,
+          holidayName: lang === 'es' ? liveSchedule.holidayNameEs : liveSchedule.holidayNameEn,
+          todayHours: {
+            open: liveSchedule.todayOpen,
+            close: liveSchedule.todayClose,
+            formatted: formattedTodayHours,
+          },
+          nextOpen: liveSchedule.isOpenNow
+            ? null
+            : {
+                date: liveSchedule.nextOpenDate,
+                time: liveSchedule.nextOpenTime,
+                label: nextOpenLabel,
+              },
+        }
 
         if (!meta) {
           return {
             ...row,
             name: formatCustomerStoreName(row, lang) || row.name,
             orderIndex: 999,
+            ...scheduleFields,
           }
         }
 
@@ -125,6 +201,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           streetAddress,
           address: fullAddress,
           phone: formattedPhone,
+          ...scheduleFields,
           ...(dd ? { toastOrderingUrl: dd.storefrontBaseUrl } : {}),
         }
       }),
@@ -133,7 +210,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     )
 
     return jsonOk({ stores: enrichedStores }, 200, {
-      ...PUBLIC_CACHE_HEADERS,
+      'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=120',
       Vary: 'Accept-Language',
     })
   } catch (err) {

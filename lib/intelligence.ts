@@ -12,6 +12,99 @@
 
 import { subYears } from 'date-fns'
 import { empiricalConfidenceBand, robustAverageCheck, robustWeightedMean, safeRatio } from '@/lib/forecast-statistics'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
+import { normalizeStoreWeeklyHours } from '@/lib/store-hours-schedule'
+
+/**
+ * Calcula las tendencias específicas por día de la semana (`specificTrendFactor` y `specificTicketTrend`)
+ * evitando el sesgo holiday-vs-regular cuando `usesHolidayPeers === true` (ej. 1 de enero o cierres de 4 PM):
+ * en lugar de dividir días recientes regulares contra días festivos históricos (lo cual inflaba +15%),
+ * compara días regulares recientes contra los mismos días regulares del año anterior (YoY), o devuelve 1.0.
+ */
+export function computeHolidaySafeSpecificTrends(params: {
+    usesHolidayPeers: boolean
+    targetDayOfWeek: number
+    recentTrendData: any[]
+    lastYearTrendData: any[]
+    historyPoints: any[]
+    getTickets: (row: any) => number
+}): { specificTrendFactor: number; specificTicketTrend: number } {
+    const {
+        usesHolidayPeers,
+        targetDayOfWeek,
+        recentTrendData,
+        lastYearTrendData,
+        historyPoints,
+        getTickets,
+    } = params
+
+    let specificTrendFactor = 1.0
+    let specificTicketTrend = 1.0
+
+    if (!recentTrendData || recentTrendData.length === 0) {
+        return { specificTrendFactor, specificTicketTrend }
+    }
+
+    const recentSameWeekdays = recentTrendData.filter((d: any) => {
+        const dt = new Date(d.business_date)
+        if (dt.getUTCDay() !== targetDayOfWeek) return false
+        if (usesHolidayPeers && getOfficialStoreHolidaySchedule(String(d.business_date))) return false
+        return true
+    })
+
+    let sumRecentSales = 0
+    let countRecentSales = 0
+    let sumRecentTickets = 0
+    let countRecentTickets = 0
+    recentSameWeekdays.forEach((d: any) => {
+        const sales = Number(d.net_sales)
+        if (Number.isFinite(sales) && sales > 100) {
+            sumRecentSales += sales
+            countRecentSales++
+        }
+        const dayTickets = getTickets(d)
+        if (dayTickets > 10) {
+            sumRecentTickets += dayTickets
+            countRecentTickets++
+        }
+    })
+
+    const comparatorPoints = usesHolidayPeers
+        ? (lastYearTrendData || []).filter((h: any) => {
+              const dt = new Date(h.business_date)
+              return (
+                  dt.getUTCDay() === targetDayOfWeek &&
+                  !getOfficialStoreHolidaySchedule(String(h.business_date))
+              )
+          })
+        : (historyPoints || [])
+
+    let sumHistSales = 0
+    let countHistSales = 0
+    let sumHistTickets = 0
+    let countHistTickets = 0
+    comparatorPoints.forEach((h: any) => {
+        const sales = Number(h.net_sales)
+        if (Number.isFinite(sales) && sales > 100) {
+            sumHistSales += sales
+            countHistSales++
+        }
+        const tickets = getTickets(h)
+        if (tickets > 10) {
+            sumHistTickets += tickets
+            countHistTickets++
+        }
+    })
+
+    if (countRecentSales > 0 && countHistSales > 0) {
+        specificTrendFactor = (sumRecentSales / countRecentSales) / (sumHistSales / countHistSales)
+    }
+    if (countRecentTickets > 0 && countHistTickets > 0) {
+        specificTicketTrend = (sumRecentTickets / countRecentTickets) / (sumHistTickets / countHistTickets)
+    }
+
+    return { specificTrendFactor, specificTicketTrend }
+}
 
 // --- CONSTANTS FROM INTELLIGENCE MINING (2025 Analysis) ---
 export const CAPACITY_RULES = {
@@ -222,6 +315,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
     let holidayImpact = getHolidayImpact(targetDateStr)
     let earlyCloseHour = getHolidayEarlyClose(targetDateStr)
     let lateOpenHour = getHolidayLateOpen(targetDateStr)
+    let reopenedBySpecialOverride = false
 
     // Also honor dynamic store-specific or chain-wide overrides in public.phone_special_hours
     try {
@@ -246,6 +340,10 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
                 if (matchedSpecial.is_closed === true) {
                     holidayImpact = 'CLOSED'
                 } else {
+                    if (holidayImpact === 'CLOSED') {
+                        holidayImpact = null
+                    }
+                    reopenedBySpecialOverride = true
                     if (matchedSpecial.open_time) {
                         const [oh, om = 0] = String(matchedSpecial.open_time).split(':').map(Number)
                         if (Number.isInteger(oh) && oh >= 0 && oh <= 23) {
@@ -671,48 +769,17 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
         return data || []
     });
 
-    // Calculate Trend specific to Day of Week
-    let specificTrendFactor = 1.0
+    // Calculate Trend specific to Day of Week (holiday-safe: never divide regular recent days by historical holiday peers)
+    const { specificTrendFactor, specificTicketTrend } = computeHolidaySafeSpecificTrends({
+        usesHolidayPeers,
+        targetDayOfWeek,
+        recentTrendData: recentTrendData || [],
+        lastYearTrendData: (salesLastYearSafe as any[]) || [],
+        historyPoints: historyPoints || [],
+        getTickets: ticketCount,
+    })
 
-    if (recentTrendData && recentTrendData.length > 0) {
-        // Filter for same weekday in recent data (e.g. Jan 21, Jan 14, Jan 7 -> for Jan 28 target)
-        const recentSameWeekdays = recentTrendData.filter((d: any) => {
-            const dt = new Date(d.business_date)
-            return dt.getUTCDay() === targetDayOfWeek
-        })
-
-        // Compare "Recent Same Weekdays" vs "Last Year Same Weekdays" (from historyPoints)
-        // Actually, simpler: Compare "Recent Same Day Average" vs "Last Year Same Day Average"
-
-        let sumRecentSpecific = 0
-        let countRecentSpecific = 0
-        recentSameWeekdays.forEach((d: any) => {
-            if (d.net_sales > 100) { // Filter noise
-                sumRecentSpecific += d.net_sales
-                countRecentSpecific++
-            }
-        })
-
-        let sumHistSpecific = 0
-        let countHistSpecific = 0
-        const safeHistPoints = historyPoints || []
-        safeHistPoints.forEach((h: any) => {
-            // historyPoints already filtered for comp days (which are same weekday by definition)
-            if (h.net_sales > 100) {
-                sumHistSpecific += h.net_sales
-                countHistSpecific++
-            }
-        })
-
-        if (countRecentSpecific > 0 && countHistSpecific > 0) {
-            const avgRecent = sumRecentSpecific / countRecentSpecific
-            const avgHist = sumHistSpecific / countHistSpecific
-            specificTrendFactor = avgRecent / avgHist
-        }
-    }
-
-    // Blend: 80% Specific Trend, 20% Global Trend (to capture macro shifts like "Holidays are booming")
-    // Previous global calculation:
+    // Blend: 60% Specific Trend, 40% Global Trend
     let globalGrowth = 1.0
     if (sumLastYear28 > 1000 && sumRecent28 > 1000) {
         globalGrowth = sumRecent28 / sumLastYear28
@@ -733,31 +800,6 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
 
     // v3.0: Calculate TICKET growth separately (immune to price inflation)
     // Blend: 60% specific weekday ticket trend + 40% global ticket trend
-    let specificTicketTrend = 1.0
-    if (recentTrendData && recentTrendData.length > 0) {
-        const recentSameWeekdays = recentTrendData.filter((d: any) => {
-            const dt = new Date(d.business_date)
-            return dt.getUTCDay() === targetDayOfWeek
-        })
-        // Sum hourly_tickets for recent same weekdays
-        let sumRecentTickets = 0, countRecentTickets = 0
-        recentSameWeekdays.forEach((d: any) => {
-            if (d.hourly_tickets) {
-                const dayTickets = Object.values(d.hourly_tickets as Record<string, number>).reduce((a, b) => a + Number(b), 0)
-                if (dayTickets > 10) { sumRecentTickets += dayTickets; countRecentTickets++ }
-            }
-        })
-        // Compare to historical comp ticket counts
-        let sumHistTickets = 0, countHistTickets = 0
-        const safeHP = historyPoints || []
-        safeHP.forEach((h: any) => {
-            const tickets = ticketCount(h)
-            if (tickets > 10) { sumHistTickets += tickets; countHistTickets++ }
-        })
-        if (countRecentTickets > 0 && countHistTickets > 0) {
-            specificTicketTrend = (sumRecentTickets / countRecentTickets) / (sumHistTickets / countHistTickets)
-        }
-    }
     let globalTicketGrowth = ticketGrowth28 > 0 ? ticketGrowth28 : 1.0
     let growthFactorTickets = (specificTicketTrend * 0.6) + (globalTicketGrowth * 0.4)
     // v3.0: Tighter clamp for tickets (prevents outliers like Slauson +20%)
@@ -861,6 +903,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
     // We fetch both standard and weekly_hours to apply specific day logic.
     let dbOpenHour: number | null = null
     let dbCloseHour: number | null = null // Optional logic if we want to trim end
+    let isWeeklyDayClosed = false
     const parseOperatingHour = (time: string, closing: boolean): number | null => {
         const [hour, minute = 0] = time.split(':').map(Number)
         if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) return null
@@ -879,25 +922,37 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
             if (storeInfo.opening_time) dbOpenHour = parseOperatingHour(storeInfo.opening_time, false)
             if (storeInfo.closing_time) dbCloseHour = parseOperatingHour(storeInfo.closing_time, true)
 
-            // 2. Check for Day-Specific Override in weekly_hours
-            // weekly_hours structure: [{ day: 1, open: '10:00', close: '23:00' }, ...]
-            // Target Date Day (0=Sun, 1=Mon...)
+            // 2. Check for Day-Specific Override in weekly_hours (supports BOTH object and array formats + 'CLOSED')
             const [y, m, d] = targetDateStr.split('-').map(Number)
-            const localDate = new Date(y, m - 1, d) // Month is 0-indexed
-            const dayOfWeek = localDate.getDay() // 0-6 Sun-Sat
+            const dayOfWeek = new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay() // 0-6 Sun-Sat
+            const normalizedWeekly = normalizeStoreWeeklyHours(storeInfo.weekly_hours)
+            const dayConfig = normalizedWeekly[String(dayOfWeek)]
 
-            if (storeInfo.weekly_hours && Array.isArray(storeInfo.weekly_hours)) {
-                const dayConfig = storeInfo.weekly_hours.find((c: any) => c.day === dayOfWeek)
-                if (dayConfig && dayConfig.open) {
-                    dbOpenHour = parseOperatingHour(dayConfig.open, false)
-                }
-                if (dayConfig && dayConfig.close) {
-                    dbCloseHour = parseOperatingHour(dayConfig.close, true)
+            if (dayConfig) {
+                if (dayConfig.open === 'CLOSED' || dayConfig.close === 'CLOSED') {
+                    isWeeklyDayClosed = true
+                } else {
+                    const parsedOpen = parseOperatingHour(dayConfig.open, false)
+                    const parsedClose = parseOperatingHour(dayConfig.close, true)
+                    if (parsedOpen !== null) dbOpenHour = parsedOpen
+                    if (parsedClose !== null) dbCloseHour = parsedClose
                 }
             }
         }
     } catch (err) {
         // Ignore error, fallback to default/history
+    }
+
+    if (isWeeklyDayClosed && !reopenedBySpecialOverride) {
+        return {
+            date: targetDateStr,
+            store_id: storeId,
+            total_sales: 0,
+            growth_factor_applied: 0,
+            weather_adjustment: false,
+            methodology: 'closed | weekly_hours',
+            hours: [],
+        }
     }
 
     // 4. Build Hourly Projection

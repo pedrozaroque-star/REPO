@@ -104,7 +104,6 @@ export async function POST(request: NextRequest) {
         const { data: weekSpecialHoursRows } = await supabaseAdmin
             .from('phone_special_hours')
             .select('store_id, event_date, is_closed, open_time, close_time, holiday_name')
-            .eq('is_active', true)
             .gte('event_date', dates[0])
             .lte('event_date', dates[dates.length - 1])
 

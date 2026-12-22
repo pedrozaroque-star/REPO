@@ -438,7 +438,7 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
     weeklyHours: store.weekly_hours,
     specialHours: ctx.specialHours || [],
     fromDateStr: ptNow.dateStr,
-    daysAhead: 150
+    daysAhead: 365
   })
 
   const customerBranchDisplay = formatCustomerStoreName(store, lang, { style: 'display' })
@@ -636,7 +636,7 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
       : '',
     `   - Próximos festivos oficiales con fecha exacta: ${holidaysSummary || 'Viernes Santo y Navidad cerrado; Thanksgiving, 24 dic y 31 dic cierra 4:00 PM; 1 ene y Black Friday abre 11:00 AM.'}`,
     `   - Horario semanal regular (SOLO días SIN festivo): ${scheduleEval.weeklySummaryEs}`,
-    `   - **Desayunos (15 sucursales)**: Disponibles todos los días desde que abrimos hasta las **${KORE_BREAKFAST_CUTOFF_LABEL}** (${breakfastWin.open && scheduleEval.isOpenNow ? 'AHORA DISPONIBLES' : 'YA TERMINARON POR HOY — ofrecer menú regular'}). **Tanto Café de Olla tradicional como Café Regular (16 oz) y Champurrado (16 oz y Caja 96 oz) SÍ están disponibles TODO EL DÍA**.`,
+    `   - **Desayunos (15 sucursales)**: Disponibles todos los días desde que abrimos hasta las **${KORE_BREAKFAST_CUTOFF_LABEL}** (${scheduleEval.todayClose === 'CLOSED' ? 'SUCURSAL CERRADA TODO EL DÍA HOY' : breakfastWin.open && scheduleEval.isOpenNow ? 'AHORA DISPONIBLES' : breakfastWin.open ? 'DISPONIBLES DESDE LA APERTURA DE LA TIENDA HASTA LAS 2:00 PM (NO decir que ya terminaron por hoy)' : 'YA TERMINARON POR HOY — ofrecer menú regular'}). **Tanto Café de Olla tradicional como Café Regular (16 oz) y Champurrado (16 oz y Caja 96 oz) SÍ están disponibles TODO EL DÍA**.`,
     `5. DRIVE-THRU Y PAGOS / EBT CALFRESH:`,
     `   - Drive-Thru aquí: ${store.has_drive_thru ? 'SÍ contamos con Drive-Thru.' : 'NO tenemos Drive-Thru aquí (solo comedor y para llevar).'} Las únicas 6 sucursales con Drive-Thru son West Covina, Los Ángeles (Central y Washington), La Puente, Norwalk, Lynwood y South Gate.`,
     `   - EBT CalFresh aquí: ${config.accepts_ebt ? (store.has_drive_thru ? 'SÍ aceptamos EBT CalFresh ÚNICAMENTE pasando adentro al mostrador del comedor; JAMÁS se procesa EBT por la ventanilla del Drive-Thru.' : 'SÍ aceptamos EBT CalFresh aquí adentro en el mostrador del comedor (esta sucursal NO tiene Drive-Thru — prohibido mencionar Drive-Thru aquí).') : 'NO aceptamos EBT CalFresh en esta sucursal (Rialto y Santa Ana no aceptan EBT); sí efectivo, tarjetas y Apple Pay/Google Pay.'}`,
@@ -1034,7 +1034,7 @@ async function executePhoneKoreLiveToolCore(params: {
       weeklyHours: store.weekly_hours,
       specialHours: ctx.specialHours || [],
       fromDateStr: ptNow.dateStr,
-      daysAhead: 150
+      daysAhead: 365
     })
     const breakfast = isKoreBreakfastOpen()
     return {

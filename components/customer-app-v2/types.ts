@@ -43,6 +43,8 @@ export interface V2AuthoritativeStore {
   onlineOrderingUrl?: string
   hoursEn: string
   hoursEs: string
+  hasDriveThru?: boolean
+  diningRoomClosesEarlyHours?: number
   weeklySchedule: Record<DayOfWeekIndex, DailyScheduleWindow>
 }
 

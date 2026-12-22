@@ -788,7 +788,15 @@ export default function BodegaPWA() {
         if (!res.ok || cancelled) return
         const data = await res.json()
         if (!cancelled && data) {
-          if (data.growth_factor) setIntelligenceAcelerador(Number(data.growth_factor) || 1.0)
+          if (typeof data.growth_factor === 'number' && Number.isFinite(data.growth_factor)) {
+            setIntelligenceAcelerador(data.growth_factor)
+          } else if (
+            data.growth_factor !== undefined &&
+            data.growth_factor !== null &&
+            Number.isFinite(Number(data.growth_factor))
+          ) {
+            setIntelligenceAcelerador(Number(data.growth_factor))
+          }
           if (typeof data.weather_adjustment !== 'undefined') setWeatherAlert(Boolean(data.weather_adjustment))
           const rawTemp = data.temp_f ?? data.tempF ?? data.max_temp_f
           if (rawTemp !== undefined && rawTemp !== null && Number.isFinite(Number(rawTemp))) {
@@ -954,15 +962,22 @@ export default function BodegaPWA() {
         setCarouselBuckets(arr)
       } else {
         const PEAK_PERIODS = [
-          { id: 'p1', name: 'Apertura / Desayuno', startH: openH, endH: 11, duration: Math.max(1, 11 - openH), isPeak: false },
-          { id: 'p2', name: 'HORA PICO AM', startH: 11, endH: 14, duration: 3, isPeak: true },
-          { id: 'p3', name: 'Tarde / Transición', startH: 14, endH: 17, duration: 3, isPeak: false },
-          { id: 'p4', name: 'HORA PICO PM', startH: 17, endH: 21, duration: 4, isPeak: true },
+          ...(openH < 11
+            ? [{ id: 'p1', name: 'Apertura / Desayuno', startH: openH, endH: 11, duration: 11 - openH, isPeak: false }]
+            : []),
+          ...(openH < 14
+            ? [{ id: 'p2', name: 'HORA PICO AM', startH: Math.max(11, openH), endH: 14, duration: 14 - Math.max(11, openH), isPeak: true }]
+            : []),
+          ...(openH < 17
+            ? [{ id: 'p3', name: 'Tarde / Transición', startH: Math.max(14, openH), endH: 17, duration: 17 - Math.max(14, openH), isPeak: false }]
+            : []),
+          { id: 'p4', name: 'HORA PICO PM', startH: Math.max(17, Math.min(openH, 20)), endH: 21, duration: Math.max(1, 21 - Math.max(17, Math.min(openH, 20))), isPeak: true },
           { id: 'p5', name: 'Noche / Cena Tardía', startH: 21, endH: 1, duration: 4, isPeak: false },
           { id: 'p6', name: 'Madrugada / Cierre', startH: 1, endH: openH, duration: (24 - 1 + openH) % 24 || 5, isPeak: false },
         ]
 
         const isHourInPeriod = (hr: number, startH: number, endH: number) => {
+          if (startH === endH) return false
           if (startH < endH) return hr >= startH && hr < endH
           return hr >= startH || hr < endH
         }
@@ -1989,6 +2004,69 @@ export default function BodegaPWA() {
     return t('prep.agoMinutes').replace('{m}', String(mins))
   }
 
+  // Si la tableta arranca estando la sucursal CERRADA (horario nocturno o día festivo),
+  // mostrar de inmediato el overlay OLED negro de descanso en lugar de la pantalla Standby brillante.
+  if (!systemStarted && isStoreSleeping && storeScheduleStatus) {
+    return (
+      <div className="fixed inset-0 z-[999998] bg-black text-[#E5E7EB] flex flex-col items-center justify-center p-6 text-center select-none">
+        <div className="max-w-xl w-full flex flex-col items-center">
+          <div className="w-16 h-16 rounded-2xl bg-[#111827] border border-[#1F2937] flex items-center justify-center mb-5">
+            <Moon className="w-8 h-8 text-[#93C5FD]" />
+          </div>
+
+          {liveClockText && (
+            <div className="text-5xl sm:text-6xl font-black tabular-nums tracking-tight text-white/90 mb-3">
+              {liveClockText}
+            </div>
+          )}
+
+          <div className="text-sm sm:text-base font-black uppercase tracking-widest text-[#9CA3AF] mb-1">
+            {activeStoreRecord?.name || t('prep.bodegaTitle')}
+          </div>
+
+          <h2 className="text-xl sm:text-2xl font-black uppercase text-white/90 mb-2">
+            {storeScheduleStatus.isClosedAllDayHoliday
+              ? t('prep.bodegaStoreClosedHolidayTitle')
+              : t('prep.bodegaStoreClosedTitle')}
+          </h2>
+
+          {storeScheduleStatus.isHoliday && (storeScheduleStatus.holidayNameEs || storeScheduleStatus.holidayNameEn) && (
+            <div className="mb-4 px-3.5 py-1.5 rounded-full bg-[#1E293B] border border-[#334155] text-xs sm:text-sm font-extrabold text-[#FCD34D]">
+              {language === 'en'
+                ? storeScheduleStatus.holidayNameEn || storeScheduleStatus.holidayNameEs
+                : storeScheduleStatus.holidayNameEs || storeScheduleStatus.holidayNameEn}
+            </div>
+          )}
+
+          {storeScheduleStatus.nextOpenFormattedEs && (
+            <div className="mt-2 mb-8 px-5 py-3.5 rounded-2xl bg-[#0B0F17] border border-[#1F2937] text-sm sm:text-base font-bold text-[#D1D5DB]">
+              <span className="text-[#9CA3AF]">{t('prep.bodegaAutoWakeLabel')}: </span>
+              <span className="text-[#86EFAC] font-black">
+                {language === 'en'
+                  ? `${storeScheduleStatus.nextOpenDayEn || ''} ${storeScheduleStatus.nextOpenFormattedEn || ''}`.trim()
+                  : `${storeScheduleStatus.nextOpenDayEs || ''} · ${storeScheduleStatus.nextOpenFormattedEs || ''}`.trim()}
+              </span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setManualWakeUntilMs(Date.now() + 2 * 60 * 60 * 1000)
+              void startSystem()
+            }}
+            className="h-12 px-6 rounded-xl bg-[#181A1F] hover:bg-[#23272F] border border-[#374151] text-[#D1D5DB] hover:text-white font-black text-xs sm:text-sm uppercase tracking-wide inline-flex items-center gap-2 cursor-pointer"
+          >
+            <Sun className="w-4 h-4 text-[#F59E0B]" />
+            <span>{t('prep.bodegaWakeTempBtn')}</span>
+          </button>
+
+          <audio ref={audioRef} src="/sounds/alarm.mp3" preload="auto" className="hidden" />
+        </div>
+      </div>
+    )
+  }
+
   // Pantalla de Standby / Desbloqueo de Audio (Warm Ceramic Día por defecto / Comal Graphite Noche)
   if (!systemStarted) {
     return (
@@ -2940,10 +3018,11 @@ export default function BodegaPWA() {
                 : 'w-full lg:w-[48%] lg:h-full flex flex-col flex-1 lg:flex-none shrink-0 lg:shrink min-h-0'
             }
           >
+            {!isStoreSleeping && (
             <BeanCookingTimerTFS4
               storeId={storeId}
               storeLabel={activeStoreRecord?.name}
-              isMuted={isMuted}
+              isMuted={isMuted || isStoreSleeping}
               isDark={isDark}
               userRole={user?.role}
               isFullscreen={isFullscreen}
@@ -2964,6 +3043,7 @@ export default function BodegaPWA() {
               onChampurradoCancel={handleChampCancelFromT3}
               onChampurradoComplete={handleChampCompleteFromT3}
             />
+            )}
           </div>
         </div>
       </div>

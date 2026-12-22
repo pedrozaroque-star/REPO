@@ -693,7 +693,13 @@ function normalizeBridgeWeeklyMap(rawWeekly: unknown): Record<number, { open: st
   if (Array.isArray(list)) {
     for (const d of list) {
       if (d && typeof d.day === "number") {
-        byDay[d.day] = { open: String(d.open || "09:00"), close: String(d.close || "00:00") }
+        const isClosedSlot =
+          d.is_closed === true ||
+          /^(closed|cerrad[oa]|off)$/i.test(String(d.open || "").trim()) ||
+          /^(closed|cerrad[oa]|off)$/i.test(String(d.close || "").trim())
+        byDay[d.day] = isClosedSlot
+          ? { open: "CLOSED", close: "CLOSED" }
+          : { open: String(d.open || "09:00"), close: String(d.close || "00:00") }
       }
     }
   }
@@ -714,41 +720,8 @@ function addBridgeUtcDays(dateStr: string, offsetDays: number): string {
   return new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + offsetDays)).toISOString().slice(0, 10)
 }
 
-function getBridgeOfficialHoliday(dateStr: string): {
-  holidayKey: BridgeOfficialHolidayKey
-  holidayName: string
-  isClosedAllDay: boolean
-  openTime: string | null
-  closeTime: string | null
-} | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null
-  const year = Number(dateStr.slice(0, 4))
-  const mmdd = dateStr.slice(5)
-  if (mmdd === "01-01") {
-    return { holidayKey: "new_years_day", holidayName: "Año Nuevo / New Year's Day", isClosedAllDay: false, openTime: "11:00", closeTime: null }
-  }
-  if (mmdd === "12-24") {
-    return { holidayKey: "christmas_eve", holidayName: "Nochebuena / Christmas Eve", isClosedAllDay: false, openTime: null, closeTime: "16:00" }
-  }
-  if (mmdd === "12-25") {
-    return { holidayKey: "christmas_day", holidayName: "Navidad / Christmas Day", isClosedAllDay: true, openTime: null, closeTime: null }
-  }
-  if (mmdd === "12-31") {
-    return { holidayKey: "new_years_eve", holidayName: "Fin de Año / New Year's Eve", isClosedAllDay: false, openTime: null, closeTime: "16:00" }
-  }
-  // Thanksgiving: 4th Thursday of November; Day After Thanksgiving: Friday after
-  const nov1Dow = new Date(Date.UTC(year, 10, 1)).getUTCDay()
-  const firstThu = 1 + ((4 - nov1Dow + 7) % 7)
-  const tgDay = firstThu + 21
-  const tgStr = `${year}-11-${String(tgDay).padStart(2, "0")}`
-  if (dateStr === tgStr) {
-    return { holidayKey: "thanksgiving", holidayName: "Día de Acción de Gracias / Thanksgiving", isClosedAllDay: false, openTime: null, closeTime: "16:00" }
-  }
-  const bfStr = addBridgeUtcDays(tgStr, 1)
-  if (dateStr === bfStr) {
-    return { holidayKey: "day_after_thanksgiving", holidayName: "Viernes después de Thanksgiving / Black Friday", isClosedAllDay: false, openTime: "11:00", closeTime: null }
-  }
-  // Good Friday (Anonymous Gregorian Easter algorithm - 2 days)
+function computeBridgeEasterDateStr(year: number): string {
+  if (!Number.isInteger(year) || year < 2020 || year > 2100) return ""
   const a = year % 19
   const b = Math.floor(year / 100)
   const c = year % 100
@@ -763,9 +736,78 @@ function getBridgeOfficialHoliday(dateStr: string): {
   const m = Math.floor((a + 11 * h + 22 * l) / 451)
   const eMonth = Math.floor((h + l - 7 * m + 114) / 31)
   const eDay = ((h + l - 7 * m + 114) % 31) + 1
-  const gfStr = new Date(Date.UTC(year, eMonth - 1, eDay - 2)).toISOString().slice(0, 10)
-  if (dateStr === gfStr) {
-    return { holidayKey: "good_friday", holidayName: "Viernes Santo / Good Friday", isClosedAllDay: true, openTime: null, closeTime: null }
+  return new Date(Date.UTC(year, eMonth - 1, eDay, 12, 0, 0)).toISOString().slice(0, 10)
+}
+
+function localizeBridgeHolidayName(
+  rawName: string | null | undefined,
+  lang: "es" | "en",
+  holidayKey?: BridgeOfficialHolidayKey | null
+): string | null {
+  const cleaned = String(rawName || "").trim()
+  if (cleaned) {
+    if (cleaned.includes("/")) {
+      const parts = cleaned.split(/\s*\/\s*/).map((p) => p.trim()).filter(Boolean)
+      if (parts.length >= 2) {
+        return lang === "en" ? parts[parts.length - 1] : parts[0]
+      }
+    }
+    return cleaned
+  }
+  if (!holidayKey) return null
+  const byKey: Record<BridgeOfficialHolidayKey, { es: string; en: string }> = {
+    new_years_day: { es: "Año Nuevo", en: "New Year's Day" },
+    good_friday: { es: "Viernes Santo", en: "Good Friday" },
+    thanksgiving: { es: "Día de Acción de Gracias", en: "Thanksgiving" },
+    day_after_thanksgiving: { es: "Black Friday", en: "Day After Thanksgiving (Black Friday)" },
+    christmas_eve: { es: "Nochebuena", en: "Christmas Eve" },
+    christmas_day: { es: "Navidad", en: "Christmas Day" },
+    new_years_eve: { es: "Fin de Año", en: "New Year's Eve" }
+  }
+  return lang === "en" ? byKey[holidayKey].en : byKey[holidayKey].es
+}
+
+function getBridgeOfficialHoliday(dateStr: string): {
+  holidayKey: BridgeOfficialHolidayKey
+  holidayName: string
+  holidayNameEs: string
+  holidayNameEn: string
+  isClosedAllDay: boolean
+  openTime: string | null
+  closeTime: string | null
+} | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null
+  const year = Number(dateStr.slice(0, 4))
+  const mmdd = dateStr.slice(5)
+  if (mmdd === "01-01") {
+    return { holidayKey: "new_years_day", holidayName: "Año Nuevo / New Year's Day", holidayNameEs: "Año Nuevo", holidayNameEn: "New Year's Day", isClosedAllDay: false, openTime: "11:00", closeTime: null }
+  }
+  if (mmdd === "12-24") {
+    return { holidayKey: "christmas_eve", holidayName: "Nochebuena / Christmas Eve", holidayNameEs: "Nochebuena", holidayNameEn: "Christmas Eve", isClosedAllDay: false, openTime: null, closeTime: "16:00" }
+  }
+  if (mmdd === "12-25") {
+    return { holidayKey: "christmas_day", holidayName: "Navidad / Christmas Day", holidayNameEs: "Navidad", holidayNameEn: "Christmas Day", isClosedAllDay: true, openTime: null, closeTime: null }
+  }
+  if (mmdd === "12-31") {
+    return { holidayKey: "new_years_eve", holidayName: "Fin de Año / New Year's Eve", holidayNameEs: "Fin de Año", holidayNameEn: "New Year's Eve", isClosedAllDay: false, openTime: null, closeTime: "16:00" }
+  }
+  // Thanksgiving: 4th Thursday of November; Day After Thanksgiving: Friday after
+  const nov1Dow = new Date(Date.UTC(year, 10, 1)).getUTCDay()
+  const firstThu = 1 + ((4 - nov1Dow + 7) % 7)
+  const tgDay = firstThu + 21
+  const tgStr = `${year}-11-${String(tgDay).padStart(2, "0")}`
+  if (dateStr === tgStr) {
+    return { holidayKey: "thanksgiving", holidayName: "Día de Acción de Gracias / Thanksgiving", holidayNameEs: "Día de Acción de Gracias", holidayNameEn: "Thanksgiving", isClosedAllDay: false, openTime: null, closeTime: "16:00" }
+  }
+  const bfStr = addBridgeUtcDays(tgStr, 1)
+  if (dateStr === bfStr) {
+    return { holidayKey: "day_after_thanksgiving", holidayName: "Viernes después de Thanksgiving / Black Friday", holidayNameEs: "Viernes después de Thanksgiving", holidayNameEn: "Black Friday", isClosedAllDay: false, openTime: "11:00", closeTime: null }
+  }
+  // Good Friday (Easter Sunday - 2 days)
+  const easterStr = computeBridgeEasterDateStr(year)
+  const gfStr = easterStr ? addBridgeUtcDays(easterStr, -2) : ""
+  if (gfStr && dateStr === gfStr) {
+    return { holidayKey: "good_friday", holidayName: "Viernes Santo / Good Friday", holidayNameEs: "Viernes Santo", holidayNameEn: "Good Friday", isClosedAllDay: true, openTime: null, closeTime: null }
   }
   return null
 }
@@ -795,6 +837,12 @@ function buildBridgeHolidayClosedGreeting(params: {
   const todayEn = params.todayDayEn || ""
 
   if (params.holidayKey === "thanksgiving") {
+    if (params.phase === "closed_all_day") {
+      return {
+        promptEs: `¡Feliz Día de Acción de Gracias! Hoy permanecemos cerrados todo el día por el Día de Acción de Gracias y reanudamos servicio mañana ${nextDayEs || "viernes"} ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+        promptEn: `Happy Thanksgiving! We are closed all day today for Thanksgiving, and we reopen tomorrow, ${nextDayEn || "Friday"}, at ${nextOpenFmt}. How can I help you today?`
+      }
+    }
     if (params.phase === "before_open") {
       return {
         promptEs: `¡Feliz Día de Acción de Gracias! En este momento nuestra sucursal aún está cerrada; hoy abrimos ${atTimeEsBridge(openFmt)} y cerramos temprano ${atTimeEsBridge(closeFmt)}. ¿En qué te ayudo hoy?`,
@@ -808,6 +856,12 @@ function buildBridgeHolidayClosedGreeting(params: {
   }
 
   if (params.holidayKey === "day_after_thanksgiving") {
+    if (params.phase === "closed_all_day") {
+      return {
+        promptEs: `En este momento permanecemos cerrados todo el día hoy ${todayEs || "viernes"} y reanudamos servicio mañana ${nextDayEs || "sábado"} ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+        promptEn: `We are closed all day today, ${todayEn || "Friday"}, and we reopen tomorrow, ${nextDayEn || "Saturday"}, at ${nextOpenFmt}. How can I help you today?`
+      }
+    }
     if (params.phase === "before_open") {
       return {
         promptEs: `En este momento nuestra sucursal aún está cerrada; hoy ${todayEs || "viernes"} abrimos en horario especial ${atTimeEsBridge(openFmt)}. ¿En qué te ayudo hoy?`,
@@ -821,6 +875,18 @@ function buildBridgeHolidayClosedGreeting(params: {
   }
 
   if (params.holidayKey === "christmas_eve") {
+    if (params.phase === "closed_all_day") {
+      if (params.tomorrowIsClosedHoliday) {
+        return {
+          promptEs: `¡Feliz Nochebuena! Hoy permanecemos cerrados todo el día por Nochebuena, mañana permanecemos cerrados por Navidad y reanudamos servicio el ${nextDayEs || "sábado"} ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+          promptEn: `Merry Christmas Eve! We are closed all day today for Christmas Eve, we are closed tomorrow for Christmas Day, and we reopen ${nextDayEn || "Saturday"} at ${nextOpenFmt}. How can I help you today?`
+        }
+      }
+      return {
+        promptEs: `¡Feliz Nochebuena! Hoy permanecemos cerrados todo el día por Nochebuena y reanudamos servicio mañana${nextDayEs ? ` ${nextDayEs}` : ""} ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+        promptEn: `Merry Christmas Eve! We are closed all day today for Christmas Eve, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ""} at ${nextOpenFmt}. How can I help you today?`
+      }
+    }
     if (params.phase === "before_open") {
       return {
         promptEs: `¡Feliz Nochebuena! En este momento nuestra sucursal aún está cerrada; hoy abrimos ${atTimeEsBridge(openFmt)} y cerramos temprano ${atTimeEsBridge(closeFmt)}. ¿En qué te ayudo hoy?`,
@@ -834,12 +900,24 @@ function buildBridgeHolidayClosedGreeting(params: {
       }
     }
     return {
-      promptEs: `¡Feliz Nochebuena! En este momento nuestra sucursal ya está cerrada; hoy cerramos temprano ${atTimeEsBridge(closeFmt)} y mañana ${nextDayEs} abrimos ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
-      promptEn: `Merry Christmas Eve! Our location is currently closed; today we closed early at ${closeFmt}, and we reopen tomorrow, ${nextDayEn}, at ${nextOpenFmt}. How can I help you today?`
+      promptEs: `¡Feliz Nochebuena! En este momento nuestra sucursal ya está cerrada; hoy cerramos temprano ${atTimeEsBridge(closeFmt)} y mañana${nextDayEs ? ` ${nextDayEs}` : ""} abrimos ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+      promptEn: `Merry Christmas Eve! Our location is currently closed; today we closed early at ${closeFmt}, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ""} at ${nextOpenFmt}. How can I help you today?`
     }
   }
 
   if (params.holidayKey === "christmas_day") {
+    if (params.phase === "before_open") {
+      return {
+        promptEs: `¡Feliz Navidad! En este momento nuestra sucursal aún está cerrada; hoy por Navidad abrimos en horario especial ${atTimeEsBridge(openFmt)} y cerramos ${atTimeEsBridge(closeFmt)}. ¿En qué te ayudo hoy?`,
+        promptEn: `Merry Christmas! Our location is currently closed; today for Christmas Day we open with special hours at ${openFmt} and close at ${closeFmt}. How can I help you today?`
+      }
+    }
+    if (params.phase === "after_close") {
+      return {
+        promptEs: `¡Feliz Navidad! En este momento nuestra sucursal ya está cerrada; hoy cerramos ${atTimeEsBridge(closeFmt)} y mañana${nextDayEs ? ` ${nextDayEs}` : ""} abrimos ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+        promptEn: `Merry Christmas! Our location is currently closed; we closed today at ${closeFmt}, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ""} at ${nextOpenFmt}. How can I help you today?`
+      }
+    }
     return {
       promptEs: `¡Feliz Navidad! Hoy permanecemos cerrados todo el día por Navidad y reanudamos servicio mañana ${nextDayEs || "sábado"} ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
       promptEn: `Merry Christmas! We are closed all day today for Christmas Day, and we reopen tomorrow, ${nextDayEn || "Saturday"}, at ${nextOpenFmt}. How can I help you today?`
@@ -847,6 +925,12 @@ function buildBridgeHolidayClosedGreeting(params: {
   }
 
   if (params.holidayKey === "new_years_eve") {
+    if (params.phase === "closed_all_day") {
+      return {
+        promptEs: `¡Feliz Año Nuevo! Hoy permanecemos cerrados todo el día por Fin de Año y reanudamos servicio mañana${nextDayEs ? ` ${nextDayEs}` : ""} ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+        promptEn: `Happy New Year's Eve! We are closed all day today for New Year's Eve, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ""} at ${nextOpenFmt}. How can I help you today?`
+      }
+    }
     if (params.phase === "before_open") {
       return {
         promptEs: `En este momento nuestra sucursal aún está cerrada; hoy por Fin de Año abrimos ${atTimeEsBridge(openFmt)} y cerramos temprano ${atTimeEsBridge(closeFmt)}. ¿En qué te ayudo hoy?`,
@@ -860,6 +944,12 @@ function buildBridgeHolidayClosedGreeting(params: {
   }
 
   if (params.holidayKey === "new_years_day") {
+    if (params.phase === "closed_all_day") {
+      return {
+        promptEs: `¡Feliz Año Nuevo! Hoy permanecemos cerrados todo el día por Año Nuevo y reanudamos servicio mañana${nextDayEs ? ` ${nextDayEs}` : ""} ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+        promptEn: `Happy New Year! We are closed all day today for New Year's Day, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ""} at ${nextOpenFmt}. How can I help you today?`
+      }
+    }
     if (params.phase === "before_open") {
       return {
         promptEs: `¡Feliz Año Nuevo! En este momento nuestra sucursal aún está cerrada; hoy ${todayEs || "viernes"} abrimos en horario especial ${atTimeEsBridge(openFmt)}. ¿En qué te ayudo hoy?`,
@@ -867,11 +957,23 @@ function buildBridgeHolidayClosedGreeting(params: {
       }
     }
     return {
-      promptEs: `¡Feliz Año Nuevo! En este momento nuestra sucursal ya está cerrada; hoy cerramos ${atTimeEsBridge(closeFmt)} y mañana ${nextDayEs} abrimos ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
-      promptEn: `Happy New Year! Our location is currently closed; we closed today at ${closeFmt}, and we reopen tomorrow, ${nextDayEn}, at ${nextOpenFmt}. How can I help you today?`
+      promptEs: `¡Feliz Año Nuevo! En este momento nuestra sucursal ya está cerrada; hoy cerramos ${atTimeEsBridge(closeFmt)} y mañana${nextDayEs ? ` ${nextDayEs}` : ""} abrimos ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+      promptEn: `Happy New Year! Our location is currently closed; we closed today at ${closeFmt}, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ""} at ${nextOpenFmt}. How can I help you today?`
     }
   }
 
+  if (params.phase === "before_open") {
+    return {
+      promptEs: `En este momento nuestra sucursal aún está cerrada; hoy por Viernes Santo abrimos en horario especial ${atTimeEsBridge(openFmt)} y cerramos ${atTimeEsBridge(closeFmt)}. ¿En qué te ayudo hoy?`,
+      promptEn: `Our location is currently closed; today for Good Friday we open with special hours at ${openFmt} and close at ${closeFmt}. How can I help you today?`
+    }
+  }
+  if (params.phase === "after_close") {
+    return {
+      promptEs: `En este momento nuestra sucursal ya está cerrada; hoy cerramos ${atTimeEsBridge(closeFmt)} y mañana ${nextDayEs || "sábado"} abrimos ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+      promptEn: `Our location is currently closed; we closed today at ${closeFmt}, and we reopen tomorrow, ${nextDayEn || "Saturday"}, at ${nextOpenFmt}. How can I help you today?`
+    }
+  }
   return {
     promptEs: `En este momento permanecemos cerrados todo el día por Viernes Santo y reanudamos servicio mañana ${nextDayEs || "sábado"} ${atTimeEsBridge(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
     promptEn: `We are closed all day today for Good Friday, and we reopen tomorrow, ${nextDayEn || "Saturday"}, at ${nextOpenFmt}. How can I help you today?`
@@ -889,6 +991,8 @@ function resolveBridgeDaySchedule(
   close: string
   isSpecial: boolean
   holidayName: string | null
+  holidayNameEs: string | null
+  holidayNameEn: string | null
   holidayKey: BridgeOfficialHolidayKey | null
 } {
   const regOpen = regular?.open || "10:00"
@@ -903,13 +1007,18 @@ function resolveBridgeDaySchedule(
   if (sp) {
     const spOpen = sp.open_time ? String(sp.open_time).slice(0, 5) : ""
     const spClose = sp.close_time ? String(sp.close_time).slice(0, 5) : ""
+    const rawHol = sp.holiday_name || official?.holidayName || null
+    const holEs = localizeBridgeHolidayName(rawHol, "es", official?.holidayKey || null)
+    const holEn = localizeBridgeHolidayName(rawHol, "en", official?.holidayKey || null)
     if (Boolean(sp.is_closed) || (regClosed && !(sp.store_id !== null && spOpen && spClose))) {
       return {
         isClosedAllDay: true,
         open: "CLOSED",
         close: "CLOSED",
         isSpecial: true,
-        holidayName: sp.holiday_name || official?.holidayName || "día festivo",
+        holidayName: holEs || "día festivo",
+        holidayNameEs: holEs || "día festivo",
+        holidayNameEn: holEn || "the holiday",
         holidayKey: official?.holidayKey || null
       }
     }
@@ -924,7 +1033,9 @@ function resolveBridgeDaySchedule(
       open: effOpen,
       close: effClose,
       isSpecial: true,
-      holidayName: sp.holiday_name || official?.holidayName || null,
+      holidayName: holEs,
+      holidayNameEs: holEs,
+      holidayNameEn: holEn,
       holidayKey: official?.holidayKey || null
     }
   }
@@ -936,7 +1047,9 @@ function resolveBridgeDaySchedule(
         open: "CLOSED",
         close: "CLOSED",
         isSpecial: true,
-        holidayName: official.holidayName,
+        holidayName: official.holidayNameEs,
+        holidayNameEs: official.holidayNameEs,
+        holidayNameEn: official.holidayNameEn,
         holidayKey: official.holidayKey
       }
     }
@@ -951,7 +1064,9 @@ function resolveBridgeDaySchedule(
       open: effOpen,
       close: effClose,
       isSpecial: true,
-      holidayName: official.holidayName,
+      holidayName: official.holidayNameEs,
+      holidayNameEs: official.holidayNameEs,
+      holidayNameEn: official.holidayNameEn,
       holidayKey: official.holidayKey
     }
   }
@@ -962,6 +1077,8 @@ function resolveBridgeDaySchedule(
     close: regClose,
     isSpecial: false,
     holidayName: null,
+    holidayNameEs: null,
+    holidayNameEn: null,
     holidayKey: null
   }
 }
@@ -1013,6 +1130,13 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
             !(prevSched.holidayKey === "thanksgiving" || prevSched.holidayKey === "christmas_eve" || prevSched.holidayKey === "new_years_eve") &&
             minsUntilClose <= earlyCloseMin
           const drCloseFmt = fmt12h(subtractMinutesBridge(prevSched.close, earlyCloseMin))
+          const todayCalSched = resolveBridgeDaySchedule(storeIdNum, byDay[pt.dayOfWeek], pt.dateStr, specialHours)
+          const closedDayNoteEs = todayCalSched.isClosedAllDay
+            ? ` (Nota: después de cerrar ${atTimeEsBridge(closeFmt)}, permaneceremos cerrados el resto del día por ${todayCalSched.holidayNameEs || "día festivo"})`
+            : ""
+          const closedDayNoteEn = todayCalSched.isClosedAllDay
+            ? ` (Note: after closing at ${closeFmt}, we remain closed for the rest of the day for ${todayCalSched.holidayNameEn || "the holiday"})`
+            : ""
           return {
             isOpenNow: true,
             isSpilloverActive: true,
@@ -1021,15 +1145,15 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
             minutesUntilClose: minsUntilClose,
             todayCloseFmt: closeFmt,
             statusEs: isLastWindowDtOnly
-              ? `Abierto ahora SOLO DRIVE-THRU en ${dispEs}: el salón comedor de ${prevDayEs} YA CERRÓ ${atTimeEsBridge(drCloseFmt)}, y únicamente el Drive-Thru permanece abierto hasta ${atTimeEsBridge(closeFmt)} de esta madrugada.`
+              ? `Abierto ahora SOLO DRIVE-THRU en ${dispEs}: el salón comedor de ${prevDayEs} YA CERRÓ ${atTimeEsBridge(drCloseFmt)}, y únicamente el Drive-Thru permanece abierto hasta ${atTimeEsBridge(closeFmt)} de esta madrugada${closedDayNoteEs}.`
               : earlyCloseMin > 0
-                ? `Abierto ahora en ${dispEs}: el turno nocturno de ${prevDayEs} cierra esta madrugada (Comedor ${atTimeEsBridge(drCloseFmt)}, Drive-Thru ${atTimeEsBridge(closeFmt)}).`
-                : `Abierto ahora en ${dispEs}: el turno nocturno de ${prevDayEs} cierra esta madrugada ${atTimeEsBridge(closeFmt)}.`,
+                ? `Abierto ahora en ${dispEs}: el turno nocturno de ${prevDayEs} cierra esta madrugada (Comedor ${atTimeEsBridge(drCloseFmt)}, Drive-Thru ${atTimeEsBridge(closeFmt)})${closedDayNoteEs}.`
+                : `Abierto ahora en ${dispEs}: el turno nocturno de ${prevDayEs} cierra esta madrugada ${atTimeEsBridge(closeFmt)}${closedDayNoteEs}.`,
             statusEn: isLastWindowDtOnly
-              ? `Currently open DRIVE-THRU ONLY at ${dispEn}: our ${prevDayEn} dining room ALREADY CLOSED at ${drCloseFmt}, and ONLY the Drive-Thru remains open until ${closeFmt}.`
+              ? `Currently open DRIVE-THRU ONLY at ${dispEn}: our ${prevDayEn} dining room ALREADY CLOSED at ${drCloseFmt}, and ONLY the Drive-Thru remains open until ${closeFmt}${closedDayNoteEn}.`
               : earlyCloseMin > 0
-                ? `Currently open at ${dispEn}: our ${prevDayEn} late-night shift closes tonight (Dining Room at ${drCloseFmt}, Drive-Thru at ${closeFmt}).`
-                : `Currently open at ${dispEn}: our ${prevDayEn} late-night shift closes at ${closeFmt}.`,
+                ? `Currently open at ${dispEn}: our ${prevDayEn} late-night shift closes tonight (Dining Room at ${drCloseFmt}, Drive-Thru at ${closeFmt})${closedDayNoteEn}.`
+                : `Currently open at ${dispEn}: our ${prevDayEn} late-night shift closes at ${closeFmt}${closedDayNoteEn}.`,
             closedPromptEs: "",
             closedPromptEn: ""
           }
@@ -1046,7 +1170,8 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
   const todaySched = resolveBridgeDaySchedule(storeIdNum, byDay[pt.dayOfWeek], pt.dateStr, specialHours)
 
   if (todaySched.isClosedAllDay) {
-    const hName = todaySched.holidayName || "día festivo"
+    const hNameEs = todaySched.holidayNameEs || "día festivo"
+    const hNameEn = todaySched.holidayNameEn || "the holiday"
     const nextOpen = findNextOpenBridge(1)
     const prevTailEs = prevJustClosedInfo ? `Nuestro turno de ${prevDayEs} ${prevJustClosedInfo.phraseEs}; hoy ` : "Hoy "
     const prevTailEn = prevJustClosedInfo ? `Our ${prevDayEn} shift ${prevJustClosedInfo.phraseEn}; today ` : "Today "
@@ -1060,24 +1185,25 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
             todayDayEn,
             nextOpenDayEs: nextOpen?.dayEs || null,
             nextOpenDayEn: nextOpen?.dayEn || null,
-            nextOpenFmt: nextOpen?.openFmt || null
+            nextOpenFmt: nextOpen?.openFmt || null,
+            tomorrowIsClosedHoliday: nextOpen ? nextOpen.offset > 1 : false
           })
         : null
     return {
       isOpenNow: false,
       todayCloseFmt: "CERRADO",
-      statusEs: `Cerrado en ${dispEs}: ${prevTailEs}permanecemos cerrados todo el día por ${hName}.${reopenEs}`,
-      statusEn: `Closed at ${dispEn}: ${prevTailEn}we are closed all day for ${hName}.${reopenEn}`,
+      statusEs: `Cerrado en ${dispEs}: ${prevTailEs}permanecemos cerrados todo el día por ${hNameEs}.${reopenEs}`,
+      statusEn: `Closed at ${dispEn}: ${prevTailEn}we are closed all day for ${hNameEn}.${reopenEn}`,
       closedPromptEs: canonicalClosed
         ? canonicalClosed.promptEs
         : prevJustClosedInfo
-          ? `En este momento ya cerramos; el turno de ${prevDayEs} ${prevJustClosedInfo.phraseEs} y hoy permanecemos cerrados por ${hName}. ¿En qué te ayudo hoy?`
-          : `En este momento estamos cerrados por ${hName}. ¿En qué te ayudo hoy?`,
+          ? `En este momento ya cerramos; el turno de ${prevDayEs} ${prevJustClosedInfo.phraseEs} y hoy permanecemos cerrados por ${hNameEs}. ¿En qué te ayudo hoy?`
+          : `En este momento estamos cerrados por ${hNameEs}. ¿En qué te ayudo hoy?`,
       closedPromptEn: canonicalClosed
         ? canonicalClosed.promptEn
         : prevJustClosedInfo
-          ? `We are currently closed; our ${prevDayEn} shift ${prevJustClosedInfo.phraseEn} and we are closed today for ${hName}. How can I help you today?`
-          : `We are currently closed for ${hName}. How can I help you today?`
+          ? `We are currently closed; our ${prevDayEn} shift ${prevJustClosedInfo.phraseEn} and we are closed today for ${hNameEn}. How can I help you today?`
+          : `We are currently closed for ${hNameEn}. How can I help you today?`
     }
   }
 
@@ -1121,11 +1247,11 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
       isStore6DriveThruOnlyNow: isDtOnlyNow,
       minutesUntilClose: minsUntilClose,
       todayCloseFmt: closeFmt,
-      statusEs: todaySched.isSpecial && todaySched.holidayName
-        ? `Abierto en este momento en ${dispEs}; hoy ${todayDayEs} (${todaySched.holidayName}) tenemos horario especial de ${openFmt} a ${closeFmt}${s6NoteEs}.`
+      statusEs: todaySched.isSpecial && todaySched.holidayNameEs
+        ? `Abierto en este momento en ${dispEs}; hoy ${todayDayEs} (${todaySched.holidayNameEs}) tenemos horario especial de ${openFmt} a ${closeFmt}${s6NoteEs}.`
         : `Abierto en este momento en ${dispEs}; hoy ${todayDayEs} nuestro horario es de ${openFmt} a ${closeFmt}${s6NoteEs}.`,
-      statusEn: todaySched.isSpecial && todaySched.holidayName
-        ? `Currently open at ${dispEn}; today (${todayDayEn}, ${todaySched.holidayName}) our special holiday hours are ${openFmt} to ${closeFmt}${s6NoteEn}.`
+      statusEn: todaySched.isSpecial && todaySched.holidayNameEn
+        ? `Currently open at ${dispEn}; today (${todayDayEn}, ${todaySched.holidayNameEn}) our special holiday hours are ${openFmt} to ${closeFmt}${s6NoteEn}.`
         : `Currently open at ${dispEn}; today's (${todayDayEn}) hours are ${openFmt} to ${closeFmt}${s6NoteEn}.`,
       closedPromptEs: "",
       closedPromptEn: ""
@@ -1156,11 +1282,11 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
     return {
       isOpenNow: false,
       todayCloseFmt: closeFmt,
-      statusEs: todaySched.isSpecial && todaySched.holidayName
-        ? `Cerrado en este momento en ${dispEs}; hoy ${todayDayEs} (${todaySched.holidayName}) abrimos en horario especial ${atTimeEsBridge(openFmt)} y cerramos ${atTimeEsBridge(closeFmt)}.`
+      statusEs: todaySched.isSpecial && todaySched.holidayNameEs
+        ? `Cerrado en este momento en ${dispEs}; hoy ${todayDayEs} (${todaySched.holidayNameEs}) abrimos en horario especial ${atTimeEsBridge(openFmt)} y cerramos ${atTimeEsBridge(closeFmt)}.`
         : `Cerrado en este momento en ${dispEs}; hoy ${todayDayEs} abrimos ${atTimeEsBridge(openFmt)} y cerramos ${atTimeEsBridge(closeFmt)}.`,
-      statusEn: todaySched.isSpecial && todaySched.holidayName
-        ? `Currently closed at ${dispEn}; today (${todayDayEn}, ${todaySched.holidayName}) we open with special hours at ${openFmt} and close at ${closeFmt}.`
+      statusEn: todaySched.isSpecial && todaySched.holidayNameEn
+        ? `Currently closed at ${dispEn}; today (${todayDayEn}, ${todaySched.holidayNameEn}) we open with special hours at ${openFmt} and close at ${closeFmt}.`
         : `Currently closed at ${dispEn}; today (${todayDayEn}) we open at ${openFmt} and close at ${closeFmt}.`,
       closedPromptEs: canonicalBefore
         ? canonicalBefore.promptEs
@@ -1171,7 +1297,7 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
     }
   }
 
-  // Ya cerró por hoy: mirar horario REAL de mañana (+1 día, y +2 si mañana está cerrado todo el día como Navidad)
+  // Ya cerró por hoy: mirar horario REAL de mañana (+1 día, y +2 si mañana está cerrado todo el día como Viernes Santo o Navidad)
   const tomorrowDateStr = addBridgeUtcDays(pt.dateStr, 1)
   const tomorrowDow = (pt.dayOfWeek + 1) % 7
   const tomorrowSched = resolveBridgeDaySchedule(storeIdNum, byDay[tomorrowDow], tomorrowDateStr, specialHours)
@@ -1198,28 +1324,33 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
       })
     : null
 
+  const tomHolEs = tomorrowSched.holidayNameEs
+  const tomHolEn = tomorrowSched.holidayNameEn
   const statusReopenEs = tomorrowSched.isClosedAllDay
-    ? ` Mañana permanecemos cerrados${tomorrowSched.holidayName ? ` por ${tomorrowSched.holidayName}` : ""}${nextOpenAfter ? ` y reanudamos servicio el ${nextOpenAfter.dayEs} ${atTimeEsBridge(nextOpenAfter.openFmt)}` : ""}.`
+    ? ` Mañana permanecemos cerrados${tomHolEs ? ` por ${tomHolEs}` : ""}${nextOpenAfter ? ` y reanudamos servicio el ${nextOpenAfter.dayEs} ${atTimeEsBridge(nextOpenAfter.openFmt)}` : ""}.`
     : nextOpenAfter
       ? ` Mañana ${nextOpenAfter.dayEs} abrimos ${atTimeEsBridge(nextOpenAfter.openFmt)}.`
       : ""
   const statusReopenEn = tomorrowSched.isClosedAllDay
-    ? ` We are closed tomorrow${tomorrowSched.holidayName ? ` for ${tomorrowSched.holidayName}` : ""}${nextOpenAfter ? ` and reopen ${nextOpenAfter.dayEn} at ${nextOpenAfter.openFmt}` : ""}.`
+    ? ` We are closed tomorrow${tomHolEn ? ` for ${tomHolEn}` : ""}${nextOpenAfter ? ` and reopen ${nextOpenAfter.dayEn} at ${nextOpenAfter.openFmt}` : ""}.`
     : nextOpenAfter
       ? ` We reopen tomorrow (${nextOpenAfter.dayEn}) at ${nextOpenAfter.openFmt}.`
       : ""
 
+  const nonCanonicalClosedEs = tomorrowSched.isClosedAllDay
+    ? `En este momento ya cerramos por hoy (cerramos ${atTimeEsBridge(closeFmt)}); mañana permanecemos cerrados${tomHolEs ? ` por ${tomHolEs}` : ""}${nextOpenAfter ? ` y reanudamos servicio el ${nextOpenAfter.dayEs} ${atTimeEsBridge(nextOpenAfter.openFmt)}` : ""}. ¿En qué te ayudo hoy?`
+    : `En este momento ya cerramos por hoy (cerramos ${atTimeEsBridge(closeFmt)}).${nextOpenAfter ? ` Mañana ${nextOpenAfter.dayEs} abrimos ${atTimeEsBridge(nextOpenAfter.openFmt)}.` : ""} ¿En qué te ayudo hoy?`
+  const nonCanonicalClosedEn = tomorrowSched.isClosedAllDay
+    ? `We are currently closed for the night (closed at ${closeFmt}); we remain closed tomorrow${tomHolEn ? ` for ${tomHolEn}` : ""}${nextOpenAfter ? `, and we reopen ${nextOpenAfter.dayEn} at ${nextOpenAfter.openFmt}` : ""}. How can I help you today?`
+    : `We are currently closed for the night (closed at ${closeFmt}).${nextOpenAfter ? ` We reopen tomorrow at ${nextOpenAfter.openFmt}.` : ""} How can I help you today?`
+
   return {
     isOpenNow: false,
     todayCloseFmt: closeFmt,
-    statusEs: `Cerrado en este momento en ${dispEs}; hoy ${todayDayEs}${todaySched.holidayName ? ` (${todaySched.holidayName})` : ""} cerramos ${atTimeEsBridge(closeFmt)}.${statusReopenEs}`,
-    statusEn: `Currently closed at ${dispEn}; today (${todayDayEn}${todaySched.holidayName ? `, ${todaySched.holidayName}` : ""}) we closed at ${closeFmt}.${statusReopenEn}`,
-    closedPromptEs: canonicalAfter
-      ? canonicalAfter.promptEs
-      : `En este momento ya cerramos por hoy (cerramos ${atTimeEsBridge(closeFmt)}).${nextOpenAfter ? ` Mañana ${nextOpenAfter.dayEs} abrimos ${atTimeEsBridge(nextOpenAfter.openFmt)}.` : ""} ¿En qué te ayudo hoy?`,
-    closedPromptEn: canonicalAfter
-      ? canonicalAfter.promptEn
-      : `We are currently closed for the night (closed at ${closeFmt}).${nextOpenAfter ? ` We reopen tomorrow at ${nextOpenAfter.openFmt}.` : ""} How can I help you today?`
+    statusEs: `Cerrado en este momento en ${dispEs}; hoy ${todayDayEs}${todaySched.holidayNameEs ? ` (${todaySched.holidayNameEs})` : ""} cerramos ${atTimeEsBridge(closeFmt)}.${statusReopenEs}`,
+    statusEn: `Currently closed at ${dispEn}; today (${todayDayEn}${todaySched.holidayNameEn ? `, ${todaySched.holidayNameEn}` : ""}) we closed at ${closeFmt}.${statusReopenEn}`,
+    closedPromptEs: canonicalAfter ? canonicalAfter.promptEs : nonCanonicalClosedEs,
+    closedPromptEn: canonicalAfter ? canonicalAfter.promptEn : nonCanonicalClosedEn
   }
 }
 
@@ -1246,6 +1377,8 @@ type BridgeResolvedDayInfo = {
   isClosedAllDay: boolean
   isSpecial: boolean
   holidayName: string | null
+  holidayNameEs: string | null
+  holidayNameEn: string | null
   holidayKey: BridgeOfficialHolidayKey | null
   openFmt: string
   closeFmt: string
@@ -1298,15 +1431,15 @@ function buildBridgeResolvedDayInfo(
   const prefixEn = relTagEn ? `${relTagEn} ${dayEn} ${dateStr}` : `${dayEn} ${dateStr}`
 
   if (sched.isClosedAllDay) {
-    const hTagEs = sched.holidayName ? ` [FESTIVO: ${sched.holidayName}]` : ""
-    const hTagEn = sched.holidayName ? ` [HOLIDAY: ${sched.holidayName}]` : ""
+    const hTagEs = sched.holidayNameEs ? ` [FESTIVO: ${sched.holidayNameEs}]` : ""
+    const hTagEn = sched.holidayNameEn ? ` [HOLIDAY: ${sched.holidayNameEn}]` : ""
     summaryEs = `${prefixEs}${hTagEs}: CERRADO TODO EL DÍA`
     summaryEn = `${prefixEn}${hTagEn}: CLOSED ALL DAY`
   } else {
     const isEarlyClose = sched.isSpecial && sched.close === "16:00"
     const isLateOpen = sched.isSpecial && sched.open === "11:00" && sched.close !== "16:00"
-    const hTagEs = sched.isSpecial && sched.holidayName ? ` [FESTIVO ESPECIAL: ${sched.holidayName}]` : ""
-    const hTagEn = sched.isSpecial && sched.holidayName ? ` [SPECIAL HOLIDAY: ${sched.holidayName}]` : ""
+    const hTagEs = sched.isSpecial && sched.holidayNameEs ? ` [FESTIVO ESPECIAL: ${sched.holidayNameEs}]` : ""
+    const hTagEn = sched.isSpecial && sched.holidayNameEn ? ` [SPECIAL HOLIDAY: ${sched.holidayNameEn}]` : ""
     const extraNotesEs: string[] = []
     const extraNotesEn: string[] = []
     if (isEarlyClose) {
@@ -1342,7 +1475,9 @@ function buildBridgeResolvedDayInfo(
     relTagEn,
     isClosedAllDay: sched.isClosedAllDay,
     isSpecial: sched.isSpecial,
-    holidayName: sched.holidayName,
+    holidayName: sched.holidayNameEs,
+    holidayNameEs: sched.holidayNameEs,
+    holidayNameEn: sched.holidayNameEn,
     holidayKey: sched.holidayKey,
     openFmt,
     closeFmt,
@@ -1371,7 +1506,7 @@ function buildBridgeUpcomingHolidays(
   store: any,
   specialHours: any[],
   pt = getPacificNow(),
-  daysAhead = 150
+  daysAhead = 365
 ): BridgeResolvedDayInfo[] {
   const byDay = normalizeBridgeWeeklyMap(store?.weekly_hours)
   const storeIdNum = Number(store?.id)
@@ -1408,10 +1543,62 @@ function resolveBridgeRequestedDateInfo(
     const offset = Math.round((dt.getTime() - new Date(`${pt.dateStr}T12:00:00Z`).getTime()) / 86400000)
     return buildBridgeResolvedDayInfo(Number(store?.id), byDay, raw, dow, offset, specialHours, getStoreDiningEarlyCloseMinutes(store))
   }
-  const norm = normalizeSearch(raw)
+  const norm = normalizeSearch(raw.replace(/_/g, " "))
+    .replace(/(?<=[a-z0-9])['’](?=[a-z0-9])/gi, "")
+    .replace(/[/\-+&]/g, " ")
+    .replace(/[¿?¡!.,;:()"'’]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
   if (/^(today|hoy)$/.test(norm)) return next7Days[0] || null
   if (/^(tomorrow|manana)$/.test(norm)) return next7Days[1] || null
   if (/^(day after tomorrow|pasado manana)$/.test(norm)) return next7Days[2] || null
+
+  // Evaluar festivos y Domingo de Pascua ANTES de weekdayAliases para que "black friday",
+  // "good friday", "viernes santo" y "easter sunday" nunca hagan match prematuro con "friday"/"viernes"/"sunday".
+  const holidayKeyAliases: Array<{ re: RegExp; key: BridgeOfficialHolidayKey }> = [
+    { re: /\b(black friday|day after thanksgiving|despues de thanksgiving|despues de accion de gracias|viernes despues de thanksgiving|viernes despues de accion de gracias)\b/, key: "day_after_thanksgiving" },
+    { re: /\b(thanksgiving|accion de gracias)\b/, key: "thanksgiving" },
+    { re: /\b(christmas eve|nochebuena|24 de diciembre|24 de dic|december 24(?:th)?|dec 24(?:th)?)\b/, key: "christmas_eve" },
+    { re: /\b(christmas day|christmas|navidad|25 de diciembre|25 de dic|december 25(?:th)?|dec 25(?:th)?)\b/, key: "christmas_day" },
+    { re: /\b(new years? eve|fin de ano|vispera de ano nuevo|31 de diciembre|31 de dic|december 31(?:st)?|dec 31(?:st)?)\b/, key: "new_years_eve" },
+    { re: /\b(new years? day|new year|ano nuevo|1 de enero|1 de ene|primero de enero|1ro de enero|first of january|january 1(?:st)?|jan 1(?:st)?)\b/, key: "new_years_day" },
+    { re: /\b(good friday|viernes santo)\b/, key: "good_friday" }
+  ]
+  for (const h of holidayKeyAliases) {
+    if (h.re.test(norm)) {
+      const hit = upcomingHolidays.find((u) => u.holidayKey === h.key)
+      if (hit) return hit
+      const fullYearHolidays = buildBridgeUpcomingHolidays(store, specialHours, pt, 365)
+      return fullYearHolidays.find((u) => u.holidayKey === h.key) || null
+    }
+  }
+
+  // Domingo de Pascua / Easter Sunday: operamos en horario regular
+  if (/\b(pascua|domingo de pascua|easter(?:\s+sunday)?)\b/.test(norm)) {
+    const fromYear = Number(pt.dateStr.slice(0, 4))
+    let easterDate = computeBridgeEasterDateStr(fromYear)
+    if (easterDate && easterDate < pt.dateStr) {
+      easterDate = computeBridgeEasterDateStr(fromYear + 1)
+    }
+    if (easterDate) {
+      const byDay = normalizeBridgeWeeklyMap(store?.weekly_hours)
+      const dt = new Date(`${easterDate}T12:00:00Z`)
+      const dow = dt.getUTCDay()
+      const offset = Math.round((dt.getTime() - new Date(`${pt.dateStr}T12:00:00Z`).getTime()) / 86400000)
+      const entry = buildBridgeResolvedDayInfo(Number(store?.id), byDay, easterDate, dow, offset, specialHours, getStoreDiningEarlyCloseMinutes(store))
+      if (!entry.isSpecial) {
+        return {
+          ...entry,
+          holidayName: "Domingo de Pascua (horario regular)",
+          holidayNameEs: "Domingo de Pascua (horario regular)",
+          holidayNameEn: "Easter Sunday (regular hours)",
+          summaryEs: `${entry.summaryEs} (Domingo de Pascua: operamos en horario regular)`,
+          summaryEn: `${entry.summaryEn} (Easter Sunday: we operate regular hours)`
+        }
+      }
+      return entry
+    }
+  }
 
   const weekdayAliases: Array<{ re: RegExp; dow: number }> = [
     { re: /\b(domingo|sunday|sun)\b/, dow: 0 },
@@ -1427,21 +1614,6 @@ function resolveBridgeRequestedDateInfo(
       return next7Days.find((d) => d.offset >= 1 && d.dow === w.dow) || next7Days.find((d) => d.dow === w.dow) || null
     }
   }
-
-  const holidayKeyAliases: Array<{ re: RegExp; key: BridgeOfficialHolidayKey }> = [
-    { re: /\b(black friday|day after thanksgiving|despues de thanksgiving|despues de accion de gracias)\b/, key: "day_after_thanksgiving" },
-    { re: /\b(thanksgiving|accion de gracias)\b/, key: "thanksgiving" },
-    { re: /\b(christmas eve|nochebuena|24 de dic|dec 24)\b/, key: "christmas_eve" },
-    { re: /\b(christmas|navidad|25 de dic|dec 25)\b/, key: "christmas_day" },
-    { re: /\b(new year'?s? eve|fin de ano|31 de dic|dec 31)\b/, key: "new_years_eve" },
-    { re: /\b(new year|ano nuevo|1 de ene|jan 1)\b/, key: "new_years_day" },
-    { re: /\b(good friday|viernes santo)\b/, key: "good_friday" }
-  ]
-  for (const h of holidayKeyAliases) {
-    if (h.re.test(norm)) {
-      return upcomingHolidays.find((u) => u.holidayKey === h.key) || null
-    }
-  }
   return null
 }
 
@@ -1452,7 +1624,11 @@ function compactWeeklySummary(weeklyHours: any[]): string {
   const map: Record<number, string> = {}
   for (const d of weeklyHours) {
     if (d && typeof d.day === "number") {
-      map[d.day] = `${fmt12h(d.open)}-${fmt12h(d.close)}`
+      const isClosedSlot =
+        d.is_closed === true ||
+        /^(closed|cerrad[oa]|off)$/i.test(String(d.open || "").trim()) ||
+        /^(closed|cerrad[oa]|off)$/i.test(String(d.close || "").trim())
+      map[d.day] = isClosedSlot ? "Cerrado" : `${fmt12h(d.open)}-${fmt12h(d.close)}`
     }
   }
   return ordered
@@ -3519,7 +3695,7 @@ async function buildBridgeSystemPromptAndData(
   const schedEval = evaluateStoreSchedule(store, specialHours, pt)
   const greetings = buildInitialGreetingTexts(store, lang, schedEval, true)
   const next7Days = buildBridgeEffectiveNext7Days(store, specialHours, pt)
-  const upcomingHolidays = buildBridgeUpcomingHolidays(store, specialHours, pt, 150)
+  const upcomingHolidays = buildBridgeUpcomingHolidays(store, specialHours, pt, 365)
   const next7PrimaryLines = next7Days
     .slice(0, 3)
     .map((d) => `     * ${d.isSpecial ? "⚠️ " : ""}${lang === "en" ? d.summaryEn : d.summaryEs}`)
@@ -3533,7 +3709,8 @@ async function buildBridgeSystemPromptAndData(
     .map((h) => {
       const rel = h.relTagEs ? ` [${lang === "en" ? h.relTagEn : h.relTagEs}]` : ""
       const hrs = h.isClosedAllDay ? (lang === "en" ? "CLOSED ALL DAY" : "CERRADO TODO EL DÍA") : `${h.openFmt}-${h.closeFmt}`
-      return `${h.dateStr}${rel} (${h.holidayName || "Festivo"}): ${hrs}`
+      const hLbl = (lang === "en" ? h.holidayNameEn : h.holidayNameEs) || h.holidayName || (lang === "en" ? "Holiday" : "Festivo")
+      return `${h.dateStr}${rel} (${hLbl}): ${hrs}`
     })
     .join(" | ")
 
@@ -3651,8 +3828,8 @@ async function buildBridgeSystemPromptAndData(
       : "",
     `   - **CALENDARIO REAL DE LOS PRÓXIMOS 7 DÍAS (FESTIVOS YA APLICADOS — PRIORIDAD ABSOLUTA SOBRE HORARIO SEMANAL REGULAR)**:\n${next7PrimaryLines}\n     * Resto de la semana: ${next7RestCompact}`,
     `   - **REGLA CRÍTICA DE HORARIOS POR DÍA**: Si preguntan por "mañana", "pasado mañana", "el jueves", "el viernes" o cualquier día de esta semana (AUNQUE NO MENCIONEN el nombre del festivo), responde SIEMPRE con el horario del **CALENDARIO REAL DE LOS PRÓXIMOS 7 DÍAS** de arriba (JAMÁS uses el horario semanal regular para una fecha marcada con ⚠️ FESTIVO ESPECIAL).`,
-    `   - Próximos festivos con fecha exacta: ${upcomingHolidaysExactLine || "Cerrado Viernes Santo y Navidad (25 dic); cierra 4:00 PM Thanksgiving, 24 dic y 31 dic; abre 11:00 AM 1 ene y Black Friday."}`,
-    `   - Horario semanal regular (SOLO días SIN festivo): ${compactWeeklySummary(store.weekly_hours)}. Desayunos en las 15 tiendas: apertura a **2:00 PM** (${pt.isBreakfastOpen && schedEval.isOpenNow ? "DISPONIBLES AHORA" : "YA TERMINARON HOY"}). **Café de Olla tradicional, Café Regular (16 oz) y Champurrado (16 oz y Caja 96 oz) TODO EL DÍA**.`,
+    `   - **REGLA MAESTRA DE LOS 7 FESTIVOS OFICIALES (LAS 15 SUCURSALES)**: Solo modificamos horario 7 fechas al año: **Cerrado todo el día** en Viernes Santo y Navidad (25 dic); **cierre temprano 4:00 PM** (apertura regular; en #6 Comedor y Drive-Thru cierran juntos a las 4:00 PM) en Thanksgiving, Nochebuena (24 dic) y Fin de Año (31 dic); **apertura tarde 11:00 AM** (cierre regular) en Año Nuevo (1 ene) y Black Friday (viernes después de Thanksgiving). **Todos los demás festivos** (Pascua/Easter, Cinco de Mayo, Día de las Madres, 4 de Julio, Labor Day) **abren en horario regular**. Próximas fechas exactas: ${upcomingHolidaysExactLine || "ver regla maestra anterior."}`,
+    `   - Horario semanal regular (SOLO días SIN festivo): ${compactWeeklySummary(store.weekly_hours)}. Desayunos en las 15 tiendas: apertura a **2:00 PM** (${(schedEval as any).todayCloseFmt === "CERRADO" ? "SUCURSAL CERRADA TODO EL DÍA HOY" : pt.isBreakfastOpen && schedEval.isOpenNow ? "DISPONIBLES AHORA" : pt.isBreakfastOpen ? "DISPONIBLES DESDE LA APERTURA DE LA TIENDA HASTA LAS 2:00 PM (NO decir que ya terminaron por hoy)" : "YA TERMINARON HOY"}). **Café de Olla tradicional, Café Regular (16 oz) y Champurrado (16 oz y Caja 96 oz) TODO EL DÍA**.`,
     `5. DRIVE-THRU, EBT Y OTRAS SUCURSALES:`,
     `   - Aquí: ${store.has_drive_thru ? "SÍ tenemos Drive-Thru." : "NO tenemos Drive-Thru (solo comedor y mostrador)."} Las 6 con Drive-Thru: West Covina (#3), Los Ángeles Central y Washington (#6), La Puente (#10), Norwalk (#12), Lynwood (#14) y South Gate (#15).`,
     `   - EBT CalFresh aquí: ${config.accepts_ebt ? (store.has_drive_thru ? "SÍ aceptamos EBT ÚNICAMENTE adentro en el mostrador del comedor; JAMÁS por Drive-Thru." : "SÍ aceptamos EBT aquí adentro en el mostrador del comedor (esta sucursal NO tiene Drive-Thru — prohibido mencionar Drive-Thru aquí).") : "NO aceptamos EBT aquí (#1 Rialto y #9 Santa Ana no aceptan EBT); sí efectivo, tarjetas y Apple/Google Pay."}`,
@@ -6081,7 +6258,7 @@ async function executeLiveTool(params: {
 
   if (toolName === "get_store_hours_and_status") {
     const next7Days = buildBridgeEffectiveNext7Days(store, specialHours, pt)
-    const upcomingHolidays = buildBridgeUpcomingHolidays(store, specialHours, pt, 150)
+    const upcomingHolidays = buildBridgeUpcomingHolidays(store, specialHours, pt, 365)
     const requestedDateSchedule = resolveBridgeRequestedDateInfo(
       toolArgs?.requested_date ? String(toolArgs.requested_date) : null,
       store,
@@ -6129,7 +6306,7 @@ async function executeLiveTool(params: {
           dayEn: d.dayEn,
           relTag: lang === "en" ? d.relTagEn : d.relTagEs,
           isSpecialHoliday: d.isSpecial,
-          holidayName: d.holidayName,
+          holidayName: lang === "en" ? d.holidayNameEn : d.holidayNameEs,
           isClosedAllDay: d.isClosedAllDay,
           open: d.openFmt,
           close: d.closeFmt,
@@ -6142,7 +6319,7 @@ async function executeLiveTool(params: {
           dayEs: h.dayEs,
           dayEn: h.dayEn,
           relTag: lang === "en" ? h.relTagEn : h.relTagEs,
-          holidayName: h.holidayName,
+          holidayName: lang === "en" ? h.holidayNameEn : h.holidayNameEs,
           isClosedAllDay: h.isClosedAllDay,
           open: h.openFmt,
           close: h.closeFmt,
@@ -9052,7 +9229,7 @@ Deno.serve(async (req: Request) => {
     JSON.stringify({
       ok: true,
       service: "tacos-gavilan-phone-live-bridge",
-      version: "v30",
+      version: "v40",
       model: "gemini-4-live",
       voice: "Kore",
       region: "us-west-1"

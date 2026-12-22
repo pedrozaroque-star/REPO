@@ -1638,6 +1638,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (window.__tgHolidayEngine && typeof window.__tgHolidayEngine.syncUI === 'function') {
             window.__tgHolidayEngine.syncUI();
         }
+
+        // Live update nearest store badge & open store details modal if active
+        if (typeof window._tgRefreshNearestLabel === 'function') {
+            window._tgRefreshNearestLabel();
+        }
+        if (typeof window._tgRefreshStoreModal === 'function') {
+            window._tgRefreshStoreModal();
+        }
     };
 
     const langToggleBtn = document.getElementById('lang-toggle');
@@ -1914,6 +1922,33 @@ document.addEventListener('DOMContentLoaded', () => {
             }
     ];
 
+    const formatCustomerCityLabel = (city, lang) => {
+        if (!city) return '';
+        return (lang === 'es' && city === 'Los Angeles') ? 'Los Ángeles' : city;
+    };
+
+    const formatCustomerCrossStreets = (crossStreets, lang) => {
+        if (!crossStreets) return '';
+        return lang === 'es' ? crossStreets.replace(/\s*&\s*/g, ' y ') : crossStreets;
+    };
+
+    const getCustomerStoreShortLabel = (loc, lang) => {
+        if (!loc) return '';
+        const isEs = lang === 'es';
+        const conciseNameMap = isEs
+            ? {
+                'la-central': 'Los Ángeles (Central y Washington)',
+                'la-broadway': 'Los Ángeles (Vernon y Broadway)',
+                'slauson': 'Los Ángeles (Slauson y Broadway)'
+            }
+            : {
+                'la-central': 'Los Angeles (Central & Washington)',
+                'la-broadway': 'Los Angeles (Vernon & Broadway)',
+                'slauson': 'Los Angeles (Slauson & Broadway)'
+            };
+        return conciseNameMap[loc.slug] || formatCustomerCityLabel(loc.city || loc.name, lang);
+    };
+
     const buildPopupContent = (loc, distance) => {
         const isEs = currentLang === 'es';
         const hasDist = (distance !== null && distance !== undefined && !isNaN(distance));
@@ -1951,10 +1986,21 @@ document.addEventListener('DOMContentLoaded', () => {
             const popupHoliday = (window.__tgHolidayEngine && loc.slug)
                 ? window.__tgHolidayEngine.getStoreHolidayInfo(loc.slug, currentLang)
                 : null;
+            const popupHolidayMetaParts = popupHoliday
+                ? [popupHoliday.statusLabel, popupHoliday.subNote].filter(Boolean)
+                : [];
             const popupHolidayMarkup = popupHoliday ? `
-                <div class="map-popup-hour-line is-holiday">
-                    <span class="map-popup-hour-day">${popupHoliday.dayLabel}</span>
-                    <span class="map-popup-hour-time">${popupHoliday.timeRange}</span>
+                <div class="map-popup-hour-line is-holiday${popupHoliday.isClosedAllDay && !popupHoliday.isOpen ? ' is-closed-day' : ''}">
+                    <div class="map-popup-holiday-top">
+                        <span class="map-popup-hour-day">${popupHoliday.dayLabel}</span>
+                        <span class="map-popup-hour-time">${popupHoliday.timeRange}</span>
+                    </div>
+                    ${popupHolidayMetaParts.length > 0 ? `
+                        <div class="map-popup-holiday-meta ${popupHoliday.isOpen ? 'is-open' : 'is-closed'}">
+                            <span class="tg-holiday-status-dot" aria-hidden="true"></span>
+                            <span>${popupHolidayMetaParts.join(' · ')}</span>
+                        </div>
+                    ` : ''}
                 </div>
             ` : '';
             const rowsMarkup = popupHolidayMarkup + catalogMeta.rows.map(r => `
@@ -1978,12 +2024,14 @@ document.addEventListener('DOMContentLoaded', () => {
                </div>`
             : '';
 
-        const titleHtml = loc.crossStreets
+        const displayCity = formatCustomerCityLabel(loc.city || loc.name, currentLang);
+        const displayCross = formatCustomerCrossStreets(loc.crossStreets, currentLang);
+        const titleHtml = displayCross
             ? `<div class="map-popup-header">
-                <div class="map-popup-city">${loc.city || loc.name}</div>
-                <div class="map-popup-cross">${loc.crossStreets}</div>
+                <div class="map-popup-city">${displayCity}</div>
+                <div class="map-popup-cross">${displayCross}</div>
                </div>`
-            : `<div class="map-popup-header"><div class="map-popup-city">${loc.name}</div></div>`;
+            : `<div class="map-popup-header"><div class="map-popup-city">${displayCity}</div></div>`;
 
         return `<div class="map-popup">
             <div class="map-popup-top">
@@ -2027,9 +2075,11 @@ document.addEventListener('DOMContentLoaded', () => {
         const itemsHtml = gavilanLocations.map(loc => {
             const dest = encodeURIComponent(loc.address);
             const dirUrl = `https://www.google.com/maps/dir/?api=1&destination=${dest}`;
-            const headerHtml = loc.crossStreets
-                ? `<h4>${loc.city || loc.name} <span style="color: #FFC72C; font-weight: 700; font-size: 0.88em;">${loc.crossStreets}</span></h4>`
-                : `<h4>${loc.name}</h4>`;
+            const displayCity = formatCustomerCityLabel(loc.city || loc.name, currentLang);
+            const displayCross = formatCustomerCrossStreets(loc.crossStreets, currentLang);
+            const headerHtml = displayCross
+                ? `<h4>${displayCity} <span style="color: #FFC72C; font-weight: 700; font-size: 0.88em;">${displayCross}</span></h4>`
+                : `<h4>${displayCity}</h4>`;
             return `
                 <div class="map-fallback-item">
                     <div class="map-fallback-item-info">
@@ -2370,20 +2420,21 @@ document.addEventListener('DOMContentLoaded', () => {
                         lastNearestTarget = { userLatLng, nearest, nearestMarker, minDist };
                     }
 
-                    if (nearest && nearestInfo && nearestText) {
-                        const conciseNameMap = {
-                            'la-central': 'LA Central',
-                            'la-broadway': 'LA Broadway',
-                            'slauson': 'LA Slauson'
-                        };
-                        const shortLabel = conciseNameMap[nearest.slug] || nearest.city || nearest.name;
+                    const updateNearestBadgeText = () => {
+                        if (!lastNearestTarget || !nearestInfo || !nearestText) return;
+                        const shortLabel = getCustomerStoreShortLabel(lastNearestTarget.nearest, currentLang);
                         nearestText.textContent = currentLang === 'es'
-                            ? `Más cercano: ${shortLabel} (${minDist.toFixed(1)} mi)`
-                            : `Nearest: ${shortLabel} (${minDist.toFixed(1)} mi)`;
+                            ? `Más cercano: ${shortLabel} (${lastNearestTarget.minDist.toFixed(1)} mi)`
+                            : `Nearest: ${shortLabel} (${lastNearestTarget.minDist.toFixed(1)} mi)`;
+                        nearestInfo.setAttribute('title', currentLang === 'es' ? 'Centrar en tienda más cercana' : 'Center on nearest store');
+                    };
+                    window._tgRefreshNearestLabel = updateNearestBadgeText;
+
+                    if (nearest && nearestInfo && nearestText) {
+                        updateNearestBadgeText();
                         nearestInfo.style.display = 'inline-flex';
                         nearestInfo.setAttribute('role', 'button');
                         nearestInfo.setAttribute('tabindex', '0');
-                        nearestInfo.setAttribute('title', currentLang === 'es' ? 'Centrar en tienda más cercana' : 'Center on nearest store');
                     }
 
                     focusNearestOnMap(userLatLng, nearest, nearestMarker, minDist);
@@ -3713,9 +3764,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const container = document.getElementById('store-details-modal-content');
         if (!container) return false;
 
+        const displayCity = formatCustomerCityLabel(loc.city || loc.name, currentLang);
+        const displayCross = formatCustomerCrossStreets(loc.crossStreets, currentLang);
+        const modalImgAlt = displayCross
+            ? `Tacos Gavilan ${displayCity} (${displayCross})`
+            : `Tacos Gavilan ${displayCity}`;
+
         container.innerHTML = `
             <div class="store-modal-banner">
-                <img src="${meta.thumb}" alt="Tacos Gavilan ${loc.name}" loading="eager">
+                <img src="${meta.thumb}" alt="${modalImgAlt}" loading="eager">
                 <button type="button" class="store-modal-close" id="store-details-modal-close" aria-label="${closeLabel}">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
@@ -3723,8 +3780,8 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="store-modal-body">
                 <span class="store-modal-tag">${tagText}</span>
                 <h2 class="store-modal-title" id="store-modal-title">
-                    <span class="store-modal-city">${loc.city}</span>
-                    <span class="store-modal-cross">${loc.crossStreets}</span>
+                    <span class="store-modal-city">${displayCity}</span>
+                    <span class="store-modal-cross">${displayCross}</span>
                 </h2>
                 <div class="store-modal-info-list">
                     <div class="store-modal-info-item">
@@ -3755,6 +3812,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const closeBtn = document.getElementById('store-details-modal-close');
         if (closeBtn) closeBtn.addEventListener('click', closeStoreDetailsModal);
         return true;
+    };
+
+    window._tgRefreshStoreModal = () => {
+        if (activeStoreSlug) {
+            renderStoreDetailsModalContent(activeStoreSlug);
+        }
     };
 
     const openStoreDetailsModal = (slug) => {
@@ -4501,16 +4564,48 @@ document.addEventListener('DOMContentLoaded', () => {
                 background: #f87171;
             }
             .map-popup-hour-line.is-holiday {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 0.22rem;
                 background: rgba(255, 199, 44, 0.14);
                 border: 1px solid rgba(255, 199, 44, 0.42);
                 border-radius: 6px;
-                padding: 0.25rem 0.45rem;
+                padding: 0.3rem 0.45rem;
                 margin-bottom: 0.3rem;
+            }
+            .map-popup-hour-line.is-holiday.is-closed-day {
+                background: rgba(218, 41, 28, 0.18);
+                border-color: rgba(248, 113, 113, 0.5);
+            }
+            .map-popup-holiday-top {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 0.5rem;
+                width: 100%;
             }
             .map-popup-hour-line.is-holiday .map-popup-hour-day,
             .map-popup-hour-line.is-holiday .map-popup-hour-time {
                 color: #FFC72C;
                 font-weight: 800;
+            }
+            .map-popup-hour-line.is-holiday.is-closed-day .map-popup-hour-day,
+            .map-popup-hour-line.is-holiday.is-closed-day .map-popup-hour-time {
+                color: #fecaca;
+            }
+            .map-popup-holiday-meta {
+                display: inline-flex;
+                align-items: center;
+                gap: 0.32rem;
+                font-size: 0.68rem;
+                font-weight: 700;
+                line-height: 1.25;
+            }
+            .map-popup-holiday-meta.is-open {
+                color: #86efac;
+            }
+            .map-popup-holiday-meta.is-closed {
+                color: #fecaca;
             }
         `;
         document.head.appendChild(styleEl);
@@ -4622,9 +4717,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 const pill = document.createElement('div');
                 pill.className = 'tg-home-holiday-pill' + (info.isOpen ? '' : ' is-closed');
                 pill.setAttribute('data-tg-holiday-injected', '1');
-                const pillText = info.isClosedAllDay
-                    ? (info.dayLabel + ': ' + info.timeRange)
-                    : (info.dayLabel + ': ' + info.timeRange + ' · ' + info.statusLabel);
+                const pillText = (info.isOpen && info.isClosedAllDay)
+                    ? (info.dayLabel + ': ' + info.statusLabel + ' · ' + info.timeRange)
+                    : info.isClosedAllDay
+                        ? (info.dayLabel + ': ' + info.timeRange)
+                        : (info.dayLabel + ': ' + info.timeRange + ' · ' + info.statusLabel);
                 pill.innerHTML = '<span class="tg-holiday-status-dot" aria-hidden="true"></span><span>' + pillText + '</span>';
                 nameEl.insertAdjacentElement('afterend', pill);
             }

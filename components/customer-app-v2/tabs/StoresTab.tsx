@@ -21,6 +21,7 @@
 
 import React, { useMemo, useState } from 'react'
 import {
+  Car,
   Check,
   ChevronDown,
   ChevronUp,
@@ -32,7 +33,11 @@ import {
   Phone,
   Search,
 } from 'lucide-react'
-import { getStoreStatusInLA } from '../data/stores'
+import {
+  getLaDateContext,
+  getStoreStatusInLA,
+  resolveEffectiveHolidayWindow,
+} from '../data/stores'
 import type { CustomerAppV2Controller } from '../hooks/useCustomerAppV2'
 import type { DayOfWeekIndex } from '../types'
 import { formatCustomerStoreName, getCustomerStoreCrossStreets } from '@/lib/customer-store-names'
@@ -98,6 +103,7 @@ export function StoresTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
   }, [lang, storeSearchQuery, storesWithDistance])
 
   const dayNames = lang === 'en' ? DAY_NAMES_EN : DAY_NAMES_ES
+  const laNowContext = useMemo(() => getLaDateContext(nowDate), [nowDate])
 
   return (
     <div className="p-4 space-y-3 pb-24">
@@ -184,6 +190,12 @@ export function StoresTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
                     {storeCross && (
                       <span className="text-xs font-extrabold text-[#FFC72C]">{storeCross}</span>
                     )}
+                    {st.hasDriveThru && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[9px] font-black uppercase tracking-wide">
+                        <Car size={10} />
+                        <span>Drive-Thru</span>
+                      </span>
+                    )}
                     {isActive && (
                       <span className="px-2 py-0.5 rounded-full bg-[#FDC82F] text-[#121212] text-[9px] font-black uppercase">
                         {t('mobile_legal.v2_stores_selected_badge')}
@@ -211,28 +223,46 @@ export function StoresTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
                 )}
               </div>
 
-              <div className="flex items-center justify-between text-[11px]">
-                <span
-                  className={`font-black ${
-                    status.isOpen ? 'text-emerald-400' : 'text-amber-400'
-                  }`}
-                >
-                  ● {status.badgeText} · {status.todayHours}
-                </span>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span
+                    className={`font-black ${
+                      status.isDriveThruOnlyNow
+                        ? 'text-sky-300'
+                        : status.isOpen
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
+                    }`}
+                  >
+                    ● {status.badgeText} · {status.todayHours}
+                  </span>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!hoursExpanded) {
-                      trackStoreViewClick(st.id, 'v2_stores_hours')
-                    }
-                    setExpandedHoursStoreId(hoursExpanded ? null : st.id)
-                  }}
-                  className="inline-flex items-center gap-1 text-white/70 hover:text-white font-bold cursor-pointer"
-                >
-                  <Clock size={11} />
-                  <span>{hoursExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!hoursExpanded) {
+                        trackStoreViewClick(st.id, 'v2_stores_hours')
+                      }
+                      setExpandedHoursStoreId(hoursExpanded ? null : st.id)
+                    }}
+                    className="inline-flex items-center gap-1 text-white/70 hover:text-white font-bold cursor-pointer"
+                  >
+                    <Clock size={11} />
+                    <span>{hoursExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}</span>
+                  </button>
+                </div>
+
+                {status.serviceNote ? (
+                  <p className="text-[10px] font-bold text-[#FFC72C]/90 leading-snug">
+                    {status.serviceNote}
+                  </p>
+                ) : st.diningRoomClosesEarlyHours ? (
+                  <p className="text-[10px] text-white/60 leading-snug">
+                    {lang === 'en'
+                      ? 'Dining Room closes 1 hr earlier; Drive-Thru open until close'
+                      : 'Comedor cierra 1 h antes; Drive-Thru abierto hasta el cierre'}
+                  </p>
+                ) : null}
               </div>
 
               {hoursExpanded && (
@@ -242,13 +272,45 @@ export function StoresTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
                   </p>
                   {([1, 2, 3, 4, 5, 6, 0] as DayOfWeekIndex[]).map((dayIdx) => {
                     const win = st.weeklySchedule[dayIdx]
+                    const isTodayRow = dayIdx === laNowContext.dayIndex
+                    const todayEff = isTodayRow
+                      ? resolveEffectiveHolidayWindow(win, laNowContext.todayDateStr)
+                      : null
+                    const isTodayHolidayOverride = Boolean(todayEff?.rule)
+                    const rowHoursText = isTodayHolidayOverride && todayEff
+                      ? lang === 'en'
+                        ? todayEff.accordionLabelEn
+                        : todayEff.accordionLabelEs
+                      : lang === 'en'
+                      ? win.labelEn
+                      : win.labelEs
                     return (
-                      <div key={dayIdx} className="flex justify-between text-white/80">
-                        <span className="font-bold">{dayNames[dayIdx]}</span>
-                        <span>{lang === 'en' ? win.labelEn : win.labelEs}</span>
+                      <div
+                        key={dayIdx}
+                        className={`flex justify-between gap-2 ${
+                          isTodayHolidayOverride
+                            ? 'text-[#FFC72C] font-extrabold'
+                            : isTodayRow
+                            ? 'text-white font-bold'
+                            : 'text-white/80'
+                        }`}
+                      >
+                        <span className="font-bold shrink-0">
+                          {dayNames[dayIdx]}
+                          {isTodayRow ? (lang === 'en' ? ' (Today)' : ' (Hoy)') : ''}
+                        </span>
+                        <span className="text-right">{rowHoursText}</span>
                       </div>
                     )
                   })}
+                  {st.diningRoomClosesEarlyHours && (
+                    <p className="pt-1.5 mt-1 border-t border-white/10 text-[10px] text-[#FFC72C]/90 font-semibold leading-snug">
+                      {status.serviceNote ||
+                        (lang === 'en'
+                          ? 'Note: Dining Room closes 1 hr earlier; Drive-Thru remains open until close (on 4:00 PM holiday early closes, Dining Room & Drive-Thru close together at 4:00 PM).'
+                          : 'Nota: El Comedor cierra 1 h antes; Drive-Thru sigue abierto hasta el cierre (en cierres festivos de 4:00 PM, Comedor y Drive-Thru cierran juntos a las 4:00 PM).')}
+                    </p>
+                  )}
                 </div>
               )}
 

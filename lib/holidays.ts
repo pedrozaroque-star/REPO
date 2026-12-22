@@ -356,6 +356,15 @@ function computeGoodFridayDateStr(year: number): string {
 }
 
 /**
+ * Devuelve la fecha oficial "YYYY-MM-DD" de Domingo de Pascua (Easter Sunday) para cualquier año gregoriano.
+ * Nota operativa: en Domingo de Pascua las 15 sucursales operan en horario regular.
+ */
+export function computeEasterSundayDateStr(year: number): string {
+    if (!Number.isInteger(year) || year < 2020 || year > 2100) return ''
+    return computeGregorianEasterUtc(year).toISOString().slice(0, 10)
+}
+
+/**
  * Calcula el 4.º jueves de noviembre (Thanksgiving) y el viernes inmediato posterior (Day After Thanksgiving) en UTC.
  */
 function computeThanksgivingPair(year: number): { thanksgiving: string; dayAfter: string } {
@@ -516,6 +525,12 @@ export function buildOfficialHolidayClosedGreeting(
     const todayEn = params.todayDayEn || ''
 
     if (params.holidayKey === 'thanksgiving') {
+        if (params.phase === 'closed_all_day') {
+            return {
+                promptEs: `¡Feliz Día de Acción de Gracias! Hoy permanecemos cerrados todo el día por el Día de Acción de Gracias y reanudamos servicio mañana ${nextDayEs || 'viernes'} ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+                promptEn: `Happy Thanksgiving! We are closed all day today for Thanksgiving, and we reopen tomorrow, ${nextDayEn || 'Friday'}, at ${nextOpenFmt}. How can I help you today?`
+            }
+        }
         if (params.phase === 'before_open') {
             return {
                 promptEs: `¡Feliz Día de Acción de Gracias! En este momento nuestra sucursal aún está cerrada; hoy abrimos ${formatAtTimeEs(openFmt)} y cerramos temprano ${formatAtTimeEs(closeFmt)}. ¿En qué te ayudo hoy?`,
@@ -529,6 +544,12 @@ export function buildOfficialHolidayClosedGreeting(
     }
 
     if (params.holidayKey === 'day_after_thanksgiving') {
+        if (params.phase === 'closed_all_day') {
+            return {
+                promptEs: `En este momento permanecemos cerrados todo el día hoy ${todayEs || 'viernes'} y reanudamos servicio mañana ${nextDayEs || 'sábado'} ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+                promptEn: `We are closed all day today, ${todayEn || 'Friday'}, and we reopen tomorrow, ${nextDayEn || 'Saturday'}, at ${nextOpenFmt}. How can I help you today?`
+            }
+        }
         if (params.phase === 'before_open') {
             return {
                 promptEs: `En este momento nuestra sucursal aún está cerrada; hoy ${todayEs || 'viernes'} abrimos en horario especial ${formatAtTimeEs(openFmt)}. ¿En qué te ayudo hoy?`,
@@ -542,6 +563,18 @@ export function buildOfficialHolidayClosedGreeting(
     }
 
     if (params.holidayKey === 'christmas_eve') {
+        if (params.phase === 'closed_all_day') {
+            if (params.tomorrowIsClosedHoliday) {
+                return {
+                    promptEs: `¡Feliz Nochebuena! Hoy permanecemos cerrados todo el día por Nochebuena, mañana permanecemos cerrados por Navidad y reanudamos servicio el ${nextDayEs || 'sábado'} ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+                    promptEn: `Merry Christmas Eve! We are closed all day today for Christmas Eve, we are closed tomorrow for Christmas Day, and we reopen ${nextDayEn || 'Saturday'} at ${nextOpenFmt}. How can I help you today?`
+                }
+            }
+            return {
+                promptEs: `¡Feliz Nochebuena! Hoy permanecemos cerrados todo el día por Nochebuena y reanudamos servicio mañana${nextDayEs ? ` ${nextDayEs}` : ''} ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+                promptEn: `Merry Christmas Eve! We are closed all day today for Christmas Eve, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ''} at ${nextOpenFmt}. How can I help you today?`
+            }
+        }
         if (params.phase === 'before_open') {
             return {
                 promptEs: `¡Feliz Nochebuena! En este momento nuestra sucursal aún está cerrada; hoy abrimos ${formatAtTimeEs(openFmt)} y cerramos temprano ${formatAtTimeEs(closeFmt)}. ¿En qué te ayudo hoy?`,
@@ -555,12 +588,24 @@ export function buildOfficialHolidayClosedGreeting(
             }
         }
         return {
-            promptEs: `¡Feliz Nochebuena! En este momento nuestra sucursal ya está cerrada; hoy cerramos temprano ${formatAtTimeEs(closeFmt)} y mañana ${nextDayEs} abrimos ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
-            promptEn: `Merry Christmas Eve! Our location is currently closed; today we closed early at ${closeFmt}, and we reopen tomorrow, ${nextDayEn}, at ${nextOpenFmt}. How can I help you today?`
+            promptEs: `¡Feliz Nochebuena! En este momento nuestra sucursal ya está cerrada; hoy cerramos temprano ${formatAtTimeEs(closeFmt)} y mañana${nextDayEs ? ` ${nextDayEs}` : ''} abrimos ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+            promptEn: `Merry Christmas Eve! Our location is currently closed; today we closed early at ${closeFmt}, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ''} at ${nextOpenFmt}. How can I help you today?`
         }
     }
 
     if (params.holidayKey === 'christmas_day') {
+        if (params.phase === 'before_open') {
+            return {
+                promptEs: `¡Feliz Navidad! En este momento nuestra sucursal aún está cerrada; hoy por Navidad abrimos en horario especial ${formatAtTimeEs(openFmt)} y cerramos ${formatAtTimeEs(closeFmt)}. ¿En qué te ayudo hoy?`,
+                promptEn: `Merry Christmas! Our location is currently closed; today for Christmas Day we open with special hours at ${openFmt} and close at ${closeFmt}. How can I help you today?`
+            }
+        }
+        if (params.phase === 'after_close') {
+            return {
+                promptEs: `¡Feliz Navidad! En este momento nuestra sucursal ya está cerrada; hoy cerramos ${formatAtTimeEs(closeFmt)} y mañana${nextDayEs ? ` ${nextDayEs}` : ''} abrimos ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+                promptEn: `Merry Christmas! Our location is currently closed; we closed today at ${closeFmt}, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ''} at ${nextOpenFmt}. How can I help you today?`
+            }
+        }
         return {
             promptEs: `¡Feliz Navidad! Hoy permanecemos cerrados todo el día por Navidad y reanudamos servicio mañana ${nextDayEs || 'sábado'} ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
             promptEn: `Merry Christmas! We are closed all day today for Christmas Day, and we reopen tomorrow, ${nextDayEn || 'Saturday'}, at ${nextOpenFmt}. How can I help you today?`
@@ -568,6 +613,12 @@ export function buildOfficialHolidayClosedGreeting(
     }
 
     if (params.holidayKey === 'new_years_eve') {
+        if (params.phase === 'closed_all_day') {
+            return {
+                promptEs: `¡Feliz Año Nuevo! Hoy permanecemos cerrados todo el día por Fin de Año y reanudamos servicio mañana${nextDayEs ? ` ${nextDayEs}` : ''} ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+                promptEn: `Happy New Year's Eve! We are closed all day today for New Year's Eve, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ''} at ${nextOpenFmt}. How can I help you today?`
+            }
+        }
         if (params.phase === 'before_open') {
             return {
                 promptEs: `En este momento nuestra sucursal aún está cerrada; hoy por Fin de Año abrimos ${formatAtTimeEs(openFmt)} y cerramos temprano ${formatAtTimeEs(closeFmt)}. ¿En qué te ayudo hoy?`,
@@ -581,6 +632,12 @@ export function buildOfficialHolidayClosedGreeting(
     }
 
     if (params.holidayKey === 'new_years_day') {
+        if (params.phase === 'closed_all_day') {
+            return {
+                promptEs: `¡Feliz Año Nuevo! Hoy permanecemos cerrados todo el día por Año Nuevo y reanudamos servicio mañana${nextDayEs ? ` ${nextDayEs}` : ''} ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+                promptEn: `Happy New Year! We are closed all day today for New Year's Day, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ''} at ${nextOpenFmt}. How can I help you today?`
+            }
+        }
         if (params.phase === 'before_open') {
             return {
                 promptEs: `¡Feliz Año Nuevo! En este momento nuestra sucursal aún está cerrada; hoy ${todayEs || 'viernes'} abrimos en horario especial ${formatAtTimeEs(openFmt)}. ¿En qué te ayudo hoy?`,
@@ -588,12 +645,24 @@ export function buildOfficialHolidayClosedGreeting(
             }
         }
         return {
-            promptEs: `¡Feliz Año Nuevo! En este momento nuestra sucursal ya está cerrada; hoy cerramos ${formatAtTimeEs(closeFmt)} y mañana ${nextDayEs} abrimos ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
-            promptEn: `Happy New Year! Our location is currently closed; we closed today at ${closeFmt}, and we reopen tomorrow, ${nextDayEn}, at ${nextOpenFmt}. How can I help you today?`
+            promptEs: `¡Feliz Año Nuevo! En este momento nuestra sucursal ya está cerrada; hoy cerramos ${formatAtTimeEs(closeFmt)} y mañana${nextDayEs ? ` ${nextDayEs}` : ''} abrimos ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+            promptEn: `Happy New Year! Our location is currently closed; we closed today at ${closeFmt}, and we reopen tomorrow${nextDayEn ? `, ${nextDayEn},` : ''} at ${nextOpenFmt}. How can I help you today?`
         }
     }
 
     // good_friday
+    if (params.phase === 'before_open') {
+        return {
+            promptEs: `En este momento nuestra sucursal aún está cerrada; hoy por Viernes Santo abrimos en horario especial ${formatAtTimeEs(openFmt)} y cerramos ${formatAtTimeEs(closeFmt)}. ¿En qué te ayudo hoy?`,
+            promptEn: `Our location is currently closed; today for Good Friday we open with special hours at ${openFmt} and close at ${closeFmt}. How can I help you today?`
+        }
+    }
+    if (params.phase === 'after_close') {
+        return {
+            promptEs: `En este momento nuestra sucursal ya está cerrada; hoy cerramos ${formatAtTimeEs(closeFmt)} y mañana ${nextDayEs || 'sábado'} abrimos ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
+            promptEn: `Our location is currently closed; we closed today at ${closeFmt}, and we reopen tomorrow, ${nextDayEn || 'Saturday'}, at ${nextOpenFmt}. How can I help you today?`
+        }
+    }
     return {
         promptEs: `En este momento permanecemos cerrados todo el día por Viernes Santo y reanudamos servicio mañana ${nextDayEs || 'sábado'} ${formatAtTimeEs(nextOpenFmt)}. ¿En qué te ayudo hoy?`,
         promptEn: `We are closed all day today for Good Friday, and we reopen tomorrow, ${nextDayEn || 'Saturday'}, at ${nextOpenFmt}. How can I help you today?`

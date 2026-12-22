@@ -182,14 +182,26 @@ export async function GET(request: Request) {
         // Apply preparation-only holiday multipliers
         const { getHolidayImpact } = await import('@/lib/holidays')
         const holidayImpact = getHolidayImpact(todayStr)
+        const baseGrowthFactor =
+            typeof forecast.growth_factor_applied === 'number' && Number.isFinite(forecast.growth_factor_applied)
+                ? forecast.growth_factor_applied
+                : 1.0
+        const isClosedDay =
+            String(forecast.methodology || '').startsWith('closed') ||
+            (holidayImpact === 'CLOSED' && baseGrowthFactor === 0)
+
         let holidayMultiplier = 1.0
-        if (holidayImpact === 'HIGH') {
+        if (isClosedDay) {
+            holidayMultiplier = 0
+        } else if (holidayImpact === 'HIGH') {
             holidayMultiplier = 1.20 // +20% boost
         } else if (holidayImpact === 'LOW') {
             holidayMultiplier = 0.85 // -15% drop
         }
 
-        const finalGrowthFactor = (forecast.growth_factor_applied || 1.0) * intradayAccelerator * holidayMultiplier
+        const finalGrowthFactor = isClosedDay
+            ? 0
+            : baseGrowthFactor * intradayAccelerator * holidayMultiplier
 
         // Devolvemos sólo los parámetros vitales para el Front-End del preparador
         return NextResponse.json(
@@ -197,6 +209,7 @@ export async function GET(request: Request) {
                 store_id: storeId,
                 target_date: todayStr,
                 growth_factor: finalGrowthFactor,
+                is_closed: isClosedDay,
                 weather_adjustment: forecast.weather_adjustment || false,
                 intraday_factor: intradayAccelerator // Debug info
             },

@@ -48,6 +48,60 @@ const formatTimeForInput = (val: string | null | undefined): string => {
   return val
 }
 
+// Garantiza que weekly_hours siempre contenga los 7 días completos (0=Dom..6=Sáb)
+// soportando formatos legacy (objeto por día, arreglo parcial o string JSON) para evitar crashes en consumidores.
+const ensureComplete7DayWeeklyHours = (
+  rawWeekly: unknown,
+  fallbackOpen?: string | null,
+  fallbackClose?: string | null
+): Array<{ day: number; open: string; close: string }> => {
+  const defOpen = formatTimeForInput(fallbackOpen) || '10:00'
+  const defClose = formatTimeForInput(fallbackClose) || '23:00'
+  const byDay = new Map<number, { open: string; close: string }>()
+
+  let source: unknown = rawWeekly
+  if (typeof source === 'string') {
+    try {
+      source = JSON.parse(source)
+    } catch {
+      source = []
+    }
+  }
+
+  const normalizeSlot = (entry: any) => {
+    const rawOpen = typeof entry?.open === 'string' ? entry.open.trim() : ''
+    const rawClose = typeof entry?.close === 'string' ? entry.close.trim() : ''
+    const open = rawOpen.toUpperCase() === 'CLOSED' ? 'CLOSED' : formatTimeForInput(rawOpen) || defOpen
+    const close = rawClose.toUpperCase() === 'CLOSED' ? 'CLOSED' : formatTimeForInput(rawClose) || defClose
+    return { open, close }
+  }
+
+  if (Array.isArray(source)) {
+    for (const entry of source) {
+      const d = Number(entry?.day)
+      if (Number.isInteger(d) && d >= 0 && d <= 6) {
+        byDay.set(d, normalizeSlot(entry))
+      }
+    }
+  } else if (source && typeof source === 'object') {
+    for (const [k, v] of Object.entries(source as Record<string, any>)) {
+      const d = Number(k)
+      if (Number.isInteger(d) && d >= 0 && d <= 6 && v && typeof v === 'object') {
+        byDay.set(d, normalizeSlot(v))
+      }
+    }
+  }
+
+  return [0, 1, 2, 3, 4, 5, 6].map((day) => {
+    const existing = byDay.get(day)
+    return {
+      day,
+      open: existing?.open || defOpen,
+      close: existing?.close || defClose,
+    }
+  })
+}
+
 export default function TiendasPage() {
   const { t } = useLanguage()
   const [stores, setStores] = useState<any[]>([])
@@ -135,9 +189,9 @@ export default function TiendasPage() {
       hours: '',
       supervisor_name: '',
       is_active: true,
-      opening_time: '',
-      closing_time: '',
-      weekly_hours: [],
+      opening_time: '10:00',
+      closing_time: '23:00',
+      weekly_hours: ensureComplete7DayWeeklyHours([], '10:00', '23:00'),
       latitude: null,
       longitude: null,
       external_id: '',
@@ -161,7 +215,7 @@ export default function TiendasPage() {
       is_active: store.is_active,
       opening_time: store.opening_time || '',
       closing_time: store.closing_time || '',
-      weekly_hours: store.weekly_hours || [],
+      weekly_hours: ensureComplete7DayWeeklyHours(store.weekly_hours, store.opening_time, store.closing_time),
       latitude: store.latitude,
       longitude: store.longitude,
       external_id: store.external_id || '',
@@ -178,6 +232,12 @@ export default function TiendasPage() {
     try {
       const token = localStorage.getItem('teg_token') || ''
 
+      const completeWeeklyHours = ensureComplete7DayWeeklyHours(
+        editingStore.weekly_hours,
+        editingStore.opening_time,
+        editingStore.closing_time
+      )
+
       const payload = {
         id: editingStore.id || undefined,
         name: editingStore.name,
@@ -190,7 +250,7 @@ export default function TiendasPage() {
         is_active: !!editingStore.is_active,
         opening_time: editingStore.opening_time || null,
         closing_time: editingStore.closing_time || null,
-        weekly_hours: editingStore.weekly_hours || null,
+        weekly_hours: completeWeeklyHours,
         latitude: editingStore.latitude,
         longitude: editingStore.longitude,
         external_id: editingStore.external_id || null,

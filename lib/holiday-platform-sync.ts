@@ -32,6 +32,10 @@
  * @notes
  * - Soporta `dryRun: true` para auditar en vivo las 4 plataformas sin mutar ningún dato.
  * - Compatible con años futuros donde 24/25 dic o 31 dic/1 ene caigan en viernes/sábado/domingo/lunes.
+ * - Fix 2026-12-22: `buildUberEatsExpectedHolidayMap` ahora recibe `nowMinutesLA` para conservar la ventana de
+ *   madrugada (`00:00–regPrev.close`, ej. 2:00 AM en #6 LA Central o 1:00 AM en #3/#5/#7/#12/#14) durante el
+ *   mismo día festivo (`h.event_date === todayLA`) mientras dicha madrugada siga activa, y
+ *   `isUberEatsHolidayRecordsEquivalent` evita falsos diffs cuando esa ventana legítima ya transcurrió.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -120,6 +124,18 @@ export function getTodayDateLA(nowDate: Date = new Date()): string {
     const m = parts.find((p) => p.type === 'month')?.value || '01'
     const d = parts.find((p) => p.type === 'day')?.value || '01'
     return `${y}-${m}-${d}`
+}
+
+export function getCurrentMinutesLA(nowDate: Date = new Date()): number {
+    const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Los_Angeles',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+    }).formatToParts(nowDate)
+    const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0')
+    const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
+    return (Number.isFinite(h) ? h % 24 : 0) * 60 + (Number.isFinite(m) ? m : 0)
 }
 
 export function shiftDateUTC(dateStr: string, deltaDays: number): string {
@@ -824,10 +840,62 @@ async function syncDoorDashHolidays(
 export type UberHourRecord = { startTime: string; endTime: string }
 export type UberHolidayMap = Record<string, { hourRecords: UberHourRecord[] }>
 
+export function getAllowedElapsedOvernightRecord(
+    date: string,
+    weekly: Record<number, StoreWeeklyWindow>,
+    holidays: OfficialStoreHolidayRule[],
+    todayLA: string,
+    nowMinutesLA?: number
+): UberHourRecord | null {
+    if (date !== todayLA || nowMinutesLA === undefined) return null
+    const holiday = holidays.find((h) => h.event_date === date)
+    if (!holiday || holiday.is_closed || !holiday.close_time) return null
+    const dow = getDayOfWeekUTC(date)
+    const prevDate = shiftDateUTC(date, -1)
+    const prevDow = (dow + 6) % 7
+    const regPrev = weekly[prevDow]
+    const prevHoliday = getOfficialStoreHolidaySchedule(prevDate)
+    if (!regPrev || prevHoliday || !isAfterMidnightClose(regPrev.close)) return null
+    const prevClose = parseHHMM(regPrev.close)
+    const prevCloseMin = prevClose.hours * 60 + prevClose.minutes
+    if (nowMinutesLA < prevCloseMin) return null
+    return { startTime: '00:00', endTime: normalizeHHMM(regPrev.close) }
+}
+
+function canonicalUberRecords(records?: UberHourRecord[] | null): string {
+    if (!Array.isArray(records)) return '[]'
+    return JSON.stringify(
+        records.map((r) => ({
+            startTime: normalizeHHMM(r?.startTime || '00:00'),
+            endTime: normalizeHHMM(r?.endTime || '00:00'),
+        }))
+    )
+}
+
+export function isUberEatsHolidayRecordsEquivalent(
+    date: string,
+    actualRecords: UberHourRecord[] | null | undefined,
+    expectedRecords: UberHourRecord[],
+    todayLA: string,
+    nowMinutesLA?: number,
+    allowedElapsedOvernightRecord?: UberHourRecord | null
+): boolean {
+    if (!Array.isArray(actualRecords)) return false
+    const actCanon = canonicalUberRecords(actualRecords)
+    const expCanon = canonicalUberRecords(expectedRecords)
+    if (actCanon === expCanon) return true
+    if (date === todayLA && nowMinutesLA !== undefined && allowedElapsedOvernightRecord) {
+        const expWithElapsed = canonicalUberRecords([allowedElapsedOvernightRecord, ...expectedRecords])
+        if (actCanon === expWithElapsed) return true
+    }
+    return false
+}
+
 export function buildUberEatsExpectedHolidayMap(
     weekly: Record<number, StoreWeeklyWindow>,
     holidays: OfficialStoreHolidayRule[],
-    todayLA: string
+    todayLA: string,
+    nowMinutesLA?: number
 ): UberHolidayMap {
     const map: UberHolidayMap = {}
 
@@ -854,9 +922,16 @@ export function buildUberEatsExpectedHolidayMap(
             }
         } else if (h.close_time) {
             const recs: UberHourRecord[] = []
-            // Preserve previous night's late close ONLY for future dates when previous day was regular & spilled past midnight
-            if (h.event_date > todayLA && !prevHoliday && isAfterMidnightClose(regPrev.close)) {
-                recs.push({ startTime: '00:00', endTime: normalizeHHMM(regPrev.close) })
+            // Preserve previous night's late close for future dates AND on todayLA while that overnight shift is still active
+            if (!prevHoliday && isAfterMidnightClose(regPrev.close)) {
+                const prevClose = parseHHMM(regPrev.close)
+                const prevCloseMin = prevClose.hours * 60 + prevClose.minutes
+                const keepOvernight =
+                    h.event_date > todayLA ||
+                    (h.event_date === todayLA && (nowMinutesLA === undefined || nowMinutesLA < prevCloseMin))
+                if (keepOvernight) {
+                    recs.push({ startTime: '00:00', endTime: normalizeHHMM(regPrev.close) })
+                }
             }
             recs.push({ startTime: normalizeHHMM(regToday.open), endTime: normalizeHHMM(h.close_time) })
             map[h.event_date] = { hourRecords: recs }
@@ -876,6 +951,7 @@ async function syncUberEatsHolidays(
     holidays: OfficialStoreHolidayRule[],
     rawCookie: string | null,
     todayLA: string,
+    nowMinutesLA: number,
     dryRun: boolean
 ): Promise<PlatformSyncSummary> {
     const summary: PlatformSyncSummary = {
@@ -935,12 +1011,13 @@ async function syncUberEatsHolidays(
         }
 
         const actualMap: UberHolidayMap = getJson?.data?.holidayHoursMap || {}
-        const expectedMap = buildUberEatsExpectedHolidayMap(st.weekly, holidays, todayLA)
+        const expectedMap = buildUberEatsExpectedHolidayMap(st.weekly, holidays, todayLA, nowMinutesLA)
 
         const diffs: string[] = []
         for (const [date, expVal] of Object.entries(expectedMap)) {
             const actVal = actualMap[date]
-            if (!actVal || JSON.stringify(actVal.hourRecords) !== JSON.stringify(expVal.hourRecords)) {
+            const allowedElapsed = getAllowedElapsedOvernightRecord(date, st.weekly, holidays, todayLA, nowMinutesLA)
+            if (!isUberEatsHolidayRecordsEquivalent(date, actVal?.hourRecords, expVal.hourRecords, todayLA, nowMinutesLA, allowedElapsed)) {
                 diffs.push(`${date}:${JSON.stringify(actVal?.hourRecords || 'MISSING')}->${JSON.stringify(expVal.hourRecords)}`)
             }
         }
@@ -1005,6 +1082,7 @@ export async function syncUpcomingHolidaysAcrossPlatforms(options?: {
     const horizonDays = Math.min(360, Math.max(30, Math.trunc(options?.horizonDays ?? 330)))
     const nowDate = options?.nowDate || new Date()
     const todayLA = getTodayDateLA(nowDate)
+    const nowMinutesLA = getCurrentMinutesLA(nowDate)
     const activePlatforms = new Set<SupportedPlatform>(
         options?.platforms?.length ? options.platforms : ['gbp', 'grubhub', 'doordash', 'ubereats']
     )
@@ -1043,7 +1121,10 @@ export async function syncUpcomingHolidaysAcrossPlatforms(options?: {
         const norm = normalizeWeeklyHours(s.weekly_hours)
         const weekly: Record<number, StoreWeeklyWindow> = {}
         for (let d = 0; d <= 6; d++) {
-            weekly[d] = { open: normalizeHHMM(norm[d].open), close: normalizeHHMM(norm[d].close) }
+            weekly[d] = {
+                open: normalizeHHMM(norm[d]?.open || '10:00'),
+                close: normalizeHHMM(norm[d]?.close || '00:00'),
+            }
         }
         return {
             id: s.id,
@@ -1072,7 +1153,7 @@ export async function syncUpcomingHolidaysAcrossPlatforms(options?: {
         gbp: activePlatforms.has('gbp') ? await syncGbpHolidays(stores, holidays, todayLA, dryRun) : mkSkipped('gbp'),
         grubhub: activePlatforms.has('grubhub') ? await syncGrubhubHolidays(stores, holidays, dryRun) : mkSkipped('grubhub'),
         doordash: activePlatforms.has('doordash') ? await syncDoorDashHolidays(stores, holidays, ddCookie, dryRun) : mkSkipped('doordash'),
-        ubereats: activePlatforms.has('ubereats') ? await syncUberEatsHolidays(stores, holidays, ueCookie, todayLA, dryRun) : mkSkipped('ubereats'),
+        ubereats: activePlatforms.has('ubereats') ? await syncUberEatsHolidays(stores, holidays, ueCookie, todayLA, nowMinutesLA, dryRun) : mkSkipped('ubereats'),
     }
 
     // Determine whether to send preventive email alert (ONLY on real runs, never on dryRun)
