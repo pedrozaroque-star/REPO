@@ -274,6 +274,7 @@ export class KoreNativeTranscriber extends EventEmitter {
   private async connectWebSocket(expectedEpoch: number): Promise<void> {
     if (!this.active || expectedEpoch !== this.connEpoch) return
 
+    let createdSession: Session | null = null
     const session = await this.ai.live.connect({
       model: 'gemini-transcribe-live-1',
       config: {
@@ -291,7 +292,8 @@ export class KoreNativeTranscriber extends EventEmitter {
           this.opts.onLog?.('[Transcriber] Connected to gemini-transcribe-live-1 (es-US/en-US + customVocab)')
         },
         onmessage: (msg) => {
-          if (expectedEpoch !== this.connEpoch || !this.active || this.session !== session) return
+          if (expectedEpoch !== this.connEpoch || !this.active) return
+          if (createdSession && this.session !== createdSession) return
           const sc = msg?.serverContent
           if (!sc) return
 
@@ -327,12 +329,13 @@ export class KoreNativeTranscriber extends EventEmitter {
         onclose: (ev) => {
           if (expectedEpoch !== this.connEpoch) return
           this.opts.onLog?.(`[Transcriber] WS closed (code=${ev?.code ?? '?'} reason=${ev?.reason ?? ''})`)
-          if (this.session === session) this.session = null
+          if (createdSession && this.session === createdSession) this.session = null
           this.scheduleReconnect(expectedEpoch)
         },
       },
     })
 
+    createdSession = session
     if (!this.active || expectedEpoch !== this.connEpoch) {
       try {
         session.close()
