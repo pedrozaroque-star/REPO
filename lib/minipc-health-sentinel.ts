@@ -945,8 +945,10 @@ export function evaluateMiniPcHealth(params: {
     }
 
     // --- ESCENARIO 10: Grabador Shadow & Flujo de Audios Reales en Hora Pico ---
+    // Solo alertar cuando DT_SHADOW_INGEST_ENABLED=true (si Shadow está pausado intencionalmente para ahorro de Gemini, evitar falsas alarmas)
+    const isShadowEnabledByEnv = String(process.env.DT_SHADOW_INGEST_ENABLED || '').trim().toLowerCase() === 'true'
     const isShadowActiveWindow = tw.isDriveThruOpen && !(tw.laHour === 8 && tw.laMinute < 15)
-    if (shadowScheduledToday === true && isShadowActiveWindow) {
+    if (isShadowEnabledByEnv && shadowScheduledToday === true && isShadowActiveWindow) {
       if (shadowRecorderRunning === false || shadowUploaderRunning === false) {
         incidents.push({
           code: 'SHADOW_RECORDER_DOWN',

@@ -37,6 +37,10 @@
  *   cotización de drivers híbridos con ítems propios, detección `multiCarMerged` y captura de acompañantes).
  * - Blindaje `server-db-protection.md` (2026-12-15): caché RAM single-flight de 5 min en `resolveStoreByCode`,
  *   backoff con jitter ante `429/502/503/504` en el pool Gemini, y sanitización de errores internos en respuestas `500`/`502`.
+ * - Interruptor de ahorro Gemini (2026-12-22): pausado por defecto (`DT_SHADOW_INGEST_ENABLED !== 'true'`) para eliminar
+ *   el consumo de ~9–11 h/día de audio en `gemini-4-hydrogen` (~$20+/día). Cuando está pausado devuelve `HTTP 200`
+ *   `{ ok: true, skipped: true, paused: true, reason: 'shadow_ingest_paused' }` (cero reintentos infinitos en la Mini PC,
+ *   cero llamadas a Gemini y cero subidas nuevas a Storage). Para reactivar al entrenar otra tienda, fijar `DT_SHADOW_INGEST_ENABLED=true`.
  */
 
 import { NextResponse } from 'next/server'
@@ -63,6 +67,10 @@ export const maxDuration = 180
 const MAX_AUDIO_BYTES = 4_200_000
 /** Tope de audio subido directo a Storage (~15 min a 16 kHz mono = ~28.8 MB; Gemini inline acepta < 20 MB -> ~10 min). */
 const MAX_DIRECT_STORAGE_AUDIO_BYTES = 19_000_000
+/** Pausado por defecto para proteger saldo Gemini (~$20+/día en audio crudo). Reactivar con DT_SHADOW_INGEST_ENABLED=true. */
+function isShadowIngestEnabled(): boolean {
+  return String(process.env.DT_SHADOW_INGEST_ENABLED || '').trim().toLowerCase() === 'true'
+}
 const TRANSCRIBE_MODELS = [
   'gemini-4-hydrogen',
   'gemini-4-neon',
@@ -337,12 +345,29 @@ export async function POST(request: Request) {
     const rawDur = Number(request.headers.get('x-teg-duration-sec') || '0')
     const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.min(300, Math.round(rawDur)) : 15
 
-    const arrayBuf = await request.arrayBuffer()
-    // Modo directo a Storage (2026-12-19): audios largos (> límite 4.5 MB de Vercel) se suben directo a Supabase
-    // con URL firmada y luego se procesan desde Storage, para que cada carro quede en UN solo WAV sin importar la duración.
     const teMode = (request.headers.get('x-teg-mode') || '').trim().toLowerCase()
     const directDayYmd = getLaDateYmd(rawStartedAt ? new Date(rawStartedAt) : new Date())
     const directStoragePath = `dt-training/${storeCode}/${directDayYmd}/${clipName}`
+
+    // Candado de ahorro Gemini: si shadow-ingest está pausado (default), devolver HTTP 200 skipped:true ANTES de leer buffer (cero Gemini, cero Storage, cero reintentos)
+    if (!isShadowIngestEnabled()) {
+      if (teMode === 'ingest-from-storage') {
+        await supabaseAdmin.storage.from('order-ready-tts').remove([directStoragePath]).catch(() => null)
+      }
+      return NextResponse.json({
+        ok: true,
+        skipped: true,
+        paused: true,
+        reason: 'shadow_ingest_paused',
+        audioUploaded: false,
+        audioStoragePath: null,
+      })
+    }
+
+    const arrayBuf = await request.arrayBuffer()
+    // Modo directo a Storage (2026-12-19): audios largos (> límite 4.5 MB de Vercel) se suben directo a Supabase
+    // con URL firmada y luego se procesan desde Storage, para que cada carro quede en UN solo WAV sin importar la duración.
+
     if (teMode === 'upload-url') {
       const { data: signed, error: signErr } = await supabaseAdmin.storage
         .from('order-ready-tts')
