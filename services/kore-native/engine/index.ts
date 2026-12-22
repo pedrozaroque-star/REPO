@@ -412,6 +412,34 @@ export class KoreLaneRunner {
       this.manualSessionActive = false
       this.carPresent = false
       void this.onCarDeparted()
+    } else if (payload.action === 'set_live') {
+      this.applyLiveMode('live', 'remote_control')
+    } else if (payload.action === 'set_shadow') {
+      this.applyLiveMode('shadow-only', 'remote_control')
+    }
+  }
+
+  private prewarmedLiveClips = false
+
+  /** Cambia en caliente entre `'live'` (voz en bocina) y `'shadow-only'` (silencio) en `<15 ms` sin reiniciar. */
+  public applyLiveMode(nextMode: 'live' | 'shadow-only', source: string): void {
+    if (this.cfg.mode === nextMode) return
+    this.cfg.mode = nextMode
+    if (nextMode === 'shadow-only') {
+      log(`[Lane ${this.lane}] MODE -> shadow-only (${source}) — Torre ${this.lane} SILENCIADA (sigue grabando)`)
+      this.voice?.cancelCurrent()
+      this.audioIo?.flushOut(this.lane)
+      this.clearSpeakingAndUnmute('remote_set_shadow')
+      this.emitSnapshot()
+    } else {
+      log(`[Lane ${this.lane}] MODE -> live (${source}) — Torre ${this.lane} ACTIVA EN VIVO`)
+      if (this.voice && !this.prewarmedLiveClips) {
+        this.prewarmedLiveClips = true
+        void this.voice.prewarmMissingClips().catch((err) => {
+          log(`[Lane ${this.lane}] Prewarm warning: ${err instanceof Error ? err.message : String(err)}`)
+        })
+      }
+      this.emitSnapshot()
     }
   }
 
@@ -700,6 +728,7 @@ export class KoreLaneRunner {
       vehiclePresent: this.carPresent,
       koreSpeaking: this.koreSpeaking,
       cashierTakeoverActive: this.isCashierTakeoverActive(),
+      nativeMode: this.cfg.mode === 'live' ? 'live' : 'shadow-only',
       elapsedSec,
     })
   }
@@ -841,6 +870,34 @@ async function main(): Promise<void> {
     return
   }
 
+  // Consultar modo persistido en Supabase (`remote_fleet_devices.desired_config.koreNativeMode`)
+  const readPersistedNativeMode = async (): Promise<'live' | 'shadow-only' | null> => {
+    try {
+      const { data } = await sharedSupabase
+        .from('remote_fleet_devices')
+        .select('desired_config')
+        .eq('device_role', 'drivethru_audio_pc')
+        .eq('enrollment_status', 'enrolled')
+        .ilike('store_code', cfg.storeCode)
+        .limit(1)
+        .maybeSingle()
+      const dc = (data?.desired_config && typeof data.desired_config === 'object'
+        ? data.desired_config
+        : null) as Record<string, unknown> | null
+      if (dc?.koreNativeMode === 'live') return 'live'
+      if (dc?.koreNativeMode === 'shadow-only') return 'shadow-only'
+      return null
+    } catch {
+      return null
+    }
+  }
+
+  const persistedMode = await readPersistedNativeMode()
+  if (persistedMode && persistedMode !== cfg.mode) {
+    log(`[KoreNative] Synced initial mode from remote_fleet_devices: '${persistedMode}' (was '${cfg.mode}')`)
+    cfg.mode = persistedMode
+  }
+
   const audioIo = new AudioIoClient({
     exePath: cfg.audioIoExePath,
     deviceFilter: cfg.deviceFilter,
@@ -857,30 +914,39 @@ async function main(): Promise<void> {
   const runners = new Map<KoreLaneNum, KoreLaneRunner>()
   for (let idx = 0; idx < cfg.lanes.length; idx++) {
     const ln = cfg.lanes[idx]
-    let laneVoice: KoreVoiceSynth | null = null
-    if (cfg.mode === 'live') {
-      laneVoice = new KoreVoiceSynth({
-        apiKey: cfg.geminiApiKey,
-        cacheDir: cfg.clipsCacheDir,
-        lane: ln,
-        voiceName: 'Kore',
-        officialGreetingWavPath: cfg.officialGreetingWavPath,
-        supabaseUrl: cfg.supabaseUrl,
-        supabaseServiceKey: cfg.supabaseServiceKey,
-        supabaseClient: sharedSupabase,
-        onAudioChunk: (lane, pcm) => audioIo.sendPcmOut(lane, pcm),
-        onUtteranceEnd: (lane, id) => audioIo.markUtteranceEnd(lane, id),
-        onLog: log,
-      })
-      await laneVoice.init()
-      if (idx === 0) {
-        await laneVoice.prewarmMissingClips()
-      }
+    // Instanciar siempre KoreVoiceSynth en standby (cero audio en shadow-only) para permitir cambio instantáneo `<300 ms` a `--live` sin reiniciar
+    const laneVoice = new KoreVoiceSynth({
+      apiKey: cfg.geminiApiKey,
+      cacheDir: cfg.clipsCacheDir,
+      lane: ln,
+      voiceName: 'Kore',
+      officialGreetingWavPath: cfg.officialGreetingWavPath,
+      supabaseUrl: cfg.supabaseUrl,
+      supabaseServiceKey: cfg.supabaseServiceKey,
+      supabaseClient: sharedSupabase,
+      onAudioChunk: (lane, pcm) => audioIo.sendPcmOut(lane, pcm),
+      onUtteranceEnd: (lane, id) => audioIo.markUtteranceEnd(lane, id),
+      onLog: log,
+    })
+    await laneVoice.init()
+    if (cfg.mode === 'live' && idx === 0) {
+      await laneVoice.prewarmMissingClips()
     }
     const r = new KoreLaneRunner(ln, cfg, brainByLane.get(ln)!, laneVoice, audioIo, sharedSupabase)
     await r.init()
     runners.set(ln, r)
   }
+
+  // Respaldo pasivo cada 20 s (1 fila escalar) por si se perdió algún Broadcast Realtime durante un micro-corte Wi-Fi
+  const modeSyncTimer = setInterval(() => {
+    void readPersistedNativeMode().then((dbMode) => {
+      if (!dbMode || dbMode === cfg.mode) return
+      for (const r of runners.values()) {
+        r.applyLiveMode(dbMode, 'db_sync')
+      }
+    })
+  }, 20_000)
+  modeSyncTimer.unref()
 
   audioIo.on('pcm_in', (lane: KoreLaneNum, pcm: Buffer) => {
     runners.get(lane)?.handlePcmIn(pcm)
@@ -901,6 +967,7 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     if (shuttingDown) return
     shuttingDown = true
+    clearInterval(modeSyncTimer)
     log('Shutting down TEG-KoreNative v1.2 cleanly...')
     const forceExit = setTimeout(() => {
       log('Shutdown timeout (5s) -> forcing exit')

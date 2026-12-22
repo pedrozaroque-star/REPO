@@ -63,6 +63,7 @@ export interface KoreLiveBroadcastSnapshot {
     vehiclePresent: boolean | null
     koreSpeaking: boolean
     cashierTakeoverActive?: boolean
+    nativeMode?: 'live' | 'shadow-only'
     elapsedSec: number
     resetKey: number
     emittedAtMs: number
@@ -81,7 +82,7 @@ export const KORE_LIVE_BROADCAST_EVENT_SNAPSHOT = 'state_snapshot'
 export const KORE_LIVE_BROADCAST_EVENT_REQUEST = 'request_snapshot'
 export const KORE_LIVE_BROADCAST_EVENT_CONTROL = 'remote_control'
 
-export type KoreLiveControlAction = 'start' | 'stop' | 'takeover' | 'release_takeover'
+export type KoreLiveControlAction = 'start' | 'stop' | 'takeover' | 'release_takeover' | 'set_live' | 'set_shadow'
 
 export interface KoreLiveControlPayload {
     action: KoreLiveControlAction
@@ -185,6 +186,7 @@ export function buildKoreLiveBroadcastSnapshot(params: {
     vehiclePresent: boolean | null
     koreSpeaking: boolean
     cashierTakeoverActive?: boolean
+    nativeMode?: 'live' | 'shadow-only'
     elapsedSec: number
     resetKey: number
 }): KoreLiveBroadcastSnapshot {

@@ -212,6 +212,7 @@ import {
 import KoreLiveTicket, { formatUsdCents } from './KoreLiveTicket'
 import KoreLearningPanel from './KoreLearningPanel'
 import KoreCashierFullscreenBoard from './KoreCashierFullscreenBoard'
+import KoreNativeControlCard from './KoreNativeControlCard'
 import { createClient } from '@/lib/supabase-client'
 import {
     buildKoreLiveBroadcastSnapshot,
@@ -8685,6 +8686,15 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                         </span>
                     </div>
                 </div>
+
+                <KoreNativeControlCard
+                    storeId={selectedStore ? selectedStore.id : storeId}
+                    laneNum={resolveKoreLaneNumberFromAudioChannel(laneAudioChannel)}
+                    onSelectStore={nextStoreId => {
+                        storeTouchedByUserRef.current = true
+                        setStoreId(nextStoreId)
+                    }}
+                />
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
                     <div>

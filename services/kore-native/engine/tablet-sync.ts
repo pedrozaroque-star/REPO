@@ -267,7 +267,14 @@ export class KoreTabletSync {
       if (raw.storeId !== undefined && Number(raw.storeId) !== this.opts.storeId) return
       if (raw.laneNum !== undefined && Number(raw.laneNum) !== this.opts.laneNum) return
       const action = raw.action
-      if (action === 'start' || action === 'stop' || action === 'takeover' || action === 'release_takeover') {
+      if (
+        action === 'start' ||
+        action === 'stop' ||
+        action === 'takeover' ||
+        action === 'release_takeover' ||
+        action === 'set_live' ||
+        action === 'set_shadow'
+      ) {
         this.opts.onLog?.(`[TabletSync L${this.opts.laneNum}] Received remote_control action='${action}'`)
         this.opts.onRemoteControl?.({
           action,
@@ -368,34 +375,38 @@ export class KoreTabletSync {
     vehiclePresent: boolean | null
     koreSpeaking: boolean
     cashierTakeoverActive: boolean
+    nativeMode?: 'live' | 'shadow-only'
     elapsedSec: number
   }): void {
     // Retorno temprano ANTES de computeKoreTotals cuando Broadcast está deshabilitado
     if (!this.opts.enabled) return
 
     const totals = computeKoreTotals(params.order, this.opts.taxRatePct)
-    const snapshot = buildKoreLiveBroadcastSnapshot({
-      storeId: this.opts.storeId,
-      storeName: this.opts.storeName,
-      customerStoreName: this.customerStoreName,
-      laneNum: this.opts.laneNum,
-      phase: params.phase,
-      order: params.order,
-      totals,
-      taxRatePct: this.opts.taxRatePct,
-      taxIsEstimate: this.opts.taxIsEstimate,
-      transcript: params.transcript,
-      interimText: params.interimText,
-      vehiclePresent: params.vehiclePresent,
-      koreSpeaking: params.koreSpeaking,
-      cashierTakeoverActive: params.cashierTakeoverActive,
-      elapsedSec: params.elapsedSec,
-      resetKey: this.resetKey,
-    })
+    const snapshot: KoreLiveBroadcastSnapshot = {
+      ...buildKoreLiveBroadcastSnapshot({
+        storeId: this.opts.storeId,
+        storeName: this.opts.storeName,
+        customerStoreName: this.customerStoreName,
+        laneNum: this.opts.laneNum,
+        phase: params.phase,
+        order: params.order,
+        totals,
+        taxRatePct: this.opts.taxRatePct,
+        taxIsEstimate: this.opts.taxIsEstimate,
+        transcript: params.transcript,
+        interimText: params.interimText,
+        vehiclePresent: params.vehiclePresent,
+        koreSpeaking: params.koreSpeaking,
+        cashierTakeoverActive: params.cashierTakeoverActive,
+        elapsedSec: params.elapsedSec,
+        resetKey: this.resetKey,
+      }),
+      ...(params.nativeMode ? { nativeMode: params.nativeMode } : {}),
+    }
     this.lastSnapshot = snapshot
     if (!this.channel || !this.channelSubscribed) return
 
-    const stateSig = `${params.phase}|${params.order.version ?? 0}|${params.order.status}|${params.order.lines.length}|${params.transcript.length}|${params.vehiclePresent}|${params.koreSpeaking}|${params.cashierTakeoverActive}|${this.resetKey}`
+    const stateSig = `${params.phase}|${params.order.version ?? 0}|${params.order.status}|${params.order.lines.length}|${params.transcript.length}|${params.vehiclePresent}|${params.koreSpeaking}|${params.cashierTakeoverActive}|${params.nativeMode ?? ''}|${this.resetKey}`
     const isInterimOnlyUpdate = stateSig === this.lastStateSignature
     this.lastStateSignature = stateSig
 
