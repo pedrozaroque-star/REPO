@@ -199,7 +199,7 @@ function foldAscii(raw: string | null | undefined): string {
 export function normalizeDeliveryPlatformInput(raw: string | null | undefined): DeliveryPlatform | null {
   const s = foldAscii(raw)
   if (!s) return null
-  if (/\b(doordash|door\s*dash|dd|caviar|cav|dortmund|gordas|ordash)\b/i.test(s)) return 'DOORDASH'
+  if (/\b(doordash|door\s*dash|doradash|todash|dd|caviar|cav|dortmund|gordas|ordash)\b/i.test(s)) return 'DOORDASH'
   if (/\b(uber|ubereats|uber\s*eats|ue|postmates)\b/i.test(s)) return 'UBER_EATS'
   if (/\b(grubhub|grub\s*hub|gh|seamless)\b/i.test(s)) return 'GRUBHUB'
   if (/\b(toast|tacos\s*gavilan|tacosgavilan|order\s*online|online|web|website|app|pickup)\b/i.test(s)) return 'TOAST_ONLINE'

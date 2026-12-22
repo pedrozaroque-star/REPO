@@ -586,11 +586,19 @@ function formatDeliveryAuditStatus(rawStatus: unknown): { es: string; en: string
 function foldPhoneticNameToken(tok: string): string {
   return foldText(tok)
     .replace(/[^a-z0-9]/g, '')
-    .replace(/^h/, '')
     .replace(/ph/g, 'f')
+    .replace(/chr/g, 'cr')
+    .replace(/th/g, 't')
+    .replace(/kh/g, 'k')
+    .replace(/jh/g, 'j')
+    .replace(/([aeiou])h(?=[nrml]|$)/g, '$1')
+    .replace(/^h/, '')
+    .replace(/qu/g, 'k')
+    .replace(/k/g, 'c')
     .replace(/ll/g, 'y')
     .replace(/[yj]/g, 'j')
     .replace(/z/g, 's')
+    .replace(/v/g, 'b')
     .replace(/(?:ea|ee|ie|ei)/g, 'i')
     .replace(/e$/g, '')
     .replace(/(.)\1+/g, '$1')
@@ -633,12 +641,24 @@ export function matchCustomerFuzzy(rowName: unknown, queryCustomer: string): boo
   if (cleanRow === cleanQ || cleanRow.includes(cleanQ) || (cleanRow.length >= 4 && cleanQ.includes(cleanRow))) return true
   const rTokens = cleanRow.split(' ').filter(Boolean)
   const qTokens = cleanQ.split(' ').filter(Boolean)
+  // Bloquear falso positivo cuando ambos incluyen apellido/inicial distinta ("Maria G." vs "Maria R.")
+  if (rTokens.length >= 2 && qTokens.length >= 2) {
+    const rLast = rTokens[rTokens.length - 1]
+    const qLast = qTokens[qTokens.length - 1]
+    if (rLast[0] !== qLast[0] && !firstNamesPhoneticClose(rLast, qLast)) {
+      return false
+    }
+  }
   const qLong = qTokens.filter((t) => t.length >= 3)
   if (qLong.length > 0 && qLong.every((tok) => cleanRow.includes(tok))) return true
-  // Soportar "Kim Hernandez" <-> "Kim H." y variantes fonéticas ES/EN ("Jazmine B." <-> "Yasmín B", "Dean W" <-> "Den W")
+  // Soportar "Kim Hernandez" <-> "Kim H." y variantes fonéticas ES/EN ("Cristina" <-> "CHRISTINA M.", "Jazmine B." <-> "Yasmín B", "Dean W" <-> "Den W")
   if (rTokens.length >= 1 && qTokens.length >= 1 && firstNamesPhoneticClose(rTokens[0], qTokens[0])) {
     if (rTokens.length === 1 || qTokens.length === 1) {
-      return rTokens[0] === qTokens[0] || foldPhoneticNameToken(rTokens[0]) === foldPhoneticNameToken(qTokens[0])
+      const pa = foldPhoneticNameToken(rTokens[0])
+      const pb = foldPhoneticNameToken(qTokens[0])
+      if (rTokens[0] === qTokens[0] || (pa && pb && pa === pb)) return true
+      const minLen = Math.min(pa.length, pb.length)
+      return minLen >= 5 && nameLevenshtein(pa, pb) <= 1
     }
     const rLast = rTokens[rTokens.length - 1]
     const qLast = qTokens[qTokens.length - 1]

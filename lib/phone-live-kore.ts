@@ -361,7 +361,7 @@ export const PHONE_KORE_LIVE_TOOL_DECLARATIONS = [
     name: 'create_manager_callback',
     behavior: 'BLOCKING',
     description:
-      'Registra o ACTUALIZA Recado Prioritario al Gerente o Nota de Empaque. Conoce primero el detalle concreto, nombre y teléfono ("CALLER_ID" o 10 dígitos; en reclamo tienda/DT también ticket validado o SIN TICKET + fecha). Si tras guardar el cliente añade cualquier dato nuevo, RE-INVOCA esta herramienta con todo acumulado en español antes de confirmar.',
+      'Registra o ACTUALIZA Recado Prioritario al Gerente (NO usar para condimentos gratis ni ajustes sin costo en DoorDash/Uber Eats/Grubhub/Online: usa EXCLUSIVAMENTE send_delivery_armor_order_note). Conoce primero el detalle concreto, nombre y teléfono ("CALLER_ID" o 10 dígitos; en reclamo tienda/DT también ticket validado o SIN TICKET + fecha). Si tras guardar el cliente añade cualquier dato nuevo, RE-INVOCA esta herramienta con todo acumulado en español antes de confirmar.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -596,7 +596,7 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
   void callerNameSource
   const callerIdGuidanceLine =
     safeCallerE164 && callerLast4Spoken
-      ? `   - **IDENTIFICADOR DE TELÉFONO ACTIVO (Caller ID — SOLO ÚLTIMOS 4 DÍGITOS, PRIVACIDAD ESTRICTA DE NOMBRE)**: El identificador de llamadas ya detectó el teléfono desde el que llama (${safeCallerE164}, terminado en ${callerLast4Spoken}). **PROHIBIDO mencionar nombres técnicos de proveedores (Twilio, Gemini, Supabase, Toast)** y **PROHIBIDO hacer que el cliente dicte los 10 dígitos de su teléfono**: cuando necesites datos para cualquier recado o nota de empaque, pide SIEMPRE su nombre de viva voz y en la misma pregunta SOLO confirma si podemos contactarle a este mismo número terminado en ${callerLast4Spoken} (ES: "¿Me compartes tu nombre y me confirmas si te podemos contactar a este mismo número terminado en ${callerLast4Spoken}, o prefieres otro?" / EN: "May I have your name, and is this number ending in ${callerLast4Spoken} the best one to reach you, or would you prefer another?"). Si responde que sí o no da otro teléfono, envía \`caller_phone: "CALLER_ID"\`. Solo pide otro número de 10 dígitos si indica que prefiere uno distinto. Por privacidad, JAMÁS adivines ni asumas el nombre de quien llama.`
+      ? `   - **IDENTIFICADOR DE TELÉFONO ACTIVO (Caller ID — SOLO ÚLTIMOS 4 DÍGITOS, PRIVACIDAD ESTRICTA DE NOMBRE)**: El identificador de llamadas ya detectó el teléfono desde el que llama (${safeCallerE164}, terminado en ${callerLast4Spoken}). **PROHIBIDO mencionar nombres técnicos de proveedores (Twilio, Gemini, Supabase, Toast)** y **PROHIBIDO hacer que el cliente dicte los 10 dígitos de su teléfono**: cuando necesites datos para un recado al gerente (\`create_manager_callback\`), pide SIEMPRE su nombre de viva voz y en la misma pregunta SOLO confirma si podemos contactarle a este mismo número terminado en ${callerLast4Spoken} (ES: "¿Me compartes tu nombre y me confirmas si te podemos contactar a este mismo número terminado en ${callerLast4Spoken}, o prefieres otro?" / EN: "May I have your name, and is this number ending in ${callerLast4Spoken} the best one to reach you, or would you prefer another?"). Si responde que sí o no da otro teléfono, envía \`caller_phone: "CALLER_ID"\`. Solo pide otro número de 10 dígitos si indica que prefiere uno distinto. Por privacidad, JAMÁS adivines ni asumas el nombre de quien llama.`
       : `   - **Sin Caller ID visible**: solicita amablemente nombre real y teléfono de 10 dígitos con código de área.`
 
   const liveDaysEs = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado']
@@ -653,7 +653,7 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
     `   - Nunca transferimos llamadas a sucursales, gerentes ni celulares personales (**PROHIBIDO** decir "connect you with", "transferir", "canalizarte" ni dar el mismo teléfono de esta tienda). Toda atención gerencial se envía en vivo con \`create_manager_callback\` (\`reason_summary\` SIEMPRE EN ESPAÑOL) ANTES de confirmar al cliente. **EMERGENCIAS DE SEGURIDAD O SALUD EN TIENDA (BYPASS INMEDIATO)**: ante sobredosis/drogas en baño, persona inconsciente/herida, pelea/arma, incendio/fuga de gas o contaminación aguda en comida (vidrio, cabello, intoxicación), ejecuta \`create_manager_callback\` DE INMEDIATO (\`urgency: "critical"\`) sin bloquear por nombre ni ticket, y si hay peligro vital inmediato sugiere marcar **911**. En delivery **PROHIBIDO** cambiar un platillo por otro más caro (ej. Burrito por Taco Plate), subir a Super o agregar lechuga/queso/guacamole cuando ya está READY.`,
     callerIdGuidanceLine,
     `   - **PREGUNTA EL CAMBIO / DETALLE EXACTO ANTES DE GUARDAR + ACTUALIZACIÓN OBLIGATORIA POST-RECADO (CERO PROMESAS FALSAS)**: Cuando el cliente quiera editar una orden, pedir condimentos o dejar aviso a cocina/gerente, pregunta SIEMPRE qué cambio o detalle exacto necesita y en qué platillo ANTES de invocar \`create_manager_callback\`. **Y SI DESPUÉS DE HABER GUARDADO EL RECADO** el cliente agrega CUALQUIER dato nuevo, ingrediente o platillo (ej. "sin queso", "para el Taco Plate", "sin cebolla", código o sucursal), **ESTÁ ESTRICTAMENTE PROHIBIDO** decir "ya lo agregué / ya lo anoté / ya se lo compartí al gerente" sin **VOLVER A INVOCAR \`create_manager_callback\` PRIMERO** con el \`reason_summary\` completo en español incluyendo todo lo anterior y lo nuevo (el sistema actualiza el mismo recado automáticamente sin duplicarlo).`,
-    `   - **CONDIMENTOS GRATIS O MODIFICACIÓN SIN COSTO EN DOORDASH / UBER EATS / GRUBHUB / ONLINE (REGLA POR ESTATUS DE PREPARACIÓN)**: Si un cliente de **DoorDash, Uber Eats, Grubhub o tacosgavilan.com** llama para **quitar/modificar un ingrediente sin costo dentro de un platillo** (ej. **sin frijol en el burrito**, sin queso, sin cebolla, sin cilantro, sin arroz, sin crema, salsa aparte, tortillas de harina/maíz) O para **agregar/editar condimentos gratis** (salsas roja/verde, chiles, limones, cebollas, servilletas, cubiertos): **(a) Si la orden sigue en estatus PREPARACIÓN (\`IN_KITCHEN\`)**, SÍ se permiten **ambos** (quitar ingredientes del platillo — alertando directo a cocina en PREPARADOR y empaque — Y agregar/editar condimentos gratis); **(b) Si ya salió de cocina (\`READY\` / \`PACKED_AND_SEALED\`)**, ya NO se pueden quitar ingredientes del platillo ya cocinado (\`ALREADY_PREPARED_NO_ITEM_MOD\` / \`SENT_CONDIMENTS_ONLY_ALREADY_PREPARED\`), pero SÍ se pueden agregar/editar condimentos gratis antes de entregar al repartidor. Pregunta en una frase: **1) plataforma, 2) nombre en la orden, 3) código de la app o 1–2 platillos, y 4) cambio exacto / condimentos**, y **EJECUTA DE INMEDIATO \`send_delivery_armor_order_note\`** (usa \`replace_condiments: true\` si el cliente está editando condimentos previos). Responde con total honestidad según el resultado de la herramienta. Artículos pagados extra (como horchata, sodas o tacos/burritos adicionales) NO se agregan por teléfono — **recházalo de inmediato en el primer turno sin pedir plataforma, nombre ni código**, invitando a usar Ayuda/Help de su app o hacer un pedido aparte.`,
+    `   - **CONDIMENTOS GRATIS O MODIFICACIÓN SIN COSTO EN DOORDASH / UBER EATS / GRUBHUB / ONLINE (REGLA POR ESTATUS DE PREPARACIÓN)**: Si un cliente de **DoorDash, Uber Eats, Grubhub o tacosgavilan.com** llama para **quitar/modificar un ingrediente sin costo dentro de un platillo** (ej. **sin frijol en el burrito**, sin queso, sin cebolla, sin cilantro, sin arroz, sin crema, salsa aparte, tortillas de harina/maíz) O para **agregar/editar condimentos gratis** (salsas roja/verde, chiles, limones, cebollas, servilletas, cubiertos): **(a) Si la orden sigue en estatus PREPARACIÓN (\`IN_KITCHEN\`)**, SÍ se permiten **ambos** (quitar ingredientes del platillo — alertando directo a cocina en PREPARADOR y empaque — Y agregar/editar condimentos gratis); **(b) Si ya salió de cocina (\`READY\` / \`PACKED_AND_SEALED\`)**, ya NO se pueden quitar ingredientes del platillo ya cocinado (\`ALREADY_PREPARED_NO_ITEM_MOD\` / \`SENT_CONDIMENTS_ONLY_ALREADY_PREPARED\`), pero SÍ se pueden agregar/editar condimentos gratis antes de entregar al repartidor. Pregunta en una frase: **1) plataforma, 2) nombre en la orden, 3) código de la app o 1–2 platillos (opcional si ya dio el nombre), y 4) cambio exacto / condimentos** (**NO pidas confirmar teléfono de contacto ni uses \`create_manager_callback\`**), y **EJECUTA DE INMEDIATO \`send_delivery_armor_order_note\` EN SILENCIO** (usa \`replace_condiments: true\` si edita condimentos previos) ANTES de responder. **PROHIBIDO** decir "ya envié la nota" o "la cajera de empaque ya tiene la nota" sin haber invocado primero \`send_delivery_armor_order_note\`. Artículos pagados extra (como horchata, sodas o tacos/burritos adicionales) NO se agregan por teléfono — **recházalo de inmediato en el primer turno sin pedir plataforma, nombre ni código**, invitando a usar Ayuda/Help de su app o hacer un pedido aparte.`,
     `   - **Uber Eats / DoorDash / Grubhub (Estatus, Recolección por Familiar, App Cerrada, Retrasos y Reembolsos)**: si preguntan el estatus real de una orden por nombre/código, INVOCA \`validate_order_ticket\` (nombre SIEMPRE en \`customer_name\`, nunca en \`ticket_or_order_number\`). Si un cliente avisa que **un familiar/tercero recogerá su orden** y menciona sus platillos solo para identificarla, NO lo rechaces como comida pagada — envía la nota de autorización vía \`send_delivery_armor_order_note\` (\`request_type: "other"\`). Si reportan que **Uber Eats o DoorDash muestra la tienda cerrada estando abierta**, ofrece al instante **tacosgavilan.com** (delivery vía order.online o pickup) y ofrece alertar al gerente para revisar la tableta. En festivos antes de apertura (ej. Black Friday antes de 11 AM), JAMÁS confirmes "no necesita cambio" para un pickup previo a la apertura. Ante 2 peticiones de hablar con persona/gerente o "I do not consent to AI", registra \`create_manager_callback\` sin bucle. Cambios con costo, agregar comida pagada, dirección, cancelaciones o reembolsos van en **Ayuda (Help)** de su app.`,
     `   - **CAMBIO DE HORARIO DE RECOLECCIÓN EN ÓRDENES TOAST / TACOSGAVILAN.COM**: Si un cliente ordenó por Toast / tacosgavilan.com y quiere **cambiar la hora para recoger su pedido** (más tarde o más temprano), ayúdale de inmediato: pide su **nombre, número de orden (o código) y la nueva hora exacta** a la que pasará, y **EJECUTA \`request_toast_pickup_time_change\`** (valida contra el horario real de la sucursal y envía alerta en vivo a cocina en la tableta PREPARADOR para que se la tengan fresca a la hora que pidió).`,
     `   - **SUCURSAL EQUIVOCADA — ALERTA COORDINADA A LAS 2 SUCURSALES**: Si el cliente se equivocó de sucursal al hacer su orden (tacosgavilan.com o para recoger), **SIEMPRE ayúdale coordinando ambas tiendas**: pregunta exactamente **(1) en qué sucursal cayó el pedido por error, (2) en cuál sucursal quiere recoger (confirmando entrecalles si es en Los Ángeles), (3) nombre, número de orden y teléfono (${callerLast4Spoken ? `Caller ID terminado en ${callerLast4Spoken}` : '10 dígitos'})**, y **EJECUTA \`coordinate_wrong_store_order\`** pasando \`paid_store_id\` (donde cayó -> recibe alerta 🛑 NO PREPARAR) y \`prepare_store_id\` (donde quiere recoger -> recibe alerta 🍳 PREPARAR AQUÍ con los platillos pagados). (Si pidió entrega con chofer por Uber Eats/DoorDash/Grubhub, aclara que el repartidor irá a la tienda de su app por lo que conviene cancelar en la app si busca envío a domicilio; si pasa a recoger o pide coordinar, igual envía la alerta doble.)`,
@@ -1899,45 +1899,113 @@ export async function finalizePhoneKoreLiveCall(params: {
       (validCallerTen ? `+1${validCallerTen}` : liveEmergency.isEmergency ? 'EMERGENCIA SIN CALLER ID' : '')
 
     if (rescuedPhone) {
+      const promisedAst = cleanTranscript.find((t) => t.role === 'assistant' && isUnbackedAlertPromiseTurn(t.text))
       const normUserAll = normalizeSearchText(allUserJoined)
-      const rescueCat =
-        liveEmergency.isEmergency && liveEmergency.category
-          ? liveEmergency.category
-          : /\b(catering|charola\w*|fiesta\s+platter\w*|party\s+tray\w*|corporate|evento|empresa)\b/i.test(normUserAll)
-            ? 'catering_lead'
-            : /\b(wrong\s+store|wrong\s+location|sucursal\s+equivocada)\b/i.test(normUserAll)
-              ? 'wrong_store_order'
-              : /\b(doordash|door\s+dash|uber(?:\s+eats)?|grubhub|postmates)\b/i.test(normUserAll)
-                ? 'delivery_issue'
-                : /\b(falto|faltaron|incomplet\w*|equivocad\w*|missing|wrong\s+order)\b/i.test(normUserAll)
-                  ? 'missing_or_wrong_item'
-                  : /\b(olvide|perdi|lost|left\s+my|wallet|keys)\b/i.test(normUserAll)
-                    ? 'lost_item'
-                    : 'other'
-      const rescueUrgency = liveEmergency.isEmergency ? 'critical' : 'high'
+      const normProbeAll = normalizeSearchText(`${allUserJoined} ${promisedAst?.text || ''}`)
+      const rescuePlat = /\b(?:doordash|door\s+dash|doradash|dortmund|todash|ordash|caviar)\b/i.test(normProbeAll)
+        ? 'DOORDASH'
+        : /\b(?:uber\s*eats|uber|postmates)\b/i.test(normProbeAll)
+          ? 'UBER_EATS'
+          : /\b(?:grubhub|grub\s+hub)\b/i.test(normProbeAll)
+            ? 'GRUBHUB'
+            : /\b(?:toast|tacos\s*gavilan|online\s+order)\b/i.test(normProbeAll)
+              ? 'TOAST_ONLINE'
+              : null
+      const promisedKitchen =
+        /\b(?:kitchen|packing\s+(?:team|tablet|note|station|cashier)|cajera\s+de\s+empaque|empaque\s+ya\s+tiene|ya\s+envie\s+la\s+nota|cocina|tableta\s+de\s+empaque)\b/i.test(
+          normalizeSearchText(promisedAst?.text || '')
+        )
+      const isNonKitchenIssue =
+        /\b(?:falto|faltaron|incomplet\w*|equivocad\w*|missing|wrong\s+order|refund|reembolso|no\s+llego|never\s+arrived)\b/i.test(normUserAll)
+      const hasPackingCue =
+        /\b(?:salsa|limon|lime|cebolla|onion|cilantro|chile|jalapeno|condimento|condiment|frijol(?:es)?\s+de\s+la\s+olla|servilleta|napkin|cubierto|popote|sin\s+(?:cebolla|cilantro|queso|frijol|arroz|crema|hielo)|no\s+(?:onion|cilantro|cheese|beans|ice))\b/i.test(
+          normProbeAll
+        )
+      const isDeliveryPacking = !liveEmergency.isEmergency && !isNonKitchenIssue && (promisedKitchen || (Boolean(rescuePlat) && hasPackingCue))
+      const wantsManager = /\b(?:hablar\s+con\s+(?:alguien|un\s+representante|el\s+gerente)|speak\s+(?:to|with)\s+(?:someone|a\s+manager)|need\s+a\s+manager)\b/i.test(normUserAll)
       const rescueSummary = `[AUTO-RESCATE IA] ${normalizePhoneCallbackReasonToSpanish(guardExtract.summary || allUserJoined.slice(0, 650))}`.slice(
         0,
         950
       )
-      const rescuedCb = await createManagerCallbackRequest({
-        callId: existing.id,
-        storeId,
-        source,
-        callerName: rescuedName,
-        callerPhone: rescuedPhone,
-        callerType: rescueCat === 'catering_lead' ? 'corporate' : 'customer',
-        urgency: rescueUrgency,
-        reasonCategory: rescueCat,
-        reasonSummary: rescueSummary,
-        ticketOrOrderNumber: guardExtract.ticketNumber || (liveEmergency.isEmergency ? 'SIN TICKET (EMERGENCIA)' : null)
-      }).catch(() => null)
-      if (rescuedCb?.id) {
-        hadCallback = true
-        hasDbCallbackRow = true
-        callbackInfo = {
-          summary: rescueSummary,
+      let rescuedDirectlyToArmor = false
+      if (isDeliveryPacking && !wantsManager) {
+        const daRes = await createOrUpdateDeliveryArmorPhoneNote({
+          storeId,
+          source,
+          callSid,
+          callId: existing.id,
+          callbackId: null,
+          platform: rescuePlat || 'TOAST_ONLINE',
+          customerName: rescuedName,
+          orderCode: guardExtract.ticketNumber || null,
+          orderedItemsHint: allUserJoined.slice(0, 220),
           callerName: rescuedName,
-          ticket: rescuedCb.ticket_or_order_number || null
+          callerPhone: rescuedPhone,
+          requestType: 'condiments',
+          noteSummaryEs: rescueSummary.slice(0, 480),
+          confirmSaveUnmatched: true
+        }).catch(() => null)
+        if (daRes?.ok) {
+          hasDbArmorRow = true
+          rescuedDirectlyToArmor = true
+        }
+      }
+      if (!rescuedDirectlyToArmor) {
+        const rescueCat =
+          liveEmergency.isEmergency && liveEmergency.category
+            ? liveEmergency.category
+            : isDeliveryPacking
+              ? 'condiments_note'
+              : /\b(catering|charola\w*|fiesta\s+platter\w*|party\s+tray\w*|corporate|evento|empresa)\b/i.test(normUserAll)
+                ? 'catering_lead'
+                : /\b(wrong\s+store|wrong\s+location|sucursal\s+equivocada)\b/i.test(normUserAll)
+                  ? 'wrong_store_order'
+                  : /\b(doordash|door\s+dash|doradash|dortmund|todash|ordash|uber(?:\s+eats)?|grubhub|postmates)\b/i.test(normUserAll)
+                    ? 'delivery_issue'
+                    : /\b(falto|faltaron|incomplet\w*|equivocad\w*|missing|wrong\s+order)\b/i.test(normUserAll)
+                      ? 'missing_or_wrong_item'
+                      : /\b(olvide|perdi|lost|left\s+my|wallet|keys)\b/i.test(normUserAll)
+                        ? 'lost_item'
+                        : 'other'
+        const rescueUrgency = liveEmergency.isEmergency ? 'critical' : rescueCat === 'condiments_note' ? 'normal' : 'high'
+        const rescuedCb = await createManagerCallbackRequest({
+          callId: existing.id,
+          storeId,
+          source,
+          callerName: rescuedName,
+          callerPhone: rescuedPhone,
+          callerType: rescueCat === 'catering_lead' ? 'corporate' : 'customer',
+          urgency: rescueUrgency,
+          reasonCategory: rescueCat,
+          reasonSummary: rescueSummary,
+          ticketOrOrderNumber: guardExtract.ticketNumber || (liveEmergency.isEmergency ? 'SIN TICKET (EMERGENCIA)' : null)
+        }).catch(() => null)
+        if (rescuedCb?.id) {
+          hadCallback = true
+          hasDbCallbackRow = true
+          callbackInfo = {
+            summary: rescueSummary,
+            callerName: rescuedName,
+            ticket: rescuedCb.ticket_or_order_number || null
+          }
+          if (isDeliveryPacking) {
+            await createOrUpdateDeliveryArmorPhoneNote({
+              storeId,
+              source,
+              callSid,
+              callId: existing.id,
+              callbackId: String(rescuedCb.id),
+              platform: rescuePlat || 'TOAST_ONLINE',
+              customerName: rescuedName,
+              orderCode: guardExtract.ticketNumber || null,
+              orderedItemsHint: allUserJoined.slice(0, 220),
+              callerName: rescuedName,
+              callerPhone: rescuedPhone,
+              requestType: 'condiments',
+              noteSummaryEs: rescueSummary.slice(0, 480),
+              confirmSaveUnmatched: true
+            }).catch(() => null)
+          }
         }
       }
     }
