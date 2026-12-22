@@ -239,6 +239,7 @@ export class KoreLaneRunner {
   private remoteTakeover = false
   private autoFallbackTakeover = false
   private consecutiveUnheardCount = 0
+  private lastUnheardReplyAtMs = 0
   private cashierIntervention: KoreCashierInterventionMeta | null = null
   private interimText = ''
   private latenciesMs: number[] = []
@@ -333,7 +334,8 @@ export class KoreLaneRunner {
         !this.voice ||
         this.koreSpeaking ||
         this.isCashierTakeoverActive() ||
-        this.postConfirmGraceTimer
+        this.postConfirmGraceTimer ||
+        Date.now() - this.lastUnheardReplyAtMs < 9_000
       ) {
         return
       }
@@ -348,13 +350,16 @@ export class KoreLaneRunner {
             this.isCashierTakeoverActive() ||
             this.postConfirmGraceTimer ||
             this.transcriber.isSpeechActiveRecently(1_200) ||
+            Date.now() - this.lastUnheardReplyAtMs < 9_000 ||
             !this.voice
           ) {
             return
           }
+          this.lastUnheardReplyAtMs = Date.now()
           this.consecutiveUnheardCount += 1
           const lang = this.brain.lang
-          const isHandoff = this.consecutiveUnheardCount >= 2
+          // v1.4.3: dar 2 oportunidades reales de repetir antes de pasar a compañera (evita falsos handoffs por ruido)
+          const isHandoff = this.consecutiveUnheardCount >= 3
           const clipKey = isHandoff
             ? lang === 'en'
               ? 'handoff_en'
@@ -754,6 +759,7 @@ export class KoreLaneRunner {
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
     this.consecutiveUnheardCount = 0
+    this.lastUnheardReplyAtMs = 0
     this.sessionActive = true
     this.sessionStartedMs = Date.now()
     this.sessionStartedAtIso = new Date().toISOString()
@@ -911,6 +917,7 @@ export class KoreLaneRunner {
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
     this.consecutiveUnheardCount = 0
+    this.lastUnheardReplyAtMs = 0
     this.clearSilenceNudge()
     this.cancelPendingClose()
     this.voice?.cancelCurrent()

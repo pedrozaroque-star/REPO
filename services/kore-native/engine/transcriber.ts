@@ -86,6 +86,27 @@ const CLEAR_SPEECH_RMS_FLOOR = 0.048
 const COMFORT_NOISE_AMP_PCM16 = 22 // ~ -60 dB / -63 dB inaudible comfort noise & anti-Noise-Gate dither
 const PREWARM_COMFORT_FRAMES = 10 // 10 × 40 ms = 400 ms de calibración VAD tras setupComplete
 const SETUP_COMPLETE_TIMEOUT_MS = 1_500
+const RESCUE_ASR_MODEL = 'gemini-3.5-flash-lite'
+const RESCUE_ASR_TIMEOUT_MS = 3_800
+const RESCUE_PREROLL_CHUNKS = 10 // 400 ms pre-roll @ 40 ms/chunk
+const RESCUE_MAX_TURN_CHUNKS = 200 // 8.0 s máx. @ 40 ms/chunk (~256 KB RAM)
+
+function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
+  const header = Buffer.alloc(44)
+  header.write('RIFF', 0)
+  header.writeUInt32LE(36 + pcm16.length, 4)
+  header.write('WAVEfmt ', 8)
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20) // PCM
+  header.writeUInt16LE(1, 22) // mono
+  header.writeUInt32LE(sampleRate, 24)
+  header.writeUInt32LE(sampleRate * 2, 28)
+  header.writeUInt16LE(2, 32)
+  header.writeUInt16LE(16, 34)
+  header.write('data', 36)
+  header.writeUInt32LE(pcm16.length, 40)
+  return Buffer.concat([header, pcm16])
+}
 
 let ditherRngState = 0x5a17_c3d1
 function nextDitherSample(amplitude = COMFORT_NOISE_AMP_PCM16): number {
@@ -132,29 +153,29 @@ export function addInaudibleDitherPcm16(pcm16: Buffer, amplitude = COMFORT_NOISE
  */
 export class SoftLinearLeveler {
   private currentGain = 1.0
-  private noiseFloorRms = 0.0012
-  private prevRawRms = 0.0012
+  private noiseFloorRms = 0.002
+  private prevRawRms = 0.002
   private steadyBlocks = 0
   private readonly targetRms = 0.13
-  private readonly maxGain = 14.0
+  private readonly maxGain = 6.5
 
   public reset(): void {
     this.currentGain = 1.0
-    this.noiseFloorRms = 0.0012
-    this.prevRawRms = 0.0012
+    this.noiseFloorRms = 0.002
+    this.prevRawRms = 0.002
     this.steadyBlocks = 0
   }
 
   /**
    * Restablece la agilidad al desmutear tras hablar Kora (`setMuted(true -> false)`):
-   * limpia `steadyBlocks`, mantiene `noiseFloorRms <= 0.002` y arranca con ganancia ágil (`>= 1.5x`)
-   * para que el eco fuerte del saludo jamás amortigüe la primera palabra del cliente (`7:21`).
+   * limpia `steadyBlocks` y conserva el piso ambiental real aprendido (`0.002..0.018`, jamás lo baja a `0.0014`),
+   * arrancando en `1.0x` para no bombear estática de calle hacia Google tras quitar `VocaEffectPack`.
    */
   public resetOnUnmute(): void {
     this.steadyBlocks = 0
-    this.noiseFloorRms = Math.min(this.noiseFloorRms, 0.0014)
+    this.noiseFloorRms = Math.max(0.002, Math.min(this.noiseFloorRms, 0.018))
     this.prevRawRms = this.noiseFloorRms
-    this.currentGain = Math.max(this.currentGain, 2.0)
+    this.currentGain = 1.0
   }
 
   public process(pcm16: Buffer): LevelerOutput {
@@ -173,14 +194,16 @@ export class SoftLinearLeveler {
     }
     const rawRms = Math.sqrt(sumSq / samples)
 
-    // Detectar estacionariedad estricta de ruido de fondo (motor en ralentí / aire / estática) vs salto vocal.
-    // Cualquier salto energético brusco (`relDiff >= 0.12`) o señal vocal clara (`>= 0.048`) resetea `steadyBlocks` a 0
-    // en <40 ms para que el VAD jamás quede sordo después de varios segundos de motor diésel.
+    // Detectar estacionariedad de ruido de fondo (calle/aire/motor) vs salto vocal.
+    // El piso ambiental real de exterior sin VocaEffectPack (`rawRms <= 0.0068, peak < 0.032`) varía ±25% entre bloques;
+    // permitir `relDiff < 0.28` ahí evita falsos VAD de 6–22 s tras desmutear.
     const relDiff = Math.abs(rawRms - this.prevRawRms) / Math.max(0.0005, this.prevRawRms)
     this.prevRawRms = rawRms
 
+    const isLowAmbientHiss = rawRms <= 0.0068 && peak < 0.032
     const isAboveFloorJump = rawRms > this.noiseFloorRms * 1.45 && rawRms >= CLEAR_SPEECH_RMS_FLOOR
-    if (relDiff >= 0.12 || isAboveFloorJump) {
+    const relJumpLimit = isLowAmbientHiss ? 0.28 : 0.14
+    if (relDiff >= relJumpLimit || isAboveFloorJump) {
       this.steadyBlocks = 0
     } else if (rawRms > 0.002 && rawRms < CLEAR_SPEECH_RMS_FLOOR) {
       this.steadyBlocks = Math.min(25, this.steadyBlocks + 1)
@@ -189,34 +212,37 @@ export class SoftLinearLeveler {
     }
 
     // Evaluar VAD ANTES de dejar que un ruido nuevo arrastre el piso hacia arriba
-    const preExcess = Math.max(0, rawRms - this.noiseFloorRms * 1.15)
-    const preThreshold = Math.max(0.0018, this.noiseFloorRms * 0.75)
-    const likelySpeech = preExcess >= preThreshold && (isAboveFloorJump || this.steadyBlocks < 15)
+    const preExcess = Math.max(0, rawRms - this.noiseFloorRms * 1.25)
+    const preThreshold = Math.max(0.0032, this.noiseFloorRms * 1.05)
+    const likelySpeech = !isLowAmbientHiss && preExcess >= preThreshold && (isAboveFloorJump || this.steadyBlocks < 15)
 
     // Actualizar piso de ruido adaptativo (congelado durante voz activa y acotado a MAX_AMBIENT_FLOOR_RMS):
     if (rawRms < this.noiseFloorRms) {
-      this.noiseFloorRms = this.noiseFloorRms * 0.8 + rawRms * 0.2
+      this.noiseFloorRms = this.noiseFloorRms * 0.78 + rawRms * 0.22
+    } else if (isLowAmbientHiss) {
+      // Piso ambiental limpio de exterior/preamp sin VocaEffectPack -> fijar en <200 ms
+      this.noiseFloorRms = this.noiseFloorRms * 0.78 + rawRms * 0.22
     } else if (this.steadyBlocks >= 15 && rawRms < CLEAR_SPEECH_RMS_FLOOR) {
       // Motor diésel o ruido de fondo estacionario sostenido (>= 600 ms) -> absorber rápido hacia el piso
       this.noiseFloorRms = this.noiseFloorRms * 0.82 + rawRms * 0.18
     } else if (!likelySpeech) {
-      this.noiseFloorRms = this.noiseFloorRms * 0.996 + Math.min(rawRms, MAX_AMBIENT_FLOOR_RMS) * 0.004
+      this.noiseFloorRms = this.noiseFloorRms * 0.994 + Math.min(rawRms, MAX_AMBIENT_FLOOR_RMS) * 0.006
     }
     this.noiseFloorRms = Math.max(0.0004, Math.min(MAX_AMBIENT_FLOOR_RMS, this.noiseFloorRms))
 
-    const excessRawRms = Math.max(0, rawRms - this.noiseFloorRms * 1.15)
-    const dynamicThreshold = Math.max(0.0018, this.noiseFloorRms * 0.75)
-    const vadSpeech = excessRawRms >= dynamicThreshold && (isAboveFloorJump || this.steadyBlocks < 18)
+    const excessRawRms = Math.max(0, rawRms - this.noiseFloorRms * 1.25)
+    const dynamicThreshold = Math.max(0.0032, this.noiseFloorRms * 1.05)
+    const vadSpeech = !isLowAmbientHiss && excessRawRms >= dynamicThreshold && (isAboveFloorJump || this.steadyBlocks < 18)
 
-    // Ganancia objetivo: solo amplifica cuando hay señal vocal; bajo motor estacionario regresa a 1.0x
+    // Ganancia objetivo: solo amplifica cuando hay señal vocal; bajo ambiente o motor regresa rápido a 1.0x
     const instantPeakCap = peak > 0.001 ? 0.86 / peak : this.maxGain
-    if (vadSpeech && rawRms >= 0.0015) {
+    if (vadSpeech && rawRms >= 0.0025) {
       const desired = Math.max(1.0, Math.min(this.maxGain, this.targetRms / rawRms, instantPeakCap))
       const alpha = desired < this.currentGain ? 1.0 : 0.45
       this.currentGain = this.currentGain + (desired - this.currentGain) * alpha
     } else {
-      const targetIdle = this.steadyBlocks >= 15 ? 1.0 : 1.25
-      this.currentGain = this.currentGain + (targetIdle - this.currentGain) * 0.15
+      const targetIdle = this.steadyBlocks >= 10 || isLowAmbientHiss ? 1.0 : 1.1
+      this.currentGain = this.currentGain + (targetIdle - this.currentGain) * 0.25
     }
 
     // Techo INSTANTÁNEO de seguridad por bloque (lookahead 40 ms): garantiza 0.0% de hard clipping
@@ -272,6 +298,7 @@ export function cleanTranscriptFragment(raw: string): string {
 
 export class KoreNativeTranscriber extends EventEmitter {
   private readonly ai: GoogleGenAI
+  private readonly rescueAi: GoogleGenAI
   private readonly leveler = new SoftLinearLeveler()
   private session: Session | null = null
   private active = false
@@ -287,6 +314,14 @@ export class KoreNativeTranscriber extends EventEmitter {
   private reconnectAttempts = 0
   private lastSpeechAtMs = 0
   private speechBlocksInTurn = 0
+  private voiceEnergyBlocksInTurn = 0
+  private maxVoiceRawRmsInTurn = 0
+  private ignoreUnheardUntilMs = 0
+  private preRollChunks: Buffer[] = []
+  private turnPcmChunks: Buffer[] = []
+  private rescueSeq = 0
+  private rescueInFlight = false
+  private rescueAbort: AbortController | null = null
   private speechOpen = false
   private flushScheduled = false
 
@@ -295,6 +330,9 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.ai = new GoogleGenAI({
       apiKey: opts.apiKey,
       httpOptions: { apiVersion: 'v1beta' },
+    })
+    this.rescueAi = new GoogleGenAI({
+      apiKey: opts.apiKey,
     })
   }
 
@@ -312,9 +350,22 @@ export class KoreNativeTranscriber extends EventEmitter {
    */
   public isSpeechActiveRecently(withinMs = 2_500): boolean {
     if (!this.active || this.muted) return false
-    if (this.speechOpen) return true
+    if (this.speechOpen || this.rescueInFlight) return true
     if (this.lastInterim.trim().length > 0) return true
     return this.lastSpeechAtMs > 0 && Date.now() - this.lastSpeechAtMs < withinMs
+  }
+
+  private cancelActiveRescue(): void {
+    this.rescueSeq++
+    this.rescueInFlight = false
+    if (this.rescueAbort) {
+      try {
+        this.rescueAbort.abort()
+      } catch {
+        // noop
+      }
+      this.rescueAbort = null
+    }
   }
 
   public setMuted(muted: boolean): void {
@@ -325,11 +376,16 @@ export class KoreNativeTranscriber extends EventEmitter {
       const hadOpenInterim = this.lastInterim.trim().length > 0
       this.speechOpen = false
       this.speechBlocksInTurn = 0
+      this.voiceEnergyBlocksInTurn = 0
+      this.maxVoiceRawRmsInTurn = 0
+      this.preRollChunks = []
+      this.turnPcmChunks = []
       this.flushScheduled = false
       this.lastInterim = ''
       this.clearInterimTimer()
       this.clearPostFlushFallbackTimer()
       this.clearUnheardTurnTimer()
+      this.cancelActiveRescue()
       if (hadOpenInterim && this.active && this.session) {
         try {
           this.session.sendRealtimeInput({ audioStreamEnd: true })
@@ -340,6 +396,12 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
     } else if (!muted && prevMuted) {
       this.leveler.resetOnUnmute()
+      // 380 ms de gracia post-unmute para ignorar la cola acústica de la bocina externa en `speech_unheard`
+      this.ignoreUnheardUntilMs = Date.now() + 380
+      this.voiceEnergyBlocksInTurn = 0
+      this.maxVoiceRawRmsInTurn = 0
+      this.preRollChunks = []
+      this.turnPcmChunks = []
     }
   }
 
@@ -352,8 +414,14 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.lastInterim = ''
     this.speechOpen = false
     this.speechBlocksInTurn = 0
+    this.voiceEnergyBlocksInTurn = 0
+    this.maxVoiceRawRmsInTurn = 0
+    this.ignoreUnheardUntilMs = 0
+    this.preRollChunks = []
+    this.turnPcmChunks = []
     this.flushScheduled = false
     this.clearUnheardTurnTimer()
+    this.cancelActiveRescue()
     this.reconnectAttempts = 0
     await this.connectWebSocket(myEpoch)
   }
@@ -421,6 +489,7 @@ export class KoreNativeTranscriber extends EventEmitter {
             if (cleanedInterim) {
               this.lastInterim = cleanedInterim
               this.clearUnheardTurnTimer()
+              this.cancelActiveRescue()
               this.emit('interim', this.lastInterim)
               this.armInterimIdleFlush(computeAdaptiveSilenceFlushMs(cleanedInterim, 1_150))
             }
@@ -431,10 +500,14 @@ export class KoreNativeTranscriber extends EventEmitter {
             const lang = normalizeGeminiLangCode(sc.inputTranscription.languageCode)
             this.lastInterim = ''
             this.speechBlocksInTurn = 0
+            this.voiceEnergyBlocksInTurn = 0
+            this.maxVoiceRawRmsInTurn = 0
+            this.turnPcmChunks = []
             this.flushScheduled = false
             this.clearInterimTimer()
             this.clearPostFlushFallbackTimer()
             this.clearUnheardTurnTimer()
+            this.cancelActiveRescue()
             if (text) {
               const dup =
                 this.lastPromotedFallback &&
@@ -512,6 +585,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.clearInterimTimer()
     this.clearPostFlushFallbackTimer()
     this.clearUnheardTurnTimer()
+    this.cancelActiveRescue()
     this.lastPromotedFallback = null
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
@@ -520,6 +594,11 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.lastInterim = ''
     this.speechOpen = false
     this.speechBlocksInTurn = 0
+    this.voiceEnergyBlocksInTurn = 0
+    this.maxVoiceRawRmsInTurn = 0
+    this.ignoreUnheardUntilMs = 0
+    this.preRollChunks = []
+    this.turnPcmChunks = []
     this.flushScheduled = false
     const s = this.session
     this.session = null
@@ -577,24 +656,58 @@ export class KoreNativeTranscriber extends EventEmitter {
       return
     }
 
+    // Buffer circular RAM (<= 8 s) para Oído Dual v1.4.3 (`gemini-3.5-flash-lite`) si streaming devuelve 0 palabras
+    const chunkCopy = Buffer.from(leveled.pcm)
     if (leveled.vadSpeech) {
+      if (!this.speechOpen && this.preRollChunks.length > 0) {
+        this.turnPcmChunks.push(...this.preRollChunks)
+        this.preRollChunks = []
+      }
+      this.turnPcmChunks.push(chunkCopy)
+      if (this.turnPcmChunks.length > RESCUE_MAX_TURN_CHUNKS) {
+        this.turnPcmChunks.shift()
+      }
       this.speechOpen = true
       this.speechBlocksInTurn += 1
+      if (now >= this.ignoreUnheardUntilMs && leveled.rawRms >= Math.max(0.009, leveled.noiseFloorRms * 2.4)) {
+        this.voiceEnergyBlocksInTurn += 1
+        if (leveled.rawRms > this.maxVoiceRawRmsInTurn) {
+          this.maxVoiceRawRmsInTurn = leveled.rawRms
+        }
+      }
       this.lastSpeechAtMs = now
       this.flushScheduled = false
       this.clearPostFlushFallbackTimer()
       this.clearUnheardTurnTimer()
-    } else if (this.speechOpen && !this.flushScheduled && now - this.lastSpeechAtMs >= silenceFlushMs) {
-      this.flushTurn()
+      this.cancelActiveRescue()
+    } else if (this.speechOpen) {
+      // Conservar cola corta de silencio hasta el flush para no cortar la última sílaba
+      this.turnPcmChunks.push(chunkCopy)
+      if (this.turnPcmChunks.length > RESCUE_MAX_TURN_CHUNKS) {
+        this.turnPcmChunks.shift()
+      }
+      if (!this.flushScheduled && now - this.lastSpeechAtMs >= silenceFlushMs) {
+        this.flushTurn()
+      }
+    } else {
+      this.preRollChunks.push(chunkCopy)
+      if (this.preRollChunks.length > RESCUE_PREROLL_CHUNKS) {
+        this.preRollChunks.shift()
+      }
     }
   }
 
   public flushTurn(): void {
     if (!this.active || !this.session) return
     const expectedEpoch = this.connEpoch
-    const spokenBlocks = this.speechBlocksInTurn
+    const voiceBlocks = this.voiceEnergyBlocksInTurn
+    const peakVoiceRms = this.maxVoiceRawRmsInTurn
+    const rescuedPcm = this.turnPcmChunks.length > 0 ? Buffer.concat(this.turnPcmChunks) : null
     this.speechOpen = false
     this.speechBlocksInTurn = 0
+    this.voiceEnergyBlocksInTurn = 0
+    this.maxVoiceRawRmsInTurn = 0
+    this.turnPcmChunks = []
     this.flushScheduled = true
     this.clearInterimTimer()
     this.clearPostFlushFallbackTimer()
@@ -622,17 +735,91 @@ export class KoreNativeTranscriber extends EventEmitter {
           this.emit('final', { text: promoted, lang: null, receivedAtMs: Date.now() })
         }
       }, 750)
-    } else if (spokenBlocks >= 12) {
-      // Rescate #1018 (v1.4.2): el cliente SÍ habló (>= 480 ms VAD real) pero Google devolvió 0 palabras -> pedir repetir en 1 ms!
-      const durationMs = spokenBlocks * 40
+    } else if (voiceBlocks >= 12 && peakVoiceRms >= 0.011 && rescuedPcm && rescuedPcm.length >= 12_800) {
+      // Oído Dual v1.4.3: si streaming ASR devolvió 0 palabras pese a voz real (>= 480 ms),
+      // esperar 550 ms por si llega `final` tardío y rescatar el turno con `gemini-3.5-flash-lite` (~0.9 s).
+      const durationMs = voiceBlocks * 40
       this.unheardTurnTimer = setTimeout(() => {
         this.unheardTurnTimer = null
         if (expectedEpoch !== this.connEpoch || !this.active || this.muted) return
         if (this.lastInterim.trim().length > 0 || this.speechOpen) return
-        this.flushScheduled = false
-        this.opts.onLog?.(`[Transcriber] Speech unheard after flush (${durationMs}ms active VAD, 0 words from ASR) -> emitting speech_unheard`)
+        const seq = ++this.rescueSeq
+        void this.runMultimodalRescue(expectedEpoch, seq, rescuedPcm, durationMs, peakVoiceRms)
+      }, 550)
+    }
+  }
+
+  private async runMultimodalRescue(
+    expectedEpoch: number,
+    seq: number,
+    pcm16: Buffer,
+    durationMs: number,
+    peakVoiceRms: number
+  ): Promise<void> {
+    const t0 = Date.now()
+    const ac = new AbortController()
+    this.rescueAbort = ac
+    this.rescueInFlight = true
+    const timeoutId = setTimeout(() => ac.abort(), RESCUE_ASR_TIMEOUT_MS)
+    try {
+      const wavB64 = wrapPcm16MonoToWav(pcm16, 16_000).toString('base64')
+      const resp = await this.rescueAi.models.generateContent({
+        model: RESCUE_ASR_MODEL,
+        contents: [
+          { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
+          'You are a verbatim drive-thru speech transcriber for Tacos Gavilan (Spanish & English). Listen carefully to this clip. If a customer speaks, return ONLY the exact spoken words verbatim (menu examples: tacos, burritos, super burrito, tortas, sopes, mulitas, quesadillas, nachos, champurrado, horchata, jamaica, piña, tamarindo, asada, al pastor, pollo, cabeza, lengua, carnitas, chorizo, buche, salsa verde/roja). No timestamps, quotes, or commentary. If human speech is present but completely unintelligible due to loud noise, reply EXACTLY: [UNINTELLIGIBLE]. If there is NO human customer speech (only silence, street noise, engine, wind, music, siren, or static), reply EXACTLY: [NO_SPEECH]. Never invent words.',
+        ],
+        config: {
+          temperature: 0,
+          maxOutputTokens: 80,
+          abortSignal: ac.signal,
+        },
+      })
+
+      if (expectedEpoch !== this.connEpoch || seq !== this.rescueSeq || !this.active || this.muted) return
+      if (this.lastInterim.trim().length > 0 || this.speechOpen) return
+      this.flushScheduled = false
+
+      const raw = String(resp?.text || '').trim()
+      const elapsed = Date.now() - t0
+      if (!raw || /\[NO_SPEECH\]|^SILENCE$|^NONE$/i.test(raw)) {
+        this.opts.onLog?.(
+          `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [NO_SPEECH] -> ignored ambient noise`
+        )
+        return
+      }
+      if (/\[UNINTELLIGIBLE\]/i.test(raw)) {
+        this.opts.onLog?.(
+          `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [UNINTELLIGIBLE] -> emitting speech_unheard`
+        )
         this.emit('speech_unheard', { durationMs, receivedAtMs: Date.now() })
-      }, 1_500)
+        return
+      }
+      const unquoted = raw.replace(/^["'«“]+|["'»”]+$/g, '').trim()
+      const cleaned = cleanTranscriptFragment(unquoted)
+      if (!cleaned || cleaned.length > 220) {
+        this.opts.onLog?.(`[Transcriber] Dual-ear rescue (${elapsed}ms): discarded invalid text "${raw.slice(0, 60)}"`)
+        return
+      }
+      this.lastPromotedFallback = { text: cleaned, atMs: Date.now() }
+      this.opts.onLog?.(
+        `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}) -> FINAL: "${cleaned}"`
+      )
+      this.emit('final', { text: cleaned, lang: null, receivedAtMs: Date.now() })
+    } catch (e: unknown) {
+      if (expectedEpoch !== this.connEpoch || seq !== this.rescueSeq || !this.active || this.muted) return
+      this.flushScheduled = false
+      const msg = e instanceof Error ? e.message : String(e)
+      this.opts.onLog?.(`[Transcriber] Dual-ear rescue failed (${Date.now() - t0}ms): ${msg}`)
+      if (durationMs >= 640 && peakVoiceRms >= 0.014 && !this.lastInterim.trim() && !this.speechOpen) {
+        this.emit('speech_unheard', { durationMs, receivedAtMs: Date.now() })
+      }
+    } finally {
+      clearTimeout(timeoutId)
+      if (this.rescueAbort === ac) {
+        this.rescueAbort = null
+        this.rescueInFlight = false
+      }
     }
   }
 

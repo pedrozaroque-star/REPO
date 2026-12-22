@@ -135,7 +135,7 @@ const HELLO_OR_PRESENCE_RE =
 
 /** Turnos benignos (saludos, esperas, cortesías o muletillas cortas) que JAMÁS deben subir `consecutiveFailureTurns`. */
 const BENIGN_NON_CONFUSION_TURN_RE =
-  /^(?:(?:buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|hola|hi|hello|hey|good\s+(?:morning|afternoon|evening)|un\s+momento|un\s+segundo|un\s+segundito|dame\s+un\s+(?:segundo|momento|minuto)|perm[ií]tame|perm[ií]teme|esp[eé]rame|esp[eé]reme|one\s+(?:moment|second|minute)|give\s+me\s+a\s+(?:second|moment|minute)|hold\s+on|just\s+a\s+(?:second|moment)|wait|por\s+favor|please|okay|ok|okey|gracias|muchas\s+gracias|thank\s+you|thanks|s[ií]|si|no|aj[aá]|yeah|yep|nope|uh|um|eh|ah|hmm|mm|just|so|well|bueno|este|pues)\s*[,!.?¿¡]*\s*)+$/i
+  /^(?:(?:buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|hola|hi|hello|hey|good\s+(?:morning|afternoon|evening)|un\s+(?:momento|momentito|segundo|segundito|minuto|minutito)|(?:me\s+da(?:s)?|dame|reg[aá]lame)\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito)|perm[ií]tame|perm[ií]teme|esp[eé]rame|esp[eé]reme|d[eé]j(?:ame|eme)\s+ver|estoy\s+viendo|todav[ií]a\s+no|ahorita|no\s+es\s+que|es\s+que|a\s+ver|one\s+(?:moment|second|sec|minute|min)|give\s+me\s+a\s+(?:second|sec|moment|minute|min)|let\s+me\s+(?:see|check|look)|still\s+looking|hold\s+on|just\s+a\s+(?:second|sec|moment|minute)|wait|por\s+favor|please|okay|ok|okey|gracias|muchas\s+gracias|thank\s+you|thanks|s[ií]|si|no|aj[aá]|yeah|yep|nope|uh|um|eh|ah|hmm|mm|just|so|well|bueno|este|pues)\s*[,!.?¿¡]*\s*)+$/i
 
 /** Palabras aisladas ambiguas en inglés/ruido que JAMÁS deben voltear el idioma de ES a EN en Turno 1. */
 const AMBIGUOUS_SINGLE_EN_WORD_RE =
@@ -728,6 +728,8 @@ export function sanitizeKoreSpokenReply(
   }
 
   return text
+    .replace(/\bcon\s+con\b/gi, 'con')
+    .replace(/\bsin\s+sin\b/gi, 'sin')
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+([,.;!?])/g, '$1')
     .replace(/\.{2,}/g, '.')
@@ -2974,7 +2976,7 @@ export class KoreOrderBrain {
     if (lastErrMsg) {
       this.params.onLog?.(`[Brain] LLM error/timeout: ${lastErrMsg}`)
       this.consecutiveFailureTurns += 1
-      if (this.consecutiveFailureTurns >= 2) {
+      if (this.consecutiveFailureTurns >= 3) {
         toolsExecuted.push('handoff:consecutive_llm_error')
         return {
           reply:
@@ -3440,12 +3442,14 @@ export class KoreOrderBrain {
       reply = this.lang === 'en' ? REPEAT_NOISE_REPLY_EN : REPEAT_NOISE_REPLY_ES
     }
 
-    // Seguimiento de confusión consecutiva para auto-handoff seguro a cajera (>= 2 turnos fallidos sin recuperación).
-    // Jamás incrementar en saludos, esperas, cortesías ni fragmentos de 1 sola palabra corta de ruido ("Just", "Sí", "Ajá").
+    // Seguimiento de confusión consecutiva para auto-handoff seguro a cajera (>= 3 turnos fallidos reales sin recuperación).
+    // Jamás incrementar en saludos, esperas ("¿me da un minuto?"), cortesías ni fragmentos cortos de duda ("No es que", "Sí", "Ajá").
     const normTurnWords = normalizeKoreText(customerText).split(/\s+/).filter(Boolean)
     const isBenignOrShortNoise =
       BENIGN_NON_CONFUSION_TURN_RE.test(customerText) ||
-      (normTurnWords.length <= 1 && (normTurnWords[0]?.length ?? 0) <= 6 && !EXTRA_DISH_ONLY_RE.test(customerText))
+      (normTurnWords.length <= 2 &&
+        normTurnWords.join(' ').length <= 12 &&
+        !EXTRA_DISH_ONLY_RE.test(customerText))
     const isUnrecoveredConfusion =
       !isBenignOrShortNoise &&
       ((!hadSuccessfulMutation && hadToolFailure && !this.pending && !guardOverrideReply) ||
@@ -3454,7 +3458,7 @@ export class KoreOrderBrain {
       this.consecutiveFailureTurns = 0
     } else if (isUnrecoveredConfusion) {
       this.consecutiveFailureTurns += 1
-      if (this.consecutiveFailureTurns >= 2) {
+      if (this.consecutiveFailureTurns >= 3) {
         toolsExecuted.push('handoff:consecutive_confusion')
         return {
           reply:
