@@ -922,16 +922,23 @@ export function ChampurradoMasterPanel({
             {...(!isLocked
               ? bindInstantTap(`champurrado:select-bags-${opt}`, () => onSelectBags(opt))
               : {})}
-            style={{ fontSize: 'clamp(0.84rem, 1.22vw, 1.18rem)' }}
-            className={`h-10 lg:h-11 2xl:h-[52px] rounded-lg font-black uppercase flex items-center justify-center gap-1 whitespace-nowrap select-none touch-manipulation cursor-pointer transition-colors px-1 ${btnStyle}`}
+            className={`h-11 lg:h-12 2xl:h-[58px] rounded-lg font-black uppercase flex flex-col items-center justify-center gap-0.5 leading-none overflow-hidden select-none touch-manipulation cursor-pointer transition-colors px-1 ${btnStyle}`}
           >
-            {isLocked && <Lock className="w-3.5 h-3.5 shrink-0" />}
-            <span>
-              {optLabel}
-              {!isSafeGreen && isSelected ? ' ✓' : ''}
+            <span
+              style={{ fontSize: 'clamp(0.76rem, 1.04vw, 1.08rem)' }}
+              className="inline-flex items-center justify-center gap-1 whitespace-nowrap max-w-full truncate"
+            >
+              {isLocked && <Lock className="w-3 h-3 shrink-0" />}
+              <span>
+                {optLabel}
+                {!isSafeGreen && isSelected ? ' ✓' : ''}
+              </span>
             </span>
-            <span className="text-[0.8em] font-extrabold opacity-75 tabular-nums">
-              · {t('champurradoMaestro.timesMinShort', { minutes: optMin })}
+            <span
+              style={{ fontSize: 'clamp(0.68rem, 0.86vw, 0.88rem)' }}
+              className="font-extrabold opacity-80 tabular-nums whitespace-nowrap"
+            >
+              {t('champurradoMaestro.timesMinWord', { minutes: optMin })}
             </span>
           </button>
         )
