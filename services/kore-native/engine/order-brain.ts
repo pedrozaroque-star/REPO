@@ -129,15 +129,63 @@ const BULK_CONTAINER_RE = /\b(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:e
 const MULTI_BULK_RE =
   /\b(?:dos|2|2x|tres|3|3x|cuatro|4|two|three|four)\s+(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|ollas?)\b/i
 
+/** Saludo o verificación de presencia del cliente ("¿Hola?", "¿Aló?", "¿Me escuchas?", "Hello?", "Are you there?"). */
+const HELLO_OR_PRESENCE_RE =
+  /^(?:(?:ah|eh|uh|oiga|oye|disculpa|disculpe|excuse\s+me)\s*,?\s*)*(?:¿?hola\??|¿?al[oó]\??|¿?bueno\??|¿?(?:s[ií]\s+)?me\s+escuchas?\??|¿?est[aá]s?\s+ah[ií]\??|¿?hay\s+alguien\??|hello\??|hi\s+there\??|are\s+you\s+there\??|can\s+you\s+hear\s+me\??|anyone\s+there\??)(?:\s*,?\s*(?:hola|hello|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches))*[.!?]*$/i
+
+/** Turnos benignos (saludos, esperas, cortesías o muletillas cortas) que JAMÁS deben subir `consecutiveFailureTurns`. */
+const BENIGN_NON_CONFUSION_TURN_RE =
+  /^(?:(?:buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|hola|hi|hello|hey|good\s+(?:morning|afternoon|evening)|un\s+momento|un\s+segundo|un\s+segundito|dame\s+un\s+(?:segundo|momento|minuto)|perm[ií]tame|perm[ií]teme|esp[eé]rame|esp[eé]reme|one\s+(?:moment|second|minute)|give\s+me\s+a\s+(?:second|moment|minute)|hold\s+on|just\s+a\s+(?:second|moment)|wait|por\s+favor|please|okay|ok|okey|gracias|muchas\s+gracias|thank\s+you|thanks|s[ií]|si|no|aj[aá]|yeah|yep|nope|uh|um|eh|ah|hmm|mm|just|so|well|bueno|este|pues)\s*[,!.?¿¡]*\s*)+$/i
+
+/** Palabras aisladas ambiguas en inglés/ruido que JAMÁS deben voltear el idioma de ES a EN en Turno 1. */
+const AMBIGUOUS_SINGLE_EN_WORD_RE =
+  /^(?:just|ok|okay|okey|yes|yeah|yep|yup|no|nope|hi|hey|uh|um|hmm|mm|so|well|and|the|a|an|wait|one|good)$/i
+
+/** Términos de 1 sola palabra inequívocamente en inglés (excluye palabras compartidas como "super", "regular", "burrito", "tacos"). */
+const CLEAR_SINGLE_EN_WORD_RE =
+  /^(?:chicken|steak|medium|large|please|thanks|hello|cheese|beans|rice|corn|flour|green|red|both|water|coffee|coke|lemonade|doordash|grubhub)$/i
+
+/** Detecta sermones largos o explicaciones por ruido ASR (ej. "En Tacos Gavilan no vendemos por pulgadas..."). */
+const NOISE_SERMON_REPLY_RE =
+  /\b(?:no\s+vendemos\s+(?:por|\d+\s+pulgadas?|pulgadas?)|pulgadas?|inches?|quiz[aá]s\s+buscaba|a\s+qu[eé]\s+se\s+refiere|no\s+entiendo\s+qu[eé]|por\s+metro|we\s+don'?t\s+sell\s+by|perhaps\s+you\s+meant|what\s+do\s+you\s+mean|i\s+don'?t\s+understand\s+what)\b/i
+
+const REPEAT_NOISE_REPLY_ES = 'Disculpe, no le escuché bien por el ruido, ¿me lo repite por favor?'
+const REPEAT_NOISE_REPLY_EN = 'Sorry, I missed that with the outside noise, could you repeat that please?'
+
+/** Mapea cualquier respuesta canónica del cerebro a su `clipKey` precalentado exacto (`PREWARMED_CLIPS` 20/20). */
+export function matchPrewarmedClipKey(reply: string): string | undefined {
+  const r = String(reply || '').trim()
+  if (!r) return undefined
+  if (/^¿(?:lo\s+prefiere|la\s+prefiere)\s+regular\s+o\s+super\??$/i.test(r)) return 'ask_tier_es'
+  if (/^would\s+you\s+like\s+(?:that|it)\s+regular\s+or\s+super\??$/i.test(r)) return 'ask_tier_en'
+  if (/^¿de\s+qu[eé]\s+carne(?:\s+le\s+gustar[ií]a)?\??$/i.test(r)) return 'ask_meat_es'
+  if (/^which\s+meat(?:\s+would\s+you\s+like)?\??$/i.test(r)) return 'ask_meat_en'
+  if (/^¿(?:la|lo)\s+prefiere\s+mediana?\s+o\s+grande\??$/i.test(r)) return 'ask_size_es'
+  if (/^medium\s+or\s+large\??$/i.test(r)) return 'ask_size_en'
+  if (/^¿(?:con\s+)?tortillas?\s+de\s+ma[ií]z\s+o\s+de\s+harina\??$/i.test(r)) return 'ask_tortilla_es'
+  if (/^(?:would\s+you\s+like\s+)?corn\s+or\s+flour\s+tortillas\??$/i.test(r)) return 'ask_tortilla_en'
+  if (/^¿en\s+su\s+platillo\s+o\s+aparte\??$/i.test(r)) return 'ask_placement_es'
+  if (/^in\s+your\s+dish\s+or\s+on\s+the\s+side\??$/i.test(r)) return 'ask_placement_en'
+  if (/^¿(?:con\s+)?salsa\s+verde\s+o\s+(?:salsa\s+)?roja\??$/i.test(r)) return 'ask_salsa_es'
+  if (/^(?:would\s+you\s+like\s+)?green\s+or\s+red\s+salsa\??$/i.test(r)) return 'ask_salsa_en'
+  if (/^¿de\s+qu[eé]\s+carne\s*,?\s*y\s+regular\s+o\s+super\??$/i.test(r)) return 'ask_meat_and_tier_es'
+  if (/^which\s+meat\s*,?\s*and\s+regular\s+or\s+super\??$/i.test(r)) return 'ask_meat_and_tier_en'
+  if (/^perm[ií]tame\s+un\s+segundito\s*,\s*enseguida\s+le\s+atiende\s+mi\s+compa[ñn]era\.?$/i.test(r)) return 'handoff_es'
+  if (/^one\s+quick\s+second\s*,\s*a\s+team\s+member\s+will\s+be\s+right\s+with\s+you\.?$/i.test(r)) return 'handoff_en'
+  if (/^disculpe\s*,\s*no\s+le\s+escuch[eé]\s+bien\s+por\s+el\s+ruido\s*,\s*¿?me\s+lo\s+repite\s+por\s+favor\??$/i.test(r)) return 'repeat_es'
+  if (/^sorry\s*,\s*i\s+missed\s+that\s+with\s+the\s+outside\s+noise\s*,\s*could\s+you\s+repeat\s+that\s+please\??$/i.test(r)) return 'repeat_en'
+  return undefined
+}
+
 /**
- * Corrige homófonos clásicos de ASR en español/inglés/Spanglish sobre bocina exterior HME (Órdenes #699, #719, #764):
+ * Corrige homófonos clásicos de ASR en español/inglés/Spanglish sobre bocina exterior HME (Órdenes #699, #719, #764, v1.4.1):
  * - `"for carne asada tacos"` -> `"four carne asada tacos"` (solo delante de platillos plurales)
  * - `"to chicken tacos"` -> `"two chicken tacos"`
  * - `"onions and sriracha"` -> `"onions and cilantro"` (Tacos Gavilan no maneja sriracha)
  * - `"carnitasada"` -> `"carne asada"`
  * - `"tubito/turito/purito/borrito/burito/churrito de ..."` -> `"burrito de ..."`
  * - `"bolita(s)"` en contexto de orden -> `"mulita(s)"`
- * - `"chapuzón/chocolatado/champiñones"` -> `"champurrado(s)"`
+ * - `"chapuzón/chocolatado/champiñones/achurados/enchurados/chapurados/chapparado/churrascos"` -> `"champurrado(s)"` (jamás toca `"pulgadas"`)
  */
 export function normalizeAsrOrderPhrases(raw: string): string {
   return String(raw || '')
@@ -150,8 +198,8 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     .replace(BURRITO_MISHEAR_WITH_QTY_RE, (_m, qty, plural) => `${qty} ${plural ? 'burritos' : 'burrito'}`)
     .replace(MULITA_MISHEAR_WITH_QTY_RE, (_m, qty, plural) => `${qty} ${plural ? 'mulitas' : 'mulita'}`)
     .replace(MULITA_MISHEAR_WITH_FILLING_RE, (_m, plural) => (plural ? 'mulitas' : 'mulita'))
-    .replace(/\b(?:chapuz[oó]nes|chocolatados|champi[ñn]ones)\b/gi, 'champurrados')
-    .replace(/\b(?:chapuz[oó]n|chocolatado|champi[ñn][oó]n)\b/gi, 'champurrado')
+    .replace(/\b(?:chapuz[oó]nes|chocolatados|champi[ñn]ones|achurados|enchurados|chapurados|chapparados|churrascos)\b/gi, 'champurrados')
+    .replace(/\b(?:chapuz[oó]n|chocolatado|champi[ñn][oó]n|achurado|enchurado|chapurado|chapparado|churrasco)\b/gi, 'champurrado')
     .replace(/\s{2,}/g, ' ')
     .trim()
 }
@@ -1086,27 +1134,42 @@ export class KoreOrderBrain {
     }
 
     const detected = detectKoreSpokenLanguage(trimmed)
+    const normWords = normalizeKoreText(trimmed).split(/\s+/).filter(Boolean)
     const englishFraming =
-      /\b(?:can\s+i|could\s+i|i'?d\s+like|i\s+want|give\s+me|let\s+me\s+get|please|thank\s+you|that'?s\s+(?:it|all)|one|two|three|four|medium|large|with|without|no\s+onions|no\s+cheese|no\s+tomato|chicken|steak|picking\s+up|doordash|uber\s+eats|grubhub|never\s*mind|instead)\b/i.test(
+      /\b(?:can\s+i|could\s+i|i'?d\s+like|i\s+want|give\s+me|let\s+me\s+get|excuse\s+me|please|thank\s+you|that'?s\s+(?:it|all)|one|two|three|four|medium|large|with|without|no\s+onions|no\s+cheese|no\s+tomato|chicken|steak|picking\s+up|doordash|uber\s+eats|grubhub|never\s*mind|instead)\b/i.test(
         trimmed
       )
     const spanishFraming =
-      /\b(?:quiero|dame|me\s+das?|me\s+puedes|por\s+favor|gracias|es\s+todo|ser[ií]a\s+todo|solamente|mediana|grande|sin\s+cebolla|sin\s+crema|con\s+cebolla|con\s+todo|para\s+llevar|un\s+burrito|una\s+torta|unos\s+tacos|tres\s+tacos|dos\s+tacos|no\s+super)\b/i.test(
+      /\b(?:quiero|dame|me\s+das?|me\s+puedes|por\s+favor|gracias|es\s+todo|ser[ií]a\s+todo|solamente|mediana|grande|sin\s+cebolla|sin\s+crema|con\s+cebolla|con\s+todo|para\s+llevar|un\s+burrito|una\s+torta|unos\s+tacos|tres\s+tacos|dos\s+tacos|no\s+super|hola|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches)\b/i.test(
         trimmed
       )
 
+    // Candado anti-cambio de idioma v1.4.1: en español (o Turno 1 sin contexto), JAMÁS voltear a inglés por
+    // 1 sola palabra ambigua/corta de ruido ("Just", "Ok", "Yes", "No", "Hi", "Uh", "Um", "Yeah").
+    const singleWordEnBlocked =
+      this.lang === 'es' &&
+      normWords.length <= 1 &&
+      (AMBIGUOUS_SINGLE_EN_WORD_RE.test(normWords[0] || '') || !CLEAR_SINGLE_EN_WORD_RE.test(normWords[0] || ''))
+
     if (!this.langLocked) {
-      if (englishFraming && !spanishFraming) {
+      if (englishFraming && !spanishFraming && !singleWordEnBlocked) {
         this.lang = 'en'
         this.langLocked = true
       } else if (spanishFraming && !englishFraming) {
         this.lang = 'es'
         this.langLocked = true
-      } else if (detected === 'en' || detected === 'es') {
-        this.lang = detected
-        if (trimmed.split(/\s+/).length >= 3) this.langLocked = true
+      } else if (detected === 'en' && !singleWordEnBlocked) {
+        this.lang = 'en'
+        if (normWords.length >= 3) this.langLocked = true
+      } else if (detected === 'es') {
+        this.lang = 'es'
+        if (normWords.length >= 3) this.langLocked = true
       } else if (transcriberLangHint) {
-        this.lang = transcriberLangHint
+        if (transcriberLangHint === 'en' && singleWordEnBlocked) {
+          // Mantener español ante palabra corta ambigua mal etiquetada por el transcriptor
+        } else {
+          this.lang = transcriberLangHint
+        }
       }
     }
   }
@@ -1227,6 +1290,16 @@ export class KoreOrderBrain {
             ? '¡Muchas gracias! Pase a la Ventana 2 por favor.'
             : '¡Muchas gracias! Pase a la ventanilla por favor.'
       return this.finishTurn(reply, toolsExecuted, true, 'order_confirmed', true, t0, customerAskedOunces, askedTotal)
+    }
+
+    // ─── FAST-PATH #1a: Saludo / verificación de presencia ("¿Hola?", "¿Aló?", "¿Me escuchas?", "Hello?", "Are you there?") ───
+    // Jamás incrementa `consecutiveFailureTurns` ni dispara falso AUTO-HANDOFF (`7:26–7:27`).
+    if (HELLO_OR_PRESENCE_RE.test(customerText)) {
+      const reply =
+        this.lang === 'en'
+          ? 'Hi! I can hear you, what can I get for you?'
+          : '¡Hola! Sí le escucho, ¿qué le gustaría ordenar?'
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
     // ─── FAST-PATH #1b: Ruido externo / sirena de ambulancia ("¿Cómo?", "No te escuché", "Huh?") ───
@@ -2628,14 +2701,14 @@ export class KoreOrderBrain {
           lineId: typeof args.line_id === 'string' ? args.line_id : undefined,
           askedAtMs: Date.now(),
         }
-        return this.lang === 'en' ? 'Would you like green or red salsa?' : '¿Con salsa verde o salsa roja?'
+        return this.lang === 'en' ? 'Green or red salsa?' : '¿Salsa verde o salsa roja?'
 
       case 'incomplete_order_items':
         if (msgLower.includes('salsa')) {
-          return this.lang === 'en' ? 'Would you like green or red salsa?' : '¿Con salsa verde o salsa roja?'
+          return this.lang === 'en' ? 'Green or red salsa?' : '¿Salsa verde o salsa roja?'
         }
         if (msgLower.includes('tortilla') || msgLower.includes('corn') || msgLower.includes('flour')) {
-          return this.lang === 'en' ? 'Would you like corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
+          return this.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
         }
         if (msgLower.includes('taco plate') || msgLower.includes('3 tacos')) {
           return this.lang === 'en'
@@ -2659,7 +2732,7 @@ export class KoreOrderBrain {
           notes: typeof args.notes === 'string' ? args.notes : '',
           askedAtMs: Date.now(),
         }
-        return this.lang === 'en' ? 'Which meat would you like?' : '¿De qué carne le gustaría?'
+        return this.lang === 'en' ? 'Which meat would you like?' : '¿De qué carne?'
 
       case 'missing_tortilla':
       case 'clarify_tortilla':
@@ -2671,7 +2744,7 @@ export class KoreOrderBrain {
           notes: typeof args.notes === 'string' ? args.notes : '',
           askedAtMs: Date.now(),
         }
-        return this.lang === 'en' ? 'Would you like corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
+        return this.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
     }
 
     // 2. Heurísticas secundarias solo cuando el error_code es genérico (ej. modifier_rules)
@@ -2718,7 +2791,7 @@ export class KoreOrderBrain {
         lineId: typeof args.line_id === 'string' ? args.line_id : undefined,
         askedAtMs: Date.now(),
       }
-      return this.lang === 'en' ? 'Would you like green or red salsa?' : '¿Con salsa verde o salsa roja?'
+      return this.lang === 'en' ? 'Green or red salsa?' : '¿Salsa verde o salsa roja?'
     }
     if (lowMsg.includes('regular') && lowMsg.includes('super')) {
       if (!this.isMeatlessMenuItem(rawItem) && this.itemHasSuperCounterpart(rawItem)) {
@@ -2757,7 +2830,7 @@ export class KoreOrderBrain {
         notes: typeof args.notes === 'string' ? args.notes : '',
         askedAtMs: Date.now(),
       }
-      return this.lang === 'en' ? 'Which meat would you like?' : '¿De qué carne le gustaría?'
+      return this.lang === 'en' ? 'Which meat would you like?' : '¿De qué carne?'
     }
     if (lowMsg.includes('tortilla') || lowMsg.includes('flour') || lowMsg.includes('harina')) {
       this.pending = {
@@ -2768,7 +2841,7 @@ export class KoreOrderBrain {
         notes: typeof args.notes === 'string' ? args.notes : '',
         askedAtMs: Date.now(),
       }
-      return this.lang === 'en' ? 'Would you like corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
+      return this.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
     }
 
     return this.lang === 'en'
@@ -3262,46 +3335,18 @@ export class KoreOrderBrain {
 
     const newlyAddedLines = this.order.lines.filter((l) => !prevLineIds.has(l.lineId))
 
-    if (parsed.clarify && parsed.clarify.kind && !this.pending && !hadToolFailure) {
+    // Cero preguntas fantasma tras `add_item:ok` (`7:23:38` "¿cebolla y cilantro y salsa?"):
+    // si `newlyAddedLines.length > 0 && !hadToolFailure`, JAMÁS aceptar `parsed.clarify` inventados por el LLM!
+    if (parsed.clarify && parsed.clarify.kind && !this.pending && !hadToolFailure && newlyAddedLines.length === 0) {
       const clarifyKind = parsed.clarify.kind
       const clarifyItem = String(parsed.clarify.rawDishName || '')
-      const clarifyFam = getTierFamily(clarifyItem)
-      const clarifyMeats = extractCanonicalMeats(`${clarifyItem} ${parsed.clarify.meat || ''}`)
-      const clarifyMenuItem = clarifyItem ? this.findMenuItem(clarifyItem) : null
-      const clarifyNorm = normalizeKoreText(clarifyItem)
-
-      // Bug A guard: JAMÁS crear pending fantasma para un platillo que YA fue agregado en este turno (`newlyAddedLines`), evitando doble cobro!
-      const isAddDuplicateClarifyKind =
-        clarifyKind === 'tier' ||
-        clarifyKind === 'meat' ||
-        clarifyKind === 'meat_and_tier' ||
-        clarifyKind === 'drink_size' ||
-        clarifyKind === 'drink_flavor'
-      const alreadyAddedSameItem =
-        isAddDuplicateClarifyKind &&
-        newlyAddedLines.some((l) => {
-          if (clarifyMenuItem && l.itemGuid === clarifyMenuItem.guid) return true
-          const lNorm = normalizeKoreText(l.name)
-          if (clarifyNorm && (lNorm === clarifyNorm || lNorm.includes(clarifyNorm) || clarifyNorm.includes(lNorm))) {
-            return true
-          }
-          if (clarifyFam && getTierFamily(l.name) === clarifyFam) {
-            const lineMeats = extractCanonicalMeats(l.name)
-            if (clarifyMeats.length === 0) {
-              // Para `tier`, misma familia ya agregada en este turno bloquea pending fantasma
-              return clarifyKind === 'tier'
-            }
-            if (clarifyMeats.some((m) => lineMeats.includes(m))) return true
-          }
-          return false
-        })
 
       // Candado Opción 2: jamás crear pending 'tier' sobre platillos sin carne o sin contraparte Super
       const blockMeatlessTier =
         clarifyKind === 'tier' &&
         (this.isMeatlessMenuItem(clarifyItem) || !this.itemHasSuperCounterpart(clarifyItem))
 
-      if (!blockMeatlessTier && !alreadyAddedSameItem) {
+      if (!blockMeatlessTier) {
         this.pending = {
           kind: clarifyKind,
           rawDishName: clarifyItem,
@@ -3372,10 +3417,28 @@ export class KoreOrderBrain {
       }
     }
 
-    // Seguimiento de confusión consecutiva para auto-handoff seguro a cajera (>= 2 turnos fallidos sin recuperación)
+    // Cero sermones de 10 s por ruido ASR (`7:25:55` "8 pulgadas" -> "En Tacos Gavilan no vendemos por pulgadas..."):
+    if (
+      !hadSuccessfulMutation &&
+      !this.pending &&
+      !customerAskedQuestion &&
+      !shouldClose &&
+      ((flatActions.length === 0 && (reply.length > 115 || NOISE_SERMON_REPLY_RE.test(reply))) ||
+        (hadToolFailure && /\b(?:pulgadas?|inches?|cent[ií]metros?)\b/i.test(customerText)))
+    ) {
+      reply = this.lang === 'en' ? REPEAT_NOISE_REPLY_EN : REPEAT_NOISE_REPLY_ES
+    }
+
+    // Seguimiento de confusión consecutiva para auto-handoff seguro a cajera (>= 2 turnos fallidos sin recuperación).
+    // Jamás incrementar en saludos, esperas, cortesías ni fragmentos de 1 sola palabra corta de ruido ("Just", "Sí", "Ajá").
+    const normTurnWords = normalizeKoreText(customerText).split(/\s+/).filter(Boolean)
+    const isBenignOrShortNoise =
+      BENIGN_NON_CONFUSION_TURN_RE.test(customerText) ||
+      (normTurnWords.length <= 1 && (normTurnWords[0]?.length ?? 0) <= 6 && !EXTRA_DISH_ONLY_RE.test(customerText))
     const isUnrecoveredConfusion =
-      (!hadSuccessfulMutation && hadToolFailure && !this.pending && !guardOverrideReply) ||
-      (!hadSuccessfulMutation && flatActions.length === 0 && !this.pending && !customerAskedQuestion && !shouldClose)
+      !isBenignOrShortNoise &&
+      ((!hadSuccessfulMutation && hadToolFailure && !this.pending && !guardOverrideReply) ||
+        (!hadSuccessfulMutation && flatActions.length === 0 && !this.pending && !customerAskedQuestion && !shouldClose))
     if (hadSuccessfulMutation || this.pending || shouldClose) {
       this.consecutiveFailureTurns = 0
     } else if (isUnrecoveredConfusion) {
@@ -3399,14 +3462,7 @@ export class KoreOrderBrain {
       reply = `${this.nextAck(this.lang)}. ${this.nextTailPrompt()}`
     }
 
-    let clipKey: string | undefined
-    if (/^¿(?:lo\s+prefiere|la\s+prefiere)\s+regular\s+o\s+super\??$/i.test(reply)) clipKey = 'ask_tier_es'
-    else if (/^would\s+you\s+like\s+(?:that|it)\s+regular\s+or\s+super\??$/i.test(reply)) clipKey = 'ask_tier_en'
-    else if (/^¿de\s+qu[eé]\s+carne(?:\s+le\s+gustar[ií]a)?\??$/i.test(reply)) clipKey = 'ask_meat_es'
-    else if (/^which\s+meat(?:\s+would\s+you\s+like)?\??$/i.test(reply)) clipKey = 'ask_meat_en'
-    else if (/^¿(?:la|lo)\s+prefiere\s+mediana?\s+o\s+grande\??$/i.test(reply)) clipKey = 'ask_size_es'
-    else if (/^medium\s+or\s+large\??$/i.test(reply)) clipKey = 'ask_size_en'
-
+    const clipKey = matchPrewarmedClipKey(reply)
     return { reply, shouldClose, closeReason, clipKey }
   }
 
@@ -3441,9 +3497,10 @@ export class KoreOrderBrain {
     })
 
     const totals = computeKoreTotals(this.order, this.taxRatePct)
+    const resolvedClipKey = clipKey ?? matchPrewarmedClipKey(cleanReply)
     return {
       replyText: cleanReply,
-      clipKey,
+      clipKey: resolvedClipKey,
       lang: this.lang,
       order: this.order,
       totals,

@@ -52,6 +52,8 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   silence_nudge_es: 'Tómese su tiempo, cuando guste aquí le escucho.',
   handoff_es: 'Permítame un segundito, enseguida le atiende mi compañera.',
   handoff_en: 'One quick second, a team member will be right with you.',
+  repeat_es: 'Disculpe, no le escuché bien por el ruido, ¿me lo repite por favor?',
+  repeat_en: 'Sorry, I missed that with the outside noise, could you repeat that please?',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -73,6 +75,8 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   silence_nudge_es: 'es',
   handoff_es: 'es',
   handoff_en: 'en',
+  repeat_es: 'es',
+  repeat_en: 'en',
 }
 
 export const TTS_PRIMARY_MODEL = 'gemini-3.8-flash-tts'

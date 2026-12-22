@@ -53,13 +53,13 @@ internal static class Program
     private const int TARGET_IN_RATE = 16000;
     private const int TARGET_IN_CHUNK_SAMPLES = 640; // 40 ms @ 16 kHz = 1280 bytes
     private const int SOURCE_OUT_RATE = 24000;
-    private const int HME_PLAYBACK_TAIL_MS = 180;
+    private const int HME_PLAYBACK_TAIL_MS = 60;
     private const int FLUSH_FADEOUT_MS = 4;
     private const int MAX_QUEUE_SECONDS = 15;
     private const int MAX_PCM_IN_QUEUE = 64;
 
-    private const int VEHICLE_ARRIVE_DEBOUNCE_MS = 1100;
-    private const int VEHICLE_DEPART_DEBOUNCE_MS = 1500;
+    private const int VEHICLE_ARRIVE_DEBOUNCE_MS = 800;
+    private const int VEHICLE_DEPART_DEBOUNCE_MS = 700;
     private const int CTS_RELEASE_HOLD_MS = 200;
     private const int COM_OPEN_SETTLE_MS = 80;
     private const int COM_POLL_INTERVAL_MS = 10;

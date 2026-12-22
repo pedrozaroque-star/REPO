@@ -1,20 +1,24 @@
 /**
  * @module services/kore-native/engine/transcriber
- * @description Cliente de transcripción streaming en tiempo real v1.4 sobre `gemini-transcribe-live-1`
- *   (WebSocket `v1beta`) con vocabulario prioritario de Tacos Gavilan (`customVocabulary` <= 100 términos)
- *   y detección de habla activa reciente (`isSpeechActiveRecently`) para proteger el Turno 1 frente al nudge.
+ * @description Cliente de transcripción streaming en tiempo real v1.4.1 sobre `gemini-transcribe-live-1`
+ *   (WebSocket `v1beta`) con vocabulario prioritario de Tacos Gavilan (`customVocabulary` <= 100 términos),
+ *   **Oído Siempre Caliente** (*comfort noise* `-60 dB` continuo durante mute + pre-calentamiento `400 ms` tras
+ *   `setupComplete` + *dither* `-63 dB` anti-Noise-Gate HME) y `isSpeechActiveRecently`.
  *
  * @businessRules
  * - Solo mantiene la conexión WebSocket abierta mientras un auto está presente (`openForCar()` / `closeForCar()`).
- * - `SoftLinearLeveler` v1.2:
- *   1) Piso de ruido adaptativo acotado (`<= 0.042`) que absorbe motores diésel/estática estacionaria sin trabar
- *      el cierre de turno ni amplificar ruido (`gain -> 1.0x`), pero **jamás absorbe voz humana** que sobresale
- *      sobre el motor (`reset` inmediato de `steadyBlocks` al subir `> 1.45×` el piso o al variar la envolvente).
- *   2) Amplificación lineal suave para voces lejanas de pasajero (`amp=0.01`).
- *   3) Limitador instantáneo de pico por bloque + rodilla suave *soft-knee* (`0.0%` hard clipping ante `amp=0.70`).
- * - Aislamiento estricto por `connEpoch` en `connectWebSocket`/`onmessage`/`onclose`/`reconnectTimer`: cero
- *   cruces entre carros *bumper-to-bumper* y encadenamiento fiable de los 4 reintentos de reconexión mid-car.
- * - `setMuted(true)` envía `audioStreamEnd: true` si había habla/interim abierto y limpia `lastInterim`.
+ * - **Oído Siempre Caliente v1.4.1 (A/B verificado en vivo contra `gemini-transcribe-live-1`)**:
+ *   1) Espera `setupComplete` (timeout `1,500 ms`) y envía `10` cuadros (`400 ms`) de *comfort noise* (`±22` / `-60 dB`)
+ *      para calibrar el VAD en la nube ANTES de la primera sílaba del cliente.
+ *   2) Mientras `this.muted === true`, continúa enviando *comfort noise* inaudible (`±22` PCM16, `1280 B` / `40 ms`) para
+ *      que el VAD del servidor jamás se duerma durante los 3–5 s del saludo o respuesta de Kora.
+ *   3) Mientras `this.muted === false`, inyecta *dither* mínimo inaudible (`±22` / `-63 dB`) sobre `leveled.pcm` sin
+ *      alterar las mediciones de `SoftLinearLeveler`, evitando que el *Noise Gate* digital puro (`0.0000`) de HME apague el ASR.
+ *   4) `setMuted(true)` solo envía `audioStreamEnd: true` si `this.lastInterim.trim().length > 0` (jamás reinicia el VAD en silencio).
+ *   5) `setMuted(false)` invoca `leveler.resetOnUnmute()` (`steadyBlocks = 0`, `currentGain >= 1.5x`, `noiseFloorRms <= 0.002`)
+ *      para que el eco del saludo jamás frene la ganancia inicial al abrir el micrófono.
+ * - `SoftLinearLeveler` v1.2: piso de ruido adaptativo acotado (`<= 0.042`), amplificación lineal suave y limitador `0.0%` clipping.
+ * - Aislamiento estricto por `connEpoch` en `connectWebSocket`/`onmessage`/`onclose`/`reconnectTimer`.
  * - Filtra transcripciones no vocales (`[noise]`, `[music]`, `(static)`, `[inaudible]`, solo puntuación).
  *
  * @dataFlow
@@ -79,6 +83,43 @@ export interface LevelerOutput {
 
 const MAX_AMBIENT_FLOOR_RMS = 0.042
 const CLEAR_SPEECH_RMS_FLOOR = 0.048
+const COMFORT_NOISE_AMP_PCM16 = 22 // ~ -60 dB / -63 dB inaudible comfort noise & anti-Noise-Gate dither
+const PREWARM_COMFORT_FRAMES = 10 // 10 × 40 ms = 400 ms de calibración VAD tras setupComplete
+const SETUP_COMPLETE_TIMEOUT_MS = 1_500
+
+let ditherRngState = 0x5a17_c3d1
+function nextDitherSample(amplitude = COMFORT_NOISE_AMP_PCM16): number {
+  let x = ditherRngState | 0
+  x ^= x << 13
+  x ^= x >>> 17
+  x ^= x << 5
+  ditherRngState = x
+  const span = amplitude * 2 + 1
+  return ((x >>> 0) % span) - amplitude
+}
+
+/** Genera un bloque PCM16 mono de *comfort noise* inaudible (`±22` ≈ `-60 dB`, default `1280 B` = `40 ms @ 16 kHz`). */
+export function createComfortNoisePcm16(byteLength = 1280, amplitude = COMFORT_NOISE_AMP_PCM16): Buffer {
+  const safeBytes = Math.max(2, byteLength - (byteLength % 2))
+  const buf = Buffer.allocUnsafe(safeBytes)
+  const samples = safeBytes >> 1
+  for (let i = 0; i < samples; i++) {
+    buf.writeInt16LE(nextDitherSample(amplitude), i * 2)
+  }
+  return buf
+}
+
+/** Inyecta *dither* mínimo inaudible (`±22` ≈ `-63 dB`) en una copia nueva sin mutar el buffer ni afectar `SoftLinearLeveler`. */
+export function addInaudibleDitherPcm16(pcm16: Buffer, amplitude = COMFORT_NOISE_AMP_PCM16): Buffer {
+  const samples = pcm16.length >> 1
+  if (samples <= 0) return pcm16
+  const out = Buffer.allocUnsafe(samples * 2)
+  for (let i = 0; i < samples; i++) {
+    const s = pcm16.readInt16LE(i * 2) + nextDitherSample(amplitude)
+    out.writeInt16LE(Math.max(-32767, Math.min(32767, s)), i * 2)
+  }
+  return out
+}
 
 /**
  * Nivelador lineal suave v1.2 con piso de ruido adaptativo acotado y limitador instantáneo de pico (`0%` clipping):
@@ -102,6 +143,18 @@ export class SoftLinearLeveler {
     this.noiseFloorRms = 0.0012
     this.prevRawRms = 0.0012
     this.steadyBlocks = 0
+  }
+
+  /**
+   * Restablece la agilidad al desmutear tras hablar Kora (`setMuted(true -> false)`):
+   * limpia `steadyBlocks`, mantiene `noiseFloorRms <= 0.002` y arranca con ganancia ágil (`>= 1.5x`)
+   * para que el eco fuerte del saludo jamás amortigüe la primera palabra del cliente (`7:21`).
+   */
+  public resetOnUnmute(): void {
+    this.steadyBlocks = 0
+    this.noiseFloorRms = Math.min(this.noiseFloorRms, 0.002)
+    this.prevRawRms = this.noiseFloorRms
+    this.currentGain = Math.max(this.currentGain, 1.5)
   }
 
   public process(pcm16: Buffer): LevelerOutput {
@@ -227,6 +280,8 @@ export class KoreNativeTranscriber extends EventEmitter {
   private lastSentAtMs = 0
   private lastInterim = ''
   private interimIdleTimer: ReturnType<typeof setTimeout> | null = null
+  private postFlushFallbackTimer: ReturnType<typeof setTimeout> | null = null
+  private lastPromotedFallback: { text: string; atMs: number } | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempts = 0
   private lastSpeechAtMs = 0
@@ -264,12 +319,14 @@ export class KoreNativeTranscriber extends EventEmitter {
     const prevMuted = this.muted
     this.muted = muted
     if (muted && !prevMuted) {
-      const hadOpenAudio = this.speechOpen || this.lastInterim.trim().length > 0
+      // SOLO enviar audioStreamEnd si realmente había un interim abierto; nunca reiniciar el VAD en silencio!
+      const hadOpenInterim = this.lastInterim.trim().length > 0
       this.speechOpen = false
       this.flushScheduled = false
       this.lastInterim = ''
       this.clearInterimTimer()
-      if (hadOpenAudio && this.active && this.session) {
+      this.clearPostFlushFallbackTimer()
+      if (hadOpenInterim && this.active && this.session) {
         try {
           this.session.sendRealtimeInput({ audioStreamEnd: true })
           this.lastSentAtMs = Date.now()
@@ -277,6 +334,8 @@ export class KoreNativeTranscriber extends EventEmitter {
           // noop
         }
       }
+    } else if (!muted && prevMuted) {
+      this.leveler.resetOnUnmute()
     }
   }
 
@@ -313,6 +372,18 @@ export class KoreNativeTranscriber extends EventEmitter {
     if (!this.active || expectedEpoch !== this.connEpoch) return
 
     let createdSession: Session | null = null
+    let resolveSetupComplete: (() => void) | null = null
+    const setupCompletePromise = new Promise<void>((resolve) => {
+      resolveSetupComplete = resolve
+    })
+    const markSetupResolved = () => {
+      if (resolveSetupComplete) {
+        const fn = resolveSetupComplete
+        resolveSetupComplete = null
+        fn()
+      }
+    }
+
     const session = await this.ai.live.connect({
       model: 'gemini-transcribe-live-1',
       config: {
@@ -331,6 +402,9 @@ export class KoreNativeTranscriber extends EventEmitter {
         },
         onmessage: (msg) => {
           if (expectedEpoch !== this.connEpoch || !this.active) return
+          if ((msg as { setupComplete?: unknown })?.setupComplete) {
+            markSetupResolved()
+          }
           if (createdSession && this.session !== createdSession) return
           const sc = msg?.serverContent
           if (!sc) return
@@ -351,12 +425,23 @@ export class KoreNativeTranscriber extends EventEmitter {
             this.lastInterim = ''
             this.flushScheduled = false
             this.clearInterimTimer()
+            this.clearPostFlushFallbackTimer()
             if (text) {
-              this.emit('final', { text, lang, receivedAtMs: Date.now() })
+              const dup =
+                this.lastPromotedFallback &&
+                Date.now() - this.lastPromotedFallback.atMs < 2_500 &&
+                this.lastPromotedFallback.text.toLowerCase() === text.toLowerCase()
+              if (dup) {
+                this.lastPromotedFallback = null
+              } else {
+                this.lastPromotedFallback = null
+                this.emit('final', { text, lang, receivedAtMs: Date.now() })
+              }
             }
           }
         },
         onerror: (err) => {
+          markSetupResolved()
           if (expectedEpoch !== this.connEpoch) return
           const msg = err?.message || String(err)
           this.opts.onLog?.(`[Transcriber] WS error: ${msg}`)
@@ -365,6 +450,7 @@ export class KoreNativeTranscriber extends EventEmitter {
           }
         },
         onclose: (ev) => {
+          markSetupResolved()
           if (expectedEpoch !== this.connEpoch) return
           this.opts.onLog?.(`[Transcriber] WS closed (code=${ev?.code ?? '?'} reason=${ev?.reason ?? ''})`)
           if (createdSession && this.session === createdSession) this.session = null
@@ -375,6 +461,7 @@ export class KoreNativeTranscriber extends EventEmitter {
 
     createdSession = session
     if (!this.active || expectedEpoch !== this.connEpoch) {
+      markSetupResolved()
       try {
         session.close()
       } catch {
@@ -384,12 +471,38 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
     this.session = session
     this.lastSentAtMs = Date.now()
+
+    // Esperar setupComplete (máx. 1,500 ms) y pre-calentar el VAD en la nube con 400 ms (10 × 40 ms) de comfort noise -60 dB
+    let setupTimer: ReturnType<typeof setTimeout> | null = null
+    await Promise.race([
+      setupCompletePromise,
+      new Promise<void>((resolve) => {
+        setupTimer = setTimeout(resolve, SETUP_COMPLETE_TIMEOUT_MS)
+      }),
+    ])
+    if (setupTimer) clearTimeout(setupTimer)
+
+    if (this.active && expectedEpoch === this.connEpoch && this.session === session) {
+      for (let i = 0; i < PREWARM_COMFORT_FRAMES; i++) {
+        try {
+          const warmFrame = createComfortNoisePcm16(1280, COMFORT_NOISE_AMP_PCM16)
+          session.sendRealtimeInput({
+            audio: { data: warmFrame.toString('base64'), mimeType: 'audio/pcm;rate=16000' },
+          })
+        } catch {
+          break
+        }
+      }
+      this.lastSentAtMs = Date.now()
+    }
   }
 
   public async closeForCar(): Promise<void> {
     this.connEpoch++
     this.active = false
     this.clearInterimTimer()
+    this.clearPostFlushFallbackTimer()
+    this.lastPromotedFallback = null
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -424,11 +537,13 @@ export class KoreNativeTranscriber extends EventEmitter {
     const silenceFlushMs = computeAdaptiveSilenceFlushMs(this.lastInterim, baseFlushMs)
 
     if (this.muted) {
-      if (this.opts.keepAliveWhileMuted !== false && now - this.lastSentAtMs > 25_000) {
-        const silent = Buffer.alloc(1280)
+      // Oído Siempre Caliente v1.4.1: seguir enviando comfort noise -60 dB (±22 PCM16) cada bloque mientras Kora habla
+      // para que el VAD en la nube jamás quede frío/dormido al abrir el micrófono (`6:57`/`6:58`/`#935`).
+      if (this.opts.keepAliveWhileMuted !== false) {
+        const comfort = createComfortNoisePcm16(rawPcm16.length >= 2 ? rawPcm16.length : 1280, COMFORT_NOISE_AMP_PCM16)
         try {
           this.session.sendRealtimeInput({
-            audio: { data: silent.toString('base64'), mimeType: 'audio/pcm;rate=16000' },
+            audio: { data: comfort.toString('base64'), mimeType: 'audio/pcm;rate=16000' },
           })
           this.lastSentAtMs = now
         } catch {
@@ -439,9 +554,10 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
 
     const leveled = this.leveler.process(rawPcm16)
+    const ditheredPcm = addInaudibleDitherPcm16(leveled.pcm, COMFORT_NOISE_AMP_PCM16)
     try {
       this.session.sendRealtimeInput({
-        audio: { data: leveled.pcm.toString('base64'), mimeType: 'audio/pcm;rate=16000' },
+        audio: { data: ditheredPcm.toString('base64'), mimeType: 'audio/pcm;rate=16000' },
       })
       this.lastSentAtMs = now
     } catch (e: unknown) {
@@ -454,6 +570,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.speechOpen = true
       this.lastSpeechAtMs = now
       this.flushScheduled = false
+      this.clearPostFlushFallbackTimer()
     } else if (this.speechOpen && !this.flushScheduled && now - this.lastSpeechAtMs >= silenceFlushMs) {
       this.flushTurn()
     }
@@ -461,14 +578,34 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   public flushTurn(): void {
     if (!this.active || !this.session) return
+    const expectedEpoch = this.connEpoch
     this.speechOpen = false
     this.flushScheduled = true
     this.clearInterimTimer()
+    this.clearPostFlushFallbackTimer()
     try {
       this.session.sendRealtimeInput({ audioStreamEnd: true })
       this.lastSentAtMs = Date.now()
     } catch {
       // noop
+    }
+    // Rescate 7:21 PM: si Google solo emitió `interim` y no devuelve `final` tras `audioStreamEnd`,
+    // promover `lastInterim` a `final` a los 750 ms para que Kora jamás quede muda.
+    if (this.lastInterim.trim().length > 0) {
+      this.postFlushFallbackTimer = setTimeout(() => {
+        this.postFlushFallbackTimer = null
+        if (expectedEpoch !== this.connEpoch || !this.active || this.muted) return
+        const promoted = cleanTranscriptFragment(this.lastInterim)
+        this.lastInterim = ''
+        this.flushScheduled = false
+        this.speechOpen = false
+        this.clearInterimTimer()
+        if (promoted) {
+          this.lastPromotedFallback = { text: promoted, atMs: Date.now() }
+          this.opts.onLog?.(`[Transcriber] Post-flush fallback promoted interim -> final: "${promoted}"`)
+          this.emit('final', { text: promoted, lang: null, receivedAtMs: Date.now() })
+        }
+      }, 750)
     }
   }
 
@@ -486,6 +623,13 @@ export class KoreNativeTranscriber extends EventEmitter {
     if (this.interimIdleTimer) {
       clearTimeout(this.interimIdleTimer)
       this.interimIdleTimer = null
+    }
+  }
+
+  private clearPostFlushFallbackTimer(): void {
+    if (this.postFlushFallbackTimer) {
+      clearTimeout(this.postFlushFallbackTimer)
+      this.postFlushFallbackTimer = null
     }
   }
 }
