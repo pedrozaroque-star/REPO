@@ -123,11 +123,13 @@ export interface PendingClarification {
     | 'sopes_confirm'
     | 'burrito_confirm'
     | 'breakfast_burrito'
+    | 'dish_for_meat'
     | 'dish'
   rawDishName: string
   quantity: number
   lineId?: string
   meat?: string
+  partialSelectedMeats?: Array<{ meat: string; qty: number }>
   tier?: 'regular' | 'super'
   modifiers?: string[]
   notes?: string

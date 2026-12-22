@@ -7037,7 +7037,7 @@ function isExtraGuac(emNorm: string): boolean {
 }
 
 const UNAVAILABLE_MEAT_PATTERN =
-  /\b(tripas?|tripes?|suadero|asaderos?|cachetes?|trompas?|birria|barbacoa|chicharron(?:es)?|sesos?|mollejas?|cueritos?|costillas?|alambre|tinga|cochinita|pescado|fish|camaron(?:es)?|shrimp|mariscos?|picadillo|ground\s+beef|carne\s+molida|arrachera|cecina|machaca|panza|menudo|pozole|cabrito|borrego|chivo|pavo|turkey|moronga|longaniza|(?:tacos?\s+de|carne\s+de)\s+ojo|(?:de|con)\s+(?:nana|surtida|maciza))\b/gi
+  /\b(tripas?|tripes?|fajitas?|suadero|asaderos?|cachetes?|trompas?|birria|barbacoa|chicharron(?:es)?|sesos?|mollejas?|cueritos?|costillas?|alambre|tinga|cochinita|pescado|fish|camaron(?:es)?|shrimp|mariscos?|picadillo|ground\s+beef|carne\s+molida|arrachera|cecina|machaca|panza|menudo|pozole|cabrito|borrego|chivo|pavo|turkey|moronga|longaniza|(?:tacos?\s+de|carne\s+de)\s+ojo|(?:de|con)\s+(?:nana|surtida|maciza))\b/gi
 
 export function findUnavailableMeatsInText(text: string): string[] {
   const norm = normalizeKoreText(String(text ?? ''))

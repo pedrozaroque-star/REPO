@@ -762,6 +762,7 @@ export class KoreLaneRunner {
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
+    this.transcriber.setLastAssistantPrompt('')
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.sessionActive = true
@@ -853,6 +854,7 @@ export class KoreLaneRunner {
     log(
       `[Lane ${this.lane}] KORE (${res.lang}, ${res.usedFastPath ? 'FAST-PATH' : 'LLM'}, ${res.brainMs}ms, tools=[${res.toolsExecuted.join(',')}]${res.shouldHandoffToCashier ? ', AUTO-HANDOFF' : ''}): "${res.replyText}"`
     )
+    this.transcriber.setLastAssistantPrompt(res.replyText)
     this.emitSnapshot('live')
 
     let spokenUtteranceId: string | null = null
@@ -920,6 +922,7 @@ export class KoreLaneRunner {
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
+    this.transcriber.setLastAssistantPrompt('')
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.clearSilenceNudge()

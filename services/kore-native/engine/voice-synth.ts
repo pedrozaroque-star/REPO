@@ -359,6 +359,38 @@ export function isVerifiedFemalePitch(
 }
 
 /**
+ * Recorta el silencio digital final (`< -40 dBFS`) en clips PCM16 24 kHz mono preservando `40 ms` de cola natural.
+ * Elimina los `250–350 ms` de silencio muerto al final de clips Gemini TTS que retrasaban `PLAYBACK_DONE` y recortaban
+ * respuestas rápidas de 1 palabra del cliente (ej. `"Mediana"` en Orden #201).
+ */
+export function trimTrailingSilencePcm24k(pcm24k: Buffer): Buffer {
+  const MIN_KEEP_BYTES = 12_000 // 250 ms @ 24 kHz PCM16 mono
+  const TAIL_KEEP_BYTES = 1_920 // 40 ms de cola natural
+  const FRAME_BYTES = 480 // 10 ms @ 24 kHz PCM16 mono
+  const PEAK_THRESHOLD = 320 // ~ -40 dBFS
+  if (!pcm24k || pcm24k.length <= MIN_KEEP_BYTES) return pcm24k
+  let lastActiveEnd = pcm24k.length
+  let foundActive = false
+  for (let end = pcm24k.length - (pcm24k.length % 2); end >= FRAME_BYTES; end -= FRAME_BYTES) {
+    const start = Math.max(0, end - FRAME_BYTES)
+    let peak = 0
+    for (let i = start; i + 1 < end; i += 2) {
+      const a = Math.abs(pcm24k.readInt16LE(i))
+      if (a > peak) peak = a
+    }
+    if (peak >= PEAK_THRESHOLD) {
+      lastActiveEnd = end
+      foundActive = true
+      break
+    }
+  }
+  if (!foundActive) return pcm24k
+  const targetEnd = Math.min(pcm24k.length, Math.max(MIN_KEEP_BYTES, lastActiveEnd + TAIL_KEEP_BYTES))
+  const evenEnd = targetEnd - (targetEnd % 2)
+  return evenEnd < pcm24k.length ? pcm24k.subarray(0, evenEnd) : pcm24k
+}
+
+/**
  * Valida estrictamente un archivo WAV PCM lineal 16-bit (`RIFF`/`WAVE`, `audioFormat === 1`, `bps === 16`,
  * `8000 <= rate <= 192000`) y devuelve PCM16 mono 24 kHz crudo (o Buffer vacío si es inválido/corrupto).
  */
@@ -1077,12 +1109,13 @@ export class KoreVoiceSynth {
 
   private emitBufferedPcm(
     lane: KoreLaneNum,
-    buf: Buffer,
+    rawBuf: Buffer,
     myToken: number,
     utteranceId: string,
     t0: number,
     modelUsed: 'ram_cache' | 'ssd_vault' = 'ram_cache'
   ): SpeakResult {
+    const buf = trimTrailingSilencePcm24k(rawBuf)
     const CHUNK = 4800 // 100 ms @ 24 kHz PCM16 mono
     let emitted = false
     for (let off = 0; off < buf.length; off += CHUNK) {

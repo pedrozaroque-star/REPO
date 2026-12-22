@@ -39,12 +39,12 @@ const SHORT_TERMINAL_INTERIM_RE =
   /^(?:(?:y|and|so|si|sí|no|ah|eh|bueno|okay|ok|okey|yeah|yep|nope)\s*,?\s*)*(?:ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|that(?:'ll|\s+will|\s+would)\s+be\s+(?:it|all|everything)|all\s+set|nothing\s+else|regular|super|mediana|grande|medium|large|salsa\s+verde|salsa\s+roja|green\s+(?:salsa|sauce)|red\s+(?:salsa|sauce)|las\s+dos|ambas|both|ma[ií]z|harina|corn|flour|aparte|on\s+the\s+side|(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana)|solo\s+queso|puro\s+queso|(?:solo\s+)?arroz\s+y\s+frijol(?:es)?|(?:con\s+)?poco\s+hielo|sin\s+hielo|light\s+ice|no\s+ice|burrito|gracias|muchas\s+gracias|thank\s+you|thanks)(?:\s*,?\s*(?:por\s+favor|please|gracias|thank\s+you|thanks))*[.!?]*$/i
 
 const DANGLING_CLAUSE_END_RE =
-  /\b(?:a|an|the|and|or|with|without|no|for|of|to|some|uh|um|uhh|umm|do|get|have|want|like|take|order|give|make|y|o|e|de|del|con|sin|para|un|una|unos|unas|el|la|los|las|me|da|dar|dame|ponme|regala|agarrar|quiero|quisiera|puedo|este|eh|mmm|tambi[eé]n|pero)\s*[,….]*$/i
+  /\b(?:a|an|the|and|or|with|without|no|for|of|to|some|uh|um|uhh|umm|do|get|have|want|need|gonna|like|take|order|give|make|one|two|three|four|y|o|e|de|del|con|sin|para|un|una|unos|unas|uno|dos|tres|cuatro|el|la|los|las|me|da|dar|dame|ponme|regala|agarrar|quiero|quisiera|puedo|este|eh|mmm|tambi[eé]n|pero)\s*[,….]*$/i
 
 const OPEN_STARTER_ONLY_RE =
-  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and|then|and\s+then)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:also\s+)?(?:get|have|do)(?:\s+(?:a|an|some))?|let\s+me\s+(?:get|do)(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:also\s+)?(?:have|like|take|get|do)(?:\s+(?:a|an|some))?|i\s+want(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|me\s+(?:puede|puedes|da|das|regala)\s*(?:dar)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))?\s*[,….]*$/i
+  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and|then|and\s+then)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:also\s+)?(?:get|have|do)(?:\s+(?:a|an|some))?|let\s+me\s+(?:get|do)(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:also\s+)?(?:have|like|take|get|do)(?:\s+(?:a|an|some))?|i\s+(?:want|need)(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|me\s+(?:puede|puedes|da|das|regala)\s*(?:dar)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))?\s*[,….]*$/i
 
-/** Detecta un `FINAL` prematuro cortado a media frase en preposición/arranque ("I'll get a torta de", "And then I'll do", "Can I also do a taco the"). */
+/** Detecta un `FINAL` prematuro cortado a media frase en preposición/arranque ("I'll get a torta de", "And then I'll do", "Can I also do a taco the", "I need", "No, no, no. I want"). */
 export function isDanglingFinalFragment(text: string): boolean {
   const clean = String(text || '').trim()
   if (!clean || clean.length > 65) return false
@@ -52,8 +52,8 @@ export function isDanglingFinalFragment(text: string): boolean {
   return DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)
 }
 
-const DANGLING_FINAL_COALESCE_MS = 780
-const MAX_COALESCE_WINDOW_MS = 2_000
+const DANGLING_FINAL_COALESCE_MS = 1_050
+const MAX_COALESCE_WINDOW_MS = 2_400
 
 /**
  * Calcula el silencio óptimo antes de cerrar un turno (`audioStreamEnd`):
@@ -164,6 +164,7 @@ export function addInaudibleDitherPcm16(pcm16: Buffer, amplitude = COMFORT_NOISE
  */
 export class SoftLinearLeveler {
   private currentGain = 1.0
+  private prevAppliedGain = 1.0
   private noiseFloorRms = 0.002
   private prevRawRms = 0.002
   private steadyBlocks = 0
@@ -172,6 +173,7 @@ export class SoftLinearLeveler {
 
   public reset(): void {
     this.currentGain = 1.0
+    this.prevAppliedGain = 1.0
     this.noiseFloorRms = 0.002
     this.prevRawRms = 0.002
     this.steadyBlocks = 0
@@ -187,6 +189,7 @@ export class SoftLinearLeveler {
     this.noiseFloorRms = Math.max(0.002, Math.min(this.noiseFloorRms, 0.018))
     this.prevRawRms = this.noiseFloorRms
     this.currentGain = 1.0
+    this.prevAppliedGain = 1.0
   }
 
   public process(pcm16: Buffer): LevelerOutput {
@@ -259,12 +262,17 @@ export class SoftLinearLeveler {
     // Techo INSTANTÁNEO de seguridad por bloque (lookahead 40 ms): garantiza 0.0% de hard clipping
     const effectiveGain = Math.max(0.2, Math.min(this.currentGain, instantPeakCap))
     this.currentGain = Math.min(this.currentGain, instantPeakCap)
+    // Rampa lineal suave muestra a muestra (prevAppliedGain -> effectiveGain) sin saltos bruscos de 40 ms (fix Orden #201)
+    const startGain = Math.min(this.prevAppliedGain, instantPeakCap)
+    this.prevAppliedGain = effectiveGain
 
     let outPcm = pcm16
-    if (Math.abs(effectiveGain - 1.0) > 0.03) {
+    if (Math.abs(effectiveGain - 1.0) > 0.03 || Math.abs(startGain - 1.0) > 0.03) {
       outPcm = Buffer.allocUnsafe(pcm16.length)
+      const denom = Math.max(1, samples - 1)
       for (let i = 0; i < samples; i++) {
-        const scaled = (pcm16.readInt16LE(i * 2) / 32768) * effectiveGain
+        const g = startGain + ((effectiveGain - startGain) * i) / denom
+        const scaled = (pcm16.readInt16LE(i * 2) / 32768) * g
         const limited =
           Math.abs(scaled) <= 0.92
             ? scaled
@@ -335,6 +343,7 @@ export class KoreNativeTranscriber extends EventEmitter {
   private rescueSeq = 0
   private rescueInFlight = false
   private rescueAbort: AbortController | null = null
+  private lastAssistantPrompt = ''
   private speechOpen = false
   private flushScheduled = false
 
@@ -355,6 +364,11 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   public get isMuted(): boolean {
     return this.muted
+  }
+
+  /** Registra la última pregunta/frase hablada por Kora para dar contexto sin inventar palabras al Oído Dual. */
+  public setLastAssistantPrompt(text: string): void {
+    this.lastAssistantPrompt = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 140)
   }
 
   /**
@@ -410,8 +424,9 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
     } else if (!muted && prevMuted) {
       this.leveler.resetOnUnmute()
-      // 380 ms de gracia post-unmute para ignorar la cola acústica de la bocina externa en `speech_unheard`
-      this.ignoreUnheardUntilMs = Date.now() + 380
+      // 100 ms de gracia post-unmute (PLAYBACK_DONE ya incluye 60 ms HME_PLAYBACK_TAIL_MS + drenaje WASAPI);
+      // 380 ms antes devoraba respuestas rápidas de 1 palabra como "Mediana" (Orden #201).
+      this.ignoreUnheardUntilMs = Date.now() + 100
       this.voiceEnergyBlocksInTurn = 0
       this.maxVoiceRawRmsInTurn = 0
       this.preRollChunks = []
@@ -675,8 +690,8 @@ export class KoreNativeTranscriber extends EventEmitter {
       return
     }
 
-    // Buffer circular RAM (<= 8 s) para Oído Dual v1.4.3 (`gemini-3.5-flash-lite`) si streaming devuelve 0 palabras
-    const chunkCopy = Buffer.from(leveled.pcm)
+    // Buffer circular RAM (<= 8 s) con PCM16 CRUDO sin bombeo dinámico para Oído Dual v1.5.2 (normalización plana al rescatar)
+    const chunkCopy = Buffer.from(rawPcm16)
     if (leveled.vadSpeech) {
       if (!this.speechOpen && this.preRollChunks.length > 0) {
         this.turnPcmChunks.push(...this.preRollChunks)
@@ -754,9 +769,13 @@ export class KoreNativeTranscriber extends EventEmitter {
           this.emit('final', { text: promoted, lang: null, receivedAtMs: Date.now() })
         }
       }, 750)
-    } else if (voiceBlocks >= 12 && peakVoiceRms >= 0.011 && rescuedPcm && rescuedPcm.length >= 12_800) {
-      // Oído Dual v1.4.3: si streaming ASR devolvió 0 palabras pese a voz real (>= 480 ms),
-      // esperar 550 ms por si llega `final` tardío y rescatar el turno con `gemini-3.5-flash-lite` (~0.9 s).
+    } else if (
+      rescuedPcm &&
+      ((voiceBlocks >= 4 && peakVoiceRms >= 0.02 && rescuedPcm.length >= 6_400) ||
+        (voiceBlocks >= 10 && peakVoiceRms >= 0.011 && rescuedPcm.length >= 12_800))
+    ) {
+      // Oído Dual v1.5.2: rescata tanto frases normales (>= 400 ms) como respuestas rápidas de 1 palabra
+      // ("Mediana", "Grande", "Super", "Sí", >= 160 ms con pico claro >= 0.020 — fix Orden #201).
       const durationMs = voiceBlocks * 40
       this.unheardTurnTimer = setTimeout(() => {
         this.unheardTurnTimer = null
@@ -781,12 +800,33 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.rescueInFlight = true
     const timeoutId = setTimeout(() => ac.abort(), RESCUE_ASR_TIMEOUT_MS)
     try {
-      const wavB64 = wrapPcm16MonoToWav(pcm16, 16_000).toString('base64')
+      // Normalización plana única sobre todo el clip (<= 4.0x, cero bombeo de ganancia por bloques)
+      const samples = pcm16.length >> 1
+      let clipPeak = 0
+      for (let i = 0; i < samples; i++) {
+        const a = Math.abs(pcm16.readInt16LE(i * 2))
+        if (a > clipPeak) clipPeak = a
+      }
+      let normalizedPcm = pcm16
+      if (clipPeak > 200 && clipPeak < 24_000) {
+        const flatGain = Math.min(4.0, 26_000 / clipPeak)
+        if (flatGain > 1.12) {
+          normalizedPcm = Buffer.allocUnsafe(pcm16.length)
+          for (let i = 0; i < samples; i++) {
+            const s = Math.round(pcm16.readInt16LE(i * 2) * flatGain)
+            normalizedPcm.writeInt16LE(Math.max(-32767, Math.min(32767, s)), i * 2)
+          }
+        }
+      }
+      const wavB64 = wrapPcm16MonoToWav(normalizedPcm, 16_000).toString('base64')
+      const ctxHint = this.lastAssistantPrompt
+        ? ` Recent assistant prompt (context only — transcribe ONLY what the customer actually says in this clip, never invent words): "${this.lastAssistantPrompt}".`
+        : ''
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          'You are a verbatim drive-thru speech transcriber for Tacos Gavilan (Spanish & English). Listen carefully to this clip. If a customer speaks, return ONLY the exact spoken words verbatim (menu examples: tacos, burritos, super burrito, tortas, sopes, mulitas, quesadillas, nachos, champurrado, horchata, jamaica, piña, tamarindo, asada, al pastor, pollo, cabeza, lengua, carnitas, chorizo, buche, salsa verde/roja). No timestamps, quotes, or commentary. If human speech is present but completely unintelligible due to loud noise, reply EXACTLY: [UNINTELLIGIBLE]. If there is NO human customer speech (only silence, street noise, engine, wind, music, siren, or static), reply EXACTLY: [NO_SPEECH]. Never invent words.',
+          `You are a verbatim drive-thru speech transcriber for Tacos Gavilan (Spanish & English). Listen carefully to this clip. If a customer speaks, return ONLY the exact spoken words verbatim (menu examples: tacos, burritos, super burrito, tortas, sopes, mulitas, quesadillas, nachos, champurrado, horchata, jamaica, piña, tamarindo, asada, al pastor, pollo, cabeza, lengua, carnitas, chorizo, buche, salsa verde/roja, mediana, grande, regular, super, sí, no, maíz, harina). No timestamps, quotes, or commentary. If human speech is present but completely unintelligible due to loud noise, reply EXACTLY: [UNINTELLIGIBLE]. If there is NO human customer speech (only silence, street noise, engine, wind, music, siren, or static), reply EXACTLY: [NO_SPEECH]. Never invent words.${ctxHint}`,
         ],
         config: {
           temperature: 0,
@@ -808,6 +848,12 @@ export class KoreNativeTranscriber extends EventEmitter {
         return
       }
       if (/\[UNINTELLIGIBLE\]/i.test(raw)) {
+        if (durationMs < 480) {
+          this.opts.onLog?.(
+            `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [UNINTELLIGIBLE] short burst -> ignored`
+          )
+          return
+        }
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [UNINTELLIGIBLE] -> emitting speech_unheard`
         )
