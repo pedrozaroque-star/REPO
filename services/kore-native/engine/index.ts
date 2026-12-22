@@ -1,11 +1,11 @@
 /**
  * @module services/kore-native/engine/index
- * @description Orquestador principal 24/7 de **TEG-KoreNative v1.2** (Servicio Nativo de Windows sin navegador Edge).
+ * @description Orquestador principal 24/7 de **TEG-KoreNative v1.3** (Servicio Nativo de Windows sin navegador Edge).
  *   Integra:
  *   - `TegKoreAudioIO.exe` (C# `.NET 8` WASAPI `WaveFormatExtensible` + `NAudio.Dsp.WdlResampler` FeedMode + COM3 HME J1)
  *   - `KoreNativeTranscriber` (`gemini-transcribe-live-1` + vocabulario cerrado `<=100` + VAD piso adaptativo + `connEpoch`)
  *   - `KoreOrderBrain` (Fast-Path determinista 0 ms + `gemini-3.5-flash-lite` + `lib/drive-thru-kore-order.ts`)
- *   - `KoreVoiceSynth` **por carril** (`0 ms` clips RAM/Storage + `~410 ms` streaming TTS `Kore` con rotación 7m/8t/goAway)
+ *   - `KoreVoiceSynth` **por carril** (`0 ms` clips `kore38_*.pcm24k` + caché dinámica LRU + streaming SSE verbatim `gemini-3.8-flash-tts` con compuerta femenina YIN)
  *   - `KoreTabletSync` (Espejo en vivo con reconexión exponencial, heartbeat 5s/12s, throttle 140ms, remote_control y clamps DB)
  *
  * @businessRules
@@ -47,6 +47,19 @@ import { KoreVoiceSynth } from './voice-synth'
 
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
+const SILENCE_NUDGE_MS = 18_000
+
+/** Frases cortas de cortesía/despedida o ruido que JAMÁS deben reabrir la sesión tras confirmar si el auto quedó en cola. */
+const POST_CONFIRM_COURTESY_RE =
+  /^(?:(?:ok|okay|okey|si|sí|yes|yeah|yep|alright|all\s+right|perfect|perfecto|gracias|muchas\s+gracias|thank\s+you|thanks|bye|adi[oó]s|bueno|sale|órale|orale|cool|awesome|great|mami|miss|ma'?am|bro|amigo|señorita|se[ñn]or)\s*[,!.?]*\s*)+$/i
+
+function resolveLaneGeminiKey(cfg: KoreNativeConfig, lane: KoreLaneNum): string {
+  const pool = (cfg.geminiApiKeys || []).filter((k) => Boolean(k && k.trim()))
+  if (pool.length > 0) {
+    return pool[(lane - 1) % pool.length]
+  }
+  return cfg.geminiApiKey
+}
 
 function log(msg: string): void {
   console.log(`[${new Date().toISOString()}] [KoreNative] ${msg}`)
@@ -168,6 +181,12 @@ export function parseCliConfig(argv: string[]): KoreNativeConfig {
     ? path.join(repoRoot, 'cache', 'clips')
     : path.join(repoRoot, 'services', 'kore-native', 'cache', 'clips')
 
+  const rawKeyPool = [
+    ...(process.env.GEMINI_API_KEYS || '').split(',').map((k) => k.trim()).filter(Boolean),
+    ...(process.env.GEMINI_API_KEY ? [process.env.GEMINI_API_KEY.trim()] : []),
+  ]
+  const uniqueKeyPool = Array.from(new Set(rawKeyPool))
+
   return {
     mode,
     storeId,
@@ -182,7 +201,8 @@ export function parseCliConfig(argv: string[]): KoreNativeConfig {
     fallbackDefaultAudio,
     supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL || '',
     supabaseServiceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
-    geminiApiKey: process.env.GEMINI_API_KEY || (process.env.GEMINI_API_KEYS || '').split(',')[0].trim(),
+    geminiApiKey: uniqueKeyPool[0] || '',
+    geminiApiKeys: uniqueKeyPool,
     audioIoExePath: process.env.KORE_AUDIO_IO_EXE || defaultExe,
     clipsCacheDir: process.env.KORE_CLIPS_DIR || defaultClipsDir,
     officialGreetingWavPath,
@@ -205,6 +225,8 @@ export class KoreLaneRunner {
   private speakingWatchdog: ReturnType<typeof setTimeout> | null = null
   private pendingClose: { epoch: number; utteranceId: string | null; outcome: 'confirmed' | 'cancelled' } | null = null
   private postConfirmGraceTimer: ReturnType<typeof setTimeout> | null = null
+  private silenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
+  private silenceNudgeSent = false
   private hardwareTakeover = false
   private remoteTakeover = false
   private cashierIntervention: KoreCashierInterventionMeta | null = null
@@ -222,7 +244,7 @@ export class KoreLaneRunner {
   ) {
     const vocab = buildTacosGavilanCustomVocabulary(brain.menu)
     this.transcriber = new KoreNativeTranscriber({
-      apiKey: cfg.geminiApiKey,
+      apiKey: resolveLaneGeminiKey(cfg, lane),
       customVocabulary: vocab,
       onLog: log,
     })
@@ -254,15 +276,19 @@ export class KoreLaneRunner {
 
     this.transcriber.on('interim', (text: string) => {
       this.interimText = text
-      if (this.postConfirmGraceTimer && text.trim().length >= 3) {
-        this.cancelPendingClose()
-      }
+      this.clearSilenceNudge()
       this.emitSnapshot()
     })
 
     this.transcriber.on('final', ({ text, lang, receivedAtMs }) => {
       this.interimText = ''
+      this.clearSilenceNudge()
       if (!this.sessionActive || this.isCashierTakeoverActive()) return
+      // Si el auto ya confirmó su orden y quedó en fila, ignorar cortesías/ruidos breves durante la ventana de gracia
+      if (this.postConfirmGraceTimer && POST_CONFIRM_COURTESY_RE.test(text.trim())) {
+        log(`[Lane ${this.lane}] Post-confirm courtesy ignored in queue: "${text}" (keeping mic closed)`)
+        return
+      }
       this.cancelPendingClose()
       const turnEpoch = this.sessionEpoch
       this.processingQueue = this.processingQueue
@@ -301,6 +327,60 @@ export class KoreLaneRunner {
 
   private nextUtteranceId(tag: string): string {
     return `utt-L${this.lane}-${tag}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  }
+
+  private clearSilenceNudge(): void {
+    if (this.silenceNudgeTimer) {
+      clearTimeout(this.silenceNudgeTimer)
+      this.silenceNudgeTimer = null
+    }
+  }
+
+  private armSilenceNudge(expectedEpoch: number): void {
+    this.clearSilenceNudge()
+    if (this.silenceNudgeSent || this.cfg.mode !== 'live' || !this.voice) return
+    this.silenceNudgeTimer = setTimeout(() => {
+      this.silenceNudgeTimer = null
+      if (
+        !this.sessionActive ||
+        this.sessionEpoch !== expectedEpoch ||
+        this.isCashierTakeoverActive() ||
+        this.koreSpeaking ||
+        this.silenceNudgeSent
+      ) {
+        return
+      }
+      const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+      if (hasHumanTurn || this.brain.order.lines.length > 0) return
+      this.silenceNudgeSent = true
+      const nudgeText = 'Tómese su tiempo, cuando esté listo aquí lo escucho.'
+      this.processingQueue = this.processingQueue
+        .then(async () => {
+          if (!this.sessionActive || this.sessionEpoch !== expectedEpoch || this.isCashierTakeoverActive() || !this.voice) return
+          const uttId = this.nextUtteranceId('nudge')
+          this.markSpeakingStarted(uttId)
+          this.brain.history.push({
+            id: `k-nudge-${Date.now()}`,
+            role: 'kore',
+            text: nudgeText,
+            final: true,
+            at: new Date().toISOString(),
+            lang: 'es',
+          })
+          this.emitSnapshot('live')
+          const sp = await this.voice.speak(this.lane, nudgeText, {
+            clipKey: 'silence_nudge_es',
+            utteranceId: uttId,
+            lang: 'es',
+          })
+          if (this.sessionEpoch !== expectedEpoch) return
+          if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
+            this.clearSpeakingAndUnmute('nudge_done')
+            this.emitSnapshot('live')
+          }
+        })
+        .catch(() => this.clearSpeakingAndUnmute('nudge_err'))
+    }, SILENCE_NUDGE_MS)
   }
 
   private cancelPendingClose(): void {
@@ -451,6 +531,7 @@ export class KoreLaneRunner {
 
       if (nextCombined && !prevCombined) {
         log(`[Lane ${this.lane}] CASHIER TAKEOVER (CTS=true) -> Silencing Kore immediately`)
+        this.clearSilenceNudge()
         this.cancelPendingClose()
         this.voice?.cancelCurrent()
         this.audioIo?.flushOut(this.lane)
@@ -512,6 +593,8 @@ export class KoreLaneRunner {
   }
 
   public async onCarArrived(): Promise<void> {
+    this.clearSilenceNudge()
+    this.silenceNudgeSent = false
     this.cancelPendingClose()
     const myEpoch = ++this.sessionEpoch
     log(`[Lane ${this.lane}] === CAR ARRIVED (${this.cfg.mode}, epoch=${myEpoch}) ===`)
@@ -573,12 +656,14 @@ export class KoreLaneRunner {
       const sp = await this.voice.speak(this.lane, 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?', {
         clipKey: 'greeting',
         utteranceId: greetUttId,
+        lang: 'es',
       })
       if (this.sessionEpoch !== expectedEpoch) return
       if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
         this.clearSpeakingAndUnmute('greeting_no_audio_or_cancelled')
         this.emitSnapshot('live')
       }
+      this.armSilenceNudge(expectedEpoch)
     } catch (e: unknown) {
       log(`[Lane ${this.lane}] Greeting speak error: ${e instanceof Error ? e.message : String(e)}`)
       this.clearSpeakingAndUnmute('greeting_error')
@@ -616,8 +701,9 @@ export class KoreLaneRunner {
         const sp = await this.voice.speak(this.lane, res.replyText, {
           clipKey: res.clipKey,
           utteranceId: replyUttId,
+          lang: res.lang,
         })
-        log(`[Lane ${this.lane}] TTS ttfa=${sp.ttfaMs}ms cache=${sp.fromCache} emitted=${sp.emittedAudio} cancelled=${sp.cancelled}`)
+        log(`[Lane ${this.lane}] TTS ttfa=${sp.ttfaMs}ms model=${sp.modelUsed || '-'} cache=${sp.fromCache} emitted=${sp.emittedAudio} cancelled=${sp.cancelled}`)
         if (this.sessionEpoch !== turnEpoch) return
         if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
           this.clearSpeakingAndUnmute('speak_no_audio_or_cancelled')
@@ -652,6 +738,7 @@ export class KoreLaneRunner {
   public async onCarDeparted(): Promise<void> {
     log(`[Lane ${this.lane}] === CAR DEPARTED ===`)
     this.manualSessionActive = false
+    this.clearSilenceNudge()
     this.cancelPendingClose()
     this.voice?.cancelCurrent()
     this.audioIo?.flushOut(this.lane)
@@ -681,6 +768,7 @@ export class KoreLaneRunner {
     if (!this.sessionActive || this.sessionEpoch !== expectedEpoch) return
     this.sessionActive = false
     this.sessionEpoch++
+    this.clearSilenceNudge()
     this.cancelPendingClose()
     this.clearSpeakingAndUnmute('finalize_session')
 
@@ -697,7 +785,7 @@ export class KoreLaneRunner {
 
     if (this.hasPersistableActivity()) {
       const savedId = await this.tabletSync.saveCompletedSession({
-        modelTag: this.cfg.mode === 'shadow-only' ? 'kore-native-v1.2-shadow' : 'kore-native-v1.2',
+        modelTag: this.cfg.mode === 'shadow-only' ? 'kore-native-v1.3-shadow' : 'kore-native-v1.3',
         outcome,
         lang: this.brain.lang,
         startedAtIso: this.sessionStartedAtIso || new Date().toISOString(),
@@ -845,7 +933,7 @@ async function main(): Promise<void> {
   }
 
   log(
-    `Starting TEG-KoreNative v1.2 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}]`
+    `Starting TEG-KoreNative v1.3 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}]`
   )
 
   // 1 solo cliente Supabase compartido con timeout de 15 s (protección ci_small)
@@ -855,7 +943,7 @@ async function main(): Promise<void> {
   for (const ln of cfg.lanes) {
     const b = new KoreOrderBrain({
       storeId: cfg.storeId,
-      geminiApiKey: cfg.geminiApiKey,
+      geminiApiKey: resolveLaneGeminiKey(cfg, ln),
       supabaseUrl: cfg.supabaseUrl,
       supabaseServiceKey: cfg.supabaseServiceKey,
       supabaseClient: sharedSupabase,
@@ -916,7 +1004,8 @@ async function main(): Promise<void> {
     const ln = cfg.lanes[idx]
     // Instanciar siempre KoreVoiceSynth en standby (cero audio en shadow-only) para permitir cambio instantáneo `<300 ms` a `--live` sin reiniciar
     const laneVoice = new KoreVoiceSynth({
-      apiKey: cfg.geminiApiKey,
+      apiKey: resolveLaneGeminiKey(cfg, ln),
+      apiKeys: cfg.geminiApiKeys,
       cacheDir: cfg.clipsCacheDir,
       lane: ln,
       voiceName: 'Kore',
@@ -968,7 +1057,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return
     shuttingDown = true
     clearInterval(modeSyncTimer)
-    log('Shutting down TEG-KoreNative v1.2 cleanly...')
+    log('Shutting down TEG-KoreNative v1.3 cleanly...')
     const forceExit = setTimeout(() => {
       log('Shutdown timeout (5s) -> forcing exit')
       process.exit(0)

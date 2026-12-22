@@ -5205,18 +5205,18 @@ const DRINK_CONTEXT_NOUN_RE =
   /\b(?:bebidas?|drinks?|aguas?|frescas?|horchata|jamaica|tamarindo|pina|limonada|lemonade|sodas?|refrescos?|coke|coca|sprite|fanta|tea|te|vasos?|cups?|fountain)\b/i
 
 const SPECIFIC_DRINK_FLAVOR_DETECTORS: ReadonlyArray<[string, RegExp]> = [
-  ['horchata', /\b(?:horchata|orchata)\b/],
-  ['jamaica', /\b(?:jamaica|hibiscus)\b/],
-  ['tamarindo', /\btamarind[oa]?\b/],
-  ['pina', /\b(?:pina|pineapple)\b/],
-  ['lemonade', /\b(?:lemonade|limonada|agua\s+(?:fresca\s+)?de\s+limon)\b/],
-  ['diet coke', /\b(?:diet\s+coke|coca\s+(?:de\s+)?dieta|coca\s+light)\b/],
-  ['coke zero', /\b(?:coke\s+zero|coca\s+(?:zero|cero))\b/],
-  ['coke', /\b(?:coke|coca)\b/],
-  ['sprite', /\bsprite\b/],
-  ['orange fanta', /\b(?:orange\s+fanta|fanta\s+(?:de\s+)?naranja)\b/],
-  ['strawberry fanta', /\b(?:strawberry\s+fanta|fanta\s+(?:de\s+)?fresa)\b/],
-  ['iced tea', /\b(?:iced\s+tea|te\s+(?:helado|frio))\b/]
+  ['horchata', /\b(?:horchatas?|orchatas?)\b/],
+  ['jamaica', /\b(?:jamaicas?|hibiscus)\b/],
+  ['tamarindo', /\btamarind[oa]?s?\b/],
+  ['pina', /\b(?:pinas?|pineapples?)\b/],
+  ['lemonade', /\b(?:lemonades?|limonadas?|aguas?\s+(?:frescas?\s+)?de\s+limon)\b/],
+  ['diet coke', /\b(?:diet\s+cokes?|cocas?\s+(?:de\s+)?dieta|cocas?\s+light)\b/],
+  ['coke zero', /\b(?:cokes?\s+zero|cocas?\s+(?:zero|cero))\b/],
+  ['coke', /\b(?:cokes?|cocas?)\b/],
+  ['sprite', /\bsprites?\b/],
+  ['orange fanta', /\b(?:orange\s+fantas?|fantas?\s+(?:de\s+)?naranja)\b/],
+  ['strawberry fanta', /\b(?:strawberry\s+fantas?|fantas?\s+(?:de\s+)?fresa)\b/],
+  ['iced tea', /\b(?:iced\s+teas?|tes?\s+(?:helados?|frios?))\b/]
 ]
 
 interface DrinkSizeVariants {

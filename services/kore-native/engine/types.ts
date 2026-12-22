@@ -36,6 +36,7 @@ export interface KoreNativeConfig {
   supabaseUrl: string
   supabaseServiceKey: string
   geminiApiKey: string
+  geminiApiKeys?: string[]
   audioIoExePath: string
   clipsCacheDir: string
   officialGreetingWavPath?: string
@@ -114,8 +115,12 @@ export interface PendingClarification {
     | 'salsa_color'
     | 'condiment_placement'
     | 'coffee_type_and_condiments'
+    | 'coffee_type'
+    | 'coffee_condiments'
     | 'high_qty'
     | 'sopes_confirm'
+    | 'burrito_confirm'
+    | 'dish'
   rawDishName: string
   quantity: number
   lineId?: string
@@ -123,6 +128,7 @@ export interface PendingClarification {
   tier?: 'regular' | 'super'
   modifiers?: string[]
   notes?: string
+  tierAskCount?: number
   askedAtMs: number
 }
 

@@ -28,7 +28,7 @@ import type { KoreLang } from './types'
 const NON_SPEECH_TAG_RE =
   /^(?:\s*(?:\[[^\]]{1,40}\]|\([^)]{1,40}\)|<[^>]{1,40}>|[.,!?;:…\-—~*]+)\s*)+$/i
 const STRIP_INLINE_NOISE_TAG_RE =
-  /\s*(?:\[(?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind)\]|\((?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind)\))\s*/gi
+  /\s*(?:\[(?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind|siren|ambulance|horn|honk|traffic|screaming|beep)\]|\((?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind|siren|ambulance|horn|honk|traffic|screaming|beep)\))\s*/gi
 
 export interface KoreNativeTranscriberOptions {
   apiKey: string
@@ -177,11 +177,12 @@ function normalizeGeminiLangCode(raw?: string | null): KoreLang | null {
   return null
 }
 
-/** Limpia etiquetas acústicas no verbales (`[noise]`, `[music]`, `(static)`) y descarta solo puntuación. */
+/** Limpia etiquetas acústicas no verbales (`[noise]`, `[siren]`, `(cough)`), quita puntuación inicial huérfana (`. Es todo.`) y descarta solo puntuación. */
 export function cleanTranscriptFragment(raw: string): string {
   const stripped = String(raw || '')
     .replace(/\u0000/g, '')
     .replace(STRIP_INLINE_NOISE_TAG_RE, ' ')
+    .replace(/^[.,!?;:…\-—~*\s]+/, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
   if (!stripped || NON_SPEECH_TAG_RE.test(stripped)) return ''

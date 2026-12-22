@@ -1,29 +1,35 @@
 /**
  * @module services/kore-native/engine/voice-synth
- * @description Motor de voz híbrido `Kore` v1.2 (una instancia aislada por carril) para `TEG-KoreNative`:
+ * @description Motor de voz híbrido 100% verbatim `Kore` v1.3 (una instancia aislada por carril) para `TEG-KoreNative`:
  *   1. **Clips instantáneos en RAM (`0 ms`)**: saludo bilingüe oficial (`officialGreetingWavPath` o Supabase Storage
- *      `order-ready-tts` `phone_v6/Kore/...`) + preguntas frecuentes cacheadas localmente como PCM16 24 kHz mono crudo.
- *   2. **Streaming TTS persistente (`~410 ms` TTFA)** vía WebSocket de `gemini-4-live` (voz `Kore`) para respuestas dinámicas.
+ *      `order-ready-tts` `phone_v6/Kore/...`), preguntas frecuentes pre-sintetizadas (`kore38_*.pcm24k`) y caché
+ *      dinámica LRU en RAM de respuestas repetidas del turno.
+ *   2. **Streaming TTS dedicado 100% verbatim (`~650–850 ms` TTFA)** vía HTTPS SSE (`:streamGenerateContent?alt=sse`)
+ *      sobre **`gemini-3.8-flash-tts`** (primario, voz femenina `Kore` idéntica a Slauson / Contestadora IA) con
+ *      respaldo automático **`gemini-3.8-flash-lite-tts`** + compuerta acústica YIN anti-voz masculina.
  *
  * @businessRules
- * - **Aislamiento Dual-Lane y anti-stale session**: cada carril posee su propia instancia y todos los callbacks
- *   (`onmessage`/`onerror`/`onclose`) validan estrictamente `this.session === session` para que el cierre tardío
- *   de una sesión rotada jamás mate el turno activo de la nueva sesión.
- * - **Presupuesto de tiempo acotado (`<= 14 s < 18 s` watchdog)**: `ai.live.connect()` con timeout `8 s` y cancelación,
- *   rotación proactiva (`7 min / 8 turnos / 95 s / goAway`), y máximo 1 reintento acotado si no emitió audio.
- * - **Validación estricta de WAV y escritura atómica**: `parseWavToPcm24k` valida cabecera `RIFF`/`WAVE`, formato PCM
- *   lineal (`audioFormat === 1`), `16-bit`, tasa válida y límites de buffer; `prewarmMissingClips` exige `turnComplete`
- *   + duración mínima y escribe `.tmp -> rename` atómico.
+ * - **PROHIBIDO usar modelos conversacionales (`gemini-4-live`) como TTS**: los modelos conversacionales responden al
+ *   texto del cerebro en vez de leerlo palabra por palabra (incidente real 2026-12-21 4:13 PM PT en `#6 LA Central`,
+ *   donde `gemini-4-live` repitió `"Por favor, adelante con su orden."` 4 veces en lugar de confirmar los 3 tacos).
+ *   `gemini-3.8-flash-tts` es un modelo TTS dedicado que pronuncia **100% verbatim** el texto exacto del cerebro.
+ * - **Aislamiento Dual-Lane y cancelación `<15 ms`**: cada carril posee su propia instancia y `AbortController` activo;
+ *   al pulsar `A1 Talk` (`CTS=true`), `takeover` o `set_shadow`, `cancelCurrent()` aborta el socket SSE de inmediato y
+ *   bloquea cualquier chunk tardío mediante `activeCancelToken`.
+ * - **Aislamiento de caché `kore38_*.pcm24k`**: el prefijo `kore38_` ignora automáticamente cualquier `.pcm24k` previo
+ *   generado por `gemini-4-live` en el Mini PC y solo persiste atómicamente (`.tmp -> rename`) clips `STOP`-completos
+ *   de `gemini-3.8-flash-tts` que pasan la compuerta femenina YIN (`medianHz >= 148 Hz`, `p25Hz >= 120 Hz`).
+ * - **Presupuesto total acotado (`<= 14 s < 18 s` watchdog)**: TTFA watchdog `4.5 s` + idle entre chunks `3.2 s` +
+ *   techo global `14 s`; solo hace failover si `emittedAudio === false` (jamás mezcla dos voces en la misma frase).
  *
  * @dataFlow
- * - `KoreOrderBrain` (`replyText` / `clipKey`) -> `KoreVoiceSynth.speak()`
- *   -> chunks PCM16 24 kHz -> `AudioIoClient.sendPcmOut(lane, chunk)` -> WASAPI Behringer UFO202 -> `TEG-DT-RelayBridge`.
+ * - `KoreOrderBrain` (`replyText` / `clipKey` / `lang`) -> `KoreVoiceSynth.speak()`
+ *   -> chunks PCM16 24 kHz mono -> `AudioIoClient.sendPcmOut(lane, chunk)` -> WASAPI Behringer UFO202 -> `TEG-DT-RelayBridge`.
  */
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { GoogleGenAI, Modality, type Session } from '@google/genai'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import type { KoreLaneNum, KoreLang } from './types'
 
@@ -41,6 +47,7 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   ask_placement_en: 'In your dish or on the side?',
   ask_salsa_es: '¿Salsa verde o salsa roja?',
   ask_salsa_en: 'Green or red salsa?',
+  silence_nudge_es: 'Tómese su tiempo, cuando esté listo aquí lo escucho.',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -57,21 +64,37 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   ask_placement_en: 'en',
   ask_salsa_es: 'es',
   ask_salsa_en: 'en',
+  silence_nudge_es: 'es',
 }
 
-export const TTS_SESSION_MAX_AGE_MS = 7 * 60 * 1000 // 7 minutos
+export const TTS_PRIMARY_MODEL = 'gemini-3.8-flash-tts'
+export const TTS_FALLBACK_MODEL = 'gemini-3.8-flash-lite-tts'
+const TTS_STREAM_MODELS = [TTS_PRIMARY_MODEL, TTS_FALLBACK_MODEL] as const
+
+// Exportadas por compatibilidad con tests/diagnósticos previos
+export const TTS_SESSION_MAX_AGE_MS = 7 * 60 * 1000
 export const TTS_SESSION_MAX_TURNS = 8
 export const TTS_SESSION_MAX_IDLE_MS = 95_000
-const TTS_CONNECT_TIMEOUT_MS = 8_000
+
 const TTS_SPEAK_TOTAL_BUDGET_MS = 14_000 // Siempre menor al watchdog de 18 s en index.ts
-const TTS_ATTEMPT_TIMEOUT_MS = 6_500
+const TTS_TTFA_WATCHDOG_MS = 4_500
+const TTS_CHUNK_IDLE_WATCHDOG_MS = 3_200
+const TTS_PREWARM_TIMEOUT_MS = 12_000
 const MIN_VALID_CLIP_BYTES = 4_800 // >= 100 ms @ 24 kHz PCM16 mono
+const PRE_VERIFY_FLASH_BYTES = 15_360 // 0.32 s @ 24 kHz PCM16 mono (~75 ms wall-clock en SSE)
+const PRE_VERIFY_LITE_BYTES = 38_400 // 0.80 s estrictos en lite-tts
+const MAX_PRE_VERIFY_BYTES = 48_000 // 1.00 s techo anti-silencio inicial
+const MIN_FEMALE_PITCH_HZ = 148
+const MAX_DYNAMIC_RAM_CLIPS = 180
+const MAX_DYNAMIC_CACHE_CHARS = 240
+const DISK_CACHE_PREFIX = 'kore38_'
 const STORAGE_BUCKET = 'order-ready-tts'
 const PHONE_CACHE_PREFIX = 'phone_kore38_v6'
 const PHONE_STORAGE_DIR = 'phone_v6'
 
 export interface KoreVoiceSynthOptions {
   apiKey: string
+  apiKeys?: string[]
   cacheDir: string
   lane?: KoreLaneNum
   voiceName?: string
@@ -90,6 +113,157 @@ export interface SpeakResult {
   fromCache: boolean
   cancelled: boolean
   emittedAudio: boolean
+  modelUsed?: string
+}
+
+export interface VocalPitchAnalysis {
+  medianHz: number
+  p25Hz: number
+  p75Hz: number
+  lowMaleRatio: number
+  voicedFrames: number
+}
+
+/**
+ * Estima la frecuencia fundamental vocal (`F0` en Hz) sobre PCM16 mono (o WAV RIFF) mediante YIN (CMNDF)
+ * con muestreo estratificado (`<= 80` cuadros, `< 2 ms` CPU) para blindar la identidad femenina de `Kore`.
+ */
+export function estimateVocalPitchF0(pcmOrWav: Buffer, sampleRate = 24000): VocalPitchAnalysis {
+  if (!pcmOrWav || pcmOrWav.length < 2400) {
+    return { medianHz: 0, p25Hz: 0, p75Hz: 0, lowMaleRatio: 0, voicedFrames: 0 }
+  }
+  const hasRiff = pcmOrWav.length >= 44 && pcmOrWav.subarray(0, 4).toString('ascii') === 'RIFF'
+  const raw = hasRiff ? pcmOrWav.subarray(44) : pcmOrWav
+  const totalSamples = Math.floor(raw.length / 2)
+
+  const windowSamples = Math.round(sampleRate * 0.03)
+  const maxLag = Math.ceil(sampleRate / 70)
+  const minLag = Math.max(16, Math.floor(sampleRate / 360))
+  const frameLen = windowSamples + maxLag
+  const hopLen = Math.round(sampleRate * 0.015)
+
+  if (totalSamples < frameLen) {
+    return { medianHz: 0, p25Hz: 0, p75Hz: 0, lowMaleRatio: 0, voicedFrames: 0 }
+  }
+
+  const samples = new Float32Array(totalSamples)
+  for (let i = 0; i < totalSamples; i++) {
+    samples[i] = raw.readInt16LE(i * 2) / 32768
+  }
+
+  const diff = new Float32Array(maxLag + 1)
+  const cmndf = new Float32Array(maxLag + 1)
+  const f0Values: number[] = []
+
+  const totalFrames = Math.floor((totalSamples - frameLen) / hopLen) + 1
+  const frameStride = totalFrames > 80 ? Math.max(1, Math.floor(totalFrames / 80)) : 1
+  const effectiveHop = hopLen * frameStride
+
+  for (let start = 0; start + frameLen <= totalSamples; start += effectiveHop) {
+    let sumSq = 0
+    for (let i = 0; i < windowSamples; i++) {
+      const v = samples[start + i]
+      sumSq += v * v
+    }
+    if (Math.sqrt(sumSq / windowSamples) < 0.018) continue
+
+    diff[0] = 0
+    cmndf[0] = 1
+    let runningSum = 0
+
+    for (let tau = 1; tau <= maxLag; tau++) {
+      let d = 0
+      for (let i = 0; i < windowSamples; i++) {
+        const delta = samples[start + i] - samples[start + i + tau]
+        d += delta * delta
+      }
+      diff[tau] = d
+      runningSum += d
+      cmndf[tau] = runningSum > 1e-12 ? (d * tau) / runningSum : 1
+    }
+
+    let chosenTau = -1
+    for (let tau = minLag; tau <= maxLag; tau++) {
+      if (cmndf[tau] < 0.16) {
+        while (tau + 1 <= maxLag && cmndf[tau + 1] < cmndf[tau]) tau++
+        chosenTau = tau
+        break
+      }
+    }
+
+    if (chosenTau === -1) {
+      let minVal = 999
+      let minIdx = -1
+      for (let tau = minLag; tau <= maxLag; tau++) {
+        if (cmndf[tau] < minVal) {
+          minVal = cmndf[tau]
+          minIdx = tau
+        }
+      }
+      if (minVal < 0.28) chosenTau = minIdx
+    }
+
+    if (chosenTau <= 0) continue
+
+    const doubleMin = Math.floor(chosenTau * 1.9)
+    const doubleMax = Math.min(maxLag, Math.ceil(chosenTau * 2.1))
+    if (doubleMin <= maxLag && cmndf[chosenTau] > 0.08) {
+      let bestDoubleVal = 999
+      let bestDoubleTau = -1
+      for (let t2 = doubleMin; t2 <= doubleMax; t2++) {
+        if (cmndf[t2] < bestDoubleVal) {
+          bestDoubleVal = cmndf[t2]
+          bestDoubleTau = t2
+        }
+      }
+      if (bestDoubleTau > 0 && bestDoubleVal < cmndf[chosenTau] * 0.55) {
+        chosenTau = bestDoubleTau
+      }
+    }
+
+    let refinedTau = chosenTau
+    if (chosenTau > minLag && chosenTau < maxLag) {
+      const s0 = cmndf[chosenTau - 1]
+      const s1 = cmndf[chosenTau]
+      const s2 = cmndf[chosenTau + 1]
+      if (s1 <= s0 && s1 <= s2) {
+        const denom = 2 * (2 * s1 - s2 - s0)
+        if (Math.abs(denom) > 1e-9) {
+          refinedTau = chosenTau + Math.max(-0.5, Math.min(0.5, (s2 - s0) / denom))
+        }
+      }
+    }
+
+    f0Values.push(sampleRate / refinedTau)
+  }
+
+  if (f0Values.length === 0) {
+    return { medianHz: 0, p25Hz: 0, p75Hz: 0, lowMaleRatio: 0, voicedFrames: 0 }
+  }
+
+  f0Values.sort((a, b) => a - b)
+  const n = f0Values.length
+  const lowMaleFrames = f0Values.filter((f) => f < 135).length
+  return {
+    medianHz: Number(f0Values[Math.floor(n * 0.5)].toFixed(1)),
+    p25Hz: Number(f0Values[Math.floor(n * 0.25)].toFixed(1)),
+    p75Hz: Number(f0Values[Math.floor(n * 0.75)].toFixed(1)),
+    lowMaleRatio: Number((lowMaleFrames / n).toFixed(3)),
+    voicedFrames: n,
+  }
+}
+
+export function isVerifiedFemalePitch(
+  pcmOrWav: Buffer,
+  sampleRate = 24000,
+  strictLite = false
+): { ok: boolean; analysis: VocalPitchAnalysis } {
+  const analysis = estimateVocalPitchF0(pcmOrWav, sampleRate)
+  if (analysis.voicedFrames < 8) return { ok: true, analysis }
+  const ok = strictLite
+    ? analysis.medianHz >= 172 && analysis.p25Hz >= 145 && analysis.lowMaleRatio < 0.16
+    : analysis.medianHz >= MIN_FEMALE_PITCH_HZ && analysis.p25Hz >= 120 && analysis.lowMaleRatio < 0.36
+  return { ok, analysis }
 }
 
 /**
@@ -136,7 +310,6 @@ export function parseWavToPcm24k(wavBuf: Buffer): Buffer {
     off += advance
   }
 
-  // Solo aceptar PCM lineal 16-bit válido dentro de rangos seguros
   if (!foundFmt || !foundData) return Buffer.alloc(0)
   if (audioFormat !== 1 || bps !== 16 || ch < 1 || ch > 8 || rate < 8000 || rate > 192000) {
     return Buffer.alloc(0)
@@ -162,6 +335,25 @@ export function parseWavToPcm24k(wavBuf: Buffer): Buffer {
   return out
 }
 
+function getDriveThruStylePrompt(lang: KoreLang): string {
+  return lang === 'es'
+    ? 'warm, pleasant, and friendly female voice, speaking with a natural Mexican Spanish accent at a calm, steady conversational pace, clear diction without loud inhales, friendly and welcoming, never exaggerated and never shouting'
+    : 'warm, pleasant, and friendly female voice, speaking with a natural American English accent at a calm, steady conversational pace, clear diction without loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, friendly and welcoming, never exaggerated and never shouting'
+}
+
+export function inferSpokenLang(text: string, hint?: KoreLang): KoreLang {
+  if (hint === 'es' || hint === 'en') return hint
+  if (/[¿¡áéíóúñü]/i.test(text)) return 'es'
+  if (
+    /\b(?:hola|buenos|buenas|gracias|algo|mas|por favor|ventanilla|prefiere|carne|mediana|grande|aparte|listo|perfecto|muy bien|claro|cuantos|tomese|seria|serian|orden|platillo)\b/i.test(
+      text
+    )
+  ) {
+    return 'es'
+  }
+  return 'en'
+}
+
 function buildApprovedStoragePath(text: string, lang: KoreLang, voiceName: string): string {
   const clean = text.replace(/\s+/g, ' ').trim()
   const hash = crypto
@@ -177,30 +369,31 @@ function writeFileAtomic(targetPath: string, data: Buffer): void {
   fs.renameSync(tmpPath, targetPath)
 }
 
+function normalizeKeyPool(primaryKey: string, extraKeys?: string[]): string[] {
+  const raw = [...(extraKeys || []), primaryKey]
+    .map((k) => String(k || '').trim())
+    .filter(Boolean)
+  const dedup = Array.from(new Set(raw))
+  const aq = dedup.filter((k) => k.startsWith('AQ.'))
+  const other = dedup.filter((k) => !k.startsWith('AQ.'))
+  return [...aq, ...other]
+}
+
 export class KoreVoiceSynth {
-  private readonly ai: GoogleGenAI
+  private readonly keyPool: string[]
+  private readonly keyCooldownUntil = new Map<string, number>()
   private readonly voiceName: string
   private readonly laneTag: string
   private readonly ramClips = new Map<string, Buffer>()
-  private session: Session | null = null
-  private sessionCreatedAtMs = 0
-  private sessionTurnCount = 0
-  private lastUsedAtMs = 0
-  private goAwayRequested = false
-  private activeLane: KoreLaneNum = 1
-  private activeUtteranceId: string | null = null
+  private readonly dynamicRamCache = new Map<string, Buffer>()
   private activeCancelToken = 0
-  private turnResolve: ((completedNormally: boolean) => void) | null = null
-  private chunkCaptureBuf: Buffer[] | null = null
-  private activeChunkSink: ((lane: KoreLaneNum, pcm: Buffer) => void) | null = null
+  private activeAbortCtrl: AbortController | null = null
+  private totalTurnsSpoken = 0
+  private lastModelUsed = TTS_PRIMARY_MODEL
 
   constructor(private readonly opts: KoreVoiceSynthOptions) {
-    this.ai = new GoogleGenAI({
-      apiKey: opts.apiKey,
-      httpOptions: { apiVersion: 'v1beta' },
-    })
+    this.keyPool = normalizeKeyPool(opts.apiKey, opts.apiKeys)
     this.voiceName = opts.voiceName || 'Kore'
-    this.activeLane = opts.lane ?? 1
     this.laneTag = opts.lane ? `[VoiceSynth L${opts.lane}]` : '[VoiceSynth]'
   }
 
@@ -210,23 +403,41 @@ export class KoreVoiceSynth {
     turnCount: number
     goAwayRequested: boolean
     cachedClips: number
+    dynamicCachedClips: number
+    lastModelUsed: string
   } {
     return {
-      connected: this.session !== null,
-      ageMs: this.session ? Math.max(0, Date.now() - this.sessionCreatedAtMs) : 0,
-      turnCount: this.sessionTurnCount,
-      goAwayRequested: this.goAwayRequested,
+      connected: true, // Stateless HTTPS/2 SSE: siempre listo sin sesión WS que expire cada 10 min
+      ageMs: 0,
+      turnCount: this.totalTurnsSpoken,
+      goAwayRequested: false,
       cachedClips: this.ramClips.size,
+      dynamicCachedClips: this.dynamicRamCache.size,
+      lastModelUsed: this.lastModelUsed,
     }
   }
 
-  public shouldRotateSession(nowMs = Date.now()): boolean {
-    if (!this.session) return false
-    if (this.goAwayRequested) return true
-    if (this.sessionTurnCount >= TTS_SESSION_MAX_TURNS) return true
-    if (nowMs - this.sessionCreatedAtMs >= TTS_SESSION_MAX_AGE_MS) return true
-    if (nowMs - this.lastUsedAtMs >= TTS_SESSION_MAX_IDLE_MS) return true
+  public shouldRotateSession(_nowMs = Date.now()): boolean {
     return false
+  }
+
+  private diskClipPath(key: string): string {
+    return path.join(this.opts.cacheDir, `${DISK_CACHE_PREFIX}${key}.pcm24k`)
+  }
+
+  private dynamicCacheKey(text: string, lang: KoreLang): string {
+    return `${this.voiceName}:${lang}:${text.replace(/\s+/g, ' ').trim().toLowerCase()}`
+  }
+
+  private setDynamicRamClip(cacheKey: string, pcm: Buffer): void {
+    if (pcm.length < MIN_VALID_CLIP_BYTES) return
+    if (this.dynamicRamCache.has(cacheKey)) {
+      this.dynamicRamCache.delete(cacheKey)
+    } else if (this.dynamicRamCache.size >= MAX_DYNAMIC_RAM_CLIPS) {
+      const oldest = this.dynamicRamCache.keys().next().value
+      if (oldest) this.dynamicRamCache.delete(oldest)
+    }
+    this.dynamicRamCache.set(cacheKey, pcm)
   }
 
   public async init(): Promise<void> {
@@ -253,9 +464,10 @@ export class KoreVoiceSynth {
       }
     }
 
+    // Cargar SOLO clips versionados `kore38_*.pcm24k` (ignora cualquier clip corrupto previo de gemini-4-live)
     for (const key of Object.keys(PREWARMED_CLIPS)) {
       if (this.ramClips.has(key)) continue
-      const p = path.join(this.opts.cacheDir, `${key}.pcm24k`)
+      const p = this.diskClipPath(key)
       if (fs.existsSync(p)) {
         const buf = fs.readFileSync(p)
         if (buf.length >= MIN_VALID_CLIP_BYTES) this.ramClips.set(key, buf)
@@ -267,7 +479,9 @@ export class KoreVoiceSynth {
       await this.hydrateMissingClipsFromStorage(missingKeys)
     }
 
-    this.opts.onLog?.(`${this.laneTag} RAM fast-clips ready: ${this.ramClips.size}/${Object.keys(PREWARMED_CLIPS).length}`)
+    this.opts.onLog?.(
+      `${this.laneTag} Kore 3.8 Verbatim TTS ready (${TTS_PRIMARY_MODEL}) | RAM fast-clips: ${this.ramClips.size}/${Object.keys(PREWARMED_CLIPS).length}`
+    )
   }
 
   private async hydrateMissingClipsFromStorage(missingKeys: string[]): Promise<void> {
@@ -295,7 +509,7 @@ export class KoreVoiceSynth {
             if (pcm.length >= MIN_VALID_CLIP_BYTES) {
               this.ramClips.set(key, pcm)
               try {
-                writeFileAtomic(path.join(this.opts.cacheDir, `${key}.pcm24k`), pcm)
+                writeFileAtomic(this.diskClipPath(key), pcm)
               } catch {
                 // noop si disco solo-lectura
               }
@@ -307,25 +521,31 @@ export class KoreVoiceSynth {
         }
       }
       if (downloaded > 0) {
-        this.opts.onLog?.(`${this.laneTag} Hydrated ${downloaded} approved clip(s) from Supabase Storage '${STORAGE_BUCKET}'`)
+        this.opts.onLog?.(`${this.laneTag} Hydrated ${downloaded} approved Kore 3.8 clip(s) from Supabase Storage '${STORAGE_BUCKET}'`)
       }
     } catch (e: unknown) {
       this.opts.onLog?.(`${this.laneTag} Storage clip hydration skipped: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
 
-  /** Pre-sintetiza y persiste atómicamente (`.tmp -> rename`) solo clips verificados (`turnComplete && >= 100 ms`). */
+  /** Pre-sintetiza y persiste atómicamente (`.tmp -> rename`) solo clips verificados de `gemini-3.8-flash-tts`. */
   public async prewarmMissingClips(): Promise<void> {
     for (const [key, text] of Object.entries(PREWARMED_CLIPS)) {
       if (this.ramClips.has(key)) continue
+      const lang: KoreLang = PREWARMED_CLIP_LANG[key] || 'es'
       try {
-        const { pcm, completedNormally } = await this.synthesizeToBuffer(text)
-        if (completedNormally && pcm.length >= MIN_VALID_CLIP_BYTES) {
-          writeFileAtomic(path.join(this.opts.cacheDir, `${key}.pcm24k`), pcm)
+        const { pcm, completedNormally } = await this.synthesizeToBuffer(text, lang)
+        const pitch = isVerifiedFemalePitch(pcm, 24000, false)
+        if (completedNormally && pcm.length >= MIN_VALID_CLIP_BYTES && pitch.ok) {
+          writeFileAtomic(this.diskClipPath(key), pcm)
           this.ramClips.set(key, pcm)
-          this.opts.onLog?.(`${this.laneTag} Cached clip '${key}' (${(pcm.length / 48000).toFixed(2)}s)`)
+          this.opts.onLog?.(
+            `${this.laneTag} Cached Kore 3.8 clip '${key}' (${(pcm.length / 48000).toFixed(2)}s, F0=${pitch.analysis.medianHz}Hz)`
+          )
         } else {
-          this.opts.onLog?.(`${this.laneTag} Prewarm '${key}' rejected (completed=${completedNormally}, bytes=${pcm.length})`)
+          this.opts.onLog?.(
+            `${this.laneTag} Prewarm '${key}' rejected (completed=${completedNormally}, bytes=${pcm.length}, pitchOk=${pitch.ok}, F0=${pitch.analysis.medianHz}Hz)`
+          )
         }
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e)
@@ -336,316 +556,499 @@ export class KoreVoiceSynth {
 
   public cancelCurrent(): void {
     this.activeCancelToken++
-    this.activeUtteranceId = null
-    this.activeChunkSink = null
-    if (this.turnResolve) {
-      const r = this.turnResolve
-      this.turnResolve = null
-      r(false)
-    }
-  }
-
-  private closeSessionSilently(): void {
-    const s = this.session
-    this.session = null
-    this.sessionCreatedAtMs = 0
-    this.sessionTurnCount = 0
-    this.goAwayRequested = false
-    if (s) {
+    if (this.activeAbortCtrl) {
       try {
-        s.close()
+        this.activeAbortCtrl.abort()
       } catch {
         // noop
       }
+      this.activeAbortCtrl = null
     }
   }
 
   public async close(): Promise<void> {
     this.cancelCurrent()
-    this.closeSessionSilently()
+  }
+
+  private emitBufferedPcm(
+    lane: KoreLaneNum,
+    buf: Buffer,
+    myToken: number,
+    utteranceId: string,
+    t0: number
+  ): SpeakResult {
+    const CHUNK = 4800 // 100 ms @ 24 kHz PCM16 mono
+    let emitted = false
+    for (let off = 0; off < buf.length; off += CHUNK) {
+      if (this.activeCancelToken !== myToken) {
+        return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: emitted, modelUsed: 'ram_cache' }
+      }
+      this.opts.onAudioChunk(lane, buf.subarray(off, Math.min(buf.length, off + CHUNK)))
+      emitted = true
+    }
+    if (this.activeCancelToken === myToken && emitted) {
+      this.totalTurnsSpoken++
+      this.opts.onUtteranceEnd(lane, utteranceId)
+    }
+    return {
+      utteranceId,
+      ttfaMs: Date.now() - t0,
+      fromCache: true,
+      cancelled: this.activeCancelToken !== myToken,
+      emittedAudio: emitted,
+      modelUsed: 'ram_cache',
+    }
   }
 
   /**
-   * Reproduce en `lane` respetando presupuesto total `<= 14 s < 18 s` watchdog.
-   * Acepta `utteranceId` pre-generado desde `KoreLaneRunner` para eliminar ventanas de condición de carrera.
+   * Reproduce en `lane` 100% verbatim respetando presupuesto total `<= 14 s < 18 s` watchdog.
+   * Acepta `utteranceId` pre-generado desde `KoreLaneRunner` y `lang` para prosodia ES/EN nativa.
    */
   public async speak(
     lane: KoreLaneNum,
     text: string,
-    opts?: { clipKey?: string; utteranceId?: string }
+    opts?: { clipKey?: string; utteranceId?: string; lang?: KoreLang }
   ): Promise<SpeakResult> {
     const t0 = Date.now()
     const deadlineMs = t0 + TTS_SPEAK_TOTAL_BUDGET_MS
     const utteranceId = opts?.utteranceId || `utt-L${lane}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    // Cancelar cualquier stream previo en curso en este carril antes de empezar el nuevo
+    if (this.activeAbortCtrl) {
+      try {
+        this.activeAbortCtrl.abort()
+      } catch {
+        // noop
+      }
+      this.activeAbortCtrl = null
+    }
     const myToken = ++this.activeCancelToken
-    this.activeLane = lane
-    this.activeUtteranceId = utteranceId
 
-    const cleanText = String(text || '').trim()
+    const cleanText = String(text || '').replace(/\s+/g, ' ').trim()
     if (!cleanText && !(opts?.clipKey && this.ramClips.has(opts.clipKey))) {
       return { utteranceId, ttfaMs: -1, fromCache: false, cancelled: false, emittedAudio: false }
     }
 
-    // Ruta 0 ms: Clip en RAM
+    // Ruta 1 (0 ms): Clip pre-calentado oficial en RAM
     if (opts?.clipKey && this.ramClips.has(opts.clipKey)) {
-      const buf = this.ramClips.get(opts.clipKey)!
-      const CHUNK = 4800 // 100 ms @ 24 kHz PCM16
-      let emitted = false
-      for (let off = 0; off < buf.length; off += CHUNK) {
-        if (this.activeCancelToken !== myToken) {
-          return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: emitted }
-        }
-        this.opts.onAudioChunk(lane, buf.subarray(off, Math.min(buf.length, off + CHUNK)))
-        emitted = true
-      }
-      if (this.activeCancelToken === myToken && emitted) {
-        this.opts.onUtteranceEnd(lane, utteranceId)
-      }
-      return {
-        utteranceId,
-        ttfaMs: Date.now() - t0,
-        fromCache: true,
-        cancelled: this.activeCancelToken !== myToken,
-        emittedAudio: emitted,
-      }
+      return this.emitBufferedPcm(lane, this.ramClips.get(opts.clipKey)!, myToken, utteranceId, t0)
     }
 
-    // Ruta streaming ~410 ms con presupuesto total <= 14 s y 1 reintento si muere antes del primer byte
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const lang = inferSpokenLang(cleanText, opts?.lang)
+
+    // Ruta 2 (0 ms): Frase dinámica repetida en caché RAM LRU del turno (verificada Kore 3.8)
+    const dynKey = cleanText.length <= MAX_DYNAMIC_CACHE_CHARS ? this.dynamicCacheKey(cleanText, lang) : null
+    if (dynKey && this.dynamicRamCache.has(dynKey)) {
+      const hit = this.dynamicRamCache.get(dynKey)!
+      // Renovar posición LRU
+      this.dynamicRamCache.delete(dynKey)
+      this.dynamicRamCache.set(dynKey, hit)
+      return this.emitBufferedPcm(lane, hit, myToken, utteranceId, t0)
+    }
+
+    // Ruta 3 (~650-850 ms TTFA): Streaming HTTPS SSE verbatim sobre `gemini-3.8-flash-tts` -> respaldo `gemini-3.8-flash-lite-tts`
+    const attempts = this.buildCandidatePairs()
+    for (let i = 0; i < attempts.length; i++) {
       if (this.activeCancelToken !== myToken) {
         return { utteranceId, ttfaMs: -1, fromCache: false, cancelled: true, emittedAudio: false }
       }
-      const remainingBudget = deadlineMs - Date.now()
-      if (remainingBudget < 1_500) break
+      const remainingMs = deadlineMs - Date.now()
+      if (remainingMs < 1_500) break
 
-      try {
-        await this.ensureLiveTtsSession(myToken, Math.min(TTS_CONNECT_TIMEOUT_MS, remainingBudget))
-      } catch (e: unknown) {
-        this.opts.onLog?.(`${this.laneTag} Failed opening Live TTS (attempt ${attempt + 1}): ${e instanceof Error ? e.message : String(e)}`)
-        this.closeSessionSilently()
-        if (attempt === 0) continue
-        return { utteranceId, ttfaMs: -1, fromCache: false, cancelled: false, emittedAudio: false }
-      }
-
-      if (!this.session || this.activeCancelToken !== myToken) {
-        return { utteranceId, ttfaMs: -1, fromCache: false, cancelled: this.activeCancelToken !== myToken, emittedAudio: false }
-      }
-
-      let ttfaMs = -1
-      let emittedAudio = false
-      const origOnChunk = this.opts.onAudioChunk
-      const wrappedChunk = (ln: KoreLaneNum, pcm: Buffer) => {
-        if (this.activeCancelToken !== myToken) return
-        if (ttfaMs < 0) ttfaMs = Date.now() - t0
-        emittedAudio = true
-        origOnChunk(ln, pcm)
-      }
-
-      this.chunkCaptureBuf = null
-      this.activeChunkSink = wrappedChunk
-
-      const donePromise = new Promise<boolean>((resolve) => {
-        this.turnResolve = resolve
+      const { model, key } = attempts[i]
+      const res = await this.streamVerbatimAttempt({
+        lane,
+        model,
+        apiKey: key,
+        text: cleanText,
+        lang,
+        myToken,
+        t0,
+        deadlineMs,
       })
 
-      this.lastUsedAtMs = Date.now()
-      this.sessionTurnCount += 1
-
-      try {
-        this.session.sendClientContent({
-          turns: [{ role: 'user', parts: [{ text: cleanText }] }],
-          turnComplete: true,
-        })
-      } catch (e: unknown) {
-        this.opts.onLog?.(`${this.laneTag} sendClientContent failed (attempt ${attempt + 1}): ${e instanceof Error ? e.message : String(e)}`)
-        this.activeChunkSink = null
-        this.turnResolve = null
-        this.closeSessionSilently()
-        if (attempt === 0) continue
-        return { utteranceId, ttfaMs: -1, fromCache: false, cancelled: false, emittedAudio: false }
-      }
-
-      const attemptWaitMs = Math.max(1_000, Math.min(TTS_ATTEMPT_TIMEOUT_MS, deadlineMs - Date.now()))
-      let timedOut = false
-      let timer: ReturnType<typeof setTimeout> | null = null
-      await Promise.race([
-        donePromise,
-        new Promise<boolean>((r) => {
-          timer = setTimeout(() => {
-            timedOut = true
-            this.opts.onLog?.(`${this.laneTag} Live TTS turn timeout (${attemptWaitMs}ms) -> rotating session`)
-            this.closeSessionSilently()
-            r(false)
-          }, attemptWaitMs)
-        }),
-      ])
-      if (timer) clearTimeout(timer)
-      this.activeChunkSink = null
-      this.turnResolve = null
-
       if (this.activeCancelToken !== myToken) {
-        return { utteranceId, ttfaMs, fromCache: false, cancelled: true, emittedAudio }
+        return {
+          utteranceId,
+          ttfaMs: res.ttfaMs,
+          fromCache: false,
+          cancelled: true,
+          emittedAudio: res.emittedAudio,
+          modelUsed: model,
+        }
       }
 
-      if (!emittedAudio && attempt === 0 && Date.now() + 2_000 < deadlineMs) {
-        this.opts.onLog?.(`${this.laneTag} TTS turn produced 0 audio bytes (timedOut=${timedOut}) -> retrying once on fresh session`)
-        this.closeSessionSilently()
-        continue
-      }
-
-      if (emittedAudio) {
+      if (res.emittedAudio) {
+        this.lastModelUsed = model
+        this.totalTurnsSpoken++
         this.opts.onUtteranceEnd(lane, utteranceId)
+        if (
+          dynKey &&
+          model === TTS_PRIMARY_MODEL &&
+          res.completedCleanly &&
+          res.fullPcm.length >= MIN_VALID_CLIP_BYTES &&
+          isVerifiedFemalePitch(res.fullPcm, 24000, false).ok
+        ) {
+          this.setDynamicRamClip(dynKey, res.fullPcm)
+        }
+        return {
+          utteranceId,
+          ttfaMs: res.ttfaMs,
+          fromCache: false,
+          cancelled: false,
+          emittedAudio: true,
+          modelUsed: model,
+        }
       }
 
-      if (this.shouldRotateSession()) {
-        this.closeSessionSilently()
-      }
-
-      return { utteranceId, ttfaMs, fromCache: false, cancelled: false, emittedAudio }
+      this.opts.onLog?.(`${this.laneTag} ${model} attempt ${i + 1}/${attempts.length} failed (${res.failReason || 'no_audio'})`)
     }
 
     return { utteranceId, ttfaMs: -1, fromCache: false, cancelled: false, emittedAudio: false }
   }
 
-  private async synthesizeToBuffer(text: string): Promise<{ pcm: Buffer; completedNormally: boolean }> {
-    const token = this.activeCancelToken
-    await this.ensureLiveTtsSession(token, TTS_CONNECT_TIMEOUT_MS)
-    if (!this.session) return { pcm: Buffer.alloc(0), completedNormally: false }
-    const chunks: Buffer[] = []
-    this.chunkCaptureBuf = chunks
-    this.activeChunkSink = null
-    const donePromise = new Promise<boolean>((resolve) => {
-      this.turnResolve = resolve
-    })
-    this.lastUsedAtMs = Date.now()
-    this.sessionTurnCount += 1
-    this.session.sendClientContent({
-      turns: [{ role: 'user', parts: [{ text }] }],
-      turnComplete: true,
-    })
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const completedNormally = await Promise.race([
-      donePromise,
-      new Promise<boolean>((r) => {
-        timer = setTimeout(() => {
-          this.closeSessionSilently()
-          r(false)
-        }, 10_000)
-      }),
-    ])
-    if (timer) clearTimeout(timer)
-    this.chunkCaptureBuf = null
-    this.turnResolve = null
-    if (!completedNormally || this.shouldRotateSession()) {
-      this.closeSessionSilently()
+  private buildCandidatePairs(): Array<{ model: string; key: string }> {
+    const now = Date.now()
+    const isSingleKey = this.keyPool.length <= 1
+    const readyKeys = this.keyPool.filter((k) => isSingleKey || (this.keyCooldownUntil.get(k) || 0) <= now)
+    const keys = readyKeys.length > 0 ? readyKeys : this.keyPool
+    const pairs: Array<{ model: string; key: string }> = []
+    // Primario SIEMPRE `gemini-3.8-flash-tts` (hasta 2 intentos si es llave única)
+    for (const k of keys) {
+      pairs.push({ model: TTS_PRIMARY_MODEL, key: k })
     }
-    return { pcm: Buffer.concat(chunks), completedNormally }
+    if (isSingleKey && keys[0]) {
+      pairs.push({ model: TTS_PRIMARY_MODEL, key: keys[0] })
+    }
+    // Respaldo secundario: `gemini-3.8-flash-lite-tts` con compuerta femenina estricta
+    for (const k of keys) {
+      pairs.push({ model: TTS_FALLBACK_MODEL, key: k })
+    }
+    return pairs
   }
 
-  private async ensureLiveTtsSession(expectedToken: number, timeoutMs: number): Promise<void> {
-    if (this.session && this.shouldRotateSession()) {
-      const reason = this.goAwayRequested
-        ? 'goAway'
-        : this.sessionTurnCount >= TTS_SESSION_MAX_TURNS
-          ? `turns=${this.sessionTurnCount}`
-          : Date.now() - this.sessionCreatedAtMs >= TTS_SESSION_MAX_AGE_MS
-            ? `age=${Math.round((Date.now() - this.sessionCreatedAtMs) / 1000)}s`
-            : `idle=${Math.round((Date.now() - this.lastUsedAtMs) / 1000)}s`
-      this.opts.onLog?.(`${this.laneTag} Rotating Live TTS session proactively (${reason})`)
-      this.closeSessionSilently()
+  private async streamVerbatimAttempt(params: {
+    lane: KoreLaneNum
+    model: string
+    apiKey: string
+    text: string
+    lang: KoreLang
+    myToken: number
+    t0: number
+    deadlineMs: number
+  }): Promise<{
+    emittedAudio: boolean
+    ttfaMs: number
+    completedCleanly: boolean
+    fullPcm: Buffer
+    failReason?: string
+  }> {
+    const { lane, model, apiKey, text, lang, myToken, t0, deadlineMs } = params
+    const isLite = model.includes('lite')
+    const ctrl = new AbortController()
+    this.activeAbortCtrl = ctrl
+
+    const totalBudgetMs = Math.max(1_500, deadlineMs - Date.now())
+    let watchdogReason = ''
+    let ttfaTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      watchdogReason = `ttfa_timeout_${TTS_TTFA_WATCHDOG_MS}ms`
+      ctrl.abort()
+    }, Math.min(TTS_TTFA_WATCHDOG_MS, totalBudgetMs))
+    let idleTimer: ReturnType<typeof setTimeout> | null = null
+    const hardTimer = setTimeout(() => {
+      watchdogReason = `hard_budget_${totalBudgetMs}ms`
+      ctrl.abort()
+    }, totalBudgetMs)
+
+    const armIdleWatchdog = () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => {
+        watchdogReason = `chunk_idle_${TTS_CHUNK_IDLE_WATCHDOG_MS}ms`
+        ctrl.abort()
+      }, TTS_CHUNK_IDLE_WATCHDOG_MS)
     }
-    if (this.session) return
 
-    let createdSession: Session | null = null
-    const connectPromise = this.ai.live.connect({
-      model: 'gemini-4-live',
-      config: {
-        responseModalities: [Modality.AUDIO],
-        speechConfig: {
-          voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voiceName } },
-        },
-        systemInstruction: {
-          parts: [
-            {
-              text: 'You are a pure verbatim TTS voice synthesizer for Tacos Gavilan Drive-Thru. Speak ONLY the exact text given in each turn, word for word, in a warm, calm, steady Los Angeles cashier voice. Never add words, never answer questions, never comment.',
-            },
-          ],
-        },
-      },
-      callbacks: {
-        onmessage: (msg) => {
-          // GUARDIA CRÍTICA ANTI-STALE: ignorar callbacks de sesiones ya cerradas/rotadas
-          if (!createdSession || this.session !== createdSession) return
-          if ((msg as { goAway?: unknown })?.goAway) {
-            this.goAwayRequested = true
-            this.opts.onLog?.(`${this.laneTag} Received server goAway -> scheduled clean session rotation`)
-          }
-          const sc = msg?.serverContent
-          if (!sc) return
-          if (sc.modelTurn?.parts) {
-            for (const part of sc.modelTurn.parts) {
-              if (part.inlineData?.data) {
-                const pcm = Buffer.from(part.inlineData.data, 'base64')
-                if (this.chunkCaptureBuf) {
-                  this.chunkCaptureBuf.push(pcm)
-                } else if (this.activeChunkSink) {
-                  this.activeChunkSink(this.activeLane, pcm)
-                }
-              }
-            }
-          }
-          if (sc.turnComplete && this.turnResolve) {
-            const r = this.turnResolve
-            this.turnResolve = null
-            r(true)
-          }
-        },
-        onerror: (e) => {
-          if (!createdSession || this.session !== createdSession) return
-          this.opts.onLog?.(`${this.laneTag} Live TTS error: ${e?.message || e}`)
-          this.session = null
-          if (this.turnResolve) {
-            const r = this.turnResolve
-            this.turnResolve = null
-            r(false)
-          }
-        },
-        onclose: () => {
-          if (!createdSession || this.session !== createdSession) return
-          this.session = null
-          if (this.turnResolve) {
-            const r = this.turnResolve
-            this.turnResolve = null
-            r(false)
-          }
-        },
-      },
-    })
-
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const session = await Promise.race([
-      connectPromise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Live TTS connect timeout (${timeoutMs}ms)`)), Math.max(1_000, timeoutMs))
-      }),
-    ])
-    if (timer) clearTimeout(timer)
-    createdSession = session
-
-    // Si durante la conexión se canceló el turno actual, cerrar inmediatamente sin colgar el socket
-    if (this.activeCancelToken !== expectedToken) {
-      try {
-        session.close()
-      } catch {
-        // noop
+    const cleanupTimers = () => {
+      if (ttfaTimer) {
+        clearTimeout(ttfaTimer)
+        ttfaTimer = null
       }
-      return
+      if (idleTimer) {
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }
+      clearTimeout(hardTimer)
+      if (this.activeAbortCtrl === ctrl) {
+        this.activeAbortCtrl = null
+      }
     }
 
-    this.session = session
-    this.sessionCreatedAtMs = Date.now()
-    this.lastUsedAtMs = this.sessionCreatedAtMs
-    this.sessionTurnCount = 0
-    this.goAwayRequested = false
+    let ttfaMs = -1
+    let emittedAudio = false
+    let sawFinishStop = false
+    let sawSseError = false
+    let rejectedPitch = false
+    const allPcmParts: Buffer[] = []
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+
+    try {
+      const stylePrompt = getDriveThruStylePrompt(lang)
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': apiKey,
+            'Content-Type': 'application/json',
+          },
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text, speech_metadata: { style: stylePrompt } }] }],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voiceName } },
+              },
+            },
+          }),
+        }
+      )
+
+      if (!res.ok || !res.body) {
+        const errBody = await res.text().catch(() => '')
+        if (this.keyPool.length > 1 && (res.status === 429 || res.status >= 500 || res.status === 401 || res.status === 403)) {
+          this.keyCooldownUntil.set(apiKey, Date.now() + (res.status === 429 ? 20_000 : 45_000))
+        }
+        return {
+          emittedAudio: false,
+          ttfaMs: -1,
+          completedCleanly: false,
+          fullPcm: Buffer.alloc(0),
+          failReason: `http_${res.status}:${errBody.slice(0, 120)}`,
+        }
+      }
+
+      reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let sseBuf = ''
+      let isFirstChunk = true
+      let carryByte: Buffer | null = null
+      let hasVerifiedFemale = false
+      let pendingChunks: Buffer[] = []
+      let pendingBytes = 0
+      const requiredPreVerify = isLite ? PRE_VERIFY_LITE_BYTES : PRE_VERIFY_FLASH_BYTES
+
+      const emitChunk = (buf: Buffer) => {
+        if (buf.length === 0 || this.activeCancelToken !== myToken) return
+        if (ttfaMs < 0) ttfaMs = Date.now() - t0
+        emittedAudio = true
+        this.opts.onAudioChunk(lane, buf)
+      }
+
+      const parseSseLine = (line: string): Buffer | null => {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:')) return null
+        const jsonStr = trimmed.slice(5).trim()
+        if (!jsonStr) return null
+        if (jsonStr === '[DONE]') {
+          sawFinishStop = true
+          return null
+        }
+        try {
+          const parsed = JSON.parse(jsonStr) as {
+            error?: unknown
+            candidates?: Array<{
+              finishReason?: string
+              content?: { parts?: Array<{ inlineData?: { data?: string } }> }
+            }>
+          }
+          if (parsed?.error) {
+            sawSseError = true
+            return null
+          }
+          const cand = parsed?.candidates?.[0]
+          if (cand?.finishReason === 'STOP') {
+            sawFinishStop = true
+          } else if (cand?.finishReason && cand.finishReason !== 'STOP') {
+            sawSseError = true
+          }
+          const b64 = cand?.content?.parts?.find((p) => p?.inlineData?.data)?.inlineData?.data
+          return b64 ? Buffer.from(b64, 'base64') : null
+        } catch {
+          return null
+        }
+      }
+
+      const processRawChunk = (input: Buffer): boolean => {
+        let raw = input
+        if (isFirstChunk) {
+          isFirstChunk = false
+          if (ttfaTimer) {
+            clearTimeout(ttfaTimer)
+            ttfaTimer = null
+          }
+          if (raw.length >= 44 && raw.subarray(0, 4).toString('ascii') === 'RIFF') {
+            raw = raw.subarray(44)
+          }
+        }
+        if (carryByte) {
+          raw = Buffer.concat([carryByte, raw])
+          carryByte = null
+        }
+        if (raw.length % 2 !== 0) {
+          carryByte = raw.subarray(raw.length - 1)
+          raw = raw.subarray(0, raw.length - 1)
+        }
+        if (raw.length === 0) return true
+
+        allPcmParts.push(raw)
+
+        if (!hasVerifiedFemale) {
+          pendingChunks.push(raw)
+          pendingBytes += raw.length
+          if (pendingBytes >= requiredPreVerify) {
+            const candidate = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes)
+            const gate = isVerifiedFemalePitch(candidate, 24000, isLite)
+            if (gate.analysis.voicedFrames < 8 && pendingBytes < MAX_PRE_VERIFY_BYTES) {
+              return true
+            }
+            if (!gate.ok) {
+              this.opts.onLog?.(
+                `${this.laneTag} Pitch gate rejected ${model} (F0=${gate.analysis.medianHz}Hz, p25=${gate.analysis.p25Hz}Hz, lowMale=${gate.analysis.lowMaleRatio})`
+              )
+              rejectedPitch = true
+              return false
+            }
+            hasVerifiedFemale = true
+            pendingChunks = []
+            pendingBytes = 0
+            emitChunk(candidate)
+          }
+          return true
+        }
+
+        emitChunk(raw)
+        return true
+      }
+
+      while (true) {
+        if (this.activeCancelToken !== myToken) break
+        const { done, value } = await reader.read()
+        if (done) break
+        armIdleWatchdog()
+
+        sseBuf += decoder.decode(value, { stream: true })
+        const lines = sseBuf.split('\n')
+        sseBuf = lines.pop() || ''
+
+        for (const line of lines) {
+          const chunk = parseSseLine(line)
+          if (!chunk || chunk.length === 0) continue
+          if (!processRawChunk(chunk)) break
+        }
+        if (rejectedPitch || sawSseError || this.activeCancelToken !== myToken) break
+      }
+
+      if (!rejectedPitch && !sawSseError && this.activeCancelToken === myToken) {
+        sseBuf += decoder.decode()
+        if (sseBuf.trim()) {
+          for (const tailLine of sseBuf.split('\n')) {
+            const tail = parseSseLine(tailLine)
+            if (tail && tail.length > 0 && !processRawChunk(tail)) break
+          }
+        }
+        // Si la frase fue corta (< requiredPreVerify bytes), verificar y emitir el bloque acumulado
+        if (!rejectedPitch && !hasVerifiedFemale && pendingBytes > 0) {
+          const candidate = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes)
+          const gate = isVerifiedFemalePitch(candidate, 24000, isLite)
+          if (gate.ok) {
+            hasVerifiedFemale = true
+            emitChunk(candidate)
+          } else {
+            rejectedPitch = true
+          }
+        }
+      }
+
+      const fullPcm = allPcmParts.length > 0 ? Buffer.concat(allPcmParts) : Buffer.alloc(0)
+      return {
+        emittedAudio,
+        ttfaMs,
+        completedCleanly: sawFinishStop && !sawSseError && !rejectedPitch && !watchdogReason,
+        fullPcm,
+        failReason: rejectedPitch
+          ? 'male_pitch_rejected'
+          : sawSseError
+            ? 'sse_error'
+            : watchdogReason || (emittedAudio ? undefined : 'empty_audio'),
+      }
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e)
+      return {
+        emittedAudio,
+        ttfaMs,
+        completedCleanly: false,
+        fullPcm: Buffer.alloc(0),
+        failReason: watchdogReason || msg,
+      }
+    } finally {
+      cleanupTimers()
+      if (reader) {
+        await reader.cancel().catch(() => null)
+      }
+    }
+  }
+
+  /** Pre-sintetiza un clip completo en memoria usando exclusivamente `gemini-3.8-flash-tts` verbatim. */
+  private async synthesizeToBuffer(text: string, lang: KoreLang): Promise<{ pcm: Buffer; completedNormally: boolean }> {
+    const apiKey = this.keyPool[0]
+    if (!apiKey) return { pcm: Buffer.alloc(0), completedNormally: false }
+
+    const stylePrompt = getDriveThruStylePrompt(lang)
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${TTS_PRIMARY_MODEL}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(TTS_PREWARM_TIMEOUT_MS),
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text, speech_metadata: { style: stylePrompt } }] }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voiceName } },
+            },
+          },
+        }),
+      }
+    )
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '')
+      throw new Error(`Prewarm HTTP ${res.status}: ${errText.slice(0, 140)}`)
+    }
+    const json = (await res.json()) as {
+      candidates?: Array<{
+        finishReason?: string
+        content?: { parts?: Array<{ inlineData?: { data?: string } }> }
+      }>
+    }
+    const cand = json.candidates?.[0]
+    const b64 = cand?.content?.parts?.find((p) => p?.inlineData?.data)?.inlineData?.data
+    if (!b64) return { pcm: Buffer.alloc(0), completedNormally: false }
+
+    let raw: Buffer = Buffer.from(b64, 'base64')
+    if (raw.length >= 44 && raw.subarray(0, 4).toString('ascii') === 'RIFF') {
+      const parsed = parseWavToPcm24k(raw)
+      raw = parsed.length > 0 ? parsed : raw.subarray(44)
+    }
+    if (raw.length % 2 !== 0) raw = raw.subarray(0, raw.length - 1)
+    return {
+      pcm: raw,
+      completedNormally: !cand?.finishReason || cand.finishReason === 'STOP',
+    }
   }
 }
+
+export { TTS_STREAM_MODELS }
