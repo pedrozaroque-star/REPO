@@ -16,7 +16,7 @@
 
 import type { KoreMenuItem } from '../../../lib/drive-thru-kore-order'
 
-/** Lista base curada (92 términos reales, estrictamente <= 100) verificada contra #6 LA Central. */
+/** Lista base curada (94 términos reales + hasta 6 desayunos vivos = 100/100) verificada contra #6 LA Central. */
 export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'Tacos Gavilan',
   // Proteínas oficiales (8 carnes + milanesa; cero Tripa)
@@ -31,18 +31,19 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'lengua',
   'buche',
   'milanesa',
-  // Números críticos en bocina exterior ("dos" vs "200")
+  // Números críticos en bocina exterior ("dos" vs "200", "four" vs "for", "two" vs "to")
   'dos',
   'tres',
-  // Platillos principales (énfasis en homófonos HME)
-  'taco',
+  'two',
+  'four',
+  // Platillos principales (énfasis en homófonos HME + sin carne)
   'tacos',
   'Taco Plate',
   'plato de asada',
   'plato de cabeza',
   'plato de lengua',
   'burrito',
-  'burrito regular',
+  'burrito de arroz y frijol',
   'Super Burrito',
   'burrito pura carne',
   'pura carne',
@@ -50,16 +51,14 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'quesadilla',
   'Super Quesadilla',
   'quesadilla de queso',
-  'mulita',
+  'solo queso',
   'mulitas',
   'Super Mulita',
-  'sope',
   'sopes',
   'sope de asada',
   'sopes de asada',
   'sope al pastor',
   'sope de cabeza',
-  'torta',
   'tortas',
   'Torta Cubana',
   'torta de milanesa',
@@ -69,13 +68,10 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'Super Nachos',
   // Bebidas reales y postres
   'champurrado',
-  'champurrados',
   'café de olla',
-  'café regular',
   'horchata',
   'jamaica',
   'tamarindo',
-  'piña',
   'agua de piña',
   'Coca-Cola',
   'Diet Coke',
@@ -89,12 +85,15 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'frijoles de la olla',
   'frijoles enteros',
   'arroz',
+  'poco hielo',
   'cebolla asada',
   'chiles jalapeños',
   'pickled jalapeños',
   'salsa verde',
   'salsa roja',
   'cebolla y cilantro',
+  'onions and cilantro',
+  'cilantro',
   'guacamole',
   'crema',
   'sour cream',
@@ -116,7 +115,7 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'sería todo',
   'solamente',
   "that's it",
-  "that's all",
+  'that would be it',
   'DoorDash',
   'Uber Eats',
 ]

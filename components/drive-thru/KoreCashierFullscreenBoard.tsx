@@ -857,12 +857,12 @@ export default function KoreCashierFullscreenBoard({
     const isLiveNow = activePhase === 'live' || activePhase === 'connecting' || activePhase === 'requesting'
     const isConnectingNow = activePhase === 'connecting' || activePhase === 'requesting' || remoteCmdPending === 'start'
     const isInitialMirrorLoading = !useLocalFeed && !mirrorConnected && remoteSnapshot === null
-    // Bloqueo temporal durante pruebas para evitar que en la tableta silencien o detengan a Kora
+    // Bloqueo temporal solo sobre 'stop' para evitar cierres accidentales; 'takeover' ("Silenciar Kore") SIEMPRE habilitado en 1 toque
     const isCashierStopLocked = true
 
     const handleTriggerLiveInteraction = (action: KoreLiveControlAction) => {
         nudgeWakeLock()
-        if (isCashierStopLocked && (action === 'stop' || action === 'takeover')) {
+        if (isCashierStopLocked && action === 'stop') {
             return
         }
         // Solo corre Kore en este mismo dispositivo cuando ESTE dispositivo es el Anfitrión (Mini PC / simulador local activo).
@@ -1138,7 +1138,7 @@ export default function KoreCashierFullscreenBoard({
                             {!activeCashierTakeover ? (
                                 <button
                                     type="button"
-                                    disabled={isCashierStopLocked || remoteCmdPending === 'takeover' || activePhase !== 'live'}
+                                    disabled={remoteCmdPending === 'takeover' || activePhase !== 'live'}
                                     onClick={() => handleTriggerLiveInteraction('takeover')}
                                     className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                                 >

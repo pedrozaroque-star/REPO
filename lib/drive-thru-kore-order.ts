@@ -120,6 +120,12 @@
  *       empaque dividido (`3/3`, `2\2`, `4 y 4`, `3/3/1`, `Bolsa Separada`, `Marcar`), `"super sope"` -> `Sope`, `"Preparados"` -> `Con Todo`;
  *   (5) localización 100% español en `buildSpokenBaseItemName` para `Rice`/`Beans`/`Chips`/`Guacamole`/`Sour Cream`/`Jack Cheese`/`Coffee`/
  *       `Bottled Water` y lectura natural de `MITAD X / MITAD Y` en todas las familias + cierre fluido en 1 paso (`fastSendoff`).
+ * - FIX 2026-12-21 (TEG-KoreNative v1.4 — Recetas DB `KoreItemRecipeMeta`, Cero Bloqueo Sin Carne/Solo Queso, Anti-Doble Cobro Granular, Coca ES y Consolidación):
+ *   (1) Exporta `KoreItemRecipeMeta` y `KoreMenuItem.recipeMeta` (subtipos de queso separados: `jackCheese`, `quesoFresco`, `cotija`, `nachoCheese`).
+ *   (2) Preserva `RAW_CHEESE_ONLY_EXCLUSIVITY_RE` leyendo texto crudo ANTES de L979 (`solo queso`/`just cheese`) y resuelve directo burritos/platillos sin carne sin `clarify_regular_or_super`.
+ *   (3) Guardia anti-doble cobro basada en `item.recipeMeta?.included` (jamás cobra `Jack Cheese`/`Guacamole`/`Sour Cream` duplicado salvo `extra/doble` o solicitud explícita de Jack en platillos con solo Fresco/Cotija).
+ *   (4) `buildSpokenBaseItemName`: `Medium/Large Coke` -> `"Coca mediana"`/`"Cocas medianas"` en español.
+ *   (5) Exporta `consolidateIdenticalOrderLines` para agrupar líneas idénticas (sin mezclar notas de orden/bolsa separada) en `confirm_order` y `formatKoreSpokenOrderReadback`.
  */
 
 import {
@@ -208,6 +214,26 @@ export interface KoreModifierGroup {
   options: KoreModifierOption[]
 }
 
+export interface KoreItemRecipeMeta {
+  isMeatless: boolean
+  included: {
+    jackCheese: boolean
+    quesoFresco: boolean
+    cotija: boolean
+    nachoCheese: boolean
+    guacamole: boolean
+    sourCream: boolean
+    rice: boolean
+    beans: boolean
+    lettuce: boolean
+    tomato: boolean
+    mayo: boolean
+    egg: boolean
+  }
+  hasSuperCounterpart: boolean
+  superDeltaCents: number | null
+}
+
 export interface KoreMenuItem {
   guid: string
   name: string
@@ -216,6 +242,7 @@ export interface KoreMenuItem {
   price: number
   description: string
   modifierGroups: KoreModifierGroup[]
+  recipeMeta?: KoreItemRecipeMeta
 }
 
 export interface KoreOrderModifier {
@@ -811,6 +838,58 @@ function recomputeLine(line: KoreOrderLine): KoreOrderLine {
     unitPrice: centsToDollars(unitPriceCents),
     lineTotalCents,
     lineTotal: centsToDollars(lineTotalCents)
+  }
+}
+
+const SEPARATE_PACKAGING_OR_ORDER_NOTE_RE =
+  /\b(?:orden\s*\d+|order\s*\d+|separad[oa]s?|separate|bolsa\s*(?:aparte|sep|separada|\d+)|otro\s+plato|en\s+otro\s+plato|marcar|etiquetar|label|para\s+(?:el\s+|la\s+)?[a-z]+|\d+\s*(?:y|and|\/|\\)\s*\d+)\b/i
+
+/**
+ * Agrupa líneas 100% idénticas (mismo `itemGuid`, multiset de modificadores idéntico, misma nota normalizada y mismo
+ * `needsSalsaChoice`) conservando el `lineId` de la primera aparición y sumando cantidades. Jamás fusiona líneas con
+ * notas de orden separada, bolsa separada o empaque dividido.
+ */
+export function consolidateIdenticalOrderLines(order: KoreOrderState): KoreOrderState {
+  if (!order || !Array.isArray(order.lines) || order.lines.length <= 1) return order
+  const byKey = new Map<string, KoreOrderLine>()
+  const orderedKeys: string[] = []
+  let mergedAny = false
+
+  for (const rawLine of order.lines) {
+    if (!rawLine) continue
+    const line = recomputeLine(rawLine)
+    const rawNote = String(line.notes || '').trim()
+    const normNote = normalizeKoreText(rawNote)
+    let key: string
+    if (normNote && SEPARATE_PACKAGING_OR_ORDER_NOTE_RE.test(normNote)) {
+      key = `unique:${line.lineId}`
+    } else {
+      const modCounts = new Map<string, number>()
+      for (const m of line.modifiers || []) {
+        const mq = Number.isInteger(m.quantity) && m.quantity > 0 ? m.quantity : 1
+        const mk = `${String(m.guid || '').toLowerCase()}::${normalizeKoreText(m.name)}::${Math.round(Number(m.priceCents) || 0)}`
+        modCounts.set(mk, (modCounts.get(mk) || 0) + mq)
+      }
+      const modSig = Array.from(modCounts.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([mk, mq]) => `${mk}x${mq}`)
+        .join('|')
+      key = `${String(line.itemGuid || '').toLowerCase()}::${normalizeKoreText(line.name)}::${line.basePriceCents}::${modSig}::${normNote}::${line.needsSalsaChoice ? '1' : '0'}`
+    }
+    const existing = byKey.get(key)
+    if (existing) {
+      mergedAny = true
+      byKey.set(key, recomputeLine({ ...existing, quantity: existing.quantity + line.quantity }))
+    } else {
+      byKey.set(key, line)
+      orderedKeys.push(key)
+    }
+  }
+
+  if (!mergedAny) return order
+  return {
+    ...order,
+    lines: orderedKeys.map((k) => byKey.get(k)!)
   }
 }
 
@@ -1963,6 +2042,45 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
   if (/\bsope\b/.test(norm) && /\b(?:sin|no|without)\s+(?:carne|meat)\b/.test(norm)) {
     const sopeFrijol = safeMenu.find((m) => /^sope\s+frijol$/i.test(normalizeKoreText(m.name)))
     if (sopeFrijol) return { ...empty, item: sopeFrijol, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+  }
+  // v1.4 Resolución directa de burritos SIN carne (Burrito Rice/Beans, Burrito Beans/Cheese, Burrito Beans/Cheese/Rice, Burrito Vegetariano)
+  if (
+    /\bburritos?\b/.test(norm) &&
+    !/\b(?:asada|pastor|adobada|pollo|chicken|cabeza|lengua|tongue|buche|chorizo|carnitas|milanesa|jamon|ham|salchicha|sausage|wiener|huevo|eggs?|steak|beef|pork|tocino|bacon|meat\s+only|pura\s+carne|solo\s+carne)\b/.test(
+      norm
+    )
+  ) {
+    const isSup = /\bsuper\b/.test(norm)
+    const hasBean = /\b(?:frijol(?:es)?|beans?)\b/.test(norm)
+    const hasRice = /\b(?:arroz|rice)\b/.test(norm)
+    const hasCheese = /\b(?:queso|cheese)\b/.test(norm)
+    const isBrc = /\bbrc\b/.test(norm)
+    const isVeg = /\b(?:vegetarian[oa]?|veggie)\b/.test(norm)
+    if (!isVeg && (isBrc || (hasBean && hasRice && hasCheese))) {
+      const target = isSup
+        ? safeMenu.find((m) => /^super\s+burrito\s+beans\s+rice\s+cheese$/i.test(normalizeKoreText(m.name)))
+        : safeMenu.find((m) => /^burrito\s+beans\s+cheese\s+rice$/i.test(normalizeKoreText(m.name)))
+      if (target) return { ...empty, item: target, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+    }
+    if (!isVeg && !isSup && hasBean && hasRice && !hasCheese) {
+      const target = safeMenu.find((m) => /^burrito\s+rice\s+beans$/i.test(normalizeKoreText(m.name)))
+      if (target) return { ...empty, item: target, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+    }
+    if (!isVeg && !isSup && hasBean && hasCheese && !hasRice) {
+      const target = safeMenu.find((m) => /^burrito\s+beans\s+cheese$/i.test(normalizeKoreText(m.name)))
+      if (target) return { ...empty, item: target, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+    }
+    if (!isVeg && !isSup && hasBean && !hasRice && !hasCheese) {
+      // "burrito de puro frijol" / "bean burrito" -> Burrito Rice/Beans ($6.09); toolAddItem agrega No Rice si dijo puro/solo frijol
+      const target = safeMenu.find((m) => /^burrito\s+rice\s+beans$/i.test(normalizeKoreText(m.name)))
+      if (target) return { ...empty, item: target, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+    }
+    if (isVeg || /\b(?:sin|no|without)\s+(?:carne|meat)\b/.test(norm)) {
+      const target = isSup
+        ? safeMenu.find((m) => /^super\s+burrito\s+vegetariano$/i.test(normalizeKoreText(m.name)))
+        : safeMenu.find((m) => /^burrito\s+vegetariano$/i.test(normalizeKoreText(m.name)))
+      if (target) return { ...empty, item: target, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+    }
   }
   // "a water" / "un agua" sin "fresca" ni "gallon" -> Bottled Water ($1.19) sin ofrecer Gallon Agua Fresca ($14.59)
   if (/^(?:(?:a|an|one|un|una)\s+)?(?:water|agua)$/.test(norm)) {
@@ -3593,9 +3711,92 @@ function resolveModifiers(
     return turnDoubleRe.test(normTurnForDedup) || rawDoubleWordRe.test(normRawModsJoined)
   }
 
+  // v1.4 Guardia granular anti-doble cobro basada en item.recipeMeta?.included (con respaldo seguro por nombre)
+  const rmInc = item.recipeMeta?.included
+  const itemNameNormForGuard = normalizeKoreText(item.name)
+  const isPanTostadoOnly = /^pan\s+tostado$/.test(itemNameNormForGuard)
+  const isPanTostadoFriQue = /^pan\s+tostado\s+con\s+fri\s+que$/.test(itemNameNormForGuard)
+  const effInc = {
+    jackCheese:
+      rmInc?.jackCheese ??
+      (isPanTostadoFriQue ||
+        /\b(?:beans\s+cheese|beans\s+cheese\s+rice|beans\s+rice\s+cheese|super\s+burrito|meat\s+only\s+super\s+burrito|quesadilla|mulita|huevos\s+con\s+queso)\b/i.test(
+          itemNameNormForGuard
+        )),
+    quesoFresco:
+      rmInc?.quesoFresco ??
+      (!isPanTostadoOnly &&
+        !isPanTostadoFriQue &&
+        /\b(?:torta|sope\s+queso|burrito\s+vegetariano|taco\s+vegetariano)\b/i.test(itemNameNormForGuard)),
+    cotija:
+      rmInc?.cotija ??
+      /\b(?:sope|plato|taco\s+plate)\b/i.test(itemNameNormForGuard),
+    nachoCheese:
+      rmInc?.nachoCheese ?? /\bsuper\s+nachos\b/i.test(itemNameNormForGuard),
+    guacamole:
+      rmInc?.guacamole ??
+      (!isPanTostadoOnly &&
+        !isPanTostadoFriQue &&
+        /\b(?:super\s+(?:burrito|quesadilla|mulita|nachos)|meat\s+only\s+super\s+burrito|burrito\s+vegetariano|taco\s+vegetariano|torta|plato)\b/i.test(
+          itemNameNormForGuard
+        )),
+    sourCream:
+      rmInc?.sourCream ??
+      /\b(?:super\s+(?:burrito|quesadilla|mulita|nachos)|meat\s+only\s+super\s+burrito|sope)\b/i.test(
+        itemNameNormForGuard
+      )
+  }
+  const rawTurnGuard = normalizeKoreText(String(modOpts?.customerTurnText || ''))
+  const rawContextGuard = normalizeKoreText(`${modOpts?.customerTurnText || ''} ${rawList.join(' ')}`)
+  const hasTurnTextGuard = rawTurnGuard.length > 0
+  const explicitExtraCheeseGuard =
+    /\b(?:extra|doble|double|more|mas|adicional|additional)\s+(?:jack\s+)?(?:cheese|queso)\b|\b(?:jack\s+)?(?:cheese|queso)\s+(?:extra|doble|double)\b/i.test(
+      rawContextGuard
+    )
+  const explicitJackCheeseRequest =
+    /\b(?:jack|monterey|melted|derretido|extra|doble|double|more|mas|add\s+(?:jack\s+)?cheese|agregar\s+(?:queso\s+)?jack|con\s+queso\s+jack)\b/i.test(
+      rawTurnGuard
+    )
+  const explicitExtraGuacGuard =
+    /\b(?:extra|doble|double|more|mas|adicional|additional)\s+(?:guac(?:amole)?|aguacate|avocado)\b|\b(?:guac(?:amole)?|aguacate|avocado)\s+(?:extra|doble|double)\b/i.test(
+      hasTurnTextGuard ? rawTurnGuard : rawContextGuard
+    )
+  const explicitExtraCreamGuard =
+    /\b(?:extra|doble|double|more|mas|adicional|additional)\s+(?:sour\s*cream|crema)\b|\b(?:sour\s*cream|crema)\s+(?:extra|doble|double)\b/i.test(
+      rawContextGuard
+    )
+
   let modifiers: KoreOrderModifier[] = []
   for (const { ref, qty } of counts.values()) {
     const priceCents = toKoreCents(ref.option.price)
+    const optNameNorm = normalizeKoreText(ref.option.name)
+    if (priceCents > 0 && !ref.group.required && ref.group.minSelections === 0) {
+      if (/^(?:extra\s+)?(?:jack\s+cheese|cheese|queso)$/.test(optNameNorm)) {
+        if (effInc.jackCheese && !explicitExtraCheeseGuard) {
+          continue
+        }
+        if (
+          !effInc.jackCheese &&
+          (effInc.quesoFresco || effInc.cotija || effInc.nachoCheese) &&
+          ((hasTurnTextGuard && !explicitJackCheeseRequest) ||
+            (!hasTurnTextGuard && /\b(?:queso|vegetariano|vegetariana)\b/.test(itemNameNormForGuard) && !explicitExtraCheeseGuard))
+        ) {
+          continue
+        }
+      } else if (/^(?:extra\s+)?guacamole$/.test(optNameNorm)) {
+        const rawSaysExtraOnNonTaco =
+          !hasTurnTextGuard &&
+          !/^tacos?$/i.test(item.category.trim()) &&
+          explicitExtraGuacGuard
+        if (effInc.guacamole && !(hasTurnTextGuard ? explicitExtraGuacGuard : rawSaysExtraOnNonTaco)) {
+          continue
+        }
+      } else if (/^(?:extra\s+)?sour\s*cream$/.test(optNameNorm)) {
+        if (effInc.sourCream && !explicitExtraCreamGuard) {
+          continue
+        }
+      }
+    }
     let effQty = Math.min(25, qty)
     if (
       lineQtyForDedup > 1 &&
@@ -3603,7 +3804,7 @@ function resolveModifiers(
       !ref.group.required &&
       ref.group.minSelections === 0 &&
       effQty === lineQtyForDedup &&
-      !hasExplicitMultiPortionPerUnit(normalizeKoreText(ref.option.name))
+      !hasExplicitMultiPortionPerUnit(optNameNorm)
     ) {
       effQty = 1
     }
@@ -4053,7 +4254,25 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
     if (lang === 'en') {
       return `${qty} ${sz} ${drink}`
     }
-    const drinkEs = /^pina$/i.test(normalizeKoreText(drink)) ? 'agua de piña' : drink
+    const drinkNorm = normalizeKoreText(drink)
+    const drinkEs =
+      drinkNorm === 'pina'
+        ? plural
+          ? 'aguas de piña'
+          : 'agua de piña'
+        : drinkNorm === 'coke'
+          ? plural
+            ? 'Cocas'
+            : 'Coca'
+          : drinkNorm === 'diet coke'
+            ? plural
+              ? 'Cocas de dieta'
+              : 'Coca de dieta'
+            : drinkNorm === 'coke zero'
+              ? plural
+                ? 'Cocas Zero'
+                : 'Coca Zero'
+              : drink
     const isFem = /horchata|jamaica|pina|piña|limonada|lemonade|coca|coke|fanta|sangria|soda/i.test(drinkEs)
     const szEs = sz === 'medium' ? (isFem ? (plural ? 'medianas' : 'mediana') : plural ? 'medianos' : 'mediano') : plural ? 'grandes' : 'grande'
     return `${qty} ${drinkEs} ${szEs}`
@@ -4801,7 +5020,8 @@ export function formatKoreSpokenOrderReadback(
   const includeTotal =
     typeof opts?.includeTotal === 'boolean' ? opts.includeTotal : KORE_SPEAK_TOTAL_AT_SPEAKER_POST
   const fastSendoff = opts?.fastSendoff === true
-  const lineReadbacks = (state.lines || []).map((l) => formatKoreSpokenLineReadback(l, lang))
+  const consolidatedState = consolidateIdenticalOrderLines(state)
+  const lineReadbacks = (consolidatedState.lines || []).map((l) => formatKoreSpokenLineReadback(l, lang))
   const itemsReadback =
     lineReadbacks.length === 0
       ? ''
@@ -5097,7 +5317,7 @@ function hasPositiveSuperWord(text: string): boolean {
   return false
 }
 
-function findSuperCounterpartInMenu(regularItem: KoreMenuItem, menu: KoreMenuItem[]): KoreMenuItem | null {
+export function findSuperCounterpartInMenu(regularItem: KoreMenuItem, menu: KoreMenuItem[]): KoreMenuItem | null {
   if (/^super\b/i.test(regularItem.name) || /^meat\s+only\s+super\b/i.test(regularItem.name)) return null
   if (/^meat\s+only\s+burrito\b/i.test(regularItem.name)) {
     const targetMeatOnlyNorm = normalizeKoreText(regularItem.name.replace(/^meat\s+only\s+burrito\b/i, 'Meat Only Super Burrito'))
@@ -5112,7 +5332,7 @@ function findSuperCounterpartInMenu(regularItem: KoreMenuItem, menu: KoreMenuIte
   return menu.find((m) => /^super\s+/i.test(m.name) && koreCanonicalTokens(m.name).sort().join('|') === targetSig) || null
 }
 
-function findRegularCounterpartInMenu(superItem: KoreMenuItem, menu: KoreMenuItem[]): KoreMenuItem | null {
+export function findRegularCounterpartInMenu(superItem: KoreMenuItem, menu: KoreMenuItem[]): KoreMenuItem | null {
   if (/^meat\s+only\s+super\s+burrito\b/i.test(superItem.name)) {
     const targetMeatOnlyNorm = normalizeKoreText(superItem.name.replace(/^meat\s+only\s+super\s+burrito\b/i, 'Meat Only Burrito'))
     return menu.find((m) => normalizeKoreText(m.name) === targetMeatOnlyNorm) || null
@@ -7647,17 +7867,28 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
       .replace(/\b(?:cafe|coffee|coca(?:\s+cola)?|coke|soda|refresco|sprite|fanta|iced\s+tea|tea|te|horchata|jamaica|pina|tamarindo|lemonade|limonada|agua|fountain)\s+regular\b/g, ' ')
       .replace(/\bregular\s+(?:coffee|coke|coca(?:\s+cola)?|soda|refresco|sprite|fanta|iced\s+tea|tea|horchata|jamaica|pina|tamarindo|lemonade|limonada|drink|fountain)\b/g, ' ')
 
-  // Candado determinista "Regular": si Gemini alucinó un SKU "Super" pero el último turno del cliente dijo explícitamente "regular/sencillo/plain" (o "normal" sin un Super previo en la misma familia), forzar contraparte Regular (P0-13):
+  // v1.4 Preservar exclusividad de "solo queso" / "just cheese" en texto CRUDO ANTES de L979 normalizeKoreCustomerSpeech!
+  const RAW_CHEESE_ONLY_EXCLUSIVITY_RE =
+    /\b(?:(?:de\s+)?(?:solo|solamente|puro|pura|nomas|no\s+mas)\s+queso|(?:just|only|plain)\s+(?:a\s+)?cheese|cheese\s+only|queso\s+(?:solo|solamente|nomas|no\s+mas))\b/i
+  const isMeatlessTieredItem =
+    item.recipeMeta?.isMeatless === true ||
+    /^(?:super\s+)?(?:burrito\s+(?:beans\/cheese\/rice|beans\/rice\/cheese|rice\/beans|beans\/cheese|vegetariano)|(?:quesadilla|mulita)\s+queso)$/i.test(
+      item.name.trim()
+    )
+
+  // Candado determinista "Regular": si Gemini alucinó un SKU "Super" pero el último turno del cliente dijo explícitamente "regular/sencillo/plain" (o "solo queso" crudo, o "normal" sin un Super previo en la misma familia), forzar contraparte Regular (P0-13):
   const regCounterpart = findRegularCounterpartInMenu(item, menu)
   if (regCounterpart && opts?.sessionCustomerTurns?.length) {
     const latestTurnRaw = String(opts.sessionCustomerTurns[opts.sessionCustomerTurns.length - 1] || '')
+    const latestTurnRawNormPreL979 = normalizeKoreText(latestTurnRaw)
     const latestTurnNoDrinkReg = stripDrinkRegular(
       normalizeKoreText(normalizeKoreCustomerSpeech(latestTurnRaw, { mode: 'drive_thru' }))
     )
     const strongRegularCue =
       /\b(?:regular|regulares|sencill(?:[oa]s?|it[oa]s?)?|plain|clasic[oa]s?|standard|however\s+(?:it|they)\s+(?:(?:usually|normally|regularly|typically)\s+)?comes?|(?:just\s+)?as\s+(?:it|they)\s+(?:(?:usually|normally)\s+)?comes?|the\s+(?:normal|standard|usual|basic)\s+ones?|just\s+(?:the\s+)?(?:normal|standard|regular|plain)|como\s+vienen?(?:\s+normal(?:es)?)?|normalit[oa]s?)\b/.test(
         latestTurnNoDrinkReg
-      )
+      ) ||
+      (/\b(?:quesadilla|mulita)\s+queso$/i.test(regCounterpart.name) && RAW_CHEESE_ONLY_EXCLUSIVITY_RE.test(latestTurnRawNormPreL979))
     const softNormalCue = /\b(?:normal|normales)\b/.test(latestTurnNoDrinkReg)
     const priorSuperInRecentTurns =
       softNormalCue &&
@@ -7673,6 +7904,7 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
   }
 
   // Candado determinista BIDIRECCIONAL Regular vs Super (P0-17 / Caso #0 fdb665ef + P2-02 "burrito grande" + M1-#2 alucinación Super + M1-#5 aislamiento entre turnos):
+  // v1.4 (Opción 2 oficial): CERO bloqueos clarify_regular_or_super en platillos SIN CARNE / "solo queso" (Burrito Beans/Cheese/Rice, Burrito Vegetariano, Quesadilla Queso, Mulita Queso)
   const superCounterpartForRegular = findSuperCounterpartInMenu(item, menu)
   const regCounterpartForSuper = superCounterpartForRegular ? null : findRegularCounterpartInMenu(item, menu)
   const regPairItem = superCounterpartForRegular ? item : regCounterpartForSuper
@@ -7727,9 +7959,10 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
             : /\b(?:burritos?|quesadillas?)\b/
       const recentTurns = opts.sessionCustomerTurns.slice(-12)
       const normTurns = recentTurns.map((t) => {
+        const originalRawPreL979 = normalizeKoreText(String(t || ''))
         const rawTurnStr = normalizeKoreCustomerSpeech(String(t || ''), { mode: 'drive_thru' })
         const ntRaw = stripDrinkRegular(normalizeKoreText(rawTurnStr))
-        return { rawTurnStr, ntRaw }
+        return { originalRawPreL979, rawTurnStr, ntRaw }
       })
       const cartAlreadyHasFam = state.lines.some((l) => famRe.test(normalizeKoreText(l.name)))
       let lastFamIdx = -1
@@ -7756,9 +7989,10 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
         }
       }
       let customerStatedTier = false
+      let customerMentionedSuperInFam = false
       for (let ti = normTurns.length - 1; ti >= scanStartIdx; ti--) {
         const isLatest = ti === normTurns.length - 1
-        const { rawTurnStr, ntRaw } = normTurns[ti]
+        const { originalRawPreL979, rawTurnStr, ntRaw } = normTurns[ti]
         // En turnos anteriores, cortar/ignorar si ese turno hablaba de OTRA familia con tier (cero fuga mulita->burrito o burrito->quesadilla!),
         // pero SÍ aceptar respuestas de tier sin repetir el sustantivo ("Quiero la Super", "Dos Super y uno Regular") posteriores al platillo (6c12c7fd)
         if (!isLatest && otherTieredFamRe.test(ntRaw) && !famRe.test(ntRaw)) {
@@ -7770,7 +8004,19 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
           .map((cl) => stripDrinkRegular(normalizeKoreText(cl)).replace(otherDishStripRe, ' ').replace(/\s+/g, ' ').trim())
           .filter((cl) => Boolean(cl) && !TIER_DIFF_QUESTION_RE.test(cl))
         const ntCleaned = ntCleanedClauses.join(' . ')
-        if (TIER_CUE_RE.test(ntCleaned) || NATURAL_REGULAR_TIER_CONFIRM_RE.test(ntCleaned) || hasPositiveSuperWord(ntCleaned)) {
+        const hasSuperHere = hasPositiveSuperWord(ntCleaned)
+        if (hasSuperHere) customerMentionedSuperInFam = true
+        const hasRawSoloQueso =
+          (famKey === 'quesadilla' || famKey === 'mulita') &&
+          /\bqueso$/i.test(regPairItem.name) &&
+          RAW_CHEESE_ONLY_EXCLUSIVITY_RE.test(originalRawPreL979) &&
+          !hasSuperHere
+        if (hasRawSoloQueso) {
+          item = regPairItem
+          customerStatedTier = true
+          break
+        }
+        if (TIER_CUE_RE.test(ntCleaned) || NATURAL_REGULAR_TIER_CONFIRM_RE.test(ntCleaned) || hasSuperHere) {
           customerStatedTier = true
           break
         }
@@ -7781,6 +8027,15 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
       const explicitPaidUpgradeInCall =
         rawModifiersList.some((m) => !isNegatedUpgradeMod(m) && /\b(?:guacamole|guac|aguacate|avocado)\b/i.test(m)) &&
         rawModifiersList.some((m) => !isNegatedUpgradeMod(m) && /\b(?:sour\s*cream|crema)\b/i.test(m))
+      // v1.4 Opción 2: CERO bloqueo clarify_regular_or_super en platillos SIN CARNE (Burrito Beans/Cheese/Rice, Burrito Vegetariano, Quesadilla Queso, Mulita Queso)
+      if (!customerStatedTier && isMeatlessTieredItem) {
+        if (customerMentionedSuperInFam || explicitPaidUpgradeInCall) {
+          item = superPairItem
+        } else {
+          item = regPairItem
+        }
+        customerStatedTier = true
+      }
       if (!customerStatedTier && normTurns.length >= 2 && lastFamIdx >= 0 && lastFamIdx < normTurns.length - 1) {
         const latestConfirmNorm = normTurns[normTurns.length - 1].ntRaw
         const isAffirmativeReplyToKoreTierProposal =
@@ -7934,13 +8189,28 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
   }
   if (lockedToRegularByCustomerTurn) {
     const isRegBurrito = /^(?:meat\s+only\s+)?burrito\b/i.test(item.name)
+    const regHasGuac = Boolean(item.recipeMeta?.included.guacamole) || /vegetariano/i.test(item.name)
+    const regHasCheese =
+      Boolean(item.recipeMeta?.included.jackCheese || item.recipeMeta?.included.quesoFresco) ||
+      /beans\/?\s*cheese|vegetariano|huevos\s+con\s+queso/i.test(item.name)
     effectiveRawModifiers = effectiveRawModifiers.filter((em) => {
       const n = normalizeKoreText(em)
       if (!/^(?:no|sin|without)\s+/.test(n)) return true
-      if (/\b(?:sour\s*cream|crema|guacamole|aguacate|avocado)\b/.test(n)) return false
-      if (isRegBurrito && /\b(?:cheese|queso)\b/.test(n)) return false
+      if (/\b(?:sour\s*cream|crema)\b/.test(n)) return false
+      if (!regHasGuac && /\b(?:guacamole|aguacate|avocado)\b/.test(n)) return false
+      if (isRegBurrito && !regHasCheese && /\b(?:cheese|queso)\b/.test(n)) return false
       return true
     })
+  }
+  // v1.4 Si pidió "burrito de puro frijol" / "solo frijoles" sin mencionar arroz -> agregar No Rice automáticamente en Burrito Rice/Beans ($6.09)
+  if (/^burrito\s+rice\/beans$/i.test(item.name.trim())) {
+    const beanOnlyCheckNorm = normalizeKoreText(`${rawNameInput} ${opts?.sessionCustomerTurns?.[opts.sessionCustomerTurns.length - 1] || ''}`)
+    const askedPureBeans =
+      /\b(?:(?:puro|solo|solamente|nomas|no\s+mas|only|just)\s+frijol(?:es)?|(?:only|just)\s+beans?)\b/i.test(beanOnlyCheckNorm) &&
+      !/\b(?:arroz|rice)\b/i.test(beanOnlyCheckNorm)
+    if (askedPureBeans && !effectiveRawModifiers.some((m) => /^no\s+rice$/i.test(normalizeKoreText(m)))) {
+      effectiveRawModifiers = [...effectiveRawModifiers, 'No Rice']
+    }
   }
   if (/^gallon\s+agua\s+fresca$/i.test(normalizeKoreText(item.name)) && res.droppedTokens.length > 0) {
     const flavorTok = res.droppedTokens.find((t) => ['horchata', 'jamaica', 'pina', 'tamarindo'].includes(t))
@@ -9734,8 +10004,9 @@ function toolConfirm(state: KoreOrderState, opts?: KoreToolOptions): KoreToolOut
     )
   }
 
+  const consolidatedForConfirm = consolidateIdenticalOrderLines({ ...state, lines: effectiveLinesForConfirm }).lines
   const nextConfirmedVersion = (state.version || 0) + 1
-  const next = bump(state, effectiveLinesForConfirm, { status: 'confirmed', confirmedAtVersion: nextConfirmedVersion })
+  const next = bump(state, consolidatedForConfirm, { status: 'confirmed', confirmedAtVersion: nextConfirmedVersion })
   const askedTotal = resolveCustomerAskedTotal(opts)
   const speakTotal = KORE_SPEAK_TOTAL_AT_SPEAKER_POST || askedTotal
   const readbackEs = formatKoreSpokenOrderReadback(next, { lang: 'es', taxRatePct: opts?.taxRatePct, includeTotal: speakTotal, fastSendoff: true })

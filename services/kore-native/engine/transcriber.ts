@@ -1,7 +1,8 @@
 /**
  * @module services/kore-native/engine/transcriber
- * @description Cliente de transcripción streaming en tiempo real v1.2 sobre `gemini-transcribe-live-1`
- *   (WebSocket `v1beta`) con vocabulario prioritario de Tacos Gavilan (`customVocabulary` <= 100 términos).
+ * @description Cliente de transcripción streaming en tiempo real v1.4 sobre `gemini-transcribe-live-1`
+ *   (WebSocket `v1beta`) con vocabulario prioritario de Tacos Gavilan (`customVocabulary` <= 100 términos)
+ *   y detección de habla activa reciente (`isSpeechActiveRecently`) para proteger el Turno 1 frente al nudge.
  *
  * @businessRules
  * - Solo mantiene la conexión WebSocket abierta mientras un auto está presente (`openForCar()` / `closeForCar()`).
@@ -29,6 +30,31 @@ const NON_SPEECH_TAG_RE =
   /^(?:\s*(?:\[[^\]]{1,40}\]|\([^)]{1,40}\)|<[^>]{1,40}>|[.,!?;:…\-—~*]+)\s*)+$/i
 const STRIP_INLINE_NOISE_TAG_RE =
   /\s*(?:\[(?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind|siren|ambulance|horn|honk|traffic|screaming|beep)\]|\((?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind|siren|ambulance|horn|honk|traffic|screaming|beep)\))\s*/gi
+
+const SHORT_TERMINAL_INTERIM_RE =
+  /^(?:(?:y|and|so|si|sí|no|ah|eh|bueno|okay|ok|okey|yeah|yep|nope)\s*,?\s*)*(?:ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|that(?:'ll|\s+will|\s+would)\s+be\s+(?:it|all|everything)|all\s+set|nothing\s+else|regular|super|mediana|grande|medium|large|salsa\s+verde|salsa\s+roja|green\s+(?:salsa|sauce)|red\s+(?:salsa|sauce)|las\s+dos|ambas|both|ma[ií]z|harina|corn|flour|aparte|on\s+the\s+side|(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana)|solo\s+queso|puro\s+queso|(?:solo\s+)?arroz\s+y\s+frijol(?:es)?|(?:con\s+)?poco\s+hielo|sin\s+hielo|light\s+ice|no\s+ice|burrito|gracias|muchas\s+gracias|thank\s+you|thanks)(?:\s*,?\s*(?:por\s+favor|please|gracias|thank\s+you|thanks))*[.!?]*$/i
+
+const DANGLING_CLAUSE_END_RE =
+  /\b(?:a|an|the|and|or|with|without|no|for|of|to|some|uh|um|uhh|umm|get|have|want|like|take|order|give|make|y|o|e|de|del|con|sin|para|un|una|unos|unas|el|la|los|las|me|da|dar|quiero|quisiera|puedo|este|eh|mmm|tambi[eé]n|pero)\s*[,…]*$/i
+
+const OPEN_STARTER_ONLY_RE =
+  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:get|have)(?:\s+(?:a|an|some))?|let\s+me\s+get(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:have|like|take)(?:\s+(?:a|an|some))?|i\s+want(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|me\s+(?:puede|puedes|da|das)\s*(?:dar)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))?\s*[,….]*$/i
+
+/**
+ * Calcula el silencio óptimo antes de cerrar un turno (`audioStreamEnd`):
+ * - `680 ms`: respuestas cortas completas ("Es todo", "That would be it", "Mediana", "Super")
+ * - `2,200 ms`: cláusula abierta o duda a media frase ("Can I get a...", "with green sauce and...", "Y una...")
+ * - `1,150 ms` (base): frase normal completa
+ */
+export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs = 1_150): number {
+  const clean = String(lastInterim || '').trim()
+  if (!clean) return baseFlushMs
+  if (SHORT_TERMINAL_INTERIM_RE.test(clean)) return Math.min(baseFlushMs, 680)
+  if (DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)) {
+    return Math.max(baseFlushMs, 2_200)
+  }
+  return baseFlushMs
+}
 
 export interface KoreNativeTranscriberOptions {
   apiKey: string
@@ -223,6 +249,17 @@ export class KoreNativeTranscriber extends EventEmitter {
     return this.muted
   }
 
+  /**
+   * Indica si el cliente está hablando o tuvo actividad vocal/interim reciente (`withinMs`, default 2.5 s).
+   * Evita que el aviso de silencio (`silenceNudgeTimer`) interrumpa y mutée el micrófono en medio del Turno 1 (#728).
+   */
+  public isSpeechActiveRecently(withinMs = 2_500): boolean {
+    if (!this.active || this.muted) return false
+    if (this.speechOpen) return true
+    if (this.lastInterim.trim().length > 0) return true
+    return this.lastSpeechAtMs > 0 && Date.now() - this.lastSpeechAtMs < withinMs
+  }
+
   public setMuted(muted: boolean): void {
     const prevMuted = this.muted
     this.muted = muted
@@ -304,7 +341,7 @@ export class KoreNativeTranscriber extends EventEmitter {
             if (cleanedInterim) {
               this.lastInterim = cleanedInterim
               this.emit('interim', this.lastInterim)
-              this.armInterimIdleFlush(900)
+              this.armInterimIdleFlush(computeAdaptiveSilenceFlushMs(cleanedInterim, 1_150))
             }
           }
 
@@ -383,7 +420,8 @@ export class KoreNativeTranscriber extends EventEmitter {
   public pushPcm16(rawPcm16: Buffer, opts?: { silenceFlushMs?: number }): void {
     if (!this.active || !this.session) return
     const now = Date.now()
-    const silenceFlushMs = opts?.silenceFlushMs ?? 900
+    const baseFlushMs = opts?.silenceFlushMs ?? 1_150
+    const silenceFlushMs = computeAdaptiveSilenceFlushMs(this.lastInterim, baseFlushMs)
 
     if (this.muted) {
       if (this.opts.keepAliveWhileMuted !== false && now - this.lastSentAtMs > 25_000) {

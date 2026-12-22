@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/tablet-sync
- * @description Sincronización en vivo 24/7 de `TEG-KoreNative v1.2` con la pantalla de cajeras
+ * @description Sincronización en vivo 24/7 de `TEG-KoreNative v1.4` con la pantalla de cajeras
  *   (`KoreCashierFullscreenBoard`) vía Supabase Realtime Broadcast (0 escrituras en Postgres por turno)
  *   + persistencia única saneada de resumen de sesión al finalizar el auto en `public.dt_kore_sim_sessions`.
  *
@@ -161,7 +161,7 @@ export function buildSanitizedCompletedSessionPayload(params: SaveCompletedSessi
   return {
     store_id: params.storeId,
     lang: params.lang === 'en' ? 'en' : 'es',
-    model: String(params.modelTag || 'kore-native-v1.2').replace(/\u0000/g, '').slice(0, 64),
+    model: String(params.modelTag || 'kore-native-v1.4').replace(/\u0000/g, '').slice(0, 64),
     outcome: params.outcome,
     started_at: new Date(safeStartMs).toISOString(),
     ended_at: new Date(safeEndMs).toISOString(),
@@ -185,7 +185,7 @@ export function buildSanitizedCompletedSessionPayload(params: SaveCompletedSessi
       lane: params.laneNum,
       ...(sanitizedCashier ? { cashierIntervention: sanitizedCashier } : {}),
       nativeEngine: true,
-      engineVersion: '1.2',
+      engineVersion: '1.4',
       shadowMode: params.shadowOnly,
     },
     transcript: sanitizedTranscript,

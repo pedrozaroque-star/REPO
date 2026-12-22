@@ -1,12 +1,12 @@
 /**
  * @module services/kore-native/engine/voice-synth
- * @description Motor de voz híbrido 100% verbatim `Kore` v1.3 (una instancia aislada por carril) para `TEG-KoreNative`:
- *   1. **Clips instantáneos en RAM (`0 ms`)**: saludo bilingüe oficial (`officialGreetingWavPath` o Supabase Storage
- *      `order-ready-tts` `phone_v6/Kore/...`), preguntas frecuentes pre-sintetizadas (`kore38_*.pcm24k`) y caché
- *      dinámica LRU en RAM de respuestas repetidas del turno.
+ * @description Motor de voz híbrido 100% verbatim `Kore` v1.4 (una instancia aislada por carril) para `TEG-KoreNative`:
+ *   1. **Clips instantáneos en RAM y NVMe (`0 ms`)**: saludo bilingüe oficial (`officialGreetingWavPath` o Supabase Storage
+ *      `order-ready-tts` `phone_v6/Kore/...`), preguntas frecuentes pre-sintetizadas (`kore38b_*.pcm24k`) y caché
+ *      dinámica LRU persistente en disco (`kore38b_dyn_<md5>.pcm24k`, máx. `120` clips) de respuestas repetidas.
  *   2. **Streaming TTS dedicado 100% verbatim (`~650–850 ms` TTFA)** vía HTTPS SSE (`:streamGenerateContent?alt=sse`)
- *      sobre **`gemini-3.8-flash-tts`** (primario, voz femenina `Kore` idéntica a Slauson / Contestadora IA) con
- *      respaldo automático **`gemini-3.8-flash-lite-tts`** + compuerta acústica YIN anti-voz masculina.
+ *      sobre **`gemini-3.8-flash-tts`** (primario, voz femenina `Kore` con prosodia ágil de ventanilla Drive-Thru) con
+ *      respaldo automático **`gemini-3.8-flash-lite-tts`** + compuerta acústica YIN femenina (`15_360` / `38_400` B intacta).
  *
  * @businessRules
  * - **PROHIBIDO usar modelos conversacionales (`gemini-4-live`) como TTS**: los modelos conversacionales responden al
@@ -47,7 +47,11 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   ask_placement_en: 'In your dish or on the side?',
   ask_salsa_es: '¿Salsa verde o salsa roja?',
   ask_salsa_en: 'Green or red salsa?',
-  silence_nudge_es: 'Tómese su tiempo, cuando esté listo aquí lo escucho.',
+  ask_meat_and_tier_es: '¿De qué carne, y Regular o Super?',
+  ask_meat_and_tier_en: 'Which meat, and Regular or Super?',
+  silence_nudge_es: 'Tómese su tiempo, cuando guste aquí le escucho.',
+  handoff_es: 'Permítame un segundito, enseguida le atiende mi compañera.',
+  handoff_en: 'One quick second, a team member will be right with you.',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -64,7 +68,11 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   ask_placement_en: 'en',
   ask_salsa_es: 'es',
   ask_salsa_en: 'en',
+  ask_meat_and_tier_es: 'es',
+  ask_meat_and_tier_en: 'en',
   silence_nudge_es: 'es',
+  handoff_es: 'es',
+  handoff_en: 'en',
 }
 
 export const TTS_PRIMARY_MODEL = 'gemini-3.8-flash-tts'
@@ -86,8 +94,11 @@ const PRE_VERIFY_LITE_BYTES = 38_400 // 0.80 s estrictos en lite-tts
 const MAX_PRE_VERIFY_BYTES = 48_000 // 1.00 s techo anti-silencio inicial
 const MIN_FEMALE_PITCH_HZ = 148
 const MAX_DYNAMIC_RAM_CLIPS = 180
+const MAX_DYNAMIC_DISK_CLIPS = 120
 const MAX_DYNAMIC_CACHE_CHARS = 240
-const DISK_CACHE_PREFIX = 'kore38_'
+const DISK_CACHE_PREFIX = 'kore38b_'
+const LEGACY_KORE38_DISK_PREFIX = 'kore38_'
+const DYNAMIC_DISK_PREFIX = 'kore38b_dyn_'
 const STORAGE_BUCKET = 'order-ready-tts'
 const PHONE_CACHE_PREFIX = 'phone_kore38_v6'
 const PHONE_STORAGE_DIR = 'phone_v6'
@@ -337,8 +348,8 @@ export function parseWavToPcm24k(wavBuf: Buffer): Buffer {
 
 function getDriveThruStylePrompt(lang: KoreLang): string {
   return lang === 'es'
-    ? 'warm, pleasant, and friendly female voice, speaking with a natural Mexican Spanish accent at a calm, steady conversational pace, clear diction without loud inhales, friendly and welcoming, never exaggerated and never shouting'
-    : 'warm, pleasant, and friendly female voice, speaking with a natural American English accent at a calm, steady conversational pace, clear diction without loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, friendly and welcoming, never exaggerated and never shouting'
+    ? 'warm, upbeat, and friendly female voice, speaking with a natural Mexican Spanish accent at a brisk, natural drive-thru cashier pace, crisp diction without long pauses or loud inhales, polite and welcoming, never exaggerated and never shouting'
+    : 'warm, upbeat, and friendly female voice, speaking with a natural American English accent at a brisk, natural drive-thru cashier pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never exaggerated and never shouting'
 }
 
 export function inferSpokenLang(text: string, hint?: KoreLang): KoreLang {
@@ -425,19 +436,67 @@ export class KoreVoiceSynth {
     return path.join(this.opts.cacheDir, `${DISK_CACHE_PREFIX}${key}.pcm24k`)
   }
 
+  private legacyKore38DiskClipPath(key: string): string {
+    return path.join(this.opts.cacheDir, `${LEGACY_KORE38_DISK_PREFIX}${key}.pcm24k`)
+  }
+
   private dynamicCacheKey(text: string, lang: KoreLang): string {
     return `${this.voiceName}:${lang}:${text.replace(/\s+/g, ' ').trim().toLowerCase()}`
   }
 
-  private setDynamicRamClip(cacheKey: string, pcm: Buffer): void {
+  private dynamicCacheHash(text: string, lang: KoreLang): string {
+    return crypto.createHash('md5').update(this.dynamicCacheKey(text, lang)).digest('hex')
+  }
+
+  private dynamicDiskClipPath(hash: string): string {
+    return path.join(this.opts.cacheDir, `${DYNAMIC_DISK_PREFIX}${hash}.pcm24k`)
+  }
+
+  private pruneDynamicDiskCache(): void {
+    try {
+      const files = fs
+        .readdirSync(this.opts.cacheDir)
+        .filter((f) => f.startsWith(DYNAMIC_DISK_PREFIX) && f.endsWith('.pcm24k'))
+      if (files.length <= MAX_DYNAMIC_DISK_CLIPS) return
+      const withMtime = files
+        .map((name) => {
+          const full = path.join(this.opts.cacheDir, name)
+          try {
+            return { full, mtimeMs: fs.statSync(full).mtimeMs }
+          } catch {
+            return { full, mtimeMs: 0 }
+          }
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      for (const stale of withMtime.slice(MAX_DYNAMIC_DISK_CLIPS)) {
+        try {
+          fs.unlinkSync(stale.full)
+        } catch {
+          // noop
+        }
+      }
+    } catch {
+      // noop
+    }
+  }
+
+  private setDynamicRamClip(cacheHash: string, pcm: Buffer, persistToDisk = true): void {
     if (pcm.length < MIN_VALID_CLIP_BYTES) return
-    if (this.dynamicRamCache.has(cacheKey)) {
-      this.dynamicRamCache.delete(cacheKey)
+    if (this.dynamicRamCache.has(cacheHash)) {
+      this.dynamicRamCache.delete(cacheHash)
     } else if (this.dynamicRamCache.size >= MAX_DYNAMIC_RAM_CLIPS) {
       const oldest = this.dynamicRamCache.keys().next().value
       if (oldest) this.dynamicRamCache.delete(oldest)
     }
-    this.dynamicRamCache.set(cacheKey, pcm)
+    this.dynamicRamCache.set(cacheHash, pcm)
+    if (persistToDisk) {
+      try {
+        writeFileAtomic(this.dynamicDiskClipPath(cacheHash), pcm)
+        this.pruneDynamicDiskCache()
+      } catch {
+        // noop si disco solo-lectura
+      }
+    }
   }
 
   public async init(): Promise<void> {
@@ -464,14 +523,56 @@ export class KoreVoiceSynth {
       }
     }
 
-    // Cargar SOLO clips versionados `kore38_*.pcm24k` (ignora cualquier clip corrupto previo de gemini-4-live)
+    // Cargar SOLO clips versionados `kore38b_*.pcm24k` (con respaldo solo-lectura `kore38_*.pcm24k` salvo `silence_nudge_es`,
+    // ignorando siempre cualquier archivo viejo sin prefijo generado por `gemini-4-live`)
     for (const key of Object.keys(PREWARMED_CLIPS)) {
       if (this.ramClips.has(key)) continue
       const p = this.diskClipPath(key)
       if (fs.existsSync(p)) {
         const buf = fs.readFileSync(p)
-        if (buf.length >= MIN_VALID_CLIP_BYTES) this.ramClips.set(key, buf)
+        if (buf.length >= MIN_VALID_CLIP_BYTES) {
+          this.ramClips.set(key, buf)
+          continue
+        }
       }
+      if (key !== 'silence_nudge_es') {
+        const legacyP = this.legacyKore38DiskClipPath(key)
+        if (fs.existsSync(legacyP)) {
+          const buf = fs.readFileSync(legacyP)
+          if (buf.length >= MIN_VALID_CLIP_BYTES) this.ramClips.set(key, buf)
+        }
+      }
+    }
+
+    // Cargar caché dinámica persistente en disco (`kore38b_dyn_<md5>.pcm24k`, máx. 120 clips más recientes)
+    try {
+      const dynFiles = fs
+        .readdirSync(this.opts.cacheDir)
+        .filter((f) => f.startsWith(DYNAMIC_DISK_PREFIX) && f.endsWith('.pcm24k'))
+        .map((name) => {
+          const full = path.join(this.opts.cacheDir, name)
+          const hash = name.slice(DYNAMIC_DISK_PREFIX.length, -'.pcm24k'.length)
+          try {
+            return { full, hash, mtimeMs: fs.statSync(full).mtimeMs }
+          } catch {
+            return { full, hash, mtimeMs: 0 }
+          }
+        })
+        .filter((e) => /^[a-f0-9]{32}$/i.test(e.hash))
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(0, MAX_DYNAMIC_DISK_CLIPS)
+      for (const entry of dynFiles) {
+        try {
+          const buf = fs.readFileSync(entry.full)
+          if (buf.length >= MIN_VALID_CLIP_BYTES) {
+            this.dynamicRamCache.set(entry.hash, buf)
+          }
+        } catch {
+          // noop
+        }
+      }
+    } catch {
+      // noop
     }
 
     const missingKeys = Object.keys(PREWARMED_CLIPS).filter((k) => !this.ramClips.has(k))
@@ -480,7 +581,7 @@ export class KoreVoiceSynth {
     }
 
     this.opts.onLog?.(
-      `${this.laneTag} Kore 3.8 Verbatim TTS ready (${TTS_PRIMARY_MODEL}) | RAM fast-clips: ${this.ramClips.size}/${Object.keys(PREWARMED_CLIPS).length}`
+      `${this.laneTag} Kore 3.8 Verbatim TTS v1.4 ready (${TTS_PRIMARY_MODEL}) | RAM fast-clips: ${this.ramClips.size}/${Object.keys(PREWARMED_CLIPS).length} | dynDiskCache: ${this.dynamicRamCache.size}`
     )
   }
 
@@ -635,8 +736,8 @@ export class KoreVoiceSynth {
 
     const lang = inferSpokenLang(cleanText, opts?.lang)
 
-    // Ruta 2 (0 ms): Frase dinámica repetida en caché RAM LRU del turno (verificada Kore 3.8)
-    const dynKey = cleanText.length <= MAX_DYNAMIC_CACHE_CHARS ? this.dynamicCacheKey(cleanText, lang) : null
+    // Ruta 2 (0 ms): Frase dinámica repetida en caché RAM/NVMe LRU (verificada Kore 3.8)
+    const dynKey = cleanText.length <= MAX_DYNAMIC_CACHE_CHARS ? this.dynamicCacheHash(cleanText, lang) : null
     if (dynKey && this.dynamicRamCache.has(dynKey)) {
       const hit = this.dynamicRamCache.get(dynKey)!
       // Renovar posición LRU

@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/types
- * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.2`
+ * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.4`
  *   (cero navegador Edge: capa C# WASAPI/COM3 + cerebro TypeScript/Node.js).
  *
  * @businessRules
@@ -110,7 +110,9 @@ export interface PendingClarification {
   kind:
     | 'tier'
     | 'meat'
+    | 'meat_and_tier'
     | 'drink_size'
+    | 'drink_flavor'
     | 'tortilla'
     | 'salsa_color'
     | 'condiment_placement'
@@ -141,6 +143,8 @@ export interface BrainTurnResult {
   toolsExecuted: string[]
   shouldCloseSession: boolean
   closeReason?: 'order_confirmed' | 'customer_cancelled'
+  shouldHandoffToCashier?: boolean
+  handoffReason?: string
   usedFastPath: boolean
   brainMs: number
 }

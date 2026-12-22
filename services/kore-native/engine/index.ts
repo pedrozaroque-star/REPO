@@ -1,14 +1,16 @@
 /**
  * @module services/kore-native/engine/index
- * @description Orquestador principal 24/7 de **TEG-KoreNative v1.3** (Servicio Nativo de Windows sin navegador Edge).
+ * @description Orquestador principal 24/7 de **TEG-KoreNative v1.4** (Servicio Nativo de Windows sin navegador Edge).
  *   Integra:
  *   - `TegKoreAudioIO.exe` (C# `.NET 8` WASAPI `WaveFormatExtensible` + `NAudio.Dsp.WdlResampler` FeedMode + COM3 HME J1)
- *   - `KoreNativeTranscriber` (`gemini-transcribe-live-1` + vocabulario cerrado `<=100` + VAD piso adaptativo + `connEpoch`)
- *   - `KoreOrderBrain` (Fast-Path determinista 0 ms + `gemini-3.5-flash-lite` + `lib/drive-thru-kore-order.ts`)
- *   - `KoreVoiceSynth` **por carril** (`0 ms` clips `kore38_*.pcm24k` + caché dinámica LRU + streaming SSE verbatim `gemini-3.8-flash-tts` con compuerta femenina YIN)
+ *   - `KoreNativeTranscriber` (`gemini-transcribe-live-1` + vocabulario cerrado `100/100` + VAD piso adaptativo + `isSpeechActiveRecently`)
+ *   - `KoreOrderBrain` (Fast-Path determinista 0 ms + Opción 2 Regular/Super híbrido + `recipeMeta` + `dt_kore_learning_items` + `gemini-3.5-flash-lite` + `lib/drive-thru-kore-order.ts`)
+ *   - `KoreVoiceSynth` **por carril** (`0 ms` clips `kore38b_*.pcm24k` + caché persistente NVMe `kore38b_dyn_` + streaming SSE verbatim `gemini-3.8-flash-tts` con compuerta femenina YIN)
  *   - `KoreTabletSync` (Espejo en vivo con reconexión exponencial, heartbeat 5s/12s, throttle 140ms, remote_control y clamps DB)
  *
  * @businessRules
+ * - Enclavamiento `carTakeoverLatchedUntilDeparture`: al primer `CTS=true` (con `sessionActive=true`), `takeover` remoto o `shouldHandoffToCashier`, silencia a Kore **por todo el resto del carro** hasta `onCarDeparted()`/`onCarArrived()` o `release_takeover` explícito (soltar `A1 Talk` para escuchar al cliente JAMÁS deja hablar encima a Kore).
+ * - Anti-colisión 2 TTS (#727) + guardia VAD `isSpeechActiveRecently(2_500)` en nudge de silencio `28 s` (#728) + watchdog dinámico de habla `18–35 s`.
  * - Carga `.env` vía `./env` ANTES de evaluar cualquier import de `lib/drive-thru-kore` o `lib/supabase`.
  * - Comparte **1 solo `SupabaseClient`** (con `AbortSignal.timeout(15s)`) entre cerebro, voz y tableta.
  * - Pre-genera `utteranceId` ANTES de `markSpeakingStarted(utteranceId)` (elimina ventana `activeUtteranceId === null`
@@ -47,7 +49,12 @@ import { KoreVoiceSynth } from './voice-synth'
 
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
-const SILENCE_NUDGE_MS = 18_000
+const SILENCE_NUDGE_MS = 28_000
+
+function computeSpeakingWatchdogMs(replyText?: string): number {
+  const len = typeof replyText === 'string' ? replyText.length : 0
+  return Math.max(SPEAKING_WATCHDOG_MS, Math.min(35_000, len * 115 + 4_000))
+}
 
 /** Frases cortas de cortesía/despedida o ruido que JAMÁS deben reabrir la sesión tras confirmar si el auto quedó en cola. */
 const POST_CONFIRM_COURTESY_RE =
@@ -228,7 +235,9 @@ export class KoreLaneRunner {
   private silenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
   private silenceNudgeSent = false
   private hardwareTakeover = false
+  private carTakeoverLatchedUntilDeparture = false
   private remoteTakeover = false
+  private autoFallbackTakeover = false
   private cashierIntervention: KoreCashierInterventionMeta | null = null
   private interimText = ''
   private latenciesMs: number[] = []
@@ -283,7 +292,20 @@ export class KoreLaneRunner {
     this.transcriber.on('final', ({ text, lang, receivedAtMs }) => {
       this.interimText = ''
       this.clearSilenceNudge()
-      if (!this.sessionActive || this.isCashierTakeoverActive()) return
+      if (!this.sessionActive) return
+      if (this.isCashierTakeoverActive()) {
+        // Mantener transcripción pasiva visible en tableta y BD para aprendizaje continuo sin hablar ni llamar al cerebro
+        this.brain.history.push({
+          id: `t-${Date.now()}-${this.brain.history.length}`,
+          role: this.hardwareTakeover ? 'cashier' : 'customer',
+          text,
+          final: true,
+          at: new Date().toISOString(),
+          lang: lang || this.brain.lang,
+        })
+        this.emitSnapshot('live')
+        return
+      }
       // Si el auto ya confirmó su orden y quedó en fila, ignorar cortesías/ruidos breves durante la ventana de gracia
       if (this.postConfirmGraceTimer && POST_CONFIRM_COURTESY_RE.test(text.trim())) {
         log(`[Lane ${this.lane}] Post-confirm courtesy ignored in queue: "${text}" (keeping mic closed)`)
@@ -302,7 +324,12 @@ export class KoreLaneRunner {
   }
 
   public isCashierTakeoverActive(): boolean {
-    return this.hardwareTakeover || this.remoteTakeover
+    return (
+      this.hardwareTakeover ||
+      this.carTakeoverLatchedUntilDeparture ||
+      this.remoteTakeover ||
+      this.autoFallbackTakeover
+    )
   }
 
   public getDebugState() {
@@ -315,6 +342,7 @@ export class KoreLaneRunner {
       koreSpeaking: this.koreSpeaking,
       micMuted: this.transcriber.isMuted,
       cashierTakeover: this.isCashierTakeoverActive(),
+      carTakeoverLatched: this.carTakeoverLatchedUntilDeparture,
       pendingClose: Boolean(this.pendingClose),
       activeUtteranceId: this.activeUtteranceId,
     }
@@ -352,13 +380,26 @@ export class KoreLaneRunner {
       }
       const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
       if (hasHumanTurn || this.brain.order.lines.length > 0) return
+      // Guardia anti-mutilación de Turno 1 (#728): jamás disparar ni mutear si el cliente acaba de empezar a hablar
+      if (this.transcriber.isSpeechActiveRecently(2_500)) {
+        log(`[Lane ${this.lane}] Silence nudge skipped — active/recent customer speech detected`)
+        return
+      }
       this.silenceNudgeSent = true
-      const nudgeText = 'Tómese su tiempo, cuando esté listo aquí lo escucho.'
+      const nudgeText = 'Tómese su tiempo, cuando guste aquí le escucho.'
       this.processingQueue = this.processingQueue
         .then(async () => {
-          if (!this.sessionActive || this.sessionEpoch !== expectedEpoch || this.isCashierTakeoverActive() || !this.voice) return
+          if (
+            !this.sessionActive ||
+            this.sessionEpoch !== expectedEpoch ||
+            this.isCashierTakeoverActive() ||
+            this.transcriber.isSpeechActiveRecently(2_500) ||
+            !this.voice
+          ) {
+            return
+          }
           const uttId = this.nextUtteranceId('nudge')
-          this.markSpeakingStarted(uttId)
+          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(nudgeText))
           this.brain.history.push({
             id: `k-nudge-${Date.now()}`,
             role: 'kore',
@@ -391,7 +432,7 @@ export class KoreLaneRunner {
     }
   }
 
-  private recordCashierTakeoverStart(source: 'headset_signal' | 'manual_button'): void {
+  private recordCashierTakeoverStart(source: 'headset_signal' | 'manual_button' | 'verbal_cue'): void {
     const nowIso = new Date().toISOString()
     if (!this.cashierIntervention) {
       this.cashierIntervention = {
@@ -415,7 +456,7 @@ export class KoreLaneRunner {
     }
   }
 
-  private markSpeakingStarted(utteranceId: string): void {
+  private markSpeakingStarted(utteranceId: string, watchdogMs = SPEAKING_WATCHDOG_MS): void {
     this.koreSpeaking = true
     this.activeUtteranceId = utteranceId
     this.transcriber.setMuted(true)
@@ -423,11 +464,11 @@ export class KoreLaneRunner {
     const watchEpoch = this.sessionEpoch
     this.speakingWatchdog = setTimeout(() => {
       if (this.koreSpeaking && this.sessionEpoch === watchEpoch && this.activeUtteranceId === utteranceId) {
-        log(`[Lane ${this.lane}] Speaking watchdog (${SPEAKING_WATCHDOG_MS}ms) fired -> forcing mic unmute`)
+        log(`[Lane ${this.lane}] Speaking watchdog (${watchdogMs}ms) fired -> forcing mic unmute`)
         this.clearSpeakingAndUnmute('watchdog')
         this.maybeScheduleDeferredClose(watchEpoch, utteranceId)
       }
-    }, SPEAKING_WATCHDOG_MS)
+    }, watchdogMs)
   }
 
   private clearSpeakingAndUnmute(reason: string): void {
@@ -464,9 +505,13 @@ export class KoreLaneRunner {
     if (payload.action === 'takeover') {
       const wasActive = this.isCashierTakeoverActive()
       this.remoteTakeover = true
+      if (this.sessionActive) {
+        this.carTakeoverLatchedUntilDeparture = true
+      }
+      this.clearSilenceNudge()
       this.cancelPendingClose()
       if (!wasActive) {
-        log(`[Lane ${this.lane}] REMOTE TAKEOVER from tablet -> Silencing Kore immediately`)
+        log(`[Lane ${this.lane}] REMOTE TAKEOVER from tablet -> Silencing Kore for remainder of car`)
         this.voice?.cancelCurrent()
         this.audioIo?.flushOut(this.lane)
         this.clearSpeakingAndUnmute('remote_takeover')
@@ -476,10 +521,14 @@ export class KoreLaneRunner {
     } else if (payload.action === 'release_takeover') {
       const wasActive = this.isCashierTakeoverActive()
       this.remoteTakeover = false
+      this.carTakeoverLatchedUntilDeparture = false
+      this.autoFallbackTakeover = false
       if (wasActive && !this.isCashierTakeoverActive()) {
         log(`[Lane ${this.lane}] REMOTE RELEASE TAKEOVER -> Resuming Kore listening`)
         this.clearSpeakingAndUnmute('remote_release')
         this.recordCashierTakeoverEnd()
+        this.emitSnapshot()
+      } else {
         this.emitSnapshot()
       }
     } else if (payload.action === 'start') {
@@ -526,11 +575,18 @@ export class KoreLaneRunner {
   public handleSerialEvent(ev: SerialSignalEvent): void {
     if (this.cfg.ctsLanes.includes(this.lane)) {
       const prevCombined = this.isCashierTakeoverActive()
+      const prevHardware = this.hardwareTakeover
       this.hardwareTakeover = ev.headsetTalkActive
+      // Enclavar silencio de carro completo SOLO si hay una sesión activa (`sessionActive === true`)
+      if (ev.headsetTalkActive && this.sessionActive) {
+        this.carTakeoverLatchedUntilDeparture = true
+      }
       const nextCombined = this.isCashierTakeoverActive()
 
-      if (nextCombined && !prevCombined) {
-        log(`[Lane ${this.lane}] CASHIER TAKEOVER (CTS=true) -> Silencing Kore immediately`)
+      if (ev.headsetTalkActive && (!prevCombined || !prevHardware)) {
+        log(
+          `[Lane ${this.lane}] CASHIER TAKEOVER (CTS=true${this.carTakeoverLatchedUntilDeparture ? ', LATCHED until departure' : ''}) -> Silencing Kore immediately`
+        )
         this.clearSilenceNudge()
         this.cancelPendingClose()
         this.voice?.cancelCurrent()
@@ -538,11 +594,16 @@ export class KoreLaneRunner {
         this.clearSpeakingAndUnmute('cts_takeover')
         this.recordCashierTakeoverStart('headset_signal')
         this.emitSnapshot()
-      } else if (!nextCombined && prevCombined) {
-        log(`[Lane ${this.lane}] Cashier released A1 Talk (CTS=false) -> mic ready`)
-        this.clearSpeakingAndUnmute('cts_released')
-        this.recordCashierTakeoverEnd()
-        this.emitSnapshot()
+      } else if (!ev.headsetTalkActive && prevHardware) {
+        if (this.carTakeoverLatchedUntilDeparture) {
+          log(`[Lane ${this.lane}] Cashier released A1 Talk (CTS=false) -> Kore remains LATCHED SILENT until car departs`)
+          this.emitSnapshot()
+        } else if (!nextCombined && prevCombined) {
+          log(`[Lane ${this.lane}] Cashier released A1 Talk (CTS=false) -> mic ready`)
+          this.clearSpeakingAndUnmute('cts_released')
+          this.recordCashierTakeoverEnd()
+          this.emitSnapshot()
+        }
       }
     }
 
@@ -605,12 +666,21 @@ export class KoreLaneRunner {
 
     this.brain.resetForNewCar()
     this.tabletSync.bumpResetKey()
+    this.carTakeoverLatchedUntilDeparture = false
+    this.remoteTakeover = false
+    this.autoFallbackTakeover = false
     this.sessionActive = true
     this.sessionStartedMs = Date.now()
     this.sessionStartedAtIso = new Date().toISOString()
     this.latenciesMs = []
     this.interimText = ''
     this.cashierIntervention = null
+    if (this.hardwareTakeover) {
+      // Si la cajera ya tenía A1 presionado al llegar el auto, enclavar silencio desde el inicio y suprimir saludo
+      this.carTakeoverLatchedUntilDeparture = true
+      this.recordCashierTakeoverStart('headset_signal')
+      log(`[Lane ${this.lane}] Car arrived while CTS=true -> Greeting suppressed & LATCHED until departure`)
+    }
 
     this.emitSnapshot('connecting')
     try {
@@ -681,12 +751,12 @@ export class KoreLaneRunner {
     log(`[Lane ${this.lane}] CUSTOMER (${langHint || '?'}): "${text}"`)
 
     const res = await this.brain.processCustomerTurn(text, langHint)
-    if (!this.sessionActive || this.sessionEpoch !== turnEpoch) return
+    if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
 
     const latency = Date.now() - receivedAtMs
     this.latenciesMs.push(latency)
     log(
-      `[Lane ${this.lane}] KORE (${res.lang}, ${res.usedFastPath ? 'FAST-PATH' : 'LLM'}, ${res.brainMs}ms, tools=[${res.toolsExecuted.join(',')}]): "${res.replyText}"`
+      `[Lane ${this.lane}] KORE (${res.lang}, ${res.usedFastPath ? 'FAST-PATH' : 'LLM'}, ${res.brainMs}ms, tools=[${res.toolsExecuted.join(',')}]${res.shouldHandoffToCashier ? ', AUTO-HANDOFF' : ''}): "${res.replyText}"`
     )
     this.emitSnapshot('live')
 
@@ -694,8 +764,13 @@ export class KoreLaneRunner {
     let waitingForSpeakerDrain = false
 
     if (this.cfg.mode === 'live' && this.voice && !this.isCashierTakeoverActive() && res.replyText) {
+      // Anti-colisión 2 TTS (#727): si todavía sonaba una respuesta anterior obsoleta, cortarla antes de hablar la nueva
+      if (this.koreSpeaking) {
+        this.voice.cancelCurrent()
+        this.audioIo?.flushOut(this.lane)
+      }
       const replyUttId = this.nextUtteranceId('reply')
-      this.markSpeakingStarted(replyUttId)
+      this.markSpeakingStarted(replyUttId, computeSpeakingWatchdogMs(res.replyText))
       this.emitSnapshot('live')
       try {
         const sp = await this.voice.speak(this.lane, res.replyText, {
@@ -719,6 +794,15 @@ export class KoreLaneRunner {
       }
     }
 
+    if (res.shouldHandoffToCashier && this.sessionEpoch === turnEpoch) {
+      this.autoFallbackTakeover = true
+      this.carTakeoverLatchedUntilDeparture = true
+      this.recordCashierTakeoverStart('verbal_cue')
+      log(`[Lane ${this.lane}] AUTO-HANDOFF TO CASHIER (${res.handoffReason || 'confusion'}) -> Latched silent until departure`)
+      this.emitSnapshot('live')
+      return
+    }
+
     if (res.shouldCloseSession && this.sessionEpoch === turnEpoch && !this.isCashierTakeoverActive()) {
       const closeOutcome = res.closeReason === 'customer_cancelled' ? 'cancelled' : 'confirmed'
       if (waitingForSpeakerDrain) {
@@ -738,6 +822,9 @@ export class KoreLaneRunner {
   public async onCarDeparted(): Promise<void> {
     log(`[Lane ${this.lane}] === CAR DEPARTED ===`)
     this.manualSessionActive = false
+    this.carTakeoverLatchedUntilDeparture = false
+    this.remoteTakeover = false
+    this.autoFallbackTakeover = false
     this.clearSilenceNudge()
     this.cancelPendingClose()
     this.voice?.cancelCurrent()
@@ -785,7 +872,7 @@ export class KoreLaneRunner {
 
     if (this.hasPersistableActivity()) {
       const savedId = await this.tabletSync.saveCompletedSession({
-        modelTag: this.cfg.mode === 'shadow-only' ? 'kore-native-v1.3-shadow' : 'kore-native-v1.3',
+        modelTag: this.cfg.mode === 'shadow-only' ? 'kore-native-v1.4-shadow' : 'kore-native-v1.4',
         outcome,
         lang: this.brain.lang,
         startedAtIso: this.sessionStartedAtIso || new Date().toISOString(),
@@ -933,7 +1020,7 @@ async function main(): Promise<void> {
   }
 
   log(
-    `Starting TEG-KoreNative v1.3 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}]`
+    `Starting TEG-KoreNative v1.4 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}]`
   )
 
   // 1 solo cliente Supabase compartido con timeout de 15 s (protección ci_small)
@@ -1057,7 +1144,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return
     shuttingDown = true
     clearInterval(modeSyncTimer)
-    log('Shutting down TEG-KoreNative v1.3 cleanly...')
+    log('Shutting down TEG-KoreNative v1.4 cleanly...')
     const forceExit = setTimeout(() => {
       log('Shutdown timeout (5s) -> forcing exit')
       process.exit(0)

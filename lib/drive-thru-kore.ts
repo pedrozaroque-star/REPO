@@ -146,6 +146,10 @@
  *   * Regla #8(b) y Regla #12 (2026-12-17 tarde): permite sustituir Queso Jack por Queso Nacho (queso amarillo) a `$0.00` en Burritos Super, Quesadillas y Mulitas (`["No Cheese", "Nacho Cheese"]`) y activa cierre fluido en 1 paso al decir `"Ya es todo"` / `"Es todo"` / `"That's all"` (resume rápido y despacha directo a ventanilla sin exigir un segundo `"Sí"`).
  * - FIX 2026-12-17 (Incidente `08202155` / `a3a07fdc` — Cero "Jugos" Inventados & Guardia Fonética `"Es todo" ↔ "Tres jugos"`):
  *   * Reglas #6(e) y #7(d) prohíben terminantemente llamar `"jugo"`/`"jugos"`/`"juice"`/`"juices"` a nuestras bebidas o preguntar `"¿De qué sabor/tamaño sus jugos?"`: Tacos Gavilan solo maneja Aguas Frescas (`Horchata`, `Jamaica`, `Piña`, `Tamarindo`), sodas/limonada/té helado, agua embotellada y bebidas calientes (`Coffee`, `Café de Olla`, `Champurrado`). Ante `"tres jugos"`/`"es jugo"` suelto con carrito activo (homófono frecuente de `"Es todo"` en bocina exterior), Kore aclara en 1 frase que no manejamos jugos y pregunta si desea una bebida o si ya sería todo.
+ * - FIX 2026-12-21 (TEG-KoreNative v1.4 — DB Recipe-Grounding `recipeMetaCache` 30 min `ci_small`-Safe + Plantillas In-Store Limpias + Catálogo Delta-Encoded):
+ *   * Exporta caché global `recipeMetaCache` (`RECIPE_META_CACHE_TTL_MS = 30 min`, single-flight `recipeMetaInFlight`, `invalidateKoreRecipeMetaCache()`, fail-open a caché previa) leyendo `recipes` en lotes secuenciales `<= 60` GUIDs sin `cogs_*` + `inventory_items` escalares para poblar `KoreMenuItem.recipeMeta` (208/209 SKUs, cero jerga interna).
+ *   * Corrige bug de plantillas In-Store: excluye `Misc. Drinks` de `categoryTemplateMods` (jamás copia `Agua Fresca(1)` sobre `2x Ollas Champurrado`), quita `Half Meat`/`Double Meat` de SKUs `isMeatless`, y asigna modificadores reales a `Pan Tostado` / `Pan Tostado con Fri/Que`.
+ *   * `buildCompactMenuCatalog` anota `[NO-MEAT: ...]`/`[incl: ...]` delta-encoded desde DB y agrega aritmética Regular/Super sin carne; `buildKoreModifierRulesText` compacta `Breakfast Burritos/Plates/Tortas` sin perder ninguna regla.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
@@ -162,6 +166,7 @@ import {
   KORE_MAX_DRIVER_ORDERS,
   KORE_TOOL_DECLARATIONS,
   buildKoreHumanTakeoverReleaseCue,
+  findSuperCounterpartInMenu,
   isKoreBreakfastOpen,
   mapAppMenuRowsToKoreMenu,
   normalizeKoreDriverPlatform,
@@ -170,6 +175,7 @@ import {
   type KoreDriverOrderLookupStatus,
   type KoreDriverPickup,
   type KoreDriverPickupOrder,
+  type KoreItemRecipeMeta,
   type KoreMenuItem
 } from '@/lib/drive-thru-kore-order'
 import type { ActiveKoreLearnedRule } from '@/lib/drive-thru-kore-learning'
@@ -212,6 +218,7 @@ const TOKEN_EXPIRE_MS = 20 * 60 * 1000
 const TOKEN_NEW_SESSION_MS = 60 * 1000
 const TOKEN_REQUEST_TIMEOUT_MS = 8000
 const MENU_CACHE_TTL_MS = 60 * 1000
+export const RECIPE_META_CACHE_TTL_MS = 30 * 60 * 1000
 const KB_CACHE_TTL_MS = 60 * 1000
 const TAX_CACHE_TTL_MS = 6 * 60 * 60 * 1000
 
@@ -302,8 +309,284 @@ export const KORE_CUSTOMER_KB_CATEGORIES: ReadonlySet<string> = new Set([
   'employment'
 ])
 
+export interface KoreRecipeRawSummary {
+  isMeatless: boolean
+  included: KoreItemRecipeMeta['included']
+  customerIngredients: string[]
+}
+
+export interface CachedKoreRecipeMetaPayload {
+  byGuid: Map<string, KoreRecipeRawSummary>
+  scannedGuids: Set<string>
+  fetchedAt: number
+}
+
 const menuCache = new Map<number, { items: KoreMenuItem[]; fetchedAt: number }>()
 const menuInFlight = new Map<number, Promise<KoreMenuItem[]>>()
+export const recipeMetaCache = new Map<string, CachedKoreRecipeMetaPayload>()
+let recipeMetaInFlight: Promise<CachedKoreRecipeMetaPayload> | null = null
+
+/** Invalida la caché global RAM (30 min) de recetas DB (`recipes` + `inventory_items`). */
+export function invalidateKoreRecipeMetaCache() {
+  recipeMetaCache.clear()
+}
+
+const UUID_V4_LOOSE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const RECIPE_MEAT_INV_RE =
+  /\b(?:carne\s+asada|asada|pastor|cabeza|lengua|carnitas|buche|pollo|chorizo|milaneza|milanesa|jamon|salchicha)\b/i
+
+function emptyIncludedFlags(): KoreItemRecipeMeta['included'] {
+  return {
+    jackCheese: false,
+    quesoFresco: false,
+    cotija: false,
+    nachoCheese: false,
+    guacamole: false,
+    sourCream: false,
+    rice: false,
+    beans: false,
+    lettuce: false,
+    tomato: false,
+    mayo: false,
+    egg: false
+  }
+}
+
+/** Traduce nombres internos de `inventory_items` a flags + etiquetas cliente limpias (cero jerga como Papelito/Bodega/SKUs). */
+function buildRecipeRawSummaryFromInventoryNames(rawNames: string[]): KoreRecipeRawSummary {
+  const included = emptyIncludedFlags()
+  let hasMeat = false
+  const labels = new Set<string>()
+
+  for (const raw of rawNames) {
+    const n = String(raw || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+    if (!n) continue
+
+    if (RECIPE_MEAT_INV_RE.test(n)) {
+      hasMeat = true
+      if (/milane/.test(n)) labels.add('milanesa')
+      else if (/jamon/.test(n)) labels.add('ham')
+      else if (/salchicha/.test(n)) labels.add('wiener')
+      continue
+    }
+    if (/\bhuevo\b/.test(n)) {
+      included.egg = true
+      labels.add('egg')
+      continue
+    }
+    if (/queso\s+rayado/.test(n)) {
+      included.jackCheese = true
+      labels.add('Jack cheese')
+      continue
+    }
+    if (/quesadilla\s+bodega/.test(n)) {
+      included.jackCheese = true
+      labels.add('flour tortilla')
+      labels.add('Jack cheese')
+      continue
+    }
+    if (/mulitas?\s+con\s+queso/.test(n)) {
+      included.jackCheese = true
+      labels.add('2 corn tortillas')
+      labels.add('Jack cheese')
+      continue
+    }
+    if (/papelito\s+para\s+torta/.test(n)) {
+      included.lettuce = true
+      included.tomato = true
+      included.quesoFresco = true
+      labels.add('lettuce')
+      labels.add('tomato')
+      labels.add('Queso Fresco')
+      continue
+    }
+    if (/queso\s+tortas/.test(n)) {
+      included.quesoFresco = true
+      labels.add('Queso Fresco')
+      continue
+    }
+    if (/queso\s+cotija/.test(n)) {
+      included.cotija = true
+      labels.add('Cotija')
+      continue
+    }
+    if (/amarillo\s+cheese/.test(n)) {
+      included.nachoCheese = true
+      labels.add('nacho cheese')
+      continue
+    }
+    if (/aguacate|guacamole/.test(n)) {
+      included.guacamole = true
+      labels.add('guac')
+      continue
+    }
+    if (/bolsa\s+crema|\bcrema\b/.test(n)) {
+      included.sourCream = true
+      labels.add('sour cream')
+      continue
+    }
+    if (/mayonesa/.test(n)) {
+      included.mayo = true
+      labels.add('mayo')
+      continue
+    }
+    if (/\barroz\b/.test(n)) {
+      included.rice = true
+      labels.add('rice')
+      continue
+    }
+    if (/frijol\s+molido/.test(n)) {
+      included.beans = true
+      labels.add('refried beans')
+      continue
+    }
+    if (/frijol\s+entero/.test(n)) {
+      included.beans = true
+      labels.add('whole pot beans')
+      continue
+    }
+    if (/bolsa\s+de\s+mixta/.test(n)) {
+      included.tomato = true
+      labels.add('cooked tomato/onion/jalapeño')
+      continue
+    }
+    if (/salsa\s+huevos\s+rancheros/.test(n)) {
+      labels.add('ranchera salsa')
+      continue
+    }
+    if (/13.*flour\s+tortilla/.test(n)) {
+      labels.add('flour tortilla')
+      continue
+    }
+    if (/tortilla.*white\s+corn/.test(n)) {
+      labels.add('corn tortillas')
+      continue
+    }
+    if (/teleras?/.test(n)) {
+      labels.add('telera bread')
+      continue
+    }
+    if (/^sopes?$/.test(n)) {
+      labels.add('thick corn masa')
+      continue
+    }
+    if (/tortilla\s+nachos/.test(n)) {
+      labels.add('chips')
+      continue
+    }
+  }
+
+  return {
+    isMeatless: !hasMeat,
+    included,
+    customerIngredients: Array.from(labels)
+  }
+}
+
+/**
+ * Carga global cacheada (30 min TTL, single-flight, fail-open, ci_small-safe) de recetas de comida (`recipes` sin `cogs_*`
+ * + `inventory_items` escalares) en lotes secuenciales `<= 60` GUIDs.
+ */
+async function loadKoreRecipeMetaMap(guids: string[]): Promise<Map<string, KoreRecipeRawSummary>> {
+  const validGuids = Array.from(new Set(guids.filter((g) => UUID_V4_LOOSE_RE.test(g))))
+  if (validGuids.length === 0) return new Map()
+
+  const now = Date.now()
+  const existing = recipeMetaCache.get('global')
+  const isFresh = Boolean(existing && now - existing.fetchedAt < RECIPE_META_CACHE_TTL_MS)
+  if (isFresh && existing && validGuids.every((g) => existing.scannedGuids.has(g))) {
+    return existing.byGuid
+  }
+
+  if (recipeMetaInFlight) {
+    const pending = await recipeMetaInFlight
+    if (validGuids.every((g) => pending.scannedGuids.has(g))) {
+      return pending.byGuid
+    }
+  }
+
+  const loader = (async (): Promise<CachedKoreRecipeMetaPayload> => {
+    const prev = recipeMetaCache.get('global')
+    const baseFresh = Boolean(prev && Date.now() - prev.fetchedAt < RECIPE_META_CACHE_TTL_MS)
+    const targetGuids = baseFresh && prev ? validGuids.filter((g) => !prev.scannedGuids.has(g)) : validGuids
+    if (targetGuids.length === 0 && prev) return prev
+
+    try {
+      const rawRecs: Array<{ toast_menu_item_guid: string; inventory_item_id: string | number; type: string | null }> = []
+      const CHUNK_SIZE = 55
+      for (let i = 0; i < targetGuids.length; i += CHUNK_SIZE) {
+        const slice = targetGuids.slice(i, i + CHUNK_SIZE)
+        const { data, error } = await supabaseAdmin
+          .from('recipes')
+          .select('toast_menu_item_guid, inventory_item_id, type')
+          .not('type', 'like', 'cogs_%')
+          .in('toast_menu_item_guid', slice)
+          .limit(900)
+        if (error) throw new Error(`recipes chunk error: ${error.message}`)
+        if (Array.isArray(data)) {
+          rawRecs.push(...(data as Array<{ toast_menu_item_guid: string; inventory_item_id: string | number; type: string | null }>))
+        }
+      }
+
+      const uniqueInvIds = Array.from(new Set(rawRecs.map((r) => String(r.inventory_item_id)).filter(Boolean)))
+      const invNameById = new Map<string, string>()
+      for (let i = 0; i < uniqueInvIds.length; i += 150) {
+        const idSlice = uniqueInvIds.slice(i, i + 150)
+        const { data: invData, error: invErr } = await supabaseAdmin
+          .from('inventory_items')
+          .select('id, name')
+          .in('id', idSlice)
+          .limit(200)
+        if (invErr) throw new Error(`inventory_items chunk error: ${invErr.message}`)
+        for (const row of (invData || []) as Array<{ id: string | number; name: string }>) {
+          invNameById.set(String(row.id), String(row.name || ''))
+        }
+      }
+
+      const invNamesByGuid = new Map<string, string[]>()
+      for (const r of rawRecs) {
+        const g = String(r.toast_menu_item_guid || '')
+        if (!g) continue
+        const invNm = invNameById.get(String(r.inventory_item_id))
+        if (!invNm) continue
+        if (!invNamesByGuid.has(g)) invNamesByGuid.set(g, [])
+        invNamesByGuid.get(g)!.push(invNm)
+      }
+
+      const mergedByGuid = new Map<string, KoreRecipeRawSummary>(baseFresh && prev ? prev.byGuid : [])
+      const mergedScanned = new Set<string>(baseFresh && prev ? prev.scannedGuids : [])
+      for (const g of targetGuids) {
+        mergedScanned.add(g)
+        const names = invNamesByGuid.get(g)
+        if (names && names.length > 0) {
+          mergedByGuid.set(g, buildRecipeRawSummaryFromInventoryNames(names))
+        }
+      }
+
+      const nextPayload: CachedKoreRecipeMetaPayload = {
+        byGuid: mergedByGuid,
+        scannedGuids: mergedScanned,
+        fetchedAt: baseFresh && prev ? prev.fetchedAt : Date.now()
+      }
+      recipeMetaCache.set('global', nextPayload)
+      return nextPayload
+    } catch (err: unknown) {
+      console.warn('[drive-thru-kore] loadKoreRecipeMetaMap degraded (fail-open):', err instanceof Error ? err.message : String(err))
+      if (prev) return prev
+      return { byGuid: new Map(), scannedGuids: new Set(), fetchedAt: 0 }
+    }
+  })()
+
+  recipeMetaInFlight = loader.finally(() => {
+    if (recipeMetaInFlight === loader) recipeMetaInFlight = null
+  })
+  const resolved = await recipeMetaInFlight
+  return resolved.byGuid
+}
 interface CachedKoreKnowledgePayload {
   rawEntries: KoreKnowledgeEntry[]
   defaultActiveDtKbIds: Set<string>
@@ -511,10 +794,17 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
     // En Breakfast, seleccionar determinísticamente por sub-familia (Burrito vs Torta vs Plato Huevos) para nunca depender del orden de Postgres!
     const categoryTemplateMods = new Map<string, KoreMenuItem['modifierGroups']>()
     for (const it of items) {
+      // JAMÁS usar Misc. Drinks como plantilla (evita copiar Agua Fresca(1) de Gallon sobre 2x Ollas Champurrado!)
+      if (it.category === 'Misc. Drinks') continue
       if (it.modifierGroups.length > 0 && !categoryTemplateMods.has(it.category)) {
         categoryTemplateMods.set(it.category, it.modifierGroups)
       }
     }
+    const sampleSideCondGroup =
+      items
+        .flatMap((it) => it.modifierGroups)
+        .find((g) => /side\s+condiments/i.test(g.name)) || null
+    const inStoreAddedGuids = new Set<string>()
     const breakfastBurritoMods =
       items.find((it) => it.category === 'Breakfast' && /^burrito\b/i.test(it.name) && it.modifierGroups.length > 0)
         ?.modifierGroups || []
@@ -619,8 +909,31 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
       existingNames.add(lowNm)
       const isMeatByPound = /^(?:2|6|12)\s*lb\s+meat$/i.test(nm)
       const isSalsa20 = /^20\s*oz\.?\s*salsa$/i.test(nm)
+      const isPanTostadoFriQue = /^pan\s+tostado\s+con\s+fri\/que$/i.test(nm)
+      const isPanTostadoPlain = /^pan\s+tostado$/i.test(nm)
+      const isChampurradoSku = /champurrado/i.test(nm)
+      const panTostadoMods: KoreMenuItem['modifierGroups'] = isPanTostadoFriQue
+        ? [
+            {
+              guid: 'instore:group:pan_tostado_fri_que_mods',
+              name: 'Pan Tostado Modifiers',
+              required: false,
+              minSelections: 0,
+              maxSelections: 2,
+              multiSelect: true,
+              options: [
+                { guid: 'instore:opt:pan_no_beans', name: 'No Beans', price: 0 },
+                { guid: 'instore:opt:pan_no_cheese', name: 'No Cheese', price: 0 }
+              ]
+            },
+            ...(sampleSideCondGroup ? [sampleSideCondGroup] : []),
+            ...(samplePrepGroup ? [samplePrepGroup] : [])
+          ]
+        : [...(sampleSideCondGroup ? [sampleSideCondGroup] : []), ...(samplePrepGroup ? [samplePrepGroup] : [])]
+      const addedGuid = String(row.guid || `instore:${lowNm}`)
+      inStoreAddedGuids.add(addedGuid)
       items.push({
-        guid: String(row.guid || `instore:${lowNm}`),
+        guid: addedGuid,
         name: nm,
         category: cat,
         price: pr,
@@ -637,20 +950,51 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
             : '',
         modifierGroups: /caf[eé]\s+de\s+olla/i.test(nm)
           ? coffeeMods
-          : isMeatByPound
-            ? samplePrepGroup
-              ? [...meatByPoundModGroups, samplePrepGroup]
-              : meatByPoundModGroups
-            : isSalsa20
-              ? salsa20ozModGroups
-              : cat === 'Breakfast'
-                ? /^burrito\b/i.test(nm)
-                  ? breakfastBurritoMods
-                  : /^torta\b/i.test(nm)
-                    ? breakfastTortaMods
-                    : breakfastPlateMods
-                : categoryTemplateMods.get(cat) || []
+          : isChampurradoSku
+            ? []
+            : isPanTostadoFriQue || isPanTostadoPlain
+              ? panTostadoMods
+              : isMeatByPound
+                ? samplePrepGroup
+                  ? [...meatByPoundModGroups, samplePrepGroup]
+                  : meatByPoundModGroups
+                : isSalsa20
+                  ? salsa20ozModGroups
+                  : cat === 'Breakfast'
+                    ? /^burrito\b/i.test(nm)
+                      ? breakfastBurritoMods
+                      : /^torta\b/i.test(nm)
+                        ? breakfastTortaMods
+                        : breakfastPlateMods
+                    : cat === 'Misc. Drinks'
+                      ? []
+                      : categoryTemplateMods.get(cat) || []
       })
+    }
+  }
+  // v1.4 Poblar recipeMeta desde public.recipes (caché global 30 min, ci_small-safe) y limpiar modificadores cárnicos en SKUs sin carne
+  const recipeRawByGuid = await loadKoreRecipeMetaMap(items.map((it) => it.guid))
+  for (const it of items) {
+    const rawRec = recipeRawByGuid.get(it.guid)
+    if (!rawRec) continue
+    const supItem = findSuperCounterpartInMenu(it, items)
+    // Taco Plate y Meat by the Pound seleccionan su carne vía modifierGroup obligatorio (no son platillos sin carne)
+    const effectiveIsMeatless =
+      rawRec.isMeatless && !/^taco\s+plate$/i.test(it.name.trim()) && !/^(?:2|6|12)\s*lb\s+meat$/i.test(it.name.trim())
+    it.recipeMeta = {
+      isMeatless: effectiveIsMeatless,
+      included: { ...rawRec.included },
+      hasSuperCounterpart: Boolean(supItem),
+      superDeltaCents: supItem ? Math.round((supItem.price - it.price) * 100) : null
+    }
+    if (effectiveIsMeatless) {
+      it.modifierGroups = it.modifierGroups
+        .filter((g) => g.guid !== 'instore:group:half_meat' && !/half\s*meat/i.test(g.name))
+        .map((g) => {
+          if (!/add\s*ons/i.test(g.name)) return g
+          const filteredOpts = g.options.filter((o) => !/^double\s+(?:meat|carne)$/i.test(o.name.trim()))
+          return filteredOpts.length === g.options.length ? g : { ...g, options: filteredOpts }
+        })
     }
   }
   if (!inStoreErr) {
@@ -1027,32 +1371,121 @@ function buildLiveRegularVsSuperMathLine(menu: KoreMenuItem[]): string | null {
     }
   }
 
+  // Pares sin carne reales (deltas distintos a carnes!)
+  const regBcr = findItem(/^burrito\s+beans\/cheese\/rice$/i)
+  const supBcr = findItem(/^super\s+burrito\s+beans\/rice\/cheese$/i)
+  if (regBcr && supBcr) {
+    const regC = Math.round(regBcr.price * 100)
+    const supC = Math.round(supBcr.price * 100)
+    const creamC = findPaidOptionCents(regBcr, /\b(?:sour\s*cream|crema)\b/i)
+    if (creamC !== null) {
+      const regPlusCream = regC + creamC
+      const diff = supC - regPlusCream
+      if (diff > 0) {
+        segments.push(
+          `Burrito Beans/Cheese/Rice (${fmtCentsUsd(regC)}, ALREADY includes Jack cheese) + Sour Cream (+${fmtCentsUsd(creamC)}) = ${fmtCentsUsd(regPlusCream)} [CHEAPER than Super ${fmtCentsUsd(supC)} — saves ${fmtCentsUsd(diff)}!]`
+        )
+      }
+    }
+  }
+  const regQuesaQueso = findItem(/^quesadilla\s+queso$/i)
+  const supQuesaQueso = findItem(/^super\s+quesadilla\s+queso$/i)
+  if (regQuesaQueso && supQuesaQueso) {
+    const regC = Math.round(regQuesaQueso.price * 100)
+    const supC = Math.round(supQuesaQueso.price * 100)
+    const guacC = findPaidOptionCents(regQuesaQueso, /\bguacamole\b/i)
+    if (guacC !== null && regC + guacC > supC) {
+      segments.push(
+        `Quesadilla Queso (${fmtCentsUsd(regC)}) + 1 add-on (+${fmtCentsUsd(guacC)}) = ${fmtCentsUsd(regC + guacC)} [Super Quesadilla Queso ${fmtCentsUsd(supC)} saves ${fmtCentsUsd(regC + guacC - supC)}!]`
+      )
+    }
+  }
+  const regMulitaQueso = findItem(/^mulita\s+queso$/i)
+  const supMulitaQueso = findItem(/^super\s+mulita\s+queso$/i)
+  if (regMulitaQueso && supMulitaQueso) {
+    const regC = Math.round(regMulitaQueso.price * 100)
+    const supC = Math.round(supMulitaQueso.price * 100)
+    const guacC = findPaidOptionCents(regMulitaQueso, /\bguacamole\b/i)
+    if (guacC !== null && regC + guacC > supC) {
+      segments.push(
+        `Mulita Queso (${fmtCentsUsd(regC)}) + Guacamole (+${fmtCentsUsd(guacC)}) = ${fmtCentsUsd(regC + guacC)} [Super Mulita Queso ${fmtCentsUsd(supC)} saves ${fmtCentsUsd(regC + guacC - supC)}!]`
+      )
+    }
+  }
+
   if (segments.length === 0) return null
-  return `- Regular vs Super & Single Add-On Exact Price Math (live POS example w/ Asada; check exact meat prices in LIVE MENU): ${segments.join(' || ')}`
+  return `- Regular vs Super & Single Add-On Exact Price Math (live POS example w/ Asada + Meatless; check exact prices in LIVE MENU): ${segments.join(' || ')}`
+}
+
+const FOOD_RECIPE_ANNOTATION_CATS: ReadonlySet<string> = new Set([
+  'Burritos',
+  'Super Burritos',
+  'Quesadillas',
+  'Super Quesadillas',
+  'Mulitas',
+  'Super Mulitas',
+  'Tacos',
+  'Tortas',
+  'Sopes',
+  'Super Nachos',
+  'Breakfast'
+])
+
+function buildCompactRecipeDeltaTag(it: KoreMenuItem): string | null {
+  if (!FOOD_RECIPE_ANNOTATION_CATS.has(it.category)) return null
+  const rm = it.recipeMeta
+  if (!rm) return null
+  const isSpecialNamed = /\b(?:cubana|pan\s+tostado|huevos\s+(?:con\s+queso|mexicana|rancheros))\b/i.test(it.name)
+  if (!rm.isMeatless && !isSpecialNamed) return null
+  const inc = rm.included
+  const parts: string[] = []
+  if (inc.egg) parts.push('egg')
+  if (/cubana/i.test(it.name)) parts.push('milanesa+ham+wiener')
+  if (inc.beans) parts.push('beans')
+  if (inc.rice) parts.push('rice')
+  if (inc.jackCheese) parts.push('Jack cheese')
+  if (inc.quesoFresco) parts.push('Queso Fresco')
+  if (inc.cotija) parts.push('Cotija')
+  if (inc.nachoCheese) parts.push('nacho cheese')
+  if (inc.guacamole) parts.push('guac')
+  if (inc.sourCream) parts.push('sour cream')
+  if (inc.mayo) parts.push('mayo')
+  if (inc.lettuce) parts.push('lettuce')
+  if (inc.tomato) parts.push('tomato')
+  if (parts.length === 0 && /^pan\s+tostado$/i.test(it.name)) parts.push('toasted telera only')
+  if (parts.length === 0) return null
+  const prefix = rm.isMeatless ? 'NO-MEAT: ' : 'incl: '
+  return `[${prefix}${parts.join(', ')}]`
 }
 
 export function buildCompactMenuCatalog(storeNameEn: string, menu: KoreMenuItem[]): string {
   if (menu.length === 0) return 'LIVE MENU: unavailable; use search_menu and never invent prices.'
-  const byCat = new Map<string, { priceGroups: Map<string, string[]>; sampleDesc: string }>()
+  const byCat = new Map<string, { priceGroups: Map<string, string[]>; specialNotes: string[]; sampleDesc: string }>()
   for (const it of menu) {
     if (!byCat.has(it.category)) {
-      byCat.set(it.category, { priceGroups: new Map(), sampleDesc: '' })
+      byCat.set(it.category, { priceGroups: new Map(), specialNotes: [], sampleDesc: '' })
     }
     const entry = byCat.get(it.category)!
     if (!entry.sampleDesc && it.description && it.description.trim()) {
       entry.sampleDesc = it.description.trim()
     }
     const pk = it.price.toFixed(2)
-    if (!entry.priceGroups.has(pk)) entry.priceGroups.set(pk, [])
-    entry.priceGroups.get(pk)!.push(it.name)
+    const deltaTag = buildCompactRecipeDeltaTag(it)
+    if (deltaTag) {
+      entry.specialNotes.push(`${it.name} ${deltaTag}: $${pk}`)
+    } else {
+      if (!entry.priceGroups.has(pk)) entry.priceGroups.set(pk, [])
+      entry.priceGroups.get(pk)!.push(it.name)
+    }
   }
   const lines: string[] = [
-    `LIVE MENU — ${storeNameEn.toUpperCase()} (USD ONLY, never pesos): MASTER BASE-RECIPE RULE (ALL CATEGORIES BELOW — SILENT REFERENCE ONLY IF CUSTOMER ASKS "¿QUÉ LLEVA?"): ZERO dishes include onion/cilantro ("verdura") or salsa inside by default — onion, cilantro, salsas & limes ALWAYS go free on the side ($0.00) unless explicitly requested inside (NEVER lecture "no incluye verdura ni salsa" or ask "¿le pongo verdura/salsa?"); lettuce is NOT on Tacos/Burritos/Mulitas/Quesadillas/Sopes/Taco Plate by default (only Tortas, Platos & Veggie Taco/Burrito), but ALWAYS $0.00 courtesy on explicit request.`
+    `LIVE MENU — ${storeNameEn.toUpperCase()} (USD ONLY, never pesos): MASTER BASE-RECIPE RULE (ALL CATEGORIES BELOW — SILENT REFERENCE ONLY IF CUSTOMER ASKS "¿QUÉ LLEVA?"): ZERO dishes include onion/cilantro ("verdura") or salsa inside by default — onion, cilantro, salsas & limes ALWAYS go free on the side ($0.00) unless explicitly requested inside (NEVER lecture "no incluye verdura ni salsa" or ask "¿le pongo verdura/salsa?"); lettuce is NOT on Tacos/Burritos/Mulitas/Quesadillas/Sopes/Taco Plate by default (only Tortas, Platos & Veggie Taco/Burrito), but ALWAYS $0.00 courtesy on explicit request. Items marked [NO-MEAT: ...] NEVER need "¿De qué carne?".`
   ]
-  for (const [cat, { priceGroups, sampleDesc }] of byCat) {
+  for (const [cat, { priceGroups, specialNotes, sampleDesc }] of byCat) {
     const segs = Array.from(priceGroups.entries())
       .sort((a, b) => Number(b[0]) - Number(a[0]))
       .map(([pr, ns]) => `${compactGroupNames(ns)}: $${pr}`)
+    if (specialNotes.length > 0) segs.push(...specialNotes)
     const prepInfo = OFFICIAL_CATEGORY_PREP_GUIDE[cat] || sampleDesc
     const header = prepInfo ? `${cat} [${prepInfo}]` : cat
     lines.push(`- ${header}: ${segs.join(' | ')}`)
@@ -1117,7 +1550,20 @@ export function buildKoreModifierRulesText(menu: KoreMenuItem[]): string {
       const totalInCat = catTotalCount.get(cat) || 1
       if (catSkus.length > 0 && (catSkus.length < totalInCat * 0.5 || forceSkuScope)) {
         const displaySkus = forceSkuScope ? catSkus.filter((n) => /coffee|caf[eé]/i.test(n)) : catSkus
-        scopeParts.push((displaySkus.length > 0 ? displaySkus : catSkus).join('/'))
+        const finalSkus = displaySkus.length > 0 ? displaySkus : catSkus
+        if (cat === 'Breakfast' && !forceSkuScope && finalSkus.length >= 4) {
+          if (finalSkus.every((n) => /^burrito\s+huevos/i.test(n))) {
+            scopeParts.push('Breakfast Burritos')
+          } else if (finalSkus.every((n) => /^huevos\b/i.test(n))) {
+            scopeParts.push('Breakfast Plates')
+          } else if (finalSkus.every((n) => /^torta\b/i.test(n))) {
+            scopeParts.push('Breakfast Tortas')
+          } else {
+            scopeParts.push(finalSkus.join('/'))
+          }
+        } else {
+          scopeParts.push(finalSkus.join('/'))
+        }
       } else {
         allSkuSpecific = false
         scopeParts.push(cat)
@@ -1127,7 +1573,9 @@ export function buildKoreModifierRulesText(menu: KoreMenuItem[]): string {
       !allSkuSpecific && catList.length >= 6
         ? 'Most food items'
         : allSkuSpecific
-          ? `${scopeParts.join('/')} ONLY`
+          ? catList.length >= 4 && scopeParts.join('/').length > 140
+            ? 'Meatless food items'
+            : `${scopeParts.join('/')} ONLY`
           : scopeParts.join('/')
     lines.push(`- (${scope}) ${label}`)
   }
