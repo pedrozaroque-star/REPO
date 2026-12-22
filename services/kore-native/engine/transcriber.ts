@@ -39,10 +39,21 @@ const SHORT_TERMINAL_INTERIM_RE =
   /^(?:(?:y|and|so|si|sí|no|ah|eh|bueno|okay|ok|okey|yeah|yep|nope)\s*,?\s*)*(?:ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|that(?:'ll|\s+will|\s+would)\s+be\s+(?:it|all|everything)|all\s+set|nothing\s+else|regular|super|mediana|grande|medium|large|salsa\s+verde|salsa\s+roja|green\s+(?:salsa|sauce)|red\s+(?:salsa|sauce)|las\s+dos|ambas|both|ma[ií]z|harina|corn|flour|aparte|on\s+the\s+side|(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana)|solo\s+queso|puro\s+queso|(?:solo\s+)?arroz\s+y\s+frijol(?:es)?|(?:con\s+)?poco\s+hielo|sin\s+hielo|light\s+ice|no\s+ice|burrito|gracias|muchas\s+gracias|thank\s+you|thanks)(?:\s*,?\s*(?:por\s+favor|please|gracias|thank\s+you|thanks))*[.!?]*$/i
 
 const DANGLING_CLAUSE_END_RE =
-  /\b(?:a|an|the|and|or|with|without|no|for|of|to|some|uh|um|uhh|umm|get|have|want|like|take|order|give|make|y|o|e|de|del|con|sin|para|un|una|unos|unas|el|la|los|las|me|da|dar|quiero|quisiera|puedo|este|eh|mmm|tambi[eé]n|pero)\s*[,…]*$/i
+  /\b(?:a|an|the|and|or|with|without|no|for|of|to|some|uh|um|uhh|umm|do|get|have|want|like|take|order|give|make|y|o|e|de|del|con|sin|para|un|una|unos|unas|el|la|los|las|me|da|dar|dame|ponme|regala|agarrar|quiero|quisiera|puedo|este|eh|mmm|tambi[eé]n|pero)\s*[,….]*$/i
 
 const OPEN_STARTER_ONLY_RE =
-  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:get|have)(?:\s+(?:a|an|some))?|let\s+me\s+get(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:have|like|take)(?:\s+(?:a|an|some))?|i\s+want(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|me\s+(?:puede|puedes|da|das)\s*(?:dar)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))?\s*[,….]*$/i
+  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and|then|and\s+then)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:also\s+)?(?:get|have|do)(?:\s+(?:a|an|some))?|let\s+me\s+(?:get|do)(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:also\s+)?(?:have|like|take|get|do)(?:\s+(?:a|an|some))?|i\s+want(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|me\s+(?:puede|puedes|da|das|regala)\s*(?:dar)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))?\s*[,….]*$/i
+
+/** Detecta un `FINAL` prematuro cortado a media frase en preposición/arranque ("I'll get a torta de", "And then I'll do", "Can I also do a taco the"). */
+export function isDanglingFinalFragment(text: string): boolean {
+  const clean = String(text || '').trim()
+  if (!clean || clean.length > 65) return false
+  if (SHORT_TERMINAL_INTERIM_RE.test(clean)) return false
+  return DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)
+}
+
+const DANGLING_FINAL_COALESCE_MS = 780
+const MAX_COALESCE_WINDOW_MS = 2_000
 
 /**
  * Calcula el silencio óptimo antes de cerrar un turno (`audioStreamEnd`):
@@ -311,6 +322,8 @@ export class KoreNativeTranscriber extends EventEmitter {
   private unheardTurnTimer: ReturnType<typeof setTimeout> | null = null
   private lastPromotedFallback: { text: string; atMs: number } | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingCoalescedFinal: { text: string; lang: KoreLang | null; startedAtMs: number; merges: number } | null = null
+  private coalesceTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempts = 0
   private lastSpeechAtMs = 0
   private speechBlocksInTurn = 0
@@ -385,6 +398,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.clearInterimTimer()
       this.clearPostFlushFallbackTimer()
       this.clearUnheardTurnTimer()
+      this.clearCoalesceFinal()
       this.cancelActiveRescue()
       if (hadOpenInterim && this.active && this.session) {
         try {
@@ -490,7 +504,11 @@ export class KoreNativeTranscriber extends EventEmitter {
               this.lastInterim = cleanedInterim
               this.clearUnheardTurnTimer()
               this.cancelActiveRescue()
-              this.emit('interim', this.lastInterim)
+              this.extendCoalesceTimerIfActive()
+              this.emit(
+                'interim',
+                this.pendingCoalescedFinal ? `${this.pendingCoalescedFinal.text} ${this.lastInterim}` : this.lastInterim
+              )
               this.armInterimIdleFlush(computeAdaptiveSilenceFlushMs(cleanedInterim, 1_150))
             }
           }
@@ -517,7 +535,7 @@ export class KoreNativeTranscriber extends EventEmitter {
                 this.lastPromotedFallback = null
               } else {
                 this.lastPromotedFallback = null
-                this.emit('final', { text, lang, receivedAtMs: Date.now() })
+                this.handleFinalWithSemanticCoalesce(text, lang)
               }
             }
           }
@@ -585,6 +603,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.clearInterimTimer()
     this.clearPostFlushFallbackTimer()
     this.clearUnheardTurnTimer()
+    this.clearCoalesceFinal()
     this.cancelActiveRescue()
     this.lastPromotedFallback = null
     if (this.reconnectTimer) {
@@ -852,5 +871,67 @@ export class KoreNativeTranscriber extends EventEmitter {
       clearTimeout(this.unheardTurnTimer)
       this.unheardTurnTimer = null
     }
+  }
+
+  private clearCoalesceFinal(): void {
+    if (this.coalesceTimer) {
+      clearTimeout(this.coalesceTimer)
+      this.coalesceTimer = null
+    }
+    this.pendingCoalescedFinal = null
+  }
+
+  private extendCoalesceTimerIfActive(): void {
+    if (!this.pendingCoalescedFinal || !this.coalesceTimer) return
+    const remainingCap = MAX_COALESCE_WINDOW_MS - (Date.now() - this.pendingCoalescedFinal.startedAtMs)
+    if (remainingCap <= 80) return
+    clearTimeout(this.coalesceTimer)
+    const expectedEpoch = this.connEpoch
+    this.coalesceTimer = setTimeout(() => {
+      this.flushCoalescedFinal(expectedEpoch)
+    }, Math.min(DANGLING_FINAL_COALESCE_MS, remainingCap))
+  }
+
+  private flushCoalescedFinal(expectedEpoch: number): void {
+    if (this.coalesceTimer) {
+      clearTimeout(this.coalesceTimer)
+      this.coalesceTimer = null
+    }
+    const pending = this.pendingCoalescedFinal
+    this.pendingCoalescedFinal = null
+    if (!pending || expectedEpoch !== this.connEpoch || !this.active || this.muted) return
+    this.emit('final', { text: pending.text, lang: pending.lang, receivedAtMs: Date.now() })
+  }
+
+  /**
+   * Smart Semantic Endpointing v1.5: si `gemini-transcribe-live-1` corta un `FINAL` prematuro en preposición/arranque
+   * ("Can I also do a taco the", "I'll get a torta de", "And then I'll do"), espera `780 ms` para fusionarlo con la
+   * continuación ("chicken", "chorizo") en un solo turno fluido en vez de interrumpir al cliente.
+   */
+  private handleFinalWithSemanticCoalesce(text: string, lang: KoreLang | null): void {
+    const now = Date.now()
+    const prev = this.pendingCoalescedFinal
+    if (this.coalesceTimer) {
+      clearTimeout(this.coalesceTimer)
+      this.coalesceTimer = null
+    }
+    const mergedText = prev ? `${prev.text} ${text}`.replace(/\s{2,}/g, ' ').trim() : text
+    const mergedLang = lang ?? prev?.lang ?? null
+    const merges = prev ? prev.merges + 1 : 0
+    const startedAtMs = prev ? prev.startedAtMs : now
+
+    if (merges < 2 && now - startedAtMs < MAX_COALESCE_WINDOW_MS && isDanglingFinalFragment(mergedText)) {
+      this.pendingCoalescedFinal = { text: mergedText, lang: mergedLang, startedAtMs, merges }
+      const expectedEpoch = this.connEpoch
+      const delay = Math.min(DANGLING_FINAL_COALESCE_MS, Math.max(200, MAX_COALESCE_WINDOW_MS - (now - startedAtMs)))
+      this.coalesceTimer = setTimeout(() => {
+        this.flushCoalescedFinal(expectedEpoch)
+      }, delay)
+      this.opts.onLog?.(`[Transcriber] Coalescing dangling FINAL (${delay}ms): "${mergedText}"`)
+      return
+    }
+
+    this.pendingCoalescedFinal = null
+    this.emit('final', { text: mergedText, lang: mergedLang, receivedAtMs: now })
   }
 }

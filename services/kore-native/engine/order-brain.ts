@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/order-brain
- * @description Cerebro determinista blindado v1.4.5 ("Cero Intervenciones + Paridad Toast POS + Repartidores/Reafirmaciones") de órdenes Drive-Thru para `TEG-KoreNative`.
+ * @description Cerebro determinista blindado v1.5.0 ("Edición Perfección — Calibrado con 4,387 Audios HME + Toast POS") de órdenes Drive-Thru para `TEG-KoreNative`.
  *   Combina **Fast-Path Determinista (`0–2 ms`)** con **LLM estructurado (`gemini-3.5-flash-lite` + `responseSchema`
  *   estricto + `AbortSignal.timeout(10s)`)** ejecutando exclusivamente las herramientas reales de `lib/drive-thru-kore-order.ts`,
  *   hidratado con `recipeMeta` real de Supabase, reglas aprendidas (`dt_kore_learning_items`) y `phone_knowledge_base`.
@@ -257,11 +257,106 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     .replace(BURRITO_MISHEAR_WITH_QTY_RE, (_m, qty, plural) => `${qty} ${plural ? 'burritos' : 'burrito'}`)
     .replace(MULITA_MISHEAR_WITH_QTY_RE, (_m, qty, plural) => `${qty} ${plural ? 'mulitas' : 'mulita'}`)
     .replace(MULITA_MISHEAR_WITH_FILLING_RE, (_m, plural) => (plural ? 'mulitas' : 'mulita'))
-    .replace(/\b(?:chapuz[oó]nes|chocolatados|champi[ñn]ones|achurados|enchurados|chapurados|chapparados|churrascos|chalupas)\b/gi, 'champurrados')
-    .replace(/\b(?:chapuz[oó]n|chocolatado|champi[ñn][oó]n|achurado|enchurado|chapurado|chapparado|churrasco|chalupa)\b/gi, 'champurrado')
+    .replace(/\bmolitas\b/gi, 'mulitas')
+    .replace(/\bmolita\b/gi, 'mulita')
+    .replace(/\btaquitos\b/gi, 'tacos')
+    .replace(/\btaquito\b/gi, 'taco')
+    .replace(/\b(?:chapuz[oó]nes|chocolatados|champi[ñn]ones|achurados|enchurados|chapurados|chapparados|chaporrados|churrascos|chalupas)\b/gi, 'champurrados')
+    .replace(/\b(?:chapuz[oó]n|chocolatado|champi[ñn][oó]n|achurado|enchurado|chapurado|chapparado|chaporrado|churrasco|chalupa)\b/gi, 'champurrado')
     .replace(/\s{2,}/g, ' ')
     .trim()
 }
+
+/**
+ * Respuestas instantáneas (`0 ms`, `< 95` chars, inmunes al filtro anti-ruido) para el Top 15 de productos
+ * que piden clientes reales en #6 LA Central (4,387 audios HME) y Tacos Gavilan NO maneja, ofreciendo nuestra alternativa real.
+ */
+function matchUnavailableNonMenuFast(customerText: string, lang: KoreLang): string | null {
+  const norm = normalizeKoreText(customerText)
+  if (!norm) return null
+  const isEn = lang === 'en'
+  const hasRealCoreMenuWord =
+    /\b(?:tacos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|champurrados?|horchatas?|jamaicas?|tamarindos?|pinas?|cokes?|cocas?|sprites?|fantas?|lemonades?|flans?|cheesecakes?)\b/i.test(
+      norm
+    )
+
+  // 1) "sopa de <carne>" -> confirmar sope
+  const sopaMeat = /\bsopas?\s+de\s+(asada|carne\s+asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.exec(norm)
+  if (sopaMeat) {
+    const m = sopaMeat[1]
+    return isEn
+      ? `Sorry, we don't carry soup — did you mean a ${m} sope?`
+      : `Disculpe, no manejamos sopa — ¿se refiere a un sope de ${m}?`
+  }
+
+  // 2) "asada fries" / "papas fritas" / "french fries" -> ofrecer Super Nachos
+  if (/\b(?:asada\s+fries|carne\s+asada\s+fries|papas\s+fritas|french\s+fries|orden\s+de\s+papas)\b/i.test(norm)) {
+    return isEn
+      ? "Sorry, we don't carry fries, but we have Super Nachos with carne asada. Would you like those?"
+      : 'Disculpe, no manejamos papas fritas, pero tenemos Super Nachos de asada. ¿Le gustaría unos?'
+  }
+
+  // 3) "california burrito"
+  if (/\bcalifornia\s+burritos?\b/i.test(norm)) {
+    return isEn
+      ? "Sorry, we don't have California burritos, but we have Regular or Super burritos. Would you like one?"
+      : 'Disculpe, no manejamos California burrito, pero tenemos burritos Regular o Super. ¿Le gustaría uno?'
+  }
+
+  if (hasRealCoreMenuWord) return null
+
+  // 4) "elote(s)" (09:32 AM: puede ser elote literal o mishear de "el plato")
+  if (/\belotes?\b/i.test(norm)) {
+    return isEn
+      ? "Sorry, we don't carry elote — or did you mean a plato? We have tacos, burritos, and plates."
+      : 'Disculpe, no manejamos elote — ¿o se refería a un plato? Tenemos tacos, burritos y platos.'
+  }
+
+  // 5) "atole" -> ofrecer Champurrado
+  if (/\batoles?\b/i.test(norm)) {
+    return isEn
+      ? "Sorry, we don't carry atole, but we have hot Champurrado. Would you like one?"
+      : 'Disculpe, no manejamos atole, pero tenemos Champurrado bien calientito. ¿Le gustaría uno?'
+  }
+
+  // 6) Sodas que no manejamos (Pepsi, Dr Pepper, Mountain Dew, Root Beer, 7Up)
+  const sodaHit = /\b(pepsi|dr\.?\s*pepper|doctor\s+pepper|mountain\s+dew|mtn\s+dew|root\s+beer|mr\.?\s*pibb|7\s*up)\b/i.exec(norm)
+  if (sodaHit) {
+    const label = sodaHit[1].replace(/\s+/g, ' ').replace(/^./, (c) => c.toUpperCase())
+    return isEn
+      ? `Sorry, we don't carry ${label}. We have Coke, Diet Coke, Coke Zero, Sprite, Fanta, Lemonade, and Aguas Frescas.`
+      : `Disculpe, no manejamos ${label}. Tenemos Coca-Cola, Diet Coke, Coke Zero, Sprite, Fanta, Limonada y Aguas Frescas.`
+  }
+
+  // 7) Tés saborizados (Raspberry Tea, Fuze Tea, Sweet Tea, Peach Tea)
+  if (/\b(?:raspberry\s+(?:iced\s+)?tea|fuze\s+tea|sweet\s+tea|peach\s+tea|green\s+tea)\b/i.test(norm)) {
+    return isEn
+      ? 'We only carry regular Iced Tea, plus Lemonade and Aguas Frescas. Would you like an Iced Tea?'
+      : 'Solo manejamos Iced Tea regular, además de Limonada y Aguas Frescas. ¿Le gustaría un Iced Tea?'
+  }
+
+  // 8) Antojitos/platillos/bebidas que no vendemos (Tamales, Churros, Menudo, Pozole, Gorditas, Ensaladas, Decaf, Cerveza)
+  const miscHit = /\b(tamales?|churros?|menudo|pozole|gorditas?|ensaladas?|salads?|descafeinado|decaf|cervezas?|beers?|arroz\s+con\s+leche)\b/i.exec(
+    norm
+  )
+  if (miscHit) {
+    const label = miscHit[1].toLowerCase()
+    if (/churros?|arroz\s+con\s+leche/i.test(label)) {
+      return isEn
+        ? `Sorry, we don't carry ${label}, but we have Flan and Cheesecake for dessert. Would you like one?`
+        : `Disculpe, no manejamos ${label}, pero tenemos Flan y Cheesecake de postre. ¿Le gustaría alguno?`
+    }
+    return isEn
+      ? `Sorry, we don't carry ${label}. Would you like tacos, a burrito, quesadilla, torta, or sope instead?`
+      : `Disculpe, no manejamos ${label}. ¿Le gustaría ordenar tacos, un burrito, quesadilla, torta o sope?`
+  }
+
+  return null
+}
+
+/** Top SKUs sencillos que usan acuse canónico ('Muy bien' / 'Got it') para multiplicar 4× el hit-rate del caché 1 ms RAM/NVMe. */
+const CANONICAL_ACK_TOP_SKU_RE =
+  /^(?:champurrado|taco\s+asada|burrito\s+asada|super\s+burrito\s+asada|torta\s+asada|(?:medium|large)\s+(?:horchata|jamaica|coke))$/i
 
 /** Extrae preferencias de hielo evaluando `poco/light/easy` ANTES de `sin/no` (Orden #714). */
 export function extractIceNote(text: string): string | null {
@@ -783,8 +878,29 @@ function extractTurnExplicitModifiersForItem(
   } else if (/\b(?:partid[oa]s?\s+en\s+(?:cuatro|4)|cut\s+in\s+(?:four|4|quarters))\b/i.test(work)) {
     pushMod('Partido 4')
   }
+
+  // 7) Mitad y Mitad (Half <Carne>, 42x reales en #6 LA Central — ej. "mitad asada y mitad pollo" sobre Burrito Asada -> "Half Pollo")
+  const halfRe =
+    /\b(?:mitad|half)\s+(?:de\s+)?(carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/gi
+  let hm: RegExpExecArray | null
+  const itemPrimaryMeats = extractCanonicalMeats(normItem)
+  while ((hm = halfRe.exec(work)) !== null) {
+    const halfMeat = CANONICAL_MEAT_LABEL[normalizeKoreText(hm[1])]
+    if (halfMeat && !itemPrimaryMeats.includes(halfMeat)) {
+      pushMod(`Half ${halfMeat}`)
+    }
+  }
   if (/\b(?:en\s+(?:papel\s+)?aluminio|wrapped\s+in\s+foil|in\s+foil)\b/i.test(work)) {
     pushMod('En Aluminio')
+  }
+
+  // 8) "con todo" / "with everything" (Opción 1 confirmada por Carlos: Onions & Cilantro adentro + preguntar salsa verde/roja 1 sola vez)
+  if (
+    !/\bnachos?\b/i.test(normItem) &&
+    !/\b(?:sin|no|without)\s+todo\b/i.test(work) &&
+    /\b(?:con\s+todo|with\s+everything|everything\s+on\s+it|all\s+the\s+way|todo\s+incluido)\b/i.test(work)
+  ) {
+    pushMod('Con Todo')
   }
   if (/\b(?:(?:1|una\s+sola|single)\s+tortilla|sin\s+doble\s+tortilla)\b/i.test(work) && !/\bplato\b/i.test(normItem)) {
     pushMod('1 Tortilla')
@@ -962,6 +1078,26 @@ export function sanitizeKoreSpokenReply(
     }
   }
 
+  // Suavizar etiquetas internas de cocina/tableta en voz hablada (el ticket conserva [Orden 1]/[Orden 2], En otro plato y Solo carne)
+  text = text
+    .replace(
+      /\s*\b(?:con|with)\s+\[Orden\s+1\]/gi,
+      lang === 'en' ? ' for the first order' : ' para la primera orden'
+    )
+    .replace(
+      /\s*\b(?:con|with)\s+\[Orden\s+2\]/gi,
+      lang === 'en' ? ' for the second order' : ' para la segunda orden'
+    )
+    .replace(/\s*\[Orden\s+[12]\]/gi, '')
+    .replace(
+      /\b(?:con|with)\s+En\s+otro\s+plato\b/gi,
+      lang === 'en' ? 'on a separate plate' : 'en otro plato'
+    )
+    .replace(
+      /\b(?:con|with)\s+Solo\s+carne\s*\(plain\)/gi,
+      lang === 'en' ? 'plain' : 'solo carne'
+    )
+
   return text
     .replace(/\bcon\s+con\b/gi, 'con')
     .replace(/\bsin\s+sin\b/gi, 'sin')
@@ -1107,6 +1243,7 @@ export class KoreOrderBrain {
   private lastAddedLineId: string | null = null
   private lastAddedAtMs = 0
   private turnStartLineIds: Set<string> = new Set()
+  private activeSplitOrderIndex: 1 | 2 | null = null
 
   constructor(
     private readonly params: {
@@ -1147,7 +1284,7 @@ export class KoreOrderBrain {
     await this.refreshOutOfStockIfNeeded(true)
     await this.refreshKnowledgeAndRulesIfNeeded(true)
     this.params.onLog?.(
-      `[Brain v1.4.5] Loaded store='${this.store?.name || this.params.storeId}' (${custStoreName}) menuItems=${this.menu.length} tax=${this.taxRatePct}% oos=${this.outOfStock.length} learned=${this.learnedRules.length} kb=${this.knowledgeEntries.length}`
+      `[Brain v1.5.0] Loaded store='${this.store?.name || this.params.storeId}' (${custStoreName}) menuItems=${this.menu.length} tax=${this.taxRatePct}% oos=${this.outOfStock.length} learned=${this.learnedRules.length} kb=${this.knowledgeEntries.length}`
     )
   }
 
@@ -1184,6 +1321,7 @@ export class KoreOrderBrain {
     this.consecutiveFailureTurns = 0
     this.lastAddedLineId = null
     this.lastAddedAtMs = 0
+    this.activeSplitOrderIndex = null
     if (Date.now() - this.lastKnowledgeRefreshMs >= KNOWLEDGE_REFRESH_TTL_MS) {
       void this.refreshKnowledgeAndRulesIfNeeded(false)
     }
@@ -1369,6 +1507,19 @@ export class KoreOrderBrain {
       : SPANISH_ACKS[idx % SPANISH_ACKS.length]
   }
 
+  /** Acuse canónico para los Top 10 SKUs sencillos (dispara caché 1 ms RAM/NVMe 4× más seguido); rotado en todo lo demás. */
+  private ackForLines(lines: ReadonlyArray<{ name: string; modifiers: unknown[]; notes?: string }>, lang: KoreLang): string {
+    if (
+      lines.length === 1 &&
+      lines[0].modifiers.length === 0 &&
+      !lines[0].notes &&
+      CANONICAL_ACK_TOP_SKU_RE.test(lines[0].name.trim())
+    ) {
+      return lang === 'en' ? 'Got it' : 'Muy bien'
+    }
+    return this.nextAck(lang)
+  }
+
   private updateLanguageLock(text: string, transcriberLangHint?: KoreLang | null): void {
     const trimmed = text.trim()
     if (!trimmed) return
@@ -1505,6 +1656,21 @@ export class KoreOrderBrain {
     const norm = normalizeKoreText(customerText)
     const customerAskedOunces = /\b(?:oz|onzas?|ounces?|cu[aá]ntas?\s+onzas|how\s+many\s+ounces)\b/i.test(customerText)
     const askedTotal = customerAskedOrderTotal(customerText)
+
+    // Seguimiento de órdenes separadas ("dos órdenes separadas", "segunda orden", 31x reales en #6 LA Central)
+    if (
+      /\b(?:dos\s+ordenes\s+separadas|ordenes\s+separadas|two\s+separate\s+orders|separate\s+orders|primera\s+orden|first\s+order)\b/i.test(
+        norm
+      )
+    ) {
+      this.activeSplitOrderIndex = 1
+    } else if (
+      /\b(?:segunda\s+orden|second\s+order|en\s+otra\s+orden|otra\s+orden\s+separada|next\s+order|separate\s+order\s+(?:two|2))\b/i.test(
+        norm
+      )
+    ) {
+      this.activeSplitOrderIndex = 2
+    }
 
     // ─── FAST-PATH #0: Cancelación explícita de TODA la orden (NUNCA por "Actually, never mind." aislado) ───
     const isExplicitWholeCancel =
@@ -1947,8 +2113,8 @@ export class KoreOrderBrain {
         return this.finishTurn(
           resolvedFast.reply,
           toolsExecuted,
-          false,
-          undefined,
+          Boolean(resolvedFast.shouldCloseSession),
+          resolvedFast.closeReason,
           true,
           t0,
           customerAskedOunces,
@@ -2053,9 +2219,33 @@ export class KoreOrderBrain {
           askedTotal
         )
       }
-      // Si confirm_order fue rechazado (ej. salsa verde/roja pendiente en "con todo"), preguntar sin cerrar!
+      // Si confirm_order fue rechazado (ej. salsa verde/roja pendiente en "con todo"), preguntar sin cerrar y auto-confirmar al responder!
       const clarifyReply = this.buildSafeReplyFromToolError(errCode, errMsg, '', {})
-      return this.finishTurn(clarifyReply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      const createdPending = this.pending as PendingClarification | null
+      if (createdPending?.kind === 'salsa_color') {
+        createdPending.confirmAfterResolve = true
+      }
+      const pendingClipKey =
+        createdPending?.kind === 'salsa_color'
+          ? this.lang === 'en'
+            ? 'ask_salsa_en'
+            : 'ask_salsa_es'
+          : createdPending?.kind === 'tortilla'
+            ? this.lang === 'en'
+              ? 'ask_tortilla_en'
+              : 'ask_tortilla_es'
+            : undefined
+      return this.finishTurn(
+        clarifyReply,
+        toolsExecuted,
+        false,
+        undefined,
+        true,
+        t0,
+        customerAskedOunces,
+        askedTotal,
+        pendingClipKey
+      )
     }
 
     // ─── FAST-PATH #5b: Desayunos cerrados (> 2:00 PM PT) — rechazo determinista sin preguntar Regular o Super ───
@@ -2070,6 +2260,47 @@ export class KoreOrderBrain {
           ? 'Sorry, breakfast is served until 2:00 PM. Would you like something from our regular menu instead?'
           : 'Disculpe, los desayunos se sirven hasta las 2 de la tarde. ¿Le gustaría ordenar algo de nuestro menú regular?'
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+
+    // ─── FAST-PATH #5c (v1.5.0): Breakfast Burrito genérico sin proteína (0 ms + 1 ms RAM clip) ───
+    if (
+      !this.pending &&
+      ptNow.breakfastOpen &&
+      !looksMultiItemTurn &&
+      /\b(?:breakfast\s+burritos?|burritos?\s+de\s+(?:desayuno|huevo))\b/i.test(customerText) &&
+      !/\b(?:chorizo|jamon|ham|asada|steak|salchicha|sausage|wiener|mexicana|queso|cheese|machaca|papa|potato)\b/i.test(norm)
+    ) {
+      const bQty = extractExplicitQuantityNearDish(customerText)
+      this.pending = {
+        kind: 'breakfast_burrito',
+        rawDishName: 'Breakfast Burrito',
+        quantity: bQty,
+        askedAtMs: Date.now(),
+      }
+      const reply =
+        this.lang === 'en'
+          ? 'Which breakfast burrito would you like: chorizo, ham, asada, sausage, a la mexicana, or egg and cheese?'
+          : '¿De qué le gustaría su burrito de desayuno: chorizo, jamón, asada, salchicha, a la mexicana o huevo con queso?'
+      return this.finishTurn(
+        reply,
+        toolsExecuted,
+        false,
+        undefined,
+        true,
+        t0,
+        customerAskedOunces,
+        askedTotal,
+        this.lang === 'en' ? 'ask_breakfast_burrito_en' : 'ask_breakfast_burrito_es'
+      )
+    }
+
+    // ─── FAST-PATH #5d (v1.5.0): Top 15 productos no-menú reales (0 ms — inmunes al filtro anti-ruido 09:32 AM) ───
+    if (!this.pending && !looksMultiItemTurn) {
+      const unavailReply = matchUnavailableNonMenuFast(customerText, this.lang)
+      if (unavailReply) {
+        toolsExecuted.push('fast:unavailable_non_menu')
+        return this.finishTurn(unavailReply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
     }
 
     // ─── FAST-PATH #5: Bloqueo inmediato de productos/carnes agotados (86'd) en pedidos simples ───
@@ -2125,7 +2356,12 @@ export class KoreOrderBrain {
     customerText: string,
     norm: string,
     toolsExecuted: string[]
-  ): { reply: string; clipKey?: string } | null {
+  ): {
+    reply: string
+    clipKey?: string
+    shouldCloseSession?: boolean
+    closeReason?: 'order_confirmed' | 'customer_cancelled'
+  } | null {
     const p = this.pending
     if (!p) return null
 
@@ -2398,12 +2634,65 @@ export class KoreOrderBrain {
       return null
     }
 
-    // 0d) Respuesta de tortilla ("maíz"/"corn" vs "harina"/"flour") -> 0 ms!
+    // 0c2) Respuesta de proteína para Breakfast Burrito genérico -> 0 ms!
+    if (p.kind === 'breakfast_burrito' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
+      const bMap: ReadonlyArray<{ re: RegExp; sku: string }> = [
+        { re: /\bchorizos?\b/i, sku: 'Burrito Huevos con Chorizo' },
+        { re: /\b(?:jamon|ham)\b/i, sku: 'Burrito Huevos con Jamon' },
+        { re: /\b(?:asada|carne\s+asada|steak)\b/i, sku: 'Burrito Huevos con Asada' },
+        { re: /\b(?:salchicha|sausage|wiener|weenie)\b/i, sku: 'Burrito Huevos con Salchicha' },
+        { re: /\bmexicana\b/i, sku: 'Burrito Huevos Mexicana' },
+        { re: /\b(?:queso|cheese)\b/i, sku: 'Burrito Huevos con Queso' },
+      ]
+      const bMatches = bMap.filter((b) => b.re.test(norm))
+      if (bMatches.length === 1) {
+        const targetSku = bMatches[0].sku
+        const notes = this.activeSplitOrderIndex
+          ? appendNoteUnique(p.notes, `[Orden ${this.activeSplitOrderIndex}]`)
+          : p.notes || ''
+        const out = applyKoreTool(
+          this.order,
+          this.menu,
+          'add_item',
+          { item_name: targetSku, quantity: p.quantity || 1, modifiers: p.modifiers || [], notes },
+          this.buildToolOpts(`${targetSku} regular`)
+        )
+        if (out.result.ok) {
+          this.order = out.state
+          this.pending = null
+          toolsExecuted.push(`add_item(${p.quantity || 1}x ${targetSku})`)
+          const addedLine = this.order.lines[this.order.lines.length - 1]
+          if (addedLine) {
+            this.lastAddedLineId = addedLine.lineId
+            this.lastAddedAtMs = Date.now()
+          }
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...this.order, lines: addedLine ? [addedLine] : [] },
+            { lang: this.lang, includeTotal: false }
+          ).itemsReadback
+          const ack = this.nextAck(this.lang)
+          return { reply: `${ack}, ${spoken}. ${this.nextTailPrompt()}` }
+        }
+      }
+      return null
+    }
+
+    // 0d) Respuesta de tortilla ("maíz"/"corn"/"horn", "harina"/"flour"/"flower", "mitad y mitad"/"both", "sin tortillas") -> 0 ms!
     if (p.kind === 'tortilla' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
-      const wantsCorn = /\b(?:maiz|corn)\b/i.test(norm)
-      const wantsFlour = /\b(?:harina|flour)\b/i.test(norm)
-      if (wantsCorn !== wantsFlour) {
-        const mod = wantsCorn ? 'Corn Tortillas' : 'Flour Tortillas'
+      const wantsHalf = /\b(?:mitad\s+y\s+mitad|half\s+and\s+half|las\s+dos|los\s+dos|ambas|both|half\s+flour|half\s+corn)\b/i.test(norm)
+      const wantsNone = /\b(?:sin\s+tortillas?|no\s+tortillas?|ninguna|none)\b/i.test(norm)
+      const wantsCorn = /\b(?:maiz|mais|corn|horn|born)\b/i.test(norm)
+      const wantsFlour = /\b(?:harina|flour|flower)\b/i.test(norm)
+      const mod = wantsNone
+        ? 'No Tortillas'
+        : wantsHalf || (wantsCorn && wantsFlour)
+          ? 'Half Flour/Corn'
+          : wantsCorn
+            ? 'Corn Tortilla'
+            : wantsFlour
+              ? 'Flour Tortilla'
+              : null
+      if (mod) {
         const out = p.lineId
           ? applyKoreTool(
               this.order,
@@ -2422,7 +2711,7 @@ export class KoreOrderBrain {
                 modifiers: mergeModifiersUnique(p.modifiers, [mod]),
                 notes: p.notes || '',
               },
-              this.buildToolOpts(`${p.rawDishName} ${customerText}`)
+              this.buildToolOpts(`${p.rawDishName} ${mod}`)
             )
         if (out.result.ok) {
           this.order = out.state
@@ -2430,63 +2719,98 @@ export class KoreOrderBrain {
           toolsExecuted.push(`${p.lineId ? 'update_item' : 'add_item'}(${mod})`)
           const ack = this.nextAck(this.lang)
           const label =
-            this.lang === 'en'
-              ? wantsCorn
-                ? 'corn tortillas'
-                : 'flour tortillas'
-              : wantsCorn
-                ? 'tortillas de maíz'
-                : 'tortillas de harina'
-          return { reply: `${ack}, ${this.lang === 'en' ? 'with' : 'con'} ${label}. ${this.nextTailPrompt()}` }
+            mod === 'No Tortillas'
+              ? this.lang === 'en'
+                ? 'no tortillas'
+                : 'sin tortillas'
+              : mod === 'Half Flour/Corn'
+                ? this.lang === 'en'
+                  ? 'half flour and half corn tortillas'
+                  : 'mitad tortillas de harina y mitad de maíz'
+                : mod === 'Corn Tortilla'
+                  ? this.lang === 'en'
+                    ? 'corn tortillas'
+                    : 'tortillas de maíz'
+                  : this.lang === 'en'
+                    ? 'flour tortillas'
+                    : 'tortillas de harina'
+          const prepWord = mod === 'No Tortillas' ? '' : this.lang === 'en' ? 'with ' : 'con '
+          return { reply: `${ack}, ${prepWord}${label}. ${this.nextTailPrompt()}` }
         }
       }
       return null
     }
 
-    // 0e) Respuesta de color de salsa ("verde"/"green", "roja"/"red", "las dos"/"both") -> 0 ms!
+    // 0e) Respuesta de color de salsa ("verde"/"green", "roja"/"red", "las dos"/"los dos"/"both", "sin salsa") -> aplica a TODAS las líneas pendientes y auto-confirma si venía de "Es todo" (fix 01:49 AM)!
     if (p.kind === 'salsa_color' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
-      const wantsGreen = /\b(?:verde|green)\b/i.test(norm)
-      const wantsRed = /\b(?:roja|red)\b/i.test(norm)
-      const wantsBoth = /\b(?:las\s+dos|ambas|both|dos)\b/i.test(norm)
-      const salsaMods = wantsBoth || (wantsGreen && wantsRed)
-        ? ['Salsa Verde', 'Salsa Roja']
-        : wantsGreen
-          ? ['Salsa Verde']
-          : wantsRed
-            ? ['Salsa Roja']
-            : []
+      const wantsNone = /\b(?:sin\s+salsa|no\s+salsa|ninguna|neither|none|no\s+quiero\s+salsa)\b/i.test(norm)
+      const wantsGreen = !wantsNone && /\b(?:verde|green)\b/i.test(norm)
+      const wantsRed = !wantsNone && /\b(?:roja|red)\b/i.test(norm)
+      const wantsBoth = !wantsNone && /\b(?:las\s+dos|los\s+dos|de\s+las\s+dos|ambas|both|dos)\b/i.test(norm)
+      const salsaMods = wantsNone
+        ? ['Sin Salsa']
+        : wantsBoth || (wantsGreen && wantsRed)
+          ? ['Salsa Verde', 'Salsa Roja']
+          : wantsGreen
+            ? ['Salsa Verde']
+            : wantsRed
+              ? ['Salsa Roja']
+              : []
       if (salsaMods.length > 0) {
-        const targetLine =
+        const linesNeedingSalsa = this.order.lines.filter((l) => l.needsSalsaChoice)
+        const fallbackLine =
           (p.lineId ? this.order.lines.find((l) => l.lineId === p.lineId) : undefined) ||
-          [...this.order.lines].reverse().find((l) => l.needsSalsaChoice) ||
+          [...this.order.lines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name)) ||
           this.order.lines[this.order.lines.length - 1]
-        if (targetLine) {
+        const targetLines = linesNeedingSalsa.length > 0 ? linesNeedingSalsa : fallbackLine ? [fallbackLine] : []
+        let updatedCount = 0
+        for (const tLine of targetLines) {
           const out = applyKoreTool(
             this.order,
             this.menu,
             'update_item',
-            { line_id: targetLine.lineId, add_modifiers: salsaMods },
+            { line_id: tLine.lineId, add_modifiers: salsaMods },
             this.buildToolOpts(customerText)
           )
           if (out.result.ok) {
             this.order = out.state
-            this.pending = null
-            toolsExecuted.push(`update_item(${targetLine.lineId}:${salsaMods.join('+')})`)
-            const ack = this.nextAck(this.lang)
-            const salsaLabel =
-              salsaMods.length === 2
-                ? this.lang === 'en'
-                  ? 'green and red salsa'
-                  : 'salsa verde y roja'
-                : salsaMods[0] === 'Salsa Verde'
-                  ? this.lang === 'en'
-                    ? 'green salsa'
-                    : 'salsa verde'
-                  : this.lang === 'en'
-                    ? 'red salsa'
-                    : 'salsa roja'
-            return { reply: `${ack}, ${salsaLabel}. ${this.nextTailPrompt()}` }
+            updatedCount++
+            toolsExecuted.push(`update_item(${tLine.lineId}:${salsaMods.join('+')})`)
           }
+        }
+        if (updatedCount > 0) {
+          const shouldAutoConfirm = Boolean(p.confirmAfterResolve)
+          this.pending = null
+          if (shouldAutoConfirm && this.order.lines.every((l) => !l.needsSalsaChoice)) {
+            const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, this.buildToolOpts(customerText))
+            this.order = conf.state
+            const cRes = conf.result as Record<string, unknown>
+            toolsExecuted.push(`confirm_order:${cRes.ok === true ? 'ok' : String(cRes.error_code || 'err')}`)
+            if (cRes.ok === true && this.order.status === 'confirmed') {
+              return {
+                reply: this.buildConsolidatedConfirmScript(false),
+                shouldCloseSession: true,
+                closeReason: 'order_confirmed',
+              }
+            }
+          }
+          const ack = this.nextAck(this.lang)
+          const salsaLabel = wantsNone
+            ? this.lang === 'en'
+              ? 'no salsa'
+              : 'sin salsa'
+            : salsaMods.length === 2
+              ? this.lang === 'en'
+                ? 'green and red salsa'
+                : 'salsa verde y roja'
+              : salsaMods[0] === 'Salsa Verde'
+                ? this.lang === 'en'
+                  ? 'green salsa'
+                  : 'salsa verde'
+                : this.lang === 'en'
+                  ? 'red salsa'
+                  : 'salsa roja'
+          return { reply: `${ack}, ${salsaLabel}. ${this.nextTailPrompt()}` }
         }
       }
       return null
@@ -2747,7 +3071,7 @@ export class KoreOrderBrain {
     if (CUSTOMER_QUESTION_RE.test(customerText)) return null
     if (isModifierOnlyTurn(customerText)) return null
     if (
-      /\b(?:cambia|cambiar|change|quita|quitar|remove|mejor|instead|en\s+vez|dije|no\s+dije|actually|never\s*mind|cancel|borra|elimina|otro\s+igual|same|make\s+that|hazlo|doordash|door\s+dash|uber\s*eats|grubhub|postmates|picking\s+up|recoger|driver|repartidor|delivery|order\s+for|vasos?\s+de\s+agua|cups?\s+of\s+water|water\s+cup|caf[eé]s?|coffees?|crema\s+y\s+az[uú]car|creamers?|sugars?|es\s+todo|ser[ií]a\s+todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|nothing\s+else|all\s+set|mitad|half|separad[ao]s?|aparte|on\s+the\s+side|bolsa|orden\s+\d+|order\s+\d+|con\s+todo|with\s+everything|everything|dorad[ao]|tostad[ao]|well\s+done|aluminio|partid[ao]|cut\s+in|extra\s+meat|doble\s+carne|meat\s+only|pura\s+carne|puro\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)|plato|plate|nachos?|quesabirria|vampiro|alambre|desayuno|huevo|egg|chilaquiles|machaca|party\s+tray|charola|catering|combo|tambi[eé]n|also|plus|adem[aá]s|y\s+me\s+das?|and\s+give\s+me|y\s+quiero|and\s+i\s+want|agua\s+fresca)\b/i.test(
+      /\b(?:cambia|cambiar|change|quita|quitar|remove|mejor|instead|en\s+vez|dije|no\s+dije|actually|never\s*mind|cancel|borra|elimina|otro\s+igual|same|make\s+that|hazlo|doordash|door\s+dash|uber\s*eats|grubhub|postmates|picking\s+up|recoger|driver|repartidor|delivery|order\s+for|vasos?\s+de\s+agua|cups?\s+of\s+water|water\s+cup|caf[eé]s?|coffees?|crema\s+y\s+az[uú]car|creamers?|sugars?|es\s+todo|ser[ií]a\s+todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|nothing\s+else|all\s+set|mitad|half|separad[ao]s?|aparte|on\s+the\s+side|bolsa|orden\s+\d+|order\s+\d+|con\s+todo|with\s+everything|everything|dorad[ao]|tostad[ao]|well\s+done|aluminio|partid[ao]|cut\s+in|extra\s+meat|doble\s+carne|meat\s+only|pura\s+carne|puro\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)|plato|plate|quesabirria|vampiro|alambre|desayuno|huevo|egg|chilaquiles|machaca|party\s+tray|charola|catering|combo|tambi[eé]n|also|plus|adem[aá]s|y\s+me\s+das?|and\s+give\s+me|y\s+quiero|and\s+i\s+want|agua\s+fresca)\b/i.test(
         customerText
       )
     ) {
@@ -2773,11 +3097,17 @@ export class KoreOrderBrain {
     // Extraer cantidad inicial (1..14; >= 15 siempre va a guardia high_qty vía LLM)
     let qty = 1
     let body = strippedForSingle
-    const qtyLead = /^(\d+|un|una|uno|otro|otra|another|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|a|an)\s+(.+)$/i.exec(body)
+    const qtyLead = /^(\d+|un|una|uno|unos|unas|otro|otra|another|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|a|an)\s+(.+)$/i.exec(body)
     if (qtyLead) {
       const rawQ = qtyLead[1].toLowerCase()
       const parsedQ =
-        rawQ === 'a' || rawQ === 'an' || rawQ === 'otro' || rawQ === 'otra' || rawQ === 'another'
+        rawQ === 'a' ||
+        rawQ === 'an' ||
+        rawQ === 'unos' ||
+        rawQ === 'unas' ||
+        rawQ === 'otro' ||
+        rawQ === 'otra' ||
+        rawQ === 'another'
           ? 1
           : NUMBER_WORD_MAP[rawQ] ?? Number.parseInt(rawQ, 10)
       if (!Number.isFinite(parsedQ) || parsedQ <= 0 || parsedQ >= 15) return null
@@ -2785,8 +3115,11 @@ export class KoreOrderBrain {
       body = qtyLead[2].trim()
     }
 
-    const prefixSpoken = (spokenItem: string): string => {
-      const ack = this.nextAck(this.lang)
+    const prefixSpoken = (
+      spokenItem: string,
+      addedLine?: { name: string; modifiers: unknown[]; notes?: string }
+    ): string => {
+      const ack = !autoResolvedPrefix && addedLine ? this.ackForLines([addedLine], this.lang) : this.nextAck(this.lang)
       const combined = autoResolvedPrefix ? `${autoResolvedPrefix} ${this.lang === 'en' ? 'and' : 'y'} ${spokenItem}` : spokenItem
       return `${ack}, ${combined}. ${this.nextTailPrompt()}`
     }
@@ -2854,11 +3187,14 @@ export class KoreOrderBrain {
         }
       }
 
+      const finalNotes = this.activeSplitOrderIndex
+        ? appendNoteUnique(notes, `[Orden ${this.activeSplitOrderIndex}]`)
+        : notes
       const out = applyKoreTool(
         this.order,
         this.menu,
         'add_item',
-        { item_name: itemName, quantity: qty, modifiers: cleanMods, notes },
+        { item_name: itemName, quantity: qty, modifiers: cleanMods, notes: finalNotes },
         this.buildToolOpts(optsText)
       )
       if (!out.result.ok) return null
@@ -2874,12 +3210,25 @@ export class KoreOrderBrain {
         { ...this.order, lines: addedLine ? [addedLine] : [] },
         { lang: this.lang, includeTotal: false }
       ).itemsReadback
-      return { reply: prefixSpoken(spoken) }
+      return { reply: prefixSpoken(spoken, addedLine) }
     }
 
-    // 1) Champurrado sencillo (tamaño único)
-    if (/^champurrados?$/i.test(body)) {
-      return tryCommitFastItem('Champurrado', [], '', customerText)
+    // 1) Champurrado sencillo (tamaño único — absorbe "champurrado mediano/grande" 58x reales sin error!)
+    if (
+      /^(?:(?:mediano|mediana|medium|med|grande|large|lg|chico|chica|small|regular|normal)\s+)?champurrados?(?:\s+(?:mediano|mediana|medium|med|grande|large|lg|chico|chica|small|regular|normal))?$/i.test(
+        body
+      )
+    ) {
+      const askedExplicitSize = /\b(?:mediano|mediana|medium|med|grande|large|lg|chico|chica|small)\b/i.test(body)
+      const res = tryCommitFastItem('Champurrado', [], '', customerText)
+      if (res && askedExplicitSize) {
+        const singleSizeNote =
+          this.lang === 'en'
+            ? 'Our Champurrado comes in one standard size.'
+            : 'El champurrado viene en un solo tamaño.'
+        return { reply: `${singleSizeNote} ${res.reply}` }
+      }
+      return res
     }
 
     // 2) Bebida fría de 1 solo sabor (con tamaño, "regular" no-cola, o pidiendo tamaño en 0 ms guardando nota de hielo!)
@@ -3055,6 +3404,7 @@ export class KoreOrderBrain {
         { re: /\bburritos?\b/i, canonical: 'Burrito', family: 'burrito' },
         { re: /\bquesadillas?\b/i, canonical: 'Quesadilla', family: 'quesadilla' },
         { re: /\bmulitas?\b/i, canonical: 'Mulita', family: 'mulita' },
+        { re: /\bnachos?\b/i, canonical: 'Super Nachos' },
       ]
       const matchedDishes = dishMap.filter((d) => d.re.test(body))
       if (matchedDishes.length === 1) {
@@ -3067,7 +3417,11 @@ export class KoreOrderBrain {
         if (!remaining) {
           const baseName = `${dish.canonical} ${meatLabel}`
           if (!dish.family) {
-            return tryCommitFastItem(baseName, mods, '', customerText)
+            const finalDishMods =
+              dish.canonical === 'Super Nachos' && !mods.some((m) => /queso\s+on\s+the\s+(?:chips|side)/i.test(m))
+                ? [...mods, 'Queso on the chips']
+                : mods
+            return tryCommitFastItem(baseName, finalDishMods, '', customerText)
           }
           // Familia Burrito / Quesadilla / Mulita CON CARNE -> Opción 2 híbrida!
           const inheritedTier = this.sessionMeatTierByFamily.get(dish.family)
@@ -3209,9 +3563,23 @@ export class KoreOrderBrain {
 
       case 'incomplete_order_items':
         if (msgLower.includes('salsa')) {
+          this.pending = {
+            kind: 'salsa_color',
+            rawDishName: rawItem || 'Orden',
+            quantity: 1,
+            askedAtMs: Date.now(),
+          }
           return this.lang === 'en' ? 'Green or red salsa?' : '¿Salsa verde o salsa roja?'
         }
         if (msgLower.includes('tortilla') || msgLower.includes('corn') || msgLower.includes('flour')) {
+          const platoLine = this.order.lines.find((l) => /\bplato\b/i.test(l.name))
+          this.pending = {
+            kind: 'tortilla',
+            rawDishName: platoLine?.name || rawItem || 'Plato',
+            quantity: platoLine?.quantity || 1,
+            lineId: platoLine?.lineId,
+            askedAtMs: Date.now(),
+          }
           return this.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
         }
         if (msgLower.includes('taco plate') || msgLower.includes('3 tacos')) {
@@ -3441,8 +3809,8 @@ export class KoreOrderBrain {
       '5. CANTIDAD >= 15 en burrito/torta/quesadilla/mulita/sope/taco plate/plato/nachos: NO agregues sin confirmar primero (clarify.kind="high_qty").',
       '6. CAFÉ (CERO DUPLICACIÓN): Si piden café sin especificar, pregunta "¿Lo prefiere Regular o de la Olla, y cuántas cremas y sobres de azúcar va a querer?". Si YA existe un Café en CARRITO ACTUAL y el cliente responde "regular", "de la olla" o "cuatro y cuatro al lado", usa SIEMPRE update_item — JAMÁS add_item!',
       '7. BEBIDAS Y CAJAS PARA LLEVAR: Usa nombres exactos con tamaño ("Medium Coke", "Medium Horchata", "Large Horchata", "Medium Jamaica", "Medium Piña", etc.). En aguas frescas/Sprite/Fanta/Lemonade/Iced Tea, "regular" equivale a Medium; en "Coca regular" SÍ pregunta "Mediana o Grande". Guarda preferencias de hielo ("Poco hielo", "Sin hielo") en notes. NUNCA menciones 16 oz, 22 oz, 32 oz ni 96 oz salvo que pregunten. CHAMPURRADO vaso es tamaño único; si piden "galón/caja/olla de champurrado", usa "Champurrado To-Go Box (96oz)" (JAMÁS "Gallon Agua Fresca"!). Para "galón/olla de café de olla", usa "Olla Café de olla". Si piden "vaso(s) de agua" / "cup of water", pregunta si prefieren botella de agua (Bottled Water) o vaso de agua — NO cobres botella sin confirmar.',
-      '8. SALSA / CEBOLLA / CILANTRO / YA PREPARADOS: Ningún platillo los lleva adentro por defecto (van gratis aparte). PERO si el cliente dice "ya preparados" / "preparados" / "dressed" (ej. "los tacos ya preparados con salsa roja"), significa ADENTRO en los tacos (add_modifiers=["Onions & Cilantro", "Salsa Roja"], notes="Preparados") — NUNCA digas "aparte"! Si piden "sobres de salsa verde/roja", agrégalos aparte ($0.00). Si piden salsa/cebolla/cilantro sin ubicación, pregunta "¿En su platillo o aparte?" (NUNCA digas "¿Adentro?" ni "puesto"). Chiles jalapeños simples = "Cebolla Asada"; "Pickled Jalapeños" solo en vinagre/curtidos.',
-      '9. RECETAS 100%: Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". Super Nachos llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa.',
+      '8. SALSA / CEBOLLA / CILANTRO / CON TODO / YA PREPARADOS: Ningún platillo lleva verdura ni salsa adentro por defecto (van gratis aparte). Si piden "con todo" / "with everything" sin indicar verde o roja, pasa "Con Todo" en modifiers[] (pone Onions & Cilantro adentro y luego preguntamos "¿Salsa verde o salsa roja?" 1 sola vez para toda la orden). Si dicen "ya preparados" / "dressed", va ADENTRO (add_modifiers=["Onions & Cilantro", ...], notes="Preparados"). Si piden "sobres de salsa verde/roja", agrégalos aparte ($0.00). Si piden salsa/cebolla/cilantro sin ubicación, pregunta "¿En su platillo o aparte?". Chiles jalapeños simples = "Cebolla Asada"; "Pickled Jalapeños" solo en vinagre/curtidos.',
+      '9. RECETAS 100%: Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". En Super Nachos pasa siempre "Queso on the chips" (o "Queso on the side" si dicen aparte) y recuerda que llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). En "mitad X y mitad Y" usa el SKU de la primera carne + modifier "Half <SegundaCarne>". Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa.',
       '10. DESAYUNOS (>2:00 PM PT): Si el cliente pide huevos/desayuno cuando DESAYUNOS está CERRADO, responde breve "Disculpe, los desayunos se sirven hasta las 2 de la tarde. ¿Le gustaría ordenar algo de nuestro menú regular?" — NUNCA digas "regular o super" al rechazar un desayuno cerrado.',
       '11. EMPATÍA Y RUIDO EXTERNO (AMBULANCIAS / CLIENTA MOLESTA): Si el cliente suena molesto ("I already told you", "ya te dije", "are you listening"), discúlpate brevemente en 4 palabras, resume en 1 frase lo que YA anotaste en CARRITO ACTUAL y pide solo el dato puntual faltante. Si dice que no escuchó por ruido/sirena, responde breve: "Disculpe el ruido de afuera, ¿me lo repite por favor?".',
       '12. ESTILO FORMAL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" — usa "Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?". En inglés: "Got it, ... Anything else?". CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
@@ -3480,7 +3848,7 @@ export class KoreOrderBrain {
             responseMimeType: 'application/json',
             responseSchema: LLM_BRAIN_RESPONSE_SCHEMA,
             temperature: 0.1,
-            maxOutputTokens: 750,
+            maxOutputTokens: 1200,
             abortSignal: AbortSignal.timeout(10_000),
           },
         })
@@ -3491,9 +3859,12 @@ export class KoreOrderBrain {
         const err = e as { message?: string; cause?: { code?: string; message?: string } }
         const causeDetail = err?.cause ? ` (${err.cause.code || err.cause.message || String(err.cause)})` : ''
         lastErrMsg = `${err?.message || String(e)}${causeDetail}`
-        const isTransientTransport = /fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET/i.test(lastErrMsg)
-        if (isTransientTransport && attempt === 0) {
-          this.params.onLog?.(`[Brain] Transient transport error on attempt 1: ${lastErrMsg} -> retrying once`)
+        const isRetryableLlmGlitch =
+          /fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|JSON|SyntaxError|Unexpected\s+(?:end|token)|Unterminated\s+string|Expected\s+['",}\]]/i.test(
+            lastErrMsg
+          )
+        if (isRetryableLlmGlitch && attempt === 0) {
+          this.params.onLog?.(`[Brain] Transient LLM/JSON error on attempt 1: ${lastErrMsg} -> retrying once`)
           continue
         }
         break
@@ -3788,9 +4159,54 @@ export class KoreOrderBrain {
           ) {
             actionOpts = this.buildToolOpts(`${customerText} mediana`)
           }
+          // Champurrado vaso es tamaño único (58x reales "Medium/Large Champurrado" -> "Champurrado")
+          if (
+            !BULK_CONTAINER_RE.test(customerText) &&
+            /^(?:medium|large|small|mediano|mediana|grande|chico|chica|regular)\s+champurrados?$/i.test(itemNameStr.trim())
+          ) {
+            itemNameStr = 'Champurrado'
+            args.item_name = 'Champurrado'
+          }
+          // Super Nachos: normalizar "Nachos de Asada" / "Super Nachos de Asada" -> "Super Nachos Asada" y asegurar Queso Modifiers requerido en Toast (25x reales!)
+          if (/^(?:super\s+)?nachos(?:\s+de)?\s+/i.test(itemNameStr.trim())) {
+            itemNameStr = itemNameStr.trim().replace(/^(?:super\s+)?nachos(?:\s+de)?\s+/i, 'Super Nachos ')
+            args.item_name = itemNameStr
+          }
+          if (/^super\s+nachos\b/i.test(itemNameStr.trim())) {
+            const curMods = Array.isArray(args.modifiers) ? args.modifiers.map(String) : []
+            const hasQuesoChoice = curMods.some((m) => /queso\s+on\s+the\s+(?:chips|side)/i.test(m))
+            if (!hasQuesoChoice) {
+              const wantsQuesoSide =
+                /\b(?:queso\s+(?:aparte|al\s+lado|on\s+the\s+side)|(?:aparte|al\s+lado|on\s+the\s+side)\s+(?:el\s+)?queso)\b/i.test(
+                  customerText
+                )
+              args.modifiers = mergeModifiersUnique(args.modifiers, [
+                wantsQuesoSide ? 'Queso on the side' : 'Queso on the chips',
+              ])
+            }
+          }
           // Preservar nota de hielo en bebidas frías (Orden #714)
           if (turnIceNote && COLD_DRINK_LINE_RE.test(itemNameStr) && totalAddItemActions <= 2) {
             args.notes = appendNoteUnique(args.notes, turnIceNote)
+          }
+          // Notas operativas reales de #6 LA Central (En otro plato 13x, Tacos plain 23x, Split-Order 31x)
+          if (
+            !ANY_DRINK_LINE_RE.test(itemNameStr) &&
+            /\b(?:en\s+otro\s+plato|en\s+otra\s+bolsa|separate\s+(?:plate|bag))\b/i.test(customerText)
+          ) {
+            args.notes = appendNoteUnique(args.notes, 'En otro plato')
+          }
+          if (
+            /^taco\b/i.test(itemNameStr.trim()) &&
+            !/^taco\s+plate\b/i.test(itemNameStr.trim()) &&
+            /\b(?:plain|solo\s+carne|pur[oa]\s+carne|just\s+(?:meat|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))\b/i.test(
+              customerText
+            )
+          ) {
+            args.notes = appendNoteUnique(args.notes, 'Solo carne (plain)')
+          }
+          if (this.activeSplitOrderIndex) {
+            args.notes = appendNoteUnique(args.notes, `[Orden ${this.activeSplitOrderIndex}]`)
           }
         }
         normalizeTacoPlateItemArgs(args, customerText)
@@ -3859,6 +4275,21 @@ export class KoreOrderBrain {
           args.modifiers = /^meat\s+only\b/i.test(curItemForRescue)
             ? merged.filter((m) => !/^no\s+(?:rice|beans|arroz|frijol(?:es)?)$/i.test(normalizeKoreText(m)))
             : merged
+        }
+        // Rescate multi-ítem "con todo" / "with everything" (Opción 1 confirmada por Carlos: marcar needsSalsaChoice en todas las líneas con todo!)
+        const itemHasConTodoOrOnionsOnly =
+          Array.isArray(args.modifiers) &&
+          args.modifiers.some((m) => /\b(?:onions?\s*(?:&|and)\s*cilantro|con\s+todo|cebolla\s+y\s+cilantro)\b/i.test(String(m))) &&
+          !args.modifiers.some((m) => /\b(?:salsa\s+verde|salsa\s+roja|sin\s+salsa|no\s+salsa)\b/i.test(String(m)))
+        if (
+          !/\bnachos?\b/i.test(curItemForRescue) &&
+          !ANY_DRINK_LINE_RE.test(curItemForRescue) &&
+          !/^(?:flan|cheesecake|guacamole|chips|rice|beans|side\s+order)/i.test(normalizeKoreText(curItemForRescue)) &&
+          /\b(?:con\s+todo|with\s+everything|everything\s+on\s+it|all\s+the\s+way|todo\s+incluido)\b/i.test(customerText) &&
+          !/\b(?:salsa\s+verde|salsa\s+roja|green\s+(?:salsa|sauce)|red\s+(?:salsa|sauce)|sin\s+salsa|no\s+salsa)\b/i.test(customerText) &&
+          (totalAddItemActions === 1 || itemHasConTodoOrOnionsOnly)
+        ) {
+          args.modifiers = mergeModifiersUnique(args.modifiers, ['Con Todo'])
         }
 
         // Inferir tier Regular/Super cuando el cliente enumera receta (#605/#609/#724), es sin carne, o hereda 'regular' de familia CON CARNE (Opción 2)
@@ -4182,7 +4613,12 @@ export class KoreOrderBrain {
         const rawItem = String(args.item_name || args.name || '')
         if (!firstFailedToolReply) {
           firstFailedToolReply = this.buildSafeReplyFromToolError(errCode, errMsg, rawItem, args, customerText)
-          if (this.pending) pendingCreatedInTurn = true
+          if (this.pending) {
+            pendingCreatedInTurn = true
+            if (toolName === 'confirm_order' && this.pending.kind === 'salsa_color') {
+              this.pending.confirmAfterResolve = true
+            }
+          }
         }
       } else if (toolName === 'confirm_order') {
         shouldClose = true
@@ -4409,7 +4845,8 @@ export class KoreOrderBrain {
             ? 'How many creamers and sugars would you like?'
             : '¿Cuántas cremas y sobres de azúcar va a querer?'
           : this.nextTailPrompt()
-        reply = `${this.nextAck(this.lang)}, ${combinedSpoken}. ${tailPrompt}`
+        const ackStr = !autoResolvedRegularPrefix ? this.ackForLines(readbackLines, this.lang) : this.nextAck(this.lang)
+        reply = `${ackStr}, ${combinedSpoken}. ${tailPrompt}`
       } else {
         reply = rawLlmReply
       }
@@ -4427,13 +4864,14 @@ export class KoreOrderBrain {
       reply = this.lang === 'en' ? 'Which meat would you like?' : '¿De qué carne?'
     }
 
-    // Cero sermones de 10 s por ruido ASR (`7:25:55` "8 pulgadas" -> "En Tacos Gavilan no vendemos por pulgadas..."):
+    // Cero sermones de 10 s por ruido ASR (`7:25:55` "8 pulgadas"), SIN aplastar respuestas válidas de productos no-menú (09:32 AM Elote)!
     if (
       !hadSuccessfulMutation &&
       !this.pending &&
       !customerAskedQuestion &&
       !shouldClose &&
       !RECAP_TURN_INTRO_RE.test(customerText) &&
+      !/\b(?:no\s+manejamos|no\s+vendemos|no\s+tenemos|don'?t\s+(?:carry|serve|have|sell))\b/i.test(reply) &&
       ((flatActions.length === 0 && (reply.length > 115 || NOISE_SERMON_REPLY_RE.test(reply))) ||
         (hadToolFailure && /\b(?:pulgadas?|inches?|cent[ií]metros?)\b/i.test(customerText)))
     ) {

@@ -122,6 +122,7 @@ export interface PendingClarification {
     | 'high_qty'
     | 'sopes_confirm'
     | 'burrito_confirm'
+    | 'breakfast_burrito'
     | 'dish'
   rawDishName: string
   quantity: number
@@ -131,6 +132,7 @@ export interface PendingClarification {
   modifiers?: string[]
   notes?: string
   tierAskCount?: number
+  confirmAfterResolve?: boolean
   askedAtMs: number
 }
 

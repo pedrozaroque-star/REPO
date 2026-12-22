@@ -50,10 +50,41 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   ask_meat_and_tier_es: '¿De qué carne, y Regular o Super?',
   ask_meat_and_tier_en: 'Which meat, and Regular or Super?',
   silence_nudge_es: 'Tómese su tiempo, cuando guste aquí le escucho.',
+  silence_nudge_en: "Take your time, I'm right here whenever you're ready.",
   handoff_es: 'Permítame un segundito, enseguida le atiende mi compañera.',
   handoff_en: 'One quick second, a team member will be right with you.',
   repeat_es: 'Disculpe, no le escuché bien por el ruido, ¿me lo repite por favor?',
   repeat_en: 'Sorry, I missed that with the outside noise, could you repeat that please?',
+  // v1.5.0 — Top 30 frases reales más frecuentes en #6 LA Central (1 ms RAM, cero espera TTS)
+  hello_es: '¡Hola! Sí le escucho, ¿qué le gustaría ordenar?',
+  hello_en: 'Hi! I can hear you, what can I get for you?',
+  listen_es: 'Sí, dígame, aquí le escucho.',
+  listen_en: "Go ahead, I'm listening.",
+  no_drink_more_es: 'Muy bien, ¿algo más para su orden?',
+  no_drink_more_en: 'No problem, anything else for your order?',
+  ask_coffee_cond_es: '¿Cuántas cremas y sobres de azúcar va a querer?',
+  ask_coffee_cond_en: 'How many creamers and sugars would you like?',
+  ask_driver_es: 'Claro, ¿cuál es el nombre del cliente o el código de la orden en su aplicación?',
+  ask_driver_en: 'Sure! What is the customer name or order code on your delivery app?',
+  empty_order_es: 'Disculpe, aún no tengo platillos anotados — ¿qué le gustaría ordenar?',
+  empty_order_en: "Sorry, I don't have any items on your order yet — what would you like to order?",
+  ask_breakfast_burrito_es: '¿De qué le gustaría su burrito de desayuno: chorizo, jamón, asada, salchicha, a la mexicana o huevo con queso?',
+  ask_breakfast_burrito_en: 'Which breakfast burrito would you like: chorizo, ham, asada, sausage, a la mexicana, or egg and cheese?',
+  ack_1_champ_es: 'Muy bien, 1 champurrado. ¿Algo más?',
+  ack_2_champ_es: 'Muy bien, 2 champurrados. ¿Algo más?',
+  ack_3_champ_es: 'Muy bien, 3 champurrados. ¿Algo más?',
+  ack_1_bur_asada_es: 'Muy bien, 1 burrito regular de asada. ¿Algo más?',
+  ack_1_sbur_asada_es: 'Muy bien, 1 super burrito de asada. ¿Algo más?',
+  ack_1_torta_asada_es: 'Muy bien, 1 torta de asada. ¿Algo más?',
+  ack_2_taco_asada_drink_es: 'Muy bien, 2 tacos de asada. ¿Algo de tomar?',
+  ack_2_taco_asada_more_es: 'Muy bien, 2 tacos de asada. ¿Algo más?',
+  ack_3_taco_asada_drink_es: 'Muy bien, 3 tacos de asada. ¿Algo de tomar?',
+  ack_4_taco_asada_drink_es: 'Muy bien, 4 tacos de asada. ¿Algo de tomar?',
+  ack_1_horch_med_es: 'Muy bien, 1 Horchata mediana. ¿Algo más?',
+  ack_1_horch_lg_es: 'Muy bien, 1 Horchata grande. ¿Algo más?',
+  ack_1_bur_asada_en: 'Got it, 1 regular asada burrito. Anything else?',
+  ack_1_sbur_asada_en: 'Got it, 1 super asada burrito. Anything else?',
+  ack_1_torta_asada_en: 'Got it, 1 asada torta. Anything else?',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -73,11 +104,45 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   ask_meat_and_tier_es: 'es',
   ask_meat_and_tier_en: 'en',
   silence_nudge_es: 'es',
+  silence_nudge_en: 'en',
   handoff_es: 'es',
   handoff_en: 'en',
   repeat_es: 'es',
   repeat_en: 'en',
+  hello_es: 'es',
+  hello_en: 'en',
+  listen_es: 'es',
+  listen_en: 'en',
+  no_drink_more_es: 'es',
+  no_drink_more_en: 'en',
+  ask_coffee_cond_es: 'es',
+  ask_coffee_cond_en: 'en',
+  ask_driver_es: 'es',
+  ask_driver_en: 'en',
+  empty_order_es: 'es',
+  empty_order_en: 'en',
+  ask_breakfast_burrito_es: 'es',
+  ask_breakfast_burrito_en: 'en',
+  ack_1_champ_es: 'es',
+  ack_2_champ_es: 'es',
+  ack_3_champ_es: 'es',
+  ack_1_bur_asada_es: 'es',
+  ack_1_sbur_asada_es: 'es',
+  ack_1_torta_asada_es: 'es',
+  ack_2_taco_asada_drink_es: 'es',
+  ack_2_taco_asada_more_es: 'es',
+  ack_3_taco_asada_drink_es: 'es',
+  ack_4_taco_asada_drink_es: 'es',
+  ack_1_horch_med_es: 'es',
+  ack_1_horch_lg_es: 'es',
+  ack_1_bur_asada_en: 'en',
+  ack_1_sbur_asada_en: 'en',
+  ack_1_torta_asada_en: 'en',
 }
+
+const PREWARMED_KEY_BY_LOWER_TEXT = new Map<string, string>(
+  Object.entries(PREWARMED_CLIPS).map(([k, txt]) => [txt.replace(/\s+/g, ' ').trim().toLowerCase(), k])
+)
 
 export const TTS_PRIMARY_MODEL = 'gemini-3.8-flash-tts'
 export const TTS_FALLBACK_MODEL = 'gemini-3.8-flash-lite-tts'
@@ -97,8 +162,8 @@ const PRE_VERIFY_FLASH_BYTES = 15_360 // 0.32 s @ 24 kHz PCM16 mono (~75 ms wall
 const PRE_VERIFY_LITE_BYTES = 38_400 // 0.80 s estrictos en lite-tts
 const MAX_PRE_VERIFY_BYTES = 48_000 // 1.00 s techo anti-silencio inicial
 const MIN_FEMALE_PITCH_HZ = 148
-const MAX_DYNAMIC_RAM_CLIPS = 180
-const MAX_DYNAMIC_DISK_CLIPS = 120
+const MAX_DYNAMIC_RAM_CLIPS = 240
+const MAX_DYNAMIC_DISK_CLIPS = 180
 const MAX_DYNAMIC_CACHE_CHARS = 240
 const DISK_CACHE_PREFIX = 'kore38b_'
 const LEGACY_KORE38_DISK_PREFIX = 'kore38_'
@@ -733,9 +798,10 @@ export class KoreVoiceSynth {
       return { utteranceId, ttfaMs: -1, fromCache: false, cancelled: false, emittedAudio: false }
     }
 
-    // Ruta 1 (0 ms): Clip pre-calentado oficial en RAM
-    if (opts?.clipKey && this.ramClips.has(opts.clipKey)) {
-      return this.emitBufferedPcm(lane, this.ramClips.get(opts.clipKey)!, myToken, utteranceId, t0)
+    // Ruta 1 (0 ms): Clip pre-calentado oficial en RAM (por clipKey explícito o coincidencia exacta de texto de los 50 clips!)
+    const exactPrewarmKey = opts?.clipKey || PREWARMED_KEY_BY_LOWER_TEXT.get(cleanText.toLowerCase())
+    if (exactPrewarmKey && this.ramClips.has(exactPrewarmKey)) {
+      return this.emitBufferedPcm(lane, this.ramClips.get(exactPrewarmKey)!, myToken, utteranceId, t0)
     }
 
     const lang = inferSpokenLang(cleanText, opts?.lang)
