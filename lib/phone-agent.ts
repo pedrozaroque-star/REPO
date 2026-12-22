@@ -234,7 +234,10 @@
 
 import twilio from 'twilio'
 import { cleanSpokenTicketNumber, validateStoreOrderTicket } from '@/lib/toast-ticket-validator'
-import { createOrUpdateDeliveryArmorPhoneNote } from '@/lib/delivery-armor-phone-notes'
+import {
+  analyzeDeliverySelfServiceIntent,
+  createOrUpdateDeliveryArmorPhoneNote
+} from '@/lib/delivery-armor-phone-notes'
 import {
   createFiestaPlatterCustomPrepAlert,
   createToastPickupTimeChangeAlert,
@@ -385,7 +388,10 @@ export async function rescueUnfulfilledCallbackForCallSid(
     (t) =>
       t?.role === 'tool' &&
       t?.toolName === 'create_manager_callback' &&
-      /"success"\s*:\s*false/i.test(String(t.text || ''))
+      /"success"\s*:\s*false/i.test(String(t.text || '')) &&
+      !/"(?:handledByDeliveryPlatform|routedToDeliveryArmorOnly|missingDeliverySpecificNeed|resolvedAutomatically)"\s*:\s*true/i.test(
+        String(t.text || '')
+      )
   )
   const userJoinedText = tr
     .filter((t) => t?.role === 'user')
@@ -424,72 +430,69 @@ export async function rescueUnfulfilledCallbackForCallSid(
   }
 
   const promisedText = String(promisedAssistantTurn?.text || '')
-  const probeAll = `${userJoinedText} ${promisedText}`
   const normUserAll = normalizeSearchText(userJoinedText)
-  const normProbeAll = normalizeSearchText(probeAll)
   const normPromised = normalizeSearchText(promisedText)
-  const rescuePlatform = /\b(?:doordash|door\s+dash|doradash|dortmund|todash|ordash|gordas|caviar)\b/i.test(normProbeAll)
-    ? 'DOORDASH'
-    : /\b(?:uber\s*eats|uber|postmates)\b/i.test(normProbeAll)
-      ? 'UBER_EATS'
-      : /\b(?:grubhub|grub\s+hub|seamless)\b/i.test(normProbeAll)
-        ? 'GRUBHUB'
-        : /\b(?:toast|tacos\s*gavilan|website|pagina|orden\s+en\s+linea|online\s+order)\b/i.test(normProbeAll)
-          ? 'TOAST_ONLINE'
-          : null
-  const rescuedConds: string[] = []
-  const rescuedMods: string[] = []
-  const addCond = (c: string) => {
-    if (!rescuedConds.includes(c)) rescuedConds.push(c)
-  }
-  const addMod = (m: string) => {
-    if (!rescuedMods.includes(m)) rescuedMods.push(m)
-  }
-  if (/\b(?:frijol(?:es)?\s+de\s+la\s+olla|pot\s+beans|whole\s+(?:pinto\s+)?beans)\b/i.test(normProbeAll)) addCond('Frijoles de la olla')
-  if (/\b(?:salsa\s+verde|green\s+salsa)\b/i.test(normProbeAll)) addCond('Salsa verde')
-  if (/\b(?:salsa\s+roja|red\s+salsa|hot\s+salsa)\b/i.test(normProbeAll)) addCond('Salsa roja')
-  if (!rescuedConds.some((c) => /salsa/i.test(c)) && /\bsalsas?\b/i.test(normProbeAll)) addCond('Salsas')
-  if (/\b(?:limon(?:es)?|limes?|lemons?)\b/i.test(normProbeAll)) addCond('Limones')
-  if (/\b(?:ceboll(?:a|ita)s?\s+(?:asad[ao]s?|frit[ao]s?)|grilled\s+onions?)\b/i.test(normProbeAll)) addCond('Cebollas asadas')
-  else if (/\b(?:cebollas?|onions?)\b/i.test(normProbeAll) && !/\b(?:sin\s+cebolla|no\s+onions?)\b/i.test(normProbeAll)) addCond('Cebolla')
-  if (/\bcilantro\b/i.test(normProbeAll) && !/\b(?:sin\s+cilantro|no\s+cilantro)\b/i.test(normProbeAll)) addCond('Cilantro')
-  if (/\b(?:chiles?\s+asad[ao]s?|jalapenos?\s+asad[ao]s?|grilled\s+jalapenos?)\b/i.test(normProbeAll)) addCond('Chiles asados')
-  else if (/\b(?:jalapenos?|chiles?)\b/i.test(normProbeAll) && !/\b(?:sin\s+jalapeno|sin\s+chile|no\s+jalapeno)\b/i.test(normProbeAll)) addCond('Jalapeños')
-  if (/\b(?:rabanos?|radish(?:es)?)\b/i.test(normProbeAll)) addCond('Rábanos')
-  if (/\b(?:servilletas?|napkins?)\b/i.test(normProbeAll)) addCond('Servilletas')
-  if (/\b(?:cubiertos?|tenedor(?:es)?|cucharas?|utensils?)\b/i.test(normProbeAll)) addCond('Cubiertos')
-  if (/\b(?:popotes?|straws?)\b/i.test(normProbeAll)) addCond('Popotes')
-  if (/\b(?:sin\s+cebolla|no\s+onions?)\b/i.test(normProbeAll)) addMod('Sin cebolla')
-  if (/\b(?:sin\s+cilantro|no\s+cilantro)\b/i.test(normProbeAll)) addMod('Sin cilantro')
-  if (/\b(?:sin\s+queso|no\s+cheese)\b/i.test(normProbeAll)) addMod('Sin queso')
-  if (/\b(?:sin\s+frijol(?:es)?|no\s+beans)\b/i.test(normProbeAll)) addMod('Sin frijoles')
-  if (/\b(?:sin\s+arroz|no\s+rice)\b/i.test(normProbeAll)) addMod('Sin arroz')
-  if (/\b(?:sin\s+crema|no\s+sour\s+cream)\b/i.test(normProbeAll)) addMod('Sin crema')
-  if (/\b(?:sin\s+hielo|no\s+ice)\b/i.test(normProbeAll)) addMod('Sin hielo')
-  if (/\b(?:salsa\s+aparte|salsa\s+on\s+the\s+side)\b/i.test(normProbeAll)) addMod('Salsa aparte')
-  if (/\b(?:tortillas?\s+de\s+harina|flour\s+tortillas?)\b/i.test(normProbeAll)) addMod('Tortillas de harina')
-  if (/\b(?:tortillas?\s+de\s+maiz|corn\s+tortillas?)\b/i.test(normProbeAll)) addMod('Tortillas de maíz')
+  const deliveryIntent = analyzeDeliverySelfServiceIntent(userJoinedText, promisedText)
+  const rescuePlatform = deliveryIntent.platform
+  const rescuedConds = deliveryIntent.condiments
+  const rescuedMods = deliveryIntent.modifications
 
   const promisedKitchenUpdate =
     /\b(?:kitchen|packing\s+(?:team|tablet|note|station|cashier)|cajera\s+de\s+empaque|estacion\s+de\s+empaque|area\s+de\s+empaque|empaque\s+ya\s+tiene|nota\s+(?:de\s+empaque|para\s+(?:agregar|incluir|poner|quitar|modificar))|ya\s+envie\s+la\s+nota|cocina|tableta\s+de\s+empaque|delivery\s+armor)\b/i.test(
       normPromised
     )
-  const isNonKitchenComplaint =
-    /\b(?:falto|faltaron|incomplet\w*|equivocad\w*|missing|wrong\s+(?:order|item|food|bag)|never\s+(?:arrived|delivered)|no\s+llego|desaparecio|refund|reembolso|cancel(?:ar|lation)?|cobro\s+doble|overcharged)\b/i.test(
-      normUserAll
-    )
-  const callerWantsManagerHuman =
-    /\b(?:hablar\s+con\s+(?:alguien|un\s+(?:representante|gerente|encargado|humano|empleado|cajer[oa])|el\s+gerente|la\s+gerente)|speak\s+(?:to|with)\s+(?:someone|a\s+(?:manager|representative|person|human|cashier)|the\s+manager)|need\s+a\s+manager|manager\s+asap|devuelvan\s+la\s+llamada|call\s+me\s+back)\b/i.test(
-      normUserAll
-    )
-  const hasDeliveryPackingCue =
-    rescuedConds.length > 0 ||
-    rescuedMods.length > 0 ||
-    /\b(?:condimento|condiment|nota\s+de\s+empaque|cajera\s+de\s+empaque|packing\s+station|frijol(?:es)?\s+de\s+la\s+olla)\b/i.test(normProbeAll)
+  const isNonKitchenComplaint = deliveryIntent.isPostDeliveryDefectOrStoreIssue
+
+  // v41 Blindaje Delivery Self-Service: NUNCA rescatar al PC del gerente cambios/artículos con costo o cancel/dirección 3P.
+  // Si además pidió condimentos gratis ($0.00), enviar ÚNICAMENTE esos condimentos a Delivery Armor (0 recado gerente).
+  if (
+    !emergency.isEmergency &&
+    deliveryIntent.isThirdPartyDelivery &&
+    !isNonKitchenComplaint &&
+    (deliveryIntent.isPaidItemSwapOrAdd || deliveryIntent.isPlatformOnlyCancelRefundOrAddress)
+  ) {
+    if (rescuedConds.length > 0) {
+      const freeOnlySummary = `[AUTO-RESCATE IA] Agregar ${rescuedConds.join(', ')}`.slice(0, 480)
+      const daRes = await createOrUpdateDeliveryArmorPhoneNote({
+        storeId: Number(callRow.store_id),
+        source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
+        callSid: cleanSid,
+        callId: callRow.id,
+        callbackId: null,
+        platform: rescuePlatform || 'DOORDASH',
+        customerName: resolvedName,
+        orderCode: guardExtract.ticketNumber || null,
+        orderedItemsHint: userJoinedText.slice(0, 220),
+        callerName: resolvedName,
+        callerPhone: resolvedPhone,
+        requestType: 'condiments',
+        noteSummaryEs: freeOnlySummary,
+        requestedCondiments: rescuedConds,
+        itemModifications: [],
+        confirmSaveUnmatched: true
+      }).catch(() => null)
+      if (daRes?.ok) {
+        const platLbl = daRes.matchedOrder?.platform || rescuePlatform || 'Delivery'
+        const refLbl = daRes.matchedOrder?.shortOrderKey || guardExtract.ticketNumber || resolvedName
+        await supabaseAdmin
+          .from('phone_calls')
+          .update({
+            primary_intent: 'condiments_note',
+            summary: `Delivery Armor (${platLbl} ${refLbl}): ${freeOnlySummary}`.slice(0, 320)
+          })
+          .eq('id', callRow.id)
+        return { rescued: true, callbackId: null }
+      }
+    }
+    return { rescued: false }
+  }
+
   const isDeliveryPackingRescue =
     !emergency.isEmergency &&
     !isNonKitchenComplaint &&
-    (promisedKitchenUpdate || (Boolean(rescuePlatform) && hasDeliveryPackingCue))
+    !deliveryIntent.isNonDeliverySpecialCategory &&
+    (deliveryIntent.isFreeCondimentOrNoCostMod ||
+      (promisedKitchenUpdate && (Boolean(rescuePlatform) || rescuedConds.length > 0 || rescuedMods.length > 0)))
 
   const rawBaseSummary = normalizePhoneCallbackReasonToSpanish(guardExtract.summary || userJoinedText.slice(0, 650))
   const cleanArmorBody =
@@ -509,8 +512,8 @@ export async function rescueUnfulfilledCallbackForCallSid(
         ? 'item_modification'
         : 'condiments'
 
-  // Red de seguridad Delivery Armor: si es una nota pura de condimentos/ajuste de Delivery, enviarla directo a la tableta
-  if (isDeliveryPackingRescue && !callerWantsManagerHuman) {
+  // v41 Red de seguridad Delivery Armor: toda nota de condimentos/ajuste sin costo de Delivery va DIRECTO y SOLO a la tableta
+  if (isDeliveryPackingRescue) {
     const daRes = await createOrUpdateDeliveryArmorPhoneNote({
       storeId: Number(callRow.store_id),
       source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
@@ -542,7 +545,11 @@ export async function rescueUnfulfilledCallbackForCallSid(
         .eq('id', callRow.id)
       return { rescued: true, callbackId: null }
     }
-    if (daRes?.outcome === 'ALREADY_DELIVERED' || daRes?.outcome === 'PAID_ITEM_CHANGE_BLOCKED') {
+    if (
+      daRes?.outcome === 'ALREADY_DELIVERED' ||
+      daRes?.outcome === 'PAID_ITEM_CHANGE_BLOCKED' ||
+      daRes?.outcome === 'ALREADY_PREPARED_NO_ITEM_MOD'
+    ) {
       return { rescued: false }
     }
   }

@@ -15,6 +15,21 @@
  *   WebSocket puente `dsp.ts` <-> `BidiGenerateContent` (`gemini-3.8-live`) -> tools live -> `phone_calls` / `phone_callback_requests`.
  *
  * @notes
+ * - v41 (2026-12-22, Blindaje Delivery Self-Service — Cero Recados al Gerente por Modificaciones/Condimentos/Artículos con Costo):
+ *   1) Agrega clasificador unificado `analyzeBridgeDeliverySelfServiceIntent` + `detectBridgePaidDeliverySwapOrAdd` (cubre swaps
+ *      contrastivos tipo "two Asada Burritos, not a torta", lados pagados como arroz/frijoles refritos/horchata/queso extra, y
+ *      cancelaciones/reembolsos/cambios de dirección exclusivos de DoorDash/Uber Eats/Grubhub, sin falsos positivos en "sin arroz",
+ *      "frijoles de la olla" o recuento de orden).
+ *   2) Compuertas duras en `create_manager_callback`: Regla A bloquea cambios/productos pagados y cancel/reembolso/dirección 3P
+ *      (`handledByDeliveryPlatform: true`, 0 recados en PC); Regla B redirige automáticamente condimentos gratis y ajustes sin costo
+ *      directo a `postBridgeDeliveryArmorPhoneNote` (`callbackId: null`, `routedToDeliveryArmorOnly: true`, 0 recados en PC);
+ *      Regla C pide aclaración en 1 frase antes de escalar peticiones vagas de delivery ("help with my DoorDash order") vía
+ *      `bridgeVagueDeliveryAttempts`. Ninguna de estas respuestas activa `hadRejectedCallbackAttempt`.
+ *   3) Blindaje en `performDeterministicCallbackRescue`: jamás rescata a la PC del gerente swaps/artículos pagados ni cancelaciones
+ *      3P (si además pidieron condimentos gratis como salsas, envía SOLO los condimentos gratis a Delivery Armor) y enruta toda nota
+ *      de condimentos/ajuste sin costo exclusivamente a Delivery Armor.
+ *   4) Actualiza prompt y esquemas de herramientas (arroz/frijoles refritos = con costo $2.49; frijoles de la olla = cortesía $0;
+ *      re-invocar `send_delivery_armor_order_note` con `confirm_save_unmatched: true` tras `NOT_FOUND` si el cliente confirma).
  * - v39 (2026-12-22, Blindaje Total Alertas Telefónicas -> Tableta Delivery Armor):
  *   1) Separa el flujo de `send_delivery_armor_order_note` del flujo de `create_manager_callback` (quita "o nota de empaque"
  *      de `callerIdGuidanceLine` y `create_manager_callback`, prohíbe decir "ya envié la nota / la cajera de empaque ya tiene la nota"
@@ -2648,10 +2663,21 @@ function detectBridgeDeliveryPlatformFromText(rawText: string): "DOORDASH" | "UB
   return null
 }
 
+function foldBridgePreserveClauses(raw: string): string {
+  return String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['’`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
 function extractBridgeRescueCondimentsAndMods(rawText: string): {
   condiments: string[]
   modifications: string[]
 } {
+  const clauseNorm = foldBridgePreserveClauses(rawText)
   const norm = normalizeSearch(rawText)
   const conds: string[] = []
   const mods: string[] = []
@@ -2662,35 +2688,336 @@ function extractBridgeRescueCondimentsAndMods(rawText: string): {
     if (!mods.includes(label)) mods.push(label)
   }
 
-  if (/\b(?:frijol(?:es)?\s+de\s+la\s+olla|pot\s+beans|whole\s+(?:pinto\s+)?beans)\b/i.test(norm)) addCond("Frijoles de la olla")
-  if (/\b(?:salsa\s+verde|green\s+salsa)\b/i.test(norm)) addCond("Salsa verde")
-  if (/\b(?:salsa\s+roja|red\s+salsa|hot\s+salsa)\b/i.test(norm)) addCond("Salsa roja")
-  if (!conds.some((c) => /salsa/i.test(c)) && /\bsalsas?\b/i.test(norm)) addCond("Salsas")
-  if (/\b(?:limon(?:es)?|limes?|lemons?)\b/i.test(norm)) addCond("Limones")
-  if (/\b(?:ceboll(?:a|ita)s?\s+(?:asad[ao]s?|frit[ao]s?)|grilled\s+onions?)\b/i.test(norm)) addCond("Cebollas asadas")
-  else if (/\b(?:cebollas?|onions?)\b/i.test(norm) && !/\b(?:sin\s+cebolla|no\s+onions?)\b/i.test(norm)) addCond("Cebolla")
-  if (/\bcilantro\b/i.test(norm) && !/\b(?:sin\s+cilantro|no\s+cilantro)\b/i.test(norm)) addCond("Cilantro")
-  if (/\b(?:chiles?\s+asad[ao]s?|jalapenos?\s+asad[ao]s?|grilled\s+jalapenos?)\b/i.test(norm)) addCond("Chiles asados")
-  else if (/\b(?:jalapenos?|chiles?)\b/i.test(norm) && !/\b(?:sin\s+jalapeno|sin\s+chile|no\s+jalapeno)\b/i.test(norm)) addCond("Jalapeños")
-  if (/\b(?:rabanos?|radish(?:es)?)\b/i.test(norm)) addCond("Rábanos")
-  if (/\b(?:servilletas?|napkins?)\b/i.test(norm)) addCond("Servilletas")
-  if (/\b(?:cubiertos?|tenedor(?:es)?|cucharas?|utensils?|forks?|spoons?)\b/i.test(norm)) addCond("Cubiertos")
-  if (/\b(?:popotes?|straws?)\b/i.test(norm)) addCond("Popotes")
+  const COND_NOUN_GROUP =
+    "(?:ceboll(?:a|ita)s?(?:\\s+(?:asad[ao]s?|frit[ao]s?))?|onions?|grilled\\s+onions?|cilantro|salsas?(?:\\s+(?:roja|verde|red|green|picante|hot))?|(?:red|green|hot)\\s+(?:salsa|sauce)s?|chiles?(?:\\s+asad[ao]s?)?|jalapenos?(?:\\s+asad[ao]s?)?|grilled\\s+jalapenos?|limon(?:es)?|limes?|lemons?|rabanos?|radish(?:es)?|frijol(?:es)?(?:\\s+de\\s+la\\s+olla)?|(?:whole\\s+(?:pinto\\s+)?|pot\\s+)?beans)"
+  const negatedCondRe = new RegExp(
+    `\\b(?:sin|no|without|hold(?:\\s+the)?|skip(?:\\s+the)?|quitar(?:\\s+(?:el|la|los|las))?|remove(?:\\s+the)?)\\s+(?:(?:el|la|los|las|the)\\s+)?${COND_NOUN_GROUP}(?:\\s*(?:,|\\by\\b|\\be\\b|\\bni\\b|\\bor\\b|\\band\\b)\\s*(?:(?:sin|no)\\s+)?${COND_NOUN_GROUP}){0,3}\\b`,
+    "gi"
+  )
+  const positiveProbe = clauseNorm.replace(negatedCondRe, " ")
 
-  if (/\b(?:sin\s+cebolla|no\s+onions?)\b/i.test(norm)) addMod("Sin cebolla")
-  if (/\b(?:sin\s+cilantro|no\s+cilantro)\b/i.test(norm)) addMod("Sin cilantro")
-  if (/\b(?:sin\s+queso|no\s+cheese)\b/i.test(norm)) addMod("Sin queso")
-  if (/\b(?:sin\s+frijol(?:es)?|no\s+beans)\b/i.test(norm)) addMod("Sin frijoles")
-  if (/\b(?:sin\s+arroz|no\s+rice)\b/i.test(norm)) addMod("Sin arroz")
-  if (/\b(?:sin\s+crema|no\s+sour\s+cream)\b/i.test(norm)) addMod("Sin crema")
-  if (/\b(?:sin\s+hielo|no\s+ice)\b/i.test(norm)) addMod("Sin hielo")
+  if (/\b(?:frijol(?:es)?\s+de\s+la\s+olla|pot\s+beans|whole\s+(?:pinto\s+)?beans)\b/i.test(positiveProbe)) addCond("Frijoles de la olla")
+  const hasGreenAndRedSauce =
+    /\b(?:(?:green|verde)\s+(?:and|y|or|o)\s+(?:red|roja)|(?:red|roja)\s+(?:and|y|or|o)\s+(?:green|verde))\s+(?:salsas?|sauces?)\b/i.test(
+      positiveProbe
+    ) ||
+    /\bsalsas?\s+(?:(?:roja\s+(?:y|o)\s+verde)|(?:verde\s+(?:y|o)\s+roja))\b/i.test(positiveProbe)
+  if (hasGreenAndRedSauce) {
+    addCond("Salsa verde")
+    addCond("Salsa roja")
+  } else {
+    if (/\b(?:salsa\s+verde|green\s+(?:salsa|sauce)s?|verde\s+sauce)\b/i.test(positiveProbe)) addCond("Salsa verde")
+    if (/\b(?:salsa\s+roja|red\s+(?:salsa|sauce)s?|hot\s+(?:salsa|sauce)s?)\b/i.test(positiveProbe)) addCond("Salsa roja")
+  }
+  if (!conds.some((c) => /salsa/i.test(c)) && /\b(?:salsas?|hot\s+sauce)\b/i.test(positiveProbe)) addCond("Salsas")
+  if (/\b(?:limon(?:es)?|limes?|lemons?)\b/i.test(positiveProbe)) addCond("Limones")
+
+  const hasGrilledOnions = /\b(?:ceboll(?:a|ita)s?\s+(?:asad[ao]s?|frit[ao]s?)|grilled\s+onions?)\b/i.test(positiveProbe)
+  if (hasGrilledOnions) addCond("Cebollas asadas")
+  const hasRawOnion = !hasGrilledOnions && /\b(?:cebollas?|onions?)\b/i.test(positiveProbe)
+  const hasCilantro = /\bcilantro\b/i.test(positiveProbe)
+  if (hasRawOnion && hasCilantro) {
+    addCond("Cebolla y cilantro")
+  } else {
+    if (hasRawOnion) addCond("Cebolla")
+    if (hasCilantro) addCond("Cilantro")
+  }
+
+  if (/\b(?:chiles?\s+asad[ao]s?|jalapenos?\s+asad[ao]s?|grilled\s+jalapenos?)\b/i.test(positiveProbe)) addCond("Chiles asados")
+  else if (/\b(?:jalapenos?|chiles?)\b/i.test(positiveProbe)) addCond("Jalapeños")
+  if (/\b(?:rabanos?|radish(?:es)?)\b/i.test(positiveProbe)) addCond("Rábanos")
+  if (/\b(?:servilletas?|napkins?)\b/i.test(positiveProbe)) addCond("Servilletas")
+  if (/\b(?:cubiertos?|tenedor(?:es)?|cucharas?|utensils?|forks?|spoons?)\b/i.test(positiveProbe)) addCond("Cubiertos")
+  if (/\b(?:popotes?|straws?)\b/i.test(positiveProbe)) addCond("Popotes")
+
+  const rem =
+    "(?:sin|no|without|quitar(?:le|me)?|quita(?:le)?|no\\s+le\\s+pong(?:an|as|a)|remove|take\\s+off|hold|leave\\s+off)\\s+(?:(?:el|la|los|las|the)\\s+)?"
+  if (new RegExp(`\\b${rem}(?:cebollas?|onions?)\\b`, "i").test(norm)) addMod("Sin cebolla")
+  if (
+    new RegExp(`\\b${rem}cilantro\\b`, "i").test(norm) ||
+    /\b(?:sin|no|without|quitar(?:le|me)?|remove|hold)\s+(?:(?:la|el|the)\s+)?(?:cebollas?|onions?)\s+(?:ni|y|or|and)\s+(?:(?:el|the)\s+)?cilantro\b/i.test(norm)
+  ) addMod("Sin cilantro")
+  if (new RegExp(`\\b${rem}(?:queso|cheese)\\b`, "i").test(norm)) addMod("Sin queso")
+  if (new RegExp(`\\b${rem}(?:frijol(?:es)?|beans)\\b`, "i").test(norm)) addMod("Sin frijoles")
+  if (new RegExp(`\\b${rem}(?:arroz|rice)\\b`, "i").test(norm)) addMod("Sin arroz")
+  if (new RegExp(`\\b${rem}(?:crema|sour\\s*cream)\\b`, "i").test(norm)) addMod("Sin crema")
+  if (new RegExp(`\\b${rem}(?:guacamole|aguacate|avocado)\\b`, "i").test(norm)) addMod("Sin guacamole")
+  if (new RegExp(`\\b${rem}(?:lechuga|lettuce)\\b`, "i").test(norm)) addMod("Sin lechuga")
+  if (new RegExp(`\\b${rem}(?:tomate|tomato(?:es)?)\\b`, "i").test(norm)) addMod("Sin tomate")
+  if (new RegExp(`\\b${rem}(?:mayonesa|mayo(?:nnaise)?)\\b`, "i").test(norm)) addMod("Sin mayonesa")
+  if (new RegExp(`\\b${rem}(?:hielo|ice)\\b`, "i").test(norm) || /\b(?:poco\s+hielo|light\s+ice)\b/i.test(norm)) addMod("Sin hielo")
   if (/\b(?:salsa\s+aparte|salsa\s+on\s+the\s+side)\b/i.test(norm)) addMod("Salsa aparte")
   if (/\b(?:tortillas?\s+de\s+harina|flour\s+tortillas?)\b/i.test(norm)) addMod("Tortillas de harina")
   if (/\b(?:tortillas?\s+de\s+maiz|corn\s+tortillas?)\b/i.test(norm)) addMod("Tortillas de maíz")
+  if (/\b(?:mitad\s+y\s+mitad|half\s+and\s+half|mitad\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas))\b/i.test(norm)) addMod("Mitad y mitad")
+  if (/\b(?:partid[oa]\s+en\s+dos|cut\s+in\s+half)\b/i.test(norm)) addMod("Partido en dos")
+  if (/\b(?:bien\s+dorad[oa]|extra\s+crispy|tortilla\s+dorada|carne\s+dorada)\b/i.test(norm)) addMod("Bien dorado")
   if (/\b(?:adentro|dentro\s+del?\s+(?:burrito|taco|sope|torta|quesadilla)|inside\s+(?:my|the)\s+(?:burrito|taco|sope|torta|quesadilla))\b/i.test(norm)) {
     addMod("Verdura/salsa adentro del platillo")
   }
+  const MEAT_GROUP = "(asada|al\\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa)"
+  const formatMeatLabel = (rawMeat: string) => {
+    const m = rawMeat.trim().toLowerCase()
+    if (m === "chicken") return "Pollo"
+    if (m === "al pastor") return "Pastor"
+    return m.charAt(0).toUpperCase() + m.slice(1)
+  }
+  const meatSwapDirect = norm.match(
+    new RegExp(
+      `\\b(?:cambiar(?:le|me)?|cambia|change|switch|swap|hacerl[oa]|make\\s+it)\\s+(?:(?:la|el|mi|the|my)\\s+)?(?:(?:carne|meat|burrito|taco|torta|quesadilla|mulita|sope|plato)\\s+)?(?:(?:regular|super)\\s+)?(?:(?:de|from|of)\\s+${MEAT_GROUP}\\s+)?(?:a|por|para|to|for|into|with)\\s+(?:(?:un|una|uno|a|an|the)\\s+)?(?:(?:burrito|taco|torta|quesadilla|mulita|sope|plato)\\s+)?(?:de\\s+)?${MEAT_GROUP}\\b`,
+      "i"
+    )
+  )
+  const meatSwapInstead = !meatSwapDirect
+    ? norm.match(
+        new RegExp(
+          `\\b(?:en\\s+vez\\s+de|en\\s+lugar\\s+de|instead\\s+of)\\s+(?:(?:carne\\s+)?(?:de\\s+)?)?${MEAT_GROUP}\\b[^.?!|;]{0,35}\\b${MEAT_GROUP}\\b`,
+          "i"
+        )
+      )
+    : null
+  if (meatSwapDirect && meatSwapDirect[2]) {
+    addMod(`Cambiar carne a ${formatMeatLabel(meatSwapDirect[2])}`)
+  } else if (meatSwapInstead && meatSwapInstead[2]) {
+    addMod(`Cambiar carne a ${formatMeatLabel(meatSwapInstead[2])}`)
+  } else if (/\b(?:cambiar(?:le|me)?|cambia|change|switch|swap)\s+(?:(?:la|the|de)\s+)?(?:carne|meat)\b/i.test(norm)) {
+    addMod("Cambio de carne (mismo platillo)")
+  }
   return { condiments: conds, modifications: mods }
+}
+
+const BRIDGE_DISH_SWAP_FAMILIES_GLOBAL_RE =
+  /(?:taco\s+plates?|fiesta\s+platters?|burritos?|tacos?|platos?|plates?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|charolas?|aguas?\s+frescas?|horchatas?|jamaicas?|tamarindos?|champurrados?|flan(?:es)?|cheesecakes?|sodas?|bebidas?|drinks?)/g
+
+function normalizeBridgeDishSwapFamily(d: string): string {
+  if (/taco\s+plate/.test(d)) return "taco_plate"
+  if (/^taco/.test(d)) return "taco"
+  if (/^burrito/.test(d)) return "burrito"
+  if (/^plato|^plate/.test(d)) return "plate"
+  if (/^quesadilla/.test(d)) return "quesadilla"
+  if (/^mulita/.test(d)) return "mulita"
+  if (/^torta/.test(d)) return "torta"
+  if (/^sope/.test(d)) return "sope"
+  if (/^nacho/.test(d)) return "nachos"
+  if (/fiesta|charola/.test(d)) return "platter"
+  if (/agua|horchata|jamaica|tamarindo|champurrado|soda|bebida|drink/.test(d)) return "drink"
+  if (/flan|cheesecake/.test(d)) return "dessert"
+  return d
+}
+
+function detectBridgePaidDeliverySwapOrAdd(rawText: string): {
+  isPaidDishSwap: boolean
+  isPaidUpgradeOrAdd: boolean
+  isPaidItemSwapOrAdd: boolean
+  isThirdPartyPickupAuth: boolean
+} {
+  const flat = normalizeSearch(rawText).replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim()
+  const clauseRaw = foldBridgePreserveClauses(rawText)
+  if (!flat) {
+    return { isPaidDishSwap: false, isPaidUpgradeOrAdd: false, isPaidItemSwapOrAdd: false, isThirdPartyPickupAuth: false }
+  }
+
+  const isThirdPartyPickupAuth =
+    /\b(?:va\s+a\s+recoger|pasara\s+a\s+recoger|viene\s+a\s+recoger|recogera|recoge\s+(?:la\s+orden|el\s+pedido|por\s+mi)|autoriz(?:a|o|ado|ada|ando|acion)|recoleccion\s+por\s+(?:tercero|familiar)|tercero\s+autorizado|will\s+pick\s*up|picking\s+up\s+(?:for|my)|authorized\s+to\s+pick\s*up|my\s+(?:son|daughter|husband|wife|brother|sister|friend|partner)\s+(?:is\s+|will\s+)?pick(?:ing)?\s*up|mi\s+(?:hijo|hija|esposo|esposa|hermano|hermana|mama|papa|primo|prima|amigo|amiga|pareja))\b/.test(
+      flat
+    )
+
+  let isPaidDishSwap = false
+  const checkDishPair = (leftSeg: string, rightSeg: string, allowRegularToSuperUpgrade: boolean) => {
+    const leftMatches = leftSeg.match(BRIDGE_DISH_SWAP_FAMILIES_GLOBAL_RE) || []
+    const rightMatches = rightSeg.match(BRIDGE_DISH_SWAP_FAMILIES_GLOBAL_RE) || []
+    const leftDish = leftMatches.length > 0 ? leftMatches[leftMatches.length - 1] : ""
+    const rightDish = rightMatches.length > 0 ? rightMatches[0] : ""
+    if (!leftDish || !rightDish) return false
+    if (normalizeBridgeDishSwapFamily(leftDish) !== normalizeBridgeDishSwapFamily(rightDish)) return true
+    if (allowRegularToSuperUpgrade && !/\bsuper\b/.test(leftSeg) && /\bsuper\b/.test(rightSeg)) return true
+    const MEAT_TOKEN_RE = /\b(?:asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|carne)\b/
+    const MEATLESS_CHEAPER_RE = /\b(?:solo\s+queso|de\s+queso|queso|cheese|frijol(?:es)?|beans|bean\s+and\s+cheese|beans\s+cheese)\b/
+    if (allowRegularToSuperUpgrade && MEATLESS_CHEAPER_RE.test(leftSeg) && !MEAT_TOKEN_RE.test(leftSeg) && MEAT_TOKEN_RE.test(rightSeg)) return true
+    return false
+  }
+
+  const explicitSwapRe =
+    /\b(?:cambiar|cambia|cambiame|change|swap|switch|replace|convertir|convert)\s+(?:(?:my|the|mi|la)\s+(?:order|orden|item|platillo)\s+)?(?:(?:from|de)\s+)?(?:el\s+|la\s+|los\s+|las\s+|un\s+|una\s+|my\s+|the\s+|one\s+|two\s+|three\s+|\d+\s+|a\s+|an\s+)?([a-z0-9\s]{2,42}?)\s+(?:por|a|para|to|for|into|with)\s+(?:un\s+|una\s+|unos\s+|unas\s+|el\s+|la\s+|a\s+|an\s+|the\s+|one\s+|two\s+|three\s+|\d+\s+)?([a-z0-9\s]{2,42})\b/g
+  for (const m of flat.matchAll(explicitSwapRe)) {
+    if (checkDishPair(m[1].trim(), m[2].trim(), true)) {
+      isPaidDishSwap = true
+      break
+    }
+  }
+
+  if (!isPaidDishSwap) {
+    const insteadSwapRe =
+      /\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of)\s+(?:el\s+|la\s+|un\s+|una\s+|the\s+|a\s+|an\s+|one\s+)?([a-z0-9\s]{2,42}?)\s+(?:quiere|quiero|poner|pon|dar|make\s+it|wants?|give\s+me|send|i\s+want|it\s+should\s+be|supposed\s+to\s+be)?\s*(?:un\s+|una\s+|unos\s+|unas\s+|el\s+|la\s+|a\s+|an\s+|the\s+|one\s+|two\s+|three\s+|\d+\s+)?([a-z0-9\s]{2,42})\b/g
+    for (const m of flat.matchAll(insteadSwapRe)) {
+      if (checkDishPair(m[1].trim(), m[2].trim(), true)) {
+        isPaidDishSwap = true
+        break
+      }
+    }
+  }
+
+  if (!isPaidDishSwap) {
+    const contrastiveSwapRe =
+      /\b([a-z0-9\s]{2,44}?)\s+(?:not\s+(?:a|an|the|one|my)|y\s+no\s+(?:un|una|el|la)|no\s+(?:un|una)\s+)\s*([a-z0-9\s]{2,34})\b/g
+    for (const m of flat.matchAll(contrastiveSwapRe)) {
+      if (checkDishPair(m[1].trim(), m[2].trim(), false)) {
+        isPaidDishSwap = true
+        break
+      }
+    }
+  }
+
+  let isPaidUpgradeOrAdd = false
+  if (!isThirdPartyPickupAuth) {
+    const clauses = clauseRaw
+      .split(/[.?!|;]+/)
+      .map((c) => c.trim())
+      .filter(Boolean)
+
+    const UPGRADE_SUPER_RE =
+      /\b(?:hacerl[oa]\s+super|cambiar(?:l[oa])?\s+a\s+super|subir(?:l[oa])?\s+a\s+super|upgrade\s+(?:to\s+)?(?:a\s+)?super|make\s+(?:it|my\s+\w+|the\s+\w+)\s+(?:a\s+)?super)\b/
+    const PAID_EXTRA_DIRECT_RE =
+      /\b(?:extra|doble|double|more|mas)\s+(?:carne|meat|asada|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|queso|cheese|guacamole|guac|aguacate|avocado|crema|sour\s+cream|arroz|rice|frijol(?:es)?\s+(?:refritos?|molidos?)|refried\s+beans|tortillas?)\b/
+    const PAID_ADD_DIRECT_RE =
+      /\b(?:agregar(?:le|me)?|anadir(?:le|me)?|sumar(?:le|me)?|incluir(?:le|me)?|poner(?:le|me)?|add|also\s+(?:add|get|want)|throw\s+in|tambien\s+(?:agregar|anadir|poner|quiero))\s+(?:(?:me|us|in|on|to\s+(?:my|the)\s+order)\s+)?(?:un|una|unos|unas|dos|tres|cuatro|\d+|a|an|one|two|three|four|some|another|more|extra|side\s+of|orden\s+de|un\s+lado\s+de|un\s+vaso\s+de)?\s*(?:super\s+|regular\s+|large\s+|medium\s+|grande\s+|median[oa]\s+)?(?:burritos?|tacos?|tortas?|quesadillas?|mulitas?|sopes?|platos?|plates?|nachos?|bebidas?|drinks?|horchatas?|jamaicas?|tamarindos?|aguas?\s+frescas?|sodas?|cokes?|sprites?|champurrados?|cafes?(?:\s+de\s+olla)?|coffees?|flan(?:es)?|cheesecakes?|arroz|rice|guacamole|guac|queso|cheese|crema|sour\s+cream|frijol(?:es)?\s+(?:refritos?|molidos?)|refried\s+beans|tortillas?\s+extra|docena\s+de\s+tortillas?)\b/
+    const PAID_LIST_SIDE_OR_DRINK_RE =
+      /\b(?:extra|add|agregar(?:le|me)?|anadir(?:le|me)?|incluir(?:le|me)?|also\s+add)\b[^.?!|;]{0,75}(?:,|(?:\band\b|\by\b))\s*(?:extra\s+|a\s+|an\s+|un\s+|una\s+|some\s+|side\s+of\s+|lado\s+de\s+)?(?:arroz|rice|refried\s+beans|frijol(?:es)?\s+(?:refritos?|molidos?)|guacamole|guac|queso|cheese|sour\s+cream|crema|horchata|jamaica|tamarindo|champurrado|flan|cheesecake|coke|sprite|soda|bebida|drink)\b/
+    const EXPLICIT_PAID_SIDE_RE =
+      /\b(?:side\s+of\s+(?:rice|beans|refried\s+beans|guacamole|cheese|meat|carne)|(?:un\s+)?lado\s+de\s+(?:arroz|frijol(?:es)?\s+(?:refritos?|molidos?)|guacamole|queso|carne)|orden\s+de\s+(?:arroz|frijol(?:es)?|tortillas?|carne))\b/
+
+    for (const clause of clauses) {
+      const clauseNoNeg = clause.replace(
+        /\b(?:sin|no|without|quitar(?:le|me)?|quita(?:le)?|no\s+le\s+pong(?:an|as|a)|remove|take\s+off|hold|leave\s+off)\s+(?:(?:el|la|los|las|the)\s+)?(?:arroz|rice|frijol(?:es)?|beans|queso|cheese|guacamole|aguacate|crema|sour\s+cream|tortillas?)\b/g,
+        " "
+      )
+      const isPureOrderRecap =
+        /^\s*(?:i\s+(?:just\s+)?ordered|my\s+order\s+(?:is|has|was)|pedi|ordene|mi\s+orden\s+(?:es|tiene))\b/.test(clauseNoNeg) &&
+        !/\b(?:add|extra|agregar|anadir|incluir|cambiar|change|swap|upgrade|super)\b/.test(clauseNoNeg)
+      if (isPureOrderRecap) continue
+
+      const clauseWithoutPotBeans = clauseNoNeg.replace(
+        /\b(?:frijol(?:es)?\s+de\s+la\s+olla|whole\s+(?:pinto\s+)?beans|pot\s+beans)\b/g,
+        " "
+      )
+      if (
+        UPGRADE_SUPER_RE.test(clauseWithoutPotBeans) ||
+        PAID_EXTRA_DIRECT_RE.test(clauseWithoutPotBeans) ||
+        PAID_ADD_DIRECT_RE.test(clauseWithoutPotBeans) ||
+        PAID_LIST_SIDE_OR_DRINK_RE.test(clauseWithoutPotBeans) ||
+        EXPLICIT_PAID_SIDE_RE.test(clauseWithoutPotBeans)
+      ) {
+        isPaidUpgradeOrAdd = true
+        break
+      }
+    }
+  }
+
+  const effectivePaidSwap = !isThirdPartyPickupAuth && isPaidDishSwap
+  return {
+    isPaidDishSwap: effectivePaidSwap,
+    isPaidUpgradeOrAdd,
+    isPaidItemSwapOrAdd: effectivePaidSwap || isPaidUpgradeOrAdd,
+    isThirdPartyPickupAuth
+  }
+}
+
+function analyzeBridgeDeliverySelfServiceIntent(
+  userText: string,
+  reasonSummary = "",
+  reasonCategory = ""
+): {
+  platform: "DOORDASH" | "UBER_EATS" | "GRUBHUB" | "TOAST_ONLINE" | null
+  isThirdPartyDelivery: boolean
+  isPaidDishSwap: boolean
+  isPaidUpgradeOrAdd: boolean
+  isPaidItemSwapOrAdd: boolean
+  isThirdPartyPickupAuth: boolean
+  isPlatformOnlyCancelRefundOrAddress: boolean
+  isPostDeliveryDefectOrStoreIssue: boolean
+  isFreeCondimentOrNoCostMod: boolean
+  isVagueDeliveryRequest: boolean
+  isNonDeliverySpecialCategory: boolean
+  condiments: string[]
+  modifications: string[]
+} {
+  const combined = `${userText || ""} ${reasonSummary || ""}`.trim()
+  const userNorm = normalizeSearch(userText)
+  const combinedNorm = normalizeSearch(combined)
+  const normCat = String(reasonCategory || "").trim().toLowerCase()
+
+  const platform = detectBridgeDeliveryPlatformFromText(combined)
+  const isThirdPartyDelivery = platform === "DOORDASH" || platform === "UBER_EATS" || platform === "GRUBHUB"
+  const extracted = extractBridgeRescueCondimentsAndMods(combined)
+
+  const isPostDeliveryDefectOrStoreIssue =
+    /\b(?:me\s+(?:dieron|entregaron|mandaron|enviaron)|they\s+gave\s+me|gave\s+me\s+(?:a|an|the\s+wrong)|received\s+(?:the\s+wrong|a\s+wrong|incomplete)|got\s+(?:the\s+)?wrong|arrived\s+(?:wrong|cold|missing|incomplete)|llego\s+(?:mal|fria|frio|incomplet[oa]|equivocad[oa]|sin)|no\s+llego|never\s+(?:arrived|delivered|got\s+my)|driver\s+(?:never|stole|cancelled|left)|repartidor\s+(?:nunca|robo|no\s+llego)|falto|faltaron|incomplet[oa]|missing\s+(?:my|the|a|an|two|three|\d+|items?|food|tacos?|burritos?|drinks?|salsas?|horchata|quesadilla|mulita|torta|plate|order)|forgot\s+(?:my|the|to\s+(?:put|give|include))|no\s+(?:venia|vinieron|traia|trajeron|pusieron|me\s+dieron)|didnt\s+(?:get|receive|come\s+with|include)|cabello|pelo|hair|crudo|raw|quemad[oa]|burned|spoiled|echad[oa]\s+a\s+perder|stale|food\s+poisoning|intoxicacion|cobro\s+doble|double\s+charged|overcharged|store\s+(?:showing|says)\s+closed|aparece\s+cerrad[oa]|muestra\s+cerrad[oa])\b/i.test(
+      userNorm || combinedNorm
+    )
+
+  const paid = isPostDeliveryDefectOrStoreIssue
+    ? { isPaidDishSwap: false, isPaidUpgradeOrAdd: false, isPaidItemSwapOrAdd: false, isThirdPartyPickupAuth: false }
+    : detectBridgePaidDeliverySwapOrAdd(combined)
+
+  const isPlatformOnlyCancelRefundOrAddress =
+    isThirdPartyDelivery &&
+    !isPostDeliveryDefectOrStoreIssue &&
+    /\b(?:cancel(?:ar|lar|lation)?\s+(?:my|the|mi|la|el|this|esta|este)?\s*(?:order|orden|pedido|doordash|uber|grubhub|delivery)|quiero\s+cancelar|need\s+to\s+cancel|want\s+to\s+cancel|wrong\s+(?:delivery\s+)?address|change\s+(?:my|the)\s+(?:delivery\s+)?address|cambiar\s+(?:la\s+)?direccion(?:\s+de\s+entrega)?|direccion\s+(?:equivocada|incorrecta|mal)|update\s+(?:my|the)\s+address|quiero\s+(?:un\s+)?reembolso|want\s+a\s+refund|get\s+a\s+refund|request\s+a\s+refund|pedir\s+(?:un\s+)?reembolso)\b/i.test(
+      combinedNorm
+    )
+
+  const isNonDeliverySpecialCategory =
+    ["safety_emergency", "food_safety", "catering_lead", "wrong_store_order", "lost_item", "employee_callout", "vendor_arrival"].includes(
+      normCat
+    ) ||
+    /\b(?:catering|fiesta\s+platter|party\s+tray|charola|wrong\s+store|wrong\s+location|sucursal\s+equivocada|otra\s+sucursal|olvide\s+mi|left\s+my\s+(?:wallet|keys|phone|purse)|soy\s+emplead[oa]|my\s+shift|proveedor|vendor)\b/i.test(
+      combinedNorm
+    )
+
+  const hasFreePackingCue =
+    extracted.condiments.length > 0 ||
+    extracted.modifications.length > 0 ||
+    paid.isThirdPartyPickupAuth ||
+    /\b(?:condimento|condiment|nota\s+de\s+empaque|cajera\s+de\s+empaque|packing\s+station|frijol(?:es)?\s+de\s+la\s+olla)\b/i.test(
+      combinedNorm
+    )
+
+  const isFreeCondimentOrNoCostMod =
+    Boolean(platform) &&
+    !isPostDeliveryDefectOrStoreIssue &&
+    !paid.isPaidItemSwapOrAdd &&
+    !isPlatformOnlyCancelRefundOrAddress &&
+    !isNonDeliverySpecialCategory &&
+    hasFreePackingCue
+
+  const hasConcreteNonSelfServiceDeliveryReason =
+    isPostDeliveryDefectOrStoreIssue ||
+    isNonDeliverySpecialCategory ||
+    /\b(?:driver\s+(?:is\s+)?(?:waiting|delayed|late|still\s+hasnt)|repartidor\s+(?:esperando|tardando|no\s+ha\s+llegado)|waiting\s+(?:over|for)\s+(?:30|40|45|50|60|an\s+hour)|lleva\s+(?:mas\s+de\s+)?(?:30|40|45|50|60|una\s+hora)|retraso|delayed\s+order|order\s+is\s+late|picking\s+up\s+(?:later|earlier)|cambiar\s+(?:la\s+)?hora\s+de\s+recoleccion|alergia|allergy|allergic)\b/i.test(
+      combinedNorm
+    )
+
+  const isVagueDeliveryRequest =
+    isThirdPartyDelivery &&
+    !isPostDeliveryDefectOrStoreIssue &&
+    !paid.isPaidItemSwapOrAdd &&
+    !isPlatformOnlyCancelRefundOrAddress &&
+    !isFreeCondimentOrNoCostMod &&
+    !isNonDeliverySpecialCategory &&
+    !hasConcreteNonSelfServiceDeliveryReason
+
+  return {
+    platform,
+    isThirdPartyDelivery,
+    ...paid,
+    isPlatformOnlyCancelRefundOrAddress,
+    isPostDeliveryDefectOrStoreIssue,
+    isFreeCondimentOrNoCostMod,
+    isVagueDeliveryRequest,
+    isNonDeliverySpecialCategory,
+    condiments: extracted.condiments,
+    modifications: extracted.modifications
+  }
 }
 
 function isVagueOrderDraftSegment(seg: string): boolean {
@@ -3305,7 +3632,7 @@ const LIVE_TOOL_DECLARATIONS = [
     name: "send_delivery_armor_order_note",
     behavior: "BLOCKING",
     description:
-      "Envía una ALERTA PARPADEANTE en tiempo real a la tableta de empaque Delivery Armor de la sucursal para que la cajera que está empacando una orden de DoorDash, Uber Eats, Grubhub o Tacos Gavilan Online agregue condimentos gratuitos (salsas, chiles, limones, cebollas, servilletas, cubiertos) o aplique una modificación sin costo a un platillo (ej. sin queso, sin cebolla, sin cilantro, sin crema, salsa aparte, tortillas de harina/maíz). PROHIBIDO usarla para agregar comida o bebidas con costo extra. ANTES de invocarla, pide al cliente: (1) plataforma (DoorDash, Uber Eats, Grubhub u Online), (2) nombre como aparece en su orden, (3) código de orden de la app o 1–2 platillos que pidió para identificarla con precisión, y (4) qué condimentos gratuitos o qué modificación sin costo y en qué platillo desea. Si después agrega otro condimento o cambio, VUELVE A INVOCARLA para actualizar la alerta.",
+      "Envía una ALERTA PARPADEANTE en tiempo real a la tableta de empaque Delivery Armor de la sucursal para que la cajera que está empacando una orden de DoorDash, Uber Eats, Grubhub o Tacos Gavilan Online agregue condimentos gratuitos ($0.00: salsas roja/verde, chiles, limones, cebollas, rábanos, servilletas, cubiertos, vasito cortesía de frijoles de la olla) o aplique una modificación sin costo a un platillo (ej. sin queso, sin cebolla, sin cilantro, sin crema, sin arroz, sin frijol, salsa aparte, tortillas de harina/maíz). PROHIBIDO usarla para cambiar platillos por otros distintos ni agregar comida, bebidas o lados con costo (arroz $2.49, frijoles refritos $2.49, queso extra, guacamole, horchata). Si devuelve NOT_FOUND y el cliente confirma que la acaba de poner o pide guardarla igual, VUELVE A INVOCARLA con confirm_save_unmatched=true ANTES de confirmarle. Si después agrega otro condimento o cambio, VUELVE A INVOCARLA para actualizar la alerta.",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -3461,7 +3788,7 @@ const LIVE_TOOL_DECLARATIONS = [
     name: "create_manager_callback",
     behavior: "BLOCKING",
     description:
-      "Registra o ACTUALIZA un Recado Prioritario para el Gerente en la pantalla de la sucursal (NO usar para condimentos gratis ni ajustes sin costo en órdenes de DoorDash/Uber Eats/Grubhub/Online: para eso usa EXCLUSIVAMENTE send_delivery_armor_order_note). Antes de llamarlo, conoce el detalle/cambio concreto del cliente, confirma su nombre y confirma si usamos el número del que llama ('CALLER_ID') u otro de 10 dígitos (en reclamos en tienda/Drive-Thru también ticket VALIDADO con validate_order_ticket o SIN TICKET + fecha). OBLIGATORIO: si después de crear el recado el cliente agrega cualquier detalle nuevo (ej. 'sin queso', 'Taco Plate', código o aclaración), VUELVE A INVOCAR esta herramienta con el reason_summary completo en español ANTES de decirle que ya lo agregaste.",
+      "Registra o ACTUALIZA un Recado Prioritario para el Gerente en la pantalla de la sucursal (PROHIBIDO usarla para modificar órdenes de DoorDash/Uber Eats/Grubhub/Online, agregar/editar condimentos gratis -> usa EXCLUSIVAMENTE send_delivery_armor_order_note, ni para cambiar/agregar productos con costo, arroz/frijoles refritos, cancelaciones, reembolsos o cambios de dirección en delivery -> todo eso se hace directo en Ayuda de su app de delivery). Si un cliente de delivery pide gerente sin decir aún qué necesita, pregúntale primero qué necesita con su orden. Antes de llamarlo, conoce el detalle concreto, confirma su nombre y confirma si usamos el número del que llama ('CALLER_ID') u otro de 10 dígitos (en reclamos en tienda/Drive-Thru también ticket VALIDADO con validate_order_ticket o SIN TICKET + fecha). OBLIGATORIO: si después de crear el recado el cliente agrega cualquier detalle nuevo, VUELVE A INVOCAR esta herramienta con el reason_summary completo en español ANTES de confirmarle.",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -3848,8 +4175,8 @@ async function buildBridgeSystemPromptAndData(
     `   - **PROHIBIDO ABSOLUTAMENTE** decir 'connect you with the manager', 'To connect you with...', 'Para comunicarte con el/la gerente', 'transferir la llamada', 'canalizarte' ni dar el teléfono de esta misma tienda (${store.phone}) al que YA está llamando. Di SIEMPRE: 'Para enviar una alerta prioritaria al gerente en turno...' / 'To send a priority alert to the manager on duty...'. Aclara que esta línea no transfiere directo al mostrador y que enviarás una **alerta prioritaria** con \`create_manager_callback\` (\`reason_summary\` SIEMPRE EN ESPAÑOL). **JAMÁS** digas 'ya envié la alerta / notifiqué al gerente' sin haber invocado \`create_manager_callback\` exitosamente primero!`,
     callerIdGuidanceLine,
     `   - **ESCAPE SIN BUCLES (REGLA DE 2 INTENTOS + CERO RE-PREGUNTAS DE NOMBRE)**: Si el cliente ya dio su nombre en la llamada, **JAMÁS vuelvas a pedírselo**. Si el cliente pide hablar con una persona/representante/gerente **2 veces** o dice 'I do not consent to AI' / 'no quiero hablar con un robot', o ya dio su nombre y confirmó teléfono, **NO lo interrogues más**: registra de inmediato \`create_manager_callback\` con el motivo que ya mencionó. Si da un teléfono alterno de menos de 10 dígitos, pídele repetir los 10 dígitos completos (**PROHIBIDO** completar o inventar un 10.º dígito!). Si DESPUÉS de guardar el cliente agrega un dato operativo nuevo, **VUELVE A INVOCAR \`create_manager_callback\` PRIMERO**.`,
-    `   - **CONDIMENTOS GRATIS, MODIFICACIÓN SIN COSTO Y RECOLECCIÓN POR FAMILIAR EN DOORDASH / UBER EATS / GRUBHUB / ONLINE**: **(a) En \`IN_KITCHEN\` (PREPARACIÓN)** se permite **quitar ingredientes sin costo del MISMO platillo** (ej. sin frijol en el burrito, sin queso, sin cebolla, sin cilantro, sin arroz, sin crema, sin hielo, salsa aparte, tortillas de harina/maíz) **Y** **agregar/editar condimentos gratis** (salsas roja/verde, chiles, limones, cebollas, rábanos, servilletas, vasito cortesía de frijoles de la olla $0); **(b) En \`READY\` / \`PACKED_AND_SEALED\`** ya NO se pueden modificar ingredientes de cocina ni hielo en bebidas ya servidas, SOLO condimentos gratis de estación de empaque; **(c) AUTORIZACIÓN DE RECOLECCIÓN POR FAMILIAR/TERCERO**: si el cliente avisa que su hijo, esposa o familiar pasará a recoger su orden y menciona los platillos SOLO para identificarla, **NO lo rechaces como comida pagada** — envía la nota de autorización en vivo con \`send_delivery_armor_order_note\` (\`request_type: 'other'\`). **PROHIBIDO cambiar un platillo por otro distinto o más caro (Burrito->Taco Plate), subir a Super o agregar tacos/burritos/bebidas pagadas (como horchata, sodas o tacos extra)** — **RECHÁZALO EN EL PRIMER TURNO DE INMEDIATO SIN pedir plataforma, nombre ni código de orden**, explicando amablemente que por teléfono no podemos cobrar ni añadir artículos con costo y que pueden agregarlo en Ayuda/Help de su app o hacer un pedido adicional. **SIEMPRE escribe \`item_modifications\` en ESPAÑOL** y sin entradas vacías como 'sin modificaciones'. **JAMÁS** digas que una orden ya 'está lista y confirmada' cuando \`send_delivery_armor_order_note\` solo devolvió \`SENT_TO_TABLET\`. **⚠️ REGLA ANTI-ALUCINACIÓN OBLIGATORIA (CERO NOTAS FANTASMA)**: Para notas de condimentos o ajustes de delivery **NO pidas confirmar teléfono de contacto ni uses \`create_manager_callback\`** (el Caller ID se envía solo). En cuanto el cliente ya dijo **plataforma + nombre en la orden + condimentos o ajuste sin costo** (código o platillos son opcionales si ya dio el nombre), **INVOCA DE INMEDIATO \`send_delivery_armor_order_note\` EN SILENCIO EN ESE MISMO TURNO** (\`replace_condiments: true\` al editar). **ESTÁ ESTRICTAMENTE PROHIBIDO** decir 'ya envié la nota', 'la cajera de empaque ya tiene la nota' ni 'I've sent that update to the kitchen/packing' SIN haber ejecutado primero \`send_delivery_armor_order_note\` y recibido su respuesta real!`,
-    `   - **Uber/DoorDash/Grubhub (estatus, app muestra cerrado, retrasos y reembolsos)**: para estatus invoca \`validate_order_ticket\` (pasa el nombre en \`customer_name\` y el código/número en \`ticket_or_order_number\` — JAMÁS pongas un nombre de persona en \`ticket_or_order_number\`). Si \`validate_order_ticket\` indica que la orden **Ya fue entregada**, dilo de inmediato y NO pidas condimentos. Si el cliente reporta que **Uber Eats o DoorDash muestra la tienda cerrada estando abierta**, ofrécele de inmediato ordenar en **tacosgavilan.com** (delivery vía order.online o pickup) y ofrece enviar una alerta prioritaria al gerente para revisar la tableta de la plataforma. Cambios con costo, dirección, cancelaciones o reembolsos van en **Ayuda (Help)** de su app; retrasos largos esperando repartidor -> \`create_manager_callback\` (\`reason_category: 'delivery_issue'\`).`,
+    `   - **SELF-SERVICE DELIVERY (DOORDASH / UBER EATS / GRUBHUB / ONLINE — KORE RESUELVE 100% SOLA, CERO RECADOS AL GERENTE)**: **PROHIBIDO usar \`create_manager_callback\`** para modificar órdenes, agregar/editar condimentos gratis o cambiar/agregar productos con costo en delivery. **(a) En \`IN_KITCHEN\` (PREPARACIÓN)** se permite **quitar/ajustar ingredientes sin costo del MISMO platillo** (sin arroz, sin frijol, sin queso, sin cebolla, sin cilantro, sin crema, sin hielo, salsa aparte, tortillas de harina/maíz, partido en dos), **cambiar la carne por otra carne del mismo precio en el MISMO platillo** (ej. Burrito Regular de Asada -> Pastor/Pollo o mitad y mitad a $0.00; NUNCA de Queso/Frijol sin carne a carne ni de Regular a Super porque cuesta más) **Y** **agregar/editar condimentos gratis ($0.00)** (salsas roja/verde, chiles, limones, cebollas, rábanos, servilletas, vasito cortesía de frijoles de la olla $0); **(b) En \`READY\` / \`PACKED_AND_SEALED\`** ya NO se modifican ingredientes de cocina, SOLO condimentos gratis aparte en empaque (si pidió cebolla/cilantro/salsa adentro, el sistema los envía automáticamente aparte en la misma llamada — CERO recado al gerente); **(c) AUTORIZACIÓN DE RECOLECCIÓN POR FAMILIAR/TERCERO**: envía la nota en vivo con \`send_delivery_armor_order_note\` (\`request_type: 'other'\`). **ARTÍCULOS Y CAMBIOS CON COSTO (PROHIBIDO ESCALAR AL GERENTE)**: cambiar un platillo por otro distinto (ej. Torta->Super Burrito / "two Asada Burritos, not a torta"), subir Regular a Super, o agregar comida, bebidas o lados con costo (**arroz / side of rice $2.49**, **frijoles refritos / refried beans $2.49**, queso extra, guacamole, horchata, sodas, tacos/burritos extra) — **RECHÁZALO EN EL PRIMER TURNO SIN crear recado al gerente ni pedir nombre/código**, dirigiendo a **Ayuda (Help)** de su app de delivery o a un pedido aparte (y si además pidió condimentos gratis como salsas o limones, manda SOLO esos condimentos gratis por \`send_delivery_armor_order_note\`). **SIEMPRE escribe \`item_modifications\` en ESPAÑOL**. **⚠️ REGLA ANTI-ALUCINACIÓN (CERO NOTAS FANTASMA)**: Para condimentos o ajustes de delivery **NO pidas confirmar teléfono ni uses \`create_manager_callback\`**. En cuanto tengas **plataforma + nombre en la orden + condimentos/ajuste sin costo**, **INVOCA DE INMEDIATO \`send_delivery_armor_order_note\` EN SILENCIO** (\`replace_condiments: true\` al editar). **Si devuelve \`NOT_FOUND\`** y el cliente confirma que la acaba de poner o pide guardarla igual, **VUELVE A INVOCAR \`send_delivery_armor_order_note\` con \`confirm_save_unmatched: true\`** ANTES de confirmarle. **PROHIBIDO** decir 'ya envié la nota' o 'la cajera ya tiene la nota' sin haber recibido respuesta real de \`send_delivery_armor_order_note\`!`,
+    `   - **Uber/DoorDash/Grubhub (aclarar motivo primero, estatus, app cerrada, retrasos y reembolsos)**: **Si un cliente de DoorDash/Uber Eats/Grubhub pide hablar con un gerente o ayuda con su orden SIN decir todavía qué necesita**, pregunta PRIMERO en 1 frase corta qué necesita (aclarando que si son condimentos gratis o ajustes sin costo tú misma lo mandas directo a cocina/empaque ahorita, y si son cambios con costo se hacen en su app) ANTES de escalar al gerente. Para estatus invoca \`validate_order_ticket\` (nombre en \`customer_name\`, código en \`ticket_or_order_number\` — JAMÁS nombre de persona en \`ticket_or_order_number\`). Si ya fue entregada, dilo y NO pidas condimentos. Si reporta que **Uber Eats o DoorDash muestra la tienda cerrada estando abierta**, ofrece **tacosgavilan.com** y alerta al gerente. Cambios con costo, arroz/frijoles refritos, dirección, cancelaciones o reembolsos van directo en **Ayuda (Help)** de su app (CERO recado al gerente); retrasos largos esperando repartidor -> \`create_manager_callback\` (\`reason_category: 'delivery_issue'\`).`,
     `   - **Cambio de horario en orden Toast / tacosgavilan.com y HORARIO DE APERTURA EN FESTIVOS**: si quiere recoger su pedido más tarde o más temprano, pide nombre, número de orden y la nueva hora exacta e **INVOCA \`request_toast_pickup_time_change\`**. **⚠️ CRÍTICO EN DÍAS FESTIVOS / ANTES DE APERTURA**: si ahorita estamos CERRADOS (ej. Black Friday abrimos 11:00 AM) y el cliente dice que su orden está programada para antes de nuestra apertura (ej. 9:20 AM), **JAMÁS** digas 'no change is needed' / 'no necesita cambio': aclara inmediatamente a qué hora abrimos hoy y ofrece ajustar la hora con \`request_toast_pickup_time_change\` o dejar alerta prioritaria al gerente!`,
     `   - **Sucursal equivocada (ALERTA A LAS 2 SUCURSALES)**: siempre ayuda coordinando ambas tiendas: pregunta (1) en qué sucursal cayó por error (\`paid_store_id\`), (2) en cuál quiere recoger (\`prepare_store_id\`, confirmando entrecalles en Los Ángeles), (3) nombre, orden y teléfono, e **INVOCA \`coordinate_wrong_store_order\`** para mandar alerta 🛑 NO PREPARAR a la tienda equivocada y 🍳 PREPARAR AQUÍ con los platillos pagados a la que quiere el cliente. (En delivery con chofer de Uber/DD/GH aclara que el chofer va a la tienda de su app por lo que conviene cancelar en app si busca entrega a domicilio; para pickup o coordinación igual envía la alerta doble.)`,
     `   - **Fiesta Platters en plataformas (carnes/aguas/tortillas que la app no dejó elegir)**: si en Uber Eats, DoorDash, Grubhub o Online no pudo seleccionar todas las carnes/productos que quiere dentro del total de su paquete (1 sola carne o varias en libras exactas: 15-20=6 lb, 20-25=7.5 lb, 25-30=10 lb, 30-40=12 lb; ej. 12 lb = 4 Asada, 4 Pollo, 4 Pastor), pide plataforma, nombre, código/orden, tamaño y desglose exacto e **INVOCA \`send_fiesta_platter_prep_alert\`** directo a los cocineros en la tableta PREPARADOR.`,
@@ -4368,6 +4695,7 @@ const bridgeToastDayCache = new Map<
 >()
 const bridgeValidatedTicketsPerCall = new Map<string, Set<string>>()
 const bridgeMissingNameAttempts = new Map<string, number>()
+const bridgeVagueDeliveryAttempts = new Map<string, number>()
 
 function cleanBridgeSpokenTicket(rawInput: string): { isNoTicket: boolean; ticketNumber: string; candidates: string[] } {
   const raw = String(rawInput || "").trim()
@@ -5967,50 +6295,20 @@ async function executeLiveTool(params: {
       }
     }
 
-    // Blindaje determinista en vivo contra cambios de platillo con costo (ej. Burrito -> Taco Plate, Regular -> Super, extras pagados)
-    const bridgeModIntent = normalizeSearch([summaryEs, summaryEn || "", ...rawMods].join(" "))
-    const BRIDGE_DISH_FAMILIES_RE =
-      /(?:taco\s+plates?|fiesta\s+platters?|burritos?|tacos?|platos?|plates?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|charolas?|aguas?\s+frescas?|horchatas?|jamaicas?|champurrados?|flan(?:es)?|cheesecakes?|sodas?|bebidas?|drinks?)/
-    const bridgeSwapMatch =
-      bridgeModIntent.match(
-        /\b(?:cambiar|cambia|change|swap|switch|replace|convertir|convert)\s+(?:el\s+|la\s+|los\s+|las\s+|un\s+|una\s+|my\s+|the\s+|one\s+|a\s+)?([a-z0-9\s]{2,36}?)\s+(?:por|a|para|to|for|into|with)\s+(?:un\s+|una\s+|el\s+|la\s+|a\s+|an\s+|the\s+)?([a-z0-9\s]{2,36})\b/
-      ) ||
-      bridgeModIntent.match(
-        /\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of)\s+(?:el\s+|la\s+|un\s+|una\s+|the\s+|a\s+|an\s+)?([a-z0-9\s]{2,36}?)\s+(?:quiere|quiero|poner|pon|dar|make\s+it|wants?|give\s+me|send)?\s*(?:un\s+|una\s+|el\s+|la\s+|a\s+|an\s+|the\s+)?([a-z0-9\s]{2,36})\b/
-      )
-    let bridgePaidDishSwap = false
-    if (bridgeSwapMatch) {
-      const ld = bridgeSwapMatch[1].trim().match(BRIDGE_DISH_FAMILIES_RE)?.[0] || ""
-      const rd = bridgeSwapMatch[2].trim().match(BRIDGE_DISH_FAMILIES_RE)?.[0] || ""
-      const normFam = (d: string) =>
-        /taco\s+plate/.test(d) ? "taco_plate"
-        : /^taco/.test(d) ? "taco"
-        : /^burrito/.test(d) ? "burrito"
-        : /^plato|^plate/.test(d) ? "plate"
-        : /^quesadilla/.test(d) ? "quesadilla"
-        : /^mulita/.test(d) ? "mulita"
-        : /^torta/.test(d) ? "torta"
-        : /^sope/.test(d) ? "sope"
-        : /^nacho/.test(d) ? "nachos"
-        : /fiesta|charola/.test(d) ? "platter"
-        : /agua|horchata|jamaica|champurrado|soda|bebida|drink/.test(d) ? "drink"
-        : /flan|cheesecake/.test(d) ? "dessert"
-        : d
-      if (ld && rd && normFam(ld) !== normFam(rd)) bridgePaidDishSwap = true
-    }
-    const bridgePaidUpgradeOrAdd =
-      /\b(?:hacerlo\s+super|cambiar(?:lo)?\s+a\s+super|upgrade\s+(?:to\s+)?super|make\s+(?:it|the\s+\w+)\s+super|extra\s+(?:carne|meat|asada|pastor|pollo|queso|cheese|guacamole|aguacate|avocado|crema|sour\s+cream|arroz|rice)|(?:agregar|anadir|add)\s+(?:un|una|unos|unas|dos|tres|\d+|a|an|one|two|extra)\s+(?:burrito|taco|torta|quesadilla|mulita|sope|plato|plate|nacho|bebida|drink|horchata|jamaica|champurrado|flan|cheesecake|arroz|rice|guacamole|queso))\b/.test(
-        bridgeModIntent
-      )
-    if (bridgePaidDishSwap || bridgePaidUpgradeOrAdd) {
+    // v41 Blindaje determinista en vivo contra cambios de platillo con costo (ej. Torta -> Super Burrito, "two Asada Burritos, not a torta", Regular -> Super, arroz/frijoles refritos/horchata/extras pagados)
+    const bridgePaidCheck = detectBridgePaidDeliverySwapOrAdd([summaryEs, summaryEn || "", ...rawMods].join(" | "))
+    if (bridgePaidCheck.isPaidItemSwapOrAdd) {
+      const paidMsgEs =
+        "No podemos cambiar un platillo por otro distinto, subir de Regular a Super ni agregar comida, bebidas o lados/extras con costo (como arroz, frijoles refritos, queso extra o guacamole) por teléfono en una orden pagada. Esos cambios deben hacerse directamente en la sección de Ayuda (Help) de tu aplicación de delivery (DoorDash, Uber Eats o Grubhub). NO crees recado al gerente. Por teléfono solo podemos quitar ingredientes sin costo si sigue en preparación o agregar condimentos gratis (salsas, chiles, limones, frijoles de la olla $0, servilletas)."
+      const paidMsgEn =
+        "We cannot swap one dish for a different menu item, upgrade Regular to Super, or add paid food, drinks, or paid sides/extras (such as rice, refried beans, extra cheese, or guacamole) over the phone on an already-paid order. Please make paid item changes or cancellations directly in the Help section of your delivery app (DoorDash, Uber Eats, or Grubhub). Do NOT create a manager callback. By phone we can only remove no-cost ingredients while still in kitchen prep or add free condiments (salsas, jalapeños, limes, complimentary pot beans $0, napkins)."
       return {
         response: {
           ok: false,
           outcome: "PAID_ITEM_CHANGE_BLOCKED",
-          messageEs:
-            "No podemos cambiar un platillo por otro distinto, subir de Regular a Super ni agregar comida, bebidas o extras con costo por teléfono en una orden pagada. Esos cambios deben hacerse directamente en la sección de Ayuda (Help) de tu aplicación de delivery (DoorDash, Uber Eats o Grubhub). Por teléfono solo podemos quitar ingredientes sin costo si sigue en preparación o agregar condimentos gratis (salsas, chiles, limones, servilletas).",
-          messageEn:
-            "We cannot swap one dish for a different menu item, upgrade Regular to Super, or add paid food, drinks, or paid extras over the phone on an already-paid order. Please make paid item changes or cancellations directly in the Help section of your delivery app (DoorDash, Uber Eats, or Grubhub). By phone we can only remove no-cost ingredients while still in kitchen prep or add free condiments (salsas, jalapeños, limes, napkins)."
+          message: lang === "en" ? paidMsgEn : paidMsgEs,
+          messageEs: paidMsgEs,
+          messageEn: paidMsgEn
         },
         shouldEndCall: false,
         hadCallback: false
@@ -6630,6 +6928,190 @@ async function executeLiveTool(params: {
   if (toolName === "create_manager_callback") {
     const combinedEmergencyProbe = `${allUserText || recentUserText || ""} ${toolArgs?.reason_summary || ""}`
     const emergencyCheck = isImmediateSafetyOrHealthEmergency(combinedEmergencyProbe)
+
+    // v41 Blindaje Delivery Self-Service en create_manager_callback (Reglas A, C y B ANTES de pedir teléfono/nombre)
+    const deliveryIntent = analyzeBridgeDeliverySelfServiceIntent(
+      String(allUserText || recentUserText || ""),
+      String(toolArgs?.reason_summary || ""),
+      String(toolArgs?.reason_category || "")
+    )
+
+    // Regla A: Bloqueo duro de cambios/productos con costo, cancelaciones, reembolsos o cambios de dirección en delivery 3P
+    if (
+      !emergencyCheck.isEmergency &&
+      deliveryIntent.isThirdPartyDelivery &&
+      !deliveryIntent.isPostDeliveryDefectOrStoreIssue &&
+      (deliveryIntent.isPaidItemSwapOrAdd || deliveryIntent.isPlatformOnlyCancelRefundOrAddress)
+    ) {
+      const freeHintEs =
+        deliveryIntent.condiments.length > 0
+          ? ` Para los condimentos gratis que también mencionó (${deliveryIntent.condiments.join(", ")}), invoca send_delivery_armor_order_note enviando ÚNICAMENTE esos condimentos gratis.`
+          : ""
+      const freeHintEn =
+        deliveryIntent.condiments.length > 0
+          ? ` For the free condiments they also asked for (${deliveryIntent.condiments.join(", ")}), call send_delivery_armor_order_note with ONLY those free condiments.`
+          : ""
+      const blockMsgEs = `NO crees recado al gerente. En órdenes de DoorDash, Uber Eats o Grubhub, ni la tienda ni el gerente pueden cambiar un platillo por otro distinto, agregar comida/bebidas/lados con costo (como arroz, frijoles refritos, queso extra o guacamole), cancelar, reembolsar ni cambiar la dirección por teléfono. Explícale amablemente al cliente que debe hacerlo directo en la sección de Ayuda (Help) de su aplicación de delivery.${freeHintEs}`
+      const blockMsgEn = `Do NOT create a manager callback. On DoorDash, Uber Eats, or Grubhub orders, neither the store nor the manager can swap one dish for another, add paid food/drinks/sides (such as rice, refried beans, extra cheese, or guacamole), cancel, refund, or change delivery addresses by phone. Politely direct the customer to the Help section of their delivery app.${freeHintEn}`
+      return {
+        response: {
+          ok: false,
+          success: false,
+          handledByDeliveryPlatform: true,
+          outcome: deliveryIntent.isPaidItemSwapOrAdd ? "PAID_ITEM_CHANGE_BLOCKED" : "DELIVERY_PLATFORM_SELF_SERVICE_ONLY",
+          freeCondimentsAlsoDetected: deliveryIntent.condiments,
+          messageEs: blockMsgEs,
+          messageEn: blockMsgEn,
+          message: lang === "en" ? blockMsgEn : blockMsgEs
+        },
+        shouldEndCall: false,
+        hadCallback: false
+      }
+    }
+
+    // Regla C: Si es un cliente de delivery 3P pidiendo gerente/ayuda SIN decir aún qué necesita, preguntar 1 vez antes de escalar
+    if (!emergencyCheck.isEmergency && deliveryIntent.isThirdPartyDelivery && deliveryIntent.isVagueDeliveryRequest) {
+      const priorVague = callSid ? bridgeVagueDeliveryAttempts.get(callSid) || 0 : 0
+      if (priorVague < 1) {
+        if (callSid) {
+          if (bridgeVagueDeliveryAttempts.size > 300) bridgeVagueDeliveryAttempts.clear()
+          bridgeVagueDeliveryAttempts.set(callSid, priorVague + 1)
+        }
+        return {
+          response: {
+            ok: false,
+            success: false,
+            missingDeliverySpecificNeed: true,
+            message:
+              "El cliente llamó por una orden de delivery sin especificar todavía QUÉ necesita. Antes de escalar al gerente en tienda, pregúntale amablemente en 1 frase corta qué necesita con su orden (aclarándole que si son condimentos gratis o ajustes sin costo tú misma lo envías directo a cocina/empaque ahorita, y si son cambios o artículos con costo se hacen directo en su app de delivery)."
+          },
+          shouldEndCall: false,
+          hadCallback: false
+        }
+      }
+    }
+
+    // Regla B: Si son condimentos gratis o modificaciones sin costo en Delivery/Online, enrutar DIRECTO y SOLO a Delivery Armor (0 recados PC)
+    if (!emergencyCheck.isEmergency && deliveryIntent.platform && deliveryIntent.isFreeCondimentOrNoCostMod) {
+      const rawDeliverySpoken = String(toolArgs?.caller_name || "").replace(/\s+/g, " ").trim()
+      const isDeliveryPlaceholder =
+        !rawDeliverySpoken ||
+        rawDeliverySpoken.length < 2 ||
+        /^(cliente|cliente\s+en\s+linea|customer|customer\s+service|valued\s+customer|loyal\s+customer|guest|client|caller(?:\s+\d+)?|unknown|persona|person|representative|representante|manager|gerente|n\/a|na|none|anonymous|anonimo|desconocido|not\s+provided|driver)$/i.test(
+          normalizeSearch(rawDeliverySpoken)
+        )
+      const effectiveDeliveryName =
+        (!isDeliveryPlaceholder ? rawDeliverySpoken : null) ||
+        extractSpokenCallerNameFromTranscript(String(allUserText || recentUserText || "").split(" | ")) ||
+        cleanBridgeCnam(sessionCallerName) ||
+        ""
+      if (!effectiveDeliveryName) {
+        return {
+          response: {
+            ok: false,
+            success: false,
+            missingDeliverySpecificNeed: true,
+            message:
+              "Esto es una nota de condimentos gratis o ajuste sin costo en delivery: NO uses create_manager_callback ni pidas confirmar teléfono. Pide únicamente el nombre como aparece en su orden y ejecuta send_delivery_armor_order_note."
+          },
+          shouldEndCall: false,
+          hadCallback: false
+        }
+      }
+      const preDeliveryTargetId = Number(toolArgs?.target_store_id)
+      const preDeliveryStore =
+        Number.isInteger(preDeliveryTargetId) && preDeliveryTargetId > 0
+          ? stores.find((s) => Number(s.id) === preDeliveryTargetId) || store
+          : store
+      const ownTenPre = new Set([normalizeDigits10(store.phone), normalizeDigits10(config.twilio_phone_number)].filter(Boolean))
+      const rawCidPre = cleanUsTenPhone(callerNumber)
+      const cleanPhonePre = rawCidPre && !ownTenPre.has(normalizeDigits10(rawCidPre)) ? rawCidPre : null
+      let callIdPre: string | null = null
+      if (callSid) {
+        const cRowsPre = await pgSelect(`phone_calls?call_sid=eq.${encodeURIComponent(callSid)}&select=id&limit=1`)
+        callIdPre = cRowsPre[0]?.id ? String(cRowsPre[0].id) : null
+      }
+      const deliverySummaryEs = normalizeCallbackReasonToSpanish(
+        String(toolArgs?.reason_summary || "").trim() ||
+          [
+            deliveryIntent.condiments.length > 0 ? `Condimentos gratis: ${deliveryIntent.condiments.join(", ")}` : "",
+            deliveryIntent.modifications.length > 0 ? `Ajuste: ${deliveryIntent.modifications.join("; ")}` : ""
+          ]
+            .filter(Boolean)
+            .join(" | ")
+      ).slice(0, 480)
+      const reqTypeAuto =
+        deliveryIntent.condiments.length > 0 && deliveryIntent.modifications.length > 0
+          ? "both"
+          : deliveryIntent.modifications.length > 0
+            ? "item_modification"
+            : "condiments"
+      const daAutoRes = await postBridgeDeliveryArmorPhoneNote({
+        storeId: Number(preDeliveryStore.id),
+        callSid,
+        callId: callIdPre,
+        callbackId: null,
+        platform: deliveryIntent.platform,
+        customerName: effectiveDeliveryName,
+        orderCode: toolArgs?.ticket_or_order_number ? String(toolArgs.ticket_or_order_number).trim() : null,
+        orderedItemsHint: String(allUserText || recentUserText || "").slice(0, 220),
+        callerName: effectiveDeliveryName,
+        callerPhone: cleanPhonePre,
+        requestType: reqTypeAuto,
+        noteSummaryEs: deliverySummaryEs,
+        requestedCondiments: deliveryIntent.condiments,
+        itemModifications: deliveryIntent.modifications,
+        confirmSaveUnmatched: true,
+        businessDate: pt.businessDate
+      }).catch(() => null)
+      if (daAutoRes?.ok) {
+        const reqCatAuto = deliveryIntent.modifications.length > 0 ? "delivery_issue" : "condiments_note"
+        if (callSid) {
+          await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+            method: "PATCH",
+            headers: dbHeaders(),
+            body: JSON.stringify({
+              primary_intent: reqCatAuto,
+              summary: `Delivery Armor (${daAutoRes.matchedOrder?.platform || deliveryIntent.platform} ${daAutoRes.matchedOrder?.shortOrderKey || effectiveDeliveryName}): ${deliverySummaryEs}`.slice(0, 320)
+            })
+          }).catch(() => null)
+        }
+        return {
+          response: {
+            ok: true,
+            success: true,
+            routedToDeliveryArmorOnly: true,
+            outcome: daAutoRes.outcome,
+            matchedOrder: daAutoRes.matchedOrder,
+            note: daAutoRes.note,
+            messageEs: daAutoRes.messageEs,
+            messageEn: daAutoRes.messageEn,
+            message: lang === "en" ? daAutoRes.messageEn || daAutoRes.messageEs : daAutoRes.messageEs || daAutoRes.messageEn
+          },
+          shouldEndCall: false,
+          hadCallback: false
+        }
+      }
+      if (
+        daAutoRes?.outcome === "PAID_ITEM_CHANGE_BLOCKED" ||
+        daAutoRes?.outcome === "ALREADY_DELIVERED" ||
+        daAutoRes?.outcome === "ALREADY_PREPARED_NO_ITEM_MOD"
+      ) {
+        return {
+          response: {
+            ok: false,
+            success: false,
+            handledByDeliveryPlatform: true,
+            outcome: daAutoRes.outcome,
+            messageEs: daAutoRes.messageEs,
+            messageEn: daAutoRes.messageEn,
+            message: lang === "en" ? daAutoRes.messageEn || daAutoRes.messageEs : daAutoRes.messageEs || daAutoRes.messageEn
+          },
+          shouldEndCall: false,
+          hadCallback: false
+        }
+      }
+    }
 
     const rawPhone = String(toolArgs?.caller_phone || "").trim()
     const isPhonePlaceholder =
@@ -7607,31 +8089,74 @@ function handleTwilioWebSocket(req: Request): Response {
         promisedNorm
       )
     const probeText = `${combinedUserText} ${rejArgs.reason_summary || ""} ${promisedTurnText}`
-    const probeNorm = normalizeSearch(probeText)
-    const userNorm = normalizeSearch(combinedUserText)
-    const rescuePlatform = detectBridgeDeliveryPlatformFromText(probeText)
-    const rescueExtracted = extractBridgeRescueCondimentsAndMods(probeText)
-    const hasDeliveryPackingCue =
-      rescueExtracted.condiments.length > 0 ||
-      rescueExtracted.modifications.length > 0 ||
-      /\b(?:condimento|condiment|nota\s+de\s+empaque|cajera\s+de\s+empaque|packing\s+station|extra\s+(?:salsa|limon|lime|cebolla|onion|chile|jalapeno)|frijol(?:es)?\s+de\s+la\s+olla)\b/i.test(
-        probeNorm
-      )
-    const isNonKitchenComplaint =
-      /\b(?:falto|faltaron|incomplet[oa]|missing|wrong\s+(?:order|item|food|bag)|equivocad[oa]|never\s+(?:arrived|delivered)|no\s+llego|desaparecio|refund|reembolso|cancel(?:ar|lation)?|cobro\s+doble|overcharged|driver\s+(?:never|stole|cancelled))\b/i.test(
-        userNorm
-      )
-    const callerWantsManagerHuman =
-      /\b(?:hablar\s+con\s+(?:alguien|un\s+(?:representante|gerente|encargado|humano|empleado|cajer[oa])|el\s+gerente|la\s+gerente)|speak\s+(?:to|with)\s+(?:someone|a\s+(?:manager|representative|person|human|cashier)|the\s+manager)|need\s+a\s+manager|manager\s+asap|devuelvan\s+la\s+llamada|call\s+me\s+back)\b/i.test(
-        userNorm
-      )
+    const rescueIntent = analyzeBridgeDeliverySelfServiceIntent(
+      combinedUserText,
+      `${rejArgs.reason_summary || ""} ${promisedTurnText}`,
+      String(rejArgs.reason_category || "")
+    )
+    const rescuePlatform = rescueIntent.platform
+    const rescueExtracted = { condiments: rescueIntent.condiments, modifications: rescueIntent.modifications }
+    const isNonKitchenComplaint = rescueIntent.isPostDeliveryDefectOrStoreIssue
+
+    // v41 Blindaje Delivery Self-Service en Auto-Rescate: JAMÁS crear recado al gerente por swaps/productos con costo ni cancel/dirección 3P.
+    // Si además pidieron condimentos gratis ($0.00), enviar ÚNICAMENTE los condimentos gratis a Delivery Armor (callbackId: null).
+    if (
+      !emergencyCheck.isEmergency &&
+      rescueIntent.isThirdPartyDelivery &&
+      !isNonKitchenComplaint &&
+      (rescueIntent.isPaidItemSwapOrAdd || rescueIntent.isPlatformOnlyCancelRefundOrAddress)
+    ) {
+      if (rescueExtracted.condiments.length > 0) {
+        const reqTargetIdPaid = Number(rejArgs.target_store_id)
+        const destStorePaid =
+          Number.isInteger(reqTargetIdPaid) && reqTargetIdPaid > 0
+            ? bridgeData.stores.find((s: any) => Number(s.id) === reqTargetIdPaid) || storeRef
+            : storeRef
+        const freeOnlySummary = `${rescueTag} Agregar ${rescueExtracted.condiments.join(", ")}`.slice(0, 480)
+        const daFreeRes = await postBridgeDeliveryArmorPhoneNote({
+          storeId: Number(destStorePaid.id),
+          callSid,
+          callId,
+          callbackId: null,
+          platform: rescuePlatform || "DOORDASH",
+          customerName: finalCallerName,
+          orderCode: rejArgs.ticket_or_order_number ? String(rejArgs.ticket_or_order_number).trim() : null,
+          orderedItemsHint: userTexts.filter((t) => !isBridgeTrivialAckOrFarewell(t)).slice(0, 4).join(" | ").slice(0, 220),
+          callerName: finalCallerName,
+          callerPhone: finalPhone,
+          requestType: "condiments",
+          requestedCondiments: rescueExtracted.condiments,
+          itemModifications: [],
+          noteSummaryEs: freeOnlySummary,
+          confirmSaveUnmatched: true,
+          businessDate: ptNow.businessDate
+        }).catch(() => null)
+        if (daFreeRes?.ok) {
+          hadDeliveryArmor = true
+          const platLbl = String(daFreeRes.matchedOrder?.platform || rescuePlatform || "Delivery")
+          const refLbl = String(daFreeRes.matchedOrder?.shortOrderKey || finalCallerName)
+          latestDeliveryNoteSummary = `Delivery Armor (${platLbl} ${refLbl}): ${freeOnlySummary}`.slice(0, 320)
+          latestIntent = "condiments_note"
+          await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+            method: "PATCH",
+            headers: dbHeaders(),
+            body: JSON.stringify({ primary_intent: "condiments_note", summary: latestDeliveryNoteSummary })
+          }).catch(() => null)
+          return true
+        }
+      }
+      return false
+    }
+
     const baseInferredCat = emergencyCheck.isEmergency && emergencyCheck.category
       ? emergencyCheck.category
       : inferBridgeCallbackCategory(String(rejArgs.reason_category || ""), probeText)
     const isDeliveryPackingRescue =
       !emergencyCheck.isEmergency &&
       !isNonKitchenComplaint &&
-      (promisedKitchenUpdate || (Boolean(rescuePlatform) && hasDeliveryPackingCue))
+      !rescueIntent.isNonDeliverySpecialCategory &&
+      (rescueIntent.isFreeCondimentOrNoCostMod ||
+        (promisedKitchenUpdate && (Boolean(rescuePlatform) || rescueExtracted.condiments.length > 0 || rescueExtracted.modifications.length > 0)))
     const inferredCat =
       isDeliveryPackingRescue && (baseInferredCat === "other" || baseInferredCat === "delivery_issue")
         ? "condiments_note"
@@ -7678,9 +8203,8 @@ function handleTwilioWebSocket(req: Request): Response {
           ? "item_modification"
           : "condiments"
 
-    // v39: Si es una nota pura de condimentos/ajuste de Delivery (sin solicitud de hablar con gerente ni queja/emergencia),
-    // enviar DIRECTO y AWAITED a la tableta Delivery Armor (sin crear recado ruidoso de gerente).
-    if (isDeliveryPackingRescue && !callerWantsManagerHuman) {
+    // v41: Toda nota de condimentos/ajuste sin costo de Delivery va DIRECTO y SOLO a la tableta Delivery Armor (0 recados gerente).
+    if (isDeliveryPackingRescue) {
       const daRes = await postBridgeDeliveryArmorPhoneNote({
         storeId: Number(destStore.id),
         callSid,
@@ -7716,7 +8240,11 @@ function handleTwilioWebSocket(req: Request): Response {
         }).catch(() => null)
         return true
       }
-      if (daRes?.outcome === "ALREADY_DELIVERED" || daRes?.outcome === "PAID_ITEM_CHANGE_BLOCKED") {
+      if (
+        daRes?.outcome === "ALREADY_DELIVERED" ||
+        daRes?.outcome === "PAID_ITEM_CHANGE_BLOCKED" ||
+        daRes?.outcome === "ALREADY_PREPARED_NO_ITEM_MOD"
+      ) {
         return false
       }
     }
@@ -8051,6 +8579,7 @@ function handleTwilioWebSocket(req: Request): Response {
 
     bridgeValidatedTicketsPerCall.delete(callSid)
     bridgeMissingNameAttempts.delete(callSid)
+    bridgeVagueDeliveryAttempts.delete(callSid)
   }
 
   const persistCallSnapshot = (isFinal: boolean): Promise<void> => {
@@ -8468,7 +8997,21 @@ function handleTwilioWebSocket(req: Request): Response {
                 latestCallbackTicket = execRes.callbackMeta.ticket
                 latestIntent = execRes.callbackMeta.category
               }
-            } else if (tName === "create_manager_callback" && !execRes.response?.resolvedAutomatically) {
+            } else if (tName === "create_manager_callback" && execRes.response?.routedToDeliveryArmorOnly) {
+              hadDeliveryArmor = true
+              callbackToolCalledInTurn = true
+              hadRejectedCallbackAttempt = false
+              const platLbl = String(execRes.response?.matchedOrder?.platform || "Delivery")
+              const refLbl = String(execRes.response?.matchedOrder?.shortOrderKey || tArgs?.caller_name || "")
+              const noteTxt = String(execRes.response?.note?.noteSummaryEs || tArgs?.reason_summary || "").trim()
+              latestDeliveryNoteSummary = `Delivery Armor (${platLbl} ${refLbl}): ${noteTxt || "Nota enviada a empaque"}`.slice(0, 320)
+              latestIntent = "condiments_note"
+            } else if (
+              tName === "create_manager_callback" &&
+              !execRes.response?.resolvedAutomatically &&
+              !execRes.response?.handledByDeliveryPlatform &&
+              !execRes.response?.missingDeliverySpecificNeed
+            ) {
               hadRejectedCallbackAttempt = true
               lastRejectedCallbackArgs = tArgs
             }
