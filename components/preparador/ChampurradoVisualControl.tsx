@@ -903,13 +903,14 @@ export function ChampurradoMasterPanel({
             : t('champurradoMaestro.nBags', { count: opt })
         const optMin = minutesByBags[opt]
 
-        let btnStyle =
-          'text-[#5C574F] hover:text-[#171614] dark:text-[#9CA3AF] dark:hover:text-[#F5F2EB]'
+        let btnStyle = isSafeGreen
+          ? 'bg-white text-[#171614] border border-[#D8D0C2] hover:bg-[#FAF8F4] dark:bg-[#181A1F] dark:text-[#F5F2EB] dark:border-[#343944] dark:hover:bg-[#23272F]'
+          : 'text-[#5C574F] hover:text-[#171614] dark:text-[#9CA3AF] dark:hover:text-[#F5F2EB]'
         if (isLocked) {
           btnStyle = 'opacity-45 cursor-not-allowed text-[#787167] dark:text-[#6B7280]'
         } else if (isSelected) {
           btnStyle = isSafeGreen
-            ? 'bg-white text-[#171614] border-2 border-[#171614] shadow-2xs dark:bg-[#F5F2EB] dark:text-[#111214] dark:border-white'
+            ? 'bg-[#E8F0FE] text-[#1E3A8A] border-2 border-[#2563EB] shadow-2xs dark:bg-[#142442] dark:text-[#93C5FD] dark:border-[#3B82F6]'
             : 'bg-[#FEF3C7] text-[#92400E] border-2 border-[#D97706] dark:bg-[#33230B] dark:text-[#FCD34D] dark:border-[#F59E0B]'
         }
 
@@ -1111,7 +1112,7 @@ export function ChampurradoMasterPanel({
                     void onStartBoiling(selectedBags)
                   })}
                   style={{ fontSize: 'clamp(0.9rem, 1.25vw, 1.22rem)' }}
-                  className="h-10 lg:h-11 2xl:h-12 rounded-xl border border-b-[3px] bg-[#FAF8F4] hover:bg-[#F3EFE7] border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614] dark:bg-[#23272F] dark:hover:bg-[#2C313B] dark:border-[#343944] dark:border-b-[#090A0C] dark:text-[#F5F2EB] font-black uppercase flex items-center justify-center gap-2 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50"
+                  className="h-11 lg:h-12 2xl:h-[52px] rounded-xl border border-[#3B82F6] border-b-[4px] border-b-[#172554] bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-black uppercase flex items-center justify-center gap-2 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50"
                 >
                   {mutating ? (
                     <Loader2 className="w-4 h-4 lg:w-5 lg:h-5 animate-spin shrink-0" />

@@ -1563,9 +1563,9 @@ export function evaluateChampurradoVisualDirective(
   if (potCapacityBags < 2) baseLockedByCapacity.push(2)
   if (potCapacityBags < 3) baseLockedByCapacity.push(3)
 
-  const closingLockedOptions: ChampurradoBagBatchOption[] = Array.from(
-    new Set<ChampurradoBagBatchOption>([...baseLockedByCapacity, 2, 3])
-  )
+  // En ventana de cierre el sistema recomienda automáticamente solo 1 Bolsa (o NO PREPARAR MÁS),
+  // pero mantiene 1/2/3 Bolsas siempre libres para preparación manual (salvo límite físico de olla).
+  const closingLockedOptions: ChampurradoBagBatchOption[] = [...baseLockedByCapacity]
 
   const maxPotWholeBags = clampNum(Math.floor(potCapacityBags), 1, 3) as ChampurradoBagBatchOption
 
