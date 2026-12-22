@@ -1065,8 +1065,8 @@ const PHRASE_REWRITES: Array<[RegExp, string]> = [
   ],
   [/\bhuevos?\s+rancheros?\s+plates?\b/g, 'huevos rancheros'],
   [/(?<!taco )\bplates?\b/g, 'plato'],
-  [/\b(?:solo|puro|pura|nomas|nada mas|all|just|only) carne asada\b/g, 'meat only asada'],
-  [/\b(?:solo|puro|pura|nomas|nada mas|all|just|only) (?:carne|meat)\b/g, 'meat only'],
+  [/\b(?:solo|solamente|puro|pura|nomas|nada\s+mas|all|just|only)\s+(?:the\s+|la\s+)?carne\s+asada\b/g, 'meat only asada'],
+  [/\b(?:solo|solamente|puro|pura|nomas|nada\s+mas|all|just|only)\s+(?:the\s+|la\s+)?(?:carne|meat)\b/g, 'meat only'],
   [/\bcarne asada\b/g, 'asada'],
   [/\bal\s*pastor\b/g, 'pastor'],
   [/\b(?:cheese\s+nachos?|nachos?\s+(?:de\s+|solo\s+|con\s+solo\s+)?queso)\b/g, 'super nachos no carne'],
@@ -1101,7 +1101,7 @@ const PHRASE_REWRITES: Array<[RegExp, string]> = [
     'half flour corn'
   ],
   [/\b(?:carne\s+bien\s+(?:dorad[ao]s?|asad[ao]s?)|bien\s+(?:dorad[ao]s?|asad[ao]s?)\s+la\s+carne|extra\s+grilled|(?:crispy|extra\s+crispy|well\s+done)\s+meat)\b/g, 'carne dorada'],
-  [/\b(?:tortillas?\s+bien\s+dorad[ao]s?|crispy\s+tortillas?)\b/g, 'tortilla dorada'],
+  [/\b(?:tortillas?\s+bien\s+dorad[ao]s?|crispy\s+tortillas?|(?:grill(?:ed)?|toast(?:ed)?)\s+(?:that\s+|the\s+|my\s+)?(?:burritos?|quesadillas?|mulitas?|tortillas?)|(?:burritos?|quesadillas?|mulitas?)\s+(?:bien\s+)?(?:dorad[ao]s?|grilled|toasted)|dorar\s+(?:el\s+|la\s+|ese\s+|esa\s+)?(?:burrito|quesadilla|mulita|tortilla))\b/g, 'tortilla dorada'],
   [/\b(?:pan\s+bien\s+dorad[ao]s?|teleras?\s+(?:bien\s+)?dorad[ao]s?|toasted\s+(?:bun|roll))\b/g, 'pan dorado'],
   [/\btoasted\s+bread\b/g, 'pan tostado'],
   [/\b(?:(?:partid[oa]s?|partir(?:lo|la|los|las)?|cortad[oa]s?|cortar(?:lo|la|los|las)?)\s+(?:en\s+(?:dos|2)|(?:a|por)\s+(?:la\s+)?mitad)|cut\s+in\s+(?:half|two|2)|split\s+in\s+(?:half|two|2))\b/g, 'partido en dos'],
@@ -2922,6 +2922,10 @@ function resolveModifiers(
         )
       if (isSopeItemForQueso && mentionsQuesoFresco) {
         const normTurnForQf = normalizeKoreText(String(modOpts?.customerTurnText || ''))
+        // Si el cliente solo dijo "con queso" / "with cheese" sin pedir "queso fresco" (confirmando el Cotija incluido del sope, #25), no inyectar nota espuria "Con Queso Fresco"
+        if (normTurnForQf && !/\b(?:queso\s+fresco|fresh\s+cheese)\b/.test(normTurnForQf)) {
+          continue
+        }
         const wantsReplaceCotija =
           /\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of|cambiar|cambio|switch|swap|sin\s+(?:queso\s+)?cotija|no\s+(?:cotija\s+)?cheese|no\s+cotija)\b/.test(
             `${normInitialRest} ${normTurnForQf}`
@@ -6244,15 +6248,18 @@ function extractInlinePrepModifiersFromItemName(rawItemQuery: string): {
     q = q.replace(/\b(?:por\s+dentro|adentro|dentro|inside)\b/gi, ' ')
   }
 
-  // Ej. "sope de asada dorado" / "sope de carnitas bien dorado" / "torta de asada dorada" / "tacos de pastor doraditos"
-  if (/\b(?:(?:bien\s+)?dorad(?:o|os|a|as|ito|itos|ita|itas)|crispy)\b/i.test(q)) {
+  // Ej. "sope de asada dorado" / "torta de asada dorada" / "burrito dorado / grilled burrito" (-> Tortilla Dorada, #8 Toast #1063) / "tacos doraditos"
+  if (/\b(?:(?:bien\s+)?dorad(?:o|os|a|as|ito|itos|ita|itas)|crispy|grilled|toasted)\b/i.test(q)) {
     if (/\bsopes?\b/i.test(q)) {
       addPrep('Sope Dorado')
-      q = q.replace(/\b(?:(?:bien\s+)?dorad(?:o|os|a|as|ito|itos|ita|itas)|crispy)\b/gi, ' ')
+      q = q.replace(/\b(?:(?:bien\s+)?dorad(?:o|os|a|as|ito|itos|ita|itas)|crispy|grilled|toasted)\b/gi, ' ')
     } else if (/\btortas?\b/i.test(q)) {
       addPrep('Pan Dorado')
-      q = q.replace(/\b(?:(?:bien\s+)?dorad(?:o|os|a|as|ito|itos|ita|itas)|crispy)\b/gi, ' ')
-    } else if (/\b(?:tacos?|burritos?|mulitas?|quesadillas?)\b/i.test(q)) {
+      q = q.replace(/\b(?:(?:bien\s+)?dorad(?:o|os|a|as|ito|itos|ita|itas)|crispy|grilled|toasted)\b/gi, ' ')
+    } else if (/\b(?:burritos?|mulitas?|quesadillas?)\b/i.test(q)) {
+      addPrep('Tortilla Dorada')
+      q = q.replace(/\b(?:(?:bien\s+)?dorad(?:o|os|a|as|ito|itos|ita|itas)|crispy|grilled|toasted)\b/gi, ' ')
+    } else if (/\btacos?\b/i.test(q)) {
       addPrep('Carne Dorada')
       q = q.replace(/\b(?:(?:bien\s+)?dorad(?:o|os|a|as|ito|itos|ita|itas)|crispy)\b/gi, ' ')
     }
@@ -6372,6 +6379,7 @@ function extractPromotableCondimentsFromNotes(
     [/\b(?:protein\s+style|envuelt[oa]s?\s+en\s+lechuga|lettuce\s+wrap)\b/gi, 'Protein Style'],
     [/\bcarne\s+(?:bien\s+)?dorad[oa]s?\b/gi, 'Carne Dorada'],
     [/\btortillas?\s+(?:bien\s+)?dorad[oa]s?\b/gi, 'Tortilla Dorada'],
+    [/(?:\b(?:grill(?:ed)?|toast(?:ed)?)\s+(?:that\s+|the\s+|my\s+)?(?:burritos?|quesadillas?|mulitas?|tortillas?|it)\b|\b(?:burritos?|quesadillas?|mulitas?)\s+(?:bien\s+)?(?:dorad[ao]s?|grilled|toasted)\b|\bdorar\s+(?:el\s+|la\s+|ese\s+|esa\s+)?(?:burrito|quesadilla|mulita|tortilla)\b|^\s*(?:grilled|toasted|dorado|bien\s+dorado|d[oó]ralo)\s*$)/gi, 'Tortilla Dorada'],
     [/\b(?:pan|telera)\s+(?:bien\s+)?dorad[oa]s?\b/gi, 'Pan Dorado'],
     [/\bsopes?\s+(?:bien\s+)?dorad[oa]s?\b/gi, 'Sope Dorado'],
     [/(?<!\b(?:sin|no|without|ni|or)\s+)\b(?:chiles?\s+(?:jalape[nñ]os?|en\s+vinagre|curtidos?|en\s+escabeche)|pickled\s+jalape[nñ]os?)\s+(?:por\s+dentro|adentro|dentro|inside)\b/gi, 'Pickled Jalapeños adentro'],
@@ -8321,7 +8329,7 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
   if (/^(?:super\s+)?burrito\b/i.test(item.name) && !/^meat\s+only\b/i.test(item.name)) {
     const hasVariantMeatOnly = Boolean(args.variant && MEAT_ONLY_INTENT_RE.test(String(args.variant)))
     const meatOnlyModIdx = effectiveRawModifiers.findIndex((m) =>
-      /^(?:(?:con|with|de)\s+)?(?:solo\s+carne|pura\s+carne|puro\s+carne|meat\s+only|only\s+meat|all\s+meat|just\s+meat)$/i.test(
+      /^(?:(?:con|with|de)\s+)?(?:solo\s+(?:la\s+)?carne|solamente\s+(?:la\s+)?carne|pura\s+carne|puro\s+carne|meat\s+only|only\s+(?:the\s+)?meat|all\s+(?:the\s+)?meat|just\s+(?:the\s+)?meat)$/i.test(
         normalizeKoreText(m)
       )
     )
@@ -8885,7 +8893,7 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
   }
   if (
     rawRequestedName &&
-    /^(?:(?:con|with|de)\s+)?(?:pura\s+carne|puro\s+carne|solo\s+carne|all\s+meat|meat\s+only|only\s+meat|just\s+meat)$/i.test(
+    /^(?:(?:con|with|de)\s+)?(?:pura\s+carne|puro\s+carne|solo\s+(?:la\s+)?carne|solamente\s+(?:la\s+)?carne|all\s+(?:the\s+)?meat|meat\s+only|only\s+(?:the\s+)?meat|just\s+(?:the\s+)?meat)$/i.test(
       normalizeKoreText(rawRequestedName)
     ) &&
     /^(?:super\s+)?burrito\b/i.test(baseItem.name) &&
@@ -9045,7 +9053,7 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
   // Soporte de conmutación a "Meat Only" / "Pura Carne" también en update_item (modifiers o add_modifiers)
   if (/^(?:super\s+)?burrito\b/i.test(activeItem.name) && !/^meat\s+only\b/i.test(activeItem.name)) {
     const isMeatOnlyModStr = (s: string) =>
-      /^(?:(?:con|with|de)\s+)?(?:solo\s+carne|pura\s+carne|puro\s+carne|meat\s+only|only\s+meat|all\s+meat|just\s+meat)$/i.test(
+      /^(?:(?:con|with|de)\s+)?(?:solo\s+(?:la\s+)?carne|solamente\s+(?:la\s+)?carne|pura\s+carne|puro\s+carne|meat\s+only|only\s+(?:the\s+)?meat|all\s+(?:the\s+)?meat|just\s+(?:the\s+)?meat)$/i.test(
         normalizeKoreText(s)
       )
     const moInMod = effectiveModCleaned ? effectiveModCleaned.findIndex(isMeatOnlyModStr) : -1
