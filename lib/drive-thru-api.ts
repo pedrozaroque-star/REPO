@@ -21,9 +21,10 @@
  * - **Turno PM**: Inicia a las 5:00 PM (17:00).
  * - **Cálculo de Duración**: Primero intenta usar `order.duration` (en segundos, provisto
  *   por Toast). Si no existe, calcula `closedDate - openedDate` en segundos.
- * - **Net Sales DT**: Se calcula como la suma de (check.amount - check.taxAmount) para
- *   cada check no-voided de la orden. Esto es una aproximación rápida suficiente para el
- *   módulo DT (el cálculo de precisión financiera completa vive en toast-api.ts).
+ * - **Net Sales DT (Protocolo Toast API Exacto — Fix 2026-12-22)**: Se calcula sobre los ítems
+ *   (`selections`) igual que `toast-api.ts`: `Sum(sel.price) - Sum(tax si INCLUDED) - Sum(refunds) - Sum(checkDiscounts)`
+ *   (respaldo `check.amount` solo si `selections` viene ausente). En Toast API v2 California (`NOT_INCLUDED`),
+ *   `check.amount` YA es pre-tax — JAMÁS restar `check.taxAmount` de `check.amount` (antes subestimaba `-10.25%`).
  *
  * @dataFlow
  * - Toast API `/orders/v2/ordersBulk` → fetchDriveThruOrders() → DTOrder[]
@@ -410,6 +411,51 @@ export function calculateHalfHourSlot(timestamp: string): { slot: string; hour: 
 // ============================================================================
 
 /**
+ * Calcula Net Sales exactos (USD pre-tax) de una orden Toast Drive-Thru siguiendo la fórmula oficial de
+ * `lib/toast-api.ts` sobre `selections`: `Sum(sel.price) - Sum(tax si INCLUDED) - Sum(itemRefunds) - Sum(checkDiscounts)`.
+ * Si el payload no trajera precios en `selections`, cae de respaldo a `check.amount` (que en California Toast API v2
+ * YA es pre-tax — jamás restar `check.taxAmount` porque subestimaría `-10.25%`).
+ */
+export function computeDriveThruOrderNetSales(order: any): number {
+    if (!order?.checks || !Array.isArray(order.checks)) return 0
+    let netSales = 0
+    for (const check of order.checks) {
+        if (check?.voided || check?.deleted) continue
+        const sels = Array.isArray(check.selections) ? check.selections : []
+        const hasPricedSelections = sels.some((s: any) => !s?.voided && typeof s?.price === 'number')
+        if (hasPricedSelections) {
+            let checkNet = 0
+            for (const sel of sels) {
+                if (sel?.voided) continue
+                const isGiftCard = Boolean(sel?.toastGiftCard) || String(sel?.displayName || '').toLowerCase().includes('gift card')
+                if (sel?.deferred && !isGiftCard) continue
+                if (isGiftCard) continue
+                let itemPrice = Number(sel?.price ?? 0)
+                if (!Number.isFinite(itemPrice)) continue
+                if (sel?.taxInclusion === 'INCLUDED') {
+                    const selTax = Number(sel?.tax ?? 0)
+                    if (Number.isFinite(selTax)) itemPrice -= selTax
+                }
+                const itemRefund = Number(sel?.refundDetails?.refundAmount ?? 0)
+                if (Number.isFinite(itemRefund) && itemRefund > 0) itemPrice -= itemRefund
+                checkNet += itemPrice
+            }
+            if (Array.isArray(check.appliedDiscounts)) {
+                for (const d of check.appliedDiscounts) {
+                    const dAmt = Number(d?.amount ?? 0)
+                    if (Number.isFinite(dAmt)) checkNet -= dAmt
+                }
+            }
+            netSales += checkNet
+        } else {
+            const amount = Number(check?.amount ?? 0)
+            if (Number.isFinite(amount)) netSales += amount
+        }
+    }
+    return Math.round(netSales * 100) / 100
+}
+
+/**
  * Fetches all Drive-Thru orders from Toast API for a specific store and business date.
  *
  * Process:
@@ -418,7 +464,7 @@ export function calculateHalfHourSlot(timestamp: string): { slot: string; hour: 
  * 3. Paginates through /orders/v2/ordersBulk with pageSize=100
  * 4. Filters for non-voided orders with DT dining option
  * 5. Calculates duration (order.duration or closedDate - openedDate fallback)
- * 6. Calculates net_sales as sum of non-voided checks (amount - taxAmount)
+ * 6. Calculates net_sales using Toast selections formula (Sum(sel.price) - tax if INCLUDED - refunds - checkDiscounts; fallback check.amount, NEVER amount - taxAmount)
  *
  * @param storeId - Toast restaurant external GUID
  * @param storeName - Clean store name for display
@@ -460,12 +506,21 @@ async function fetchDriveThruOrdersInternal(
         'diningOption',
         'displayNumber',
         'checks.voided',
+        'checks.deleted',
         'checks.diningOption',
         'checks.amount',
         'checks.taxAmount',
+        'checks.appliedDiscounts.amount',
         'checks.selections.createdDate',
         'checks.selections.modifiedDate',
-        'checks.selections.voided'
+        'checks.selections.voided',
+        'checks.selections.deferred',
+        'checks.selections.price',
+        'checks.selections.tax',
+        'checks.selections.taxInclusion',
+        'checks.selections.refundDetails',
+        'checks.selections.toastGiftCard',
+        'checks.selections.displayName'
     ].join(',')
 
     while (hasMore && page <= MAX_TOAST_PAGES) {
@@ -582,18 +637,8 @@ async function fetchDriveThruOrdersInternal(
                     continue
                 }
 
-                // --- Calculate net_sales from non-voided checks ---
-                let netSales = 0
-                if (order.checks && Array.isArray(order.checks)) {
-                    for (const check of order.checks) {
-                        if (check.voided) continue
-                        const amount = Number(check.amount ?? 0)
-                        const tax = Number(check.taxAmount ?? 0)
-                        if (Number.isFinite(amount) && Number.isFinite(tax)) {
-                            netSales += (amount - tax)
-                        }
-                    }
-                }
+                // --- Calculate net_sales using official Toast selections formula (exact match with toast-api.ts; ZERO double-tax subtraction!) ---
+                const netSales = computeDriveThruOrderNetSales(order)
 
                 // --- Determine half_hour_slot based on KDS kitchen start time ---
                 const openedAt = kdsOpenedAt || order.openedDate || ''

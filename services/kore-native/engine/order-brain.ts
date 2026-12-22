@@ -129,6 +129,9 @@ function extractDriverOrderFromText(
   const nameMatch =
     /\b(?:pick(?:ing)?\s+up\s+for|for|para|name\s+is|nombre(?:\s+es)?|a\s+nombre\s+de)\s+(?:a\s+|an\s+|el\s+|la\s+)?([A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*)?)/i.exec(
       raw
+    ) ||
+    /\b(?:doordash|door\s*dash|uber\s*eats|uber|grubhub|grub\s*hub|postmates|caviar)\s*[,:\-]\s*(?:for\s+|para\s+|a\s+|el\s+|la\s+)?([A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*)?)/i.exec(
+      raw
     )
   const codeMatch = /\b(?:code|c[oó]digo|order\s*(?:number|#|id)?|orden\s*(?:n[uú]mero|#)?)\s*([A-Z0-9-]{3,10})\b/i.exec(raw)
   const cleanExplicitName = nameMatch ? nameMatch[1].replace(/[.,!?]+$/, '').trim() : ''

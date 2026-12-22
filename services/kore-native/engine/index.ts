@@ -412,6 +412,10 @@ export class KoreLaneRunner {
     })
   }
 
+  public isLaneBusy(): boolean {
+    return this.carPresent || this.sessionActive || this.koreSpeaking || this.manualSessionActive
+  }
+
   public isCashierTakeoverActive(): boolean {
     return (
       this.hardwareTakeover ||
@@ -965,7 +969,7 @@ export class KoreLaneRunner {
 
     if (this.hasPersistableActivity()) {
       const savedId = await this.tabletSync.saveCompletedSession({
-        modelTag: this.cfg.mode === 'shadow-only' ? 'kore-native-v1.4-shadow' : 'kore-native-v1.4',
+        modelTag: this.cfg.mode === 'shadow-only' ? 'kore-native-v1.5-shadow' : 'kore-native-v1.5',
         outcome,
         lang: this.brain.lang,
         startedAtIso: this.sessionStartedAtIso || new Date().toISOString(),
@@ -1180,6 +1184,7 @@ async function main(): Promise<void> {
   })
 
   const runners = new Map<KoreLaneNum, KoreLaneRunner>()
+  const voiceSynths: KoreVoiceSynth[] = []
   for (let idx = 0; idx < cfg.lanes.length; idx++) {
     const ln = cfg.lanes[idx]
     // Instanciar siempre KoreVoiceSynth en standby (cero audio en shadow-only) para permitir cambio instantáneo `<300 ms` a `--live` sin reiniciar
@@ -1201,10 +1206,14 @@ async function main(): Promise<void> {
     if (cfg.mode === 'live' && idx === 0) {
       await laneVoice.prewarmMissingClips()
     }
+    voiceSynths.push(laneVoice)
     const r = new KoreLaneRunner(ln, cfg, brainByLane.get(ln)!, laneVoice, audioIo, sharedSupabase)
     await r.init()
     runners.set(ln, r)
   }
+
+  // Bóveda Local + Sync Bidireccional Silencioso (v1.5.1): descarga los 1,679+ clips de Storage y sube nuevos solo cuando NO hay auto activo
+  voiceSynths[0]?.startVaultSyncLoop(() => Array.from(runners.values()).some((r) => r.isLaneBusy()))
 
   // Respaldo pasivo cada 20 s (1 fila escalar) por si se perdió algún Broadcast Realtime durante un micro-corte Wi-Fi
   const modeSyncTimer = setInterval(() => {
@@ -1237,7 +1246,8 @@ async function main(): Promise<void> {
     if (shuttingDown) return
     shuttingDown = true
     clearInterval(modeSyncTimer)
-    log('Shutting down TEG-KoreNative v1.4 cleanly...')
+    for (const v of voiceSynths) v.stopVaultSyncLoop()
+    log('Shutting down TEG-KoreNative v1.5 cleanly...')
     const forceExit = setTimeout(() => {
       log('Shutdown timeout (5s) -> forcing exit')
       process.exit(0)

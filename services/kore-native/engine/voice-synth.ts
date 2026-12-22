@@ -1,12 +1,16 @@
 /**
  * @module services/kore-native/engine/voice-synth
- * @description Motor de voz híbrido 100% verbatim `Kore` v1.4 (una instancia aislada por carril) para `TEG-KoreNative`:
- *   1. **Clips instantáneos en RAM y NVMe (`0 ms`)**: saludo bilingüe oficial (`officialGreetingWavPath` o Supabase Storage
- *      `order-ready-tts` `phone_v6/Kore/...`), preguntas frecuentes pre-sintetizadas (`kore38b_*.pcm24k`) y caché
- *      dinámica LRU persistente en disco (`kore38b_dyn_<md5>.pcm24k`, máx. `120` clips) de respuestas repetidas.
- *   2. **Streaming TTS dedicado 100% verbatim (`~650–850 ms` TTFA)** vía HTTPS SSE (`:streamGenerateContent?alt=sse`)
- *      sobre **`gemini-3.8-flash-tts`** (primario, voz femenina `Kore` con prosodia ágil de ventanilla Drive-Thru) con
- *      respaldo automático **`gemini-3.8-flash-lite-tts`** + compuerta acústica YIN femenina (`15_360` / `38_400` B intacta).
+ * @description Motor de voz híbrido 100% verbatim `Kore` v1.5.1 (una instancia aislada por carril) con **Bóveda Local NVMe + *Sync* Bidireccional Silencioso**:
+ *   1. **Clips instantáneos en RAM (`0–1 ms`)**: saludo bilingüe oficial, `50` preguntas/acuses pre-calentados (`kore38b_*.pcm24k`)
+ *      y hasta **`1,000` clips calientes en RAM** (`~120 MB`).
+ *   2. **Bóveda Local en SSD NVMe (`< 2 ms`, cero nube durante autos)**: hasta **`5,000` clips permanentes** (`~600 MB`) en
+ *      `cache/clips/vault/{es,en}/<md5>.pcm24k` con el **mismo *hash* MD5 canónico (`phone_kore38_v6:Kore:...`)** que Supabase Storage
+ *      (`order-ready-tts/phone_v6/Kore/`).
+ *   3. ***Background Vault Sync* Bidireccional (solo cuando NO hay auto activo)**: descarga secuencialmente (`1` archivo a la vez)
+ *      los `1,679+` audios pregrabados existentes y cualquier audio nuevo creado en la nube u otras sucursales, y sube en segundo
+ *      plano cada frase nueva que invente esta Mini PC (tras validar compuerta femenina YIN `F0 >= 148 Hz`).
+ *   4. **Streaming TTS dedicado 100% verbatim (`~650–850 ms` TTFA)** solo para frases 100% nuevas vía HTTPS SSE
+ *      sobre **`gemini-3.8-flash-tts`** (respaldo **`gemini-3.8-flash-lite-tts`**).
  *
  * @businessRules
  * - **PROHIBIDO usar modelos conversacionales (`gemini-4-live`) como TTS**: los modelos conversacionales responden al
@@ -162,9 +166,17 @@ const PRE_VERIFY_FLASH_BYTES = 15_360 // 0.32 s @ 24 kHz PCM16 mono (~75 ms wall
 const PRE_VERIFY_LITE_BYTES = 38_400 // 0.80 s estrictos en lite-tts
 const MAX_PRE_VERIFY_BYTES = 48_000 // 1.00 s techo anti-silencio inicial
 const MIN_FEMALE_PITCH_HZ = 148
-const MAX_DYNAMIC_RAM_CLIPS = 240
+const MAX_DYNAMIC_RAM_CLIPS = 1_000
 const MAX_DYNAMIC_DISK_CLIPS = 180
+const MAX_VAULT_DISK_CLIPS = 5_000
 const MAX_DYNAMIC_CACHE_CHARS = 240
+const VAULT_SYNC_INITIAL_DELAY_MS = 45_000
+const VAULT_SYNC_BACKFILL_DELAY_MS = 90_000
+const VAULT_SYNC_IDLE_INTERVAL_MS = 30 * 60 * 1000
+const VAULT_DOWNLOAD_BATCH_LIMIT = 60
+const VAULT_UPLOAD_BATCH_LIMIT = 20
+const VAULT_PER_FILE_PAUSE_MS = 250
+const VAULT_SUBDIR = 'vault'
 const DISK_CACHE_PREFIX = 'kore38b_'
 const LEGACY_KORE38_DISK_PREFIX = 'kore38_'
 const DYNAMIC_DISK_PREFIX = 'kore38b_dyn_'
@@ -434,12 +446,40 @@ export function inferSpokenLang(text: string, hint?: KoreLang): KoreLang {
   return 'en'
 }
 
-function buildApprovedStoragePath(text: string, lang: KoreLang, voiceName: string): string {
+export function encodePcm24kToWav(pcm24k: Buffer, sampleRate = 24000): Buffer {
+  const numChannels = 1
+  const bitsPerSample = 16
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8
+  const blockAlign = (numChannels * bitsPerSample) / 8
+  const dataSize = pcm24k.length - (pcm24k.length % 2)
+  const wav = Buffer.allocUnsafe(44 + dataSize)
+  wav.write('RIFF', 0, 'ascii')
+  wav.writeUInt32LE(36 + dataSize, 4)
+  wav.write('WAVE', 8, 'ascii')
+  wav.write('fmt ', 12, 'ascii')
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(numChannels, 22)
+  wav.writeUInt32LE(sampleRate, 24)
+  wav.writeUInt32LE(byteRate, 28)
+  wav.writeUInt16LE(blockAlign, 32)
+  wav.writeUInt16LE(bitsPerSample, 34)
+  wav.write('data', 36, 'ascii')
+  wav.writeUInt32LE(dataSize, 40)
+  pcm24k.copy(wav, 44, 0, dataSize)
+  return wav
+}
+
+export function computePhoneVaultHash(text: string, lang: KoreLang, voiceName = 'Kore'): string {
   const clean = text.replace(/\s+/g, ' ').trim()
-  const hash = crypto
+  return crypto
     .createHash('md5')
     .update(`${PHONE_CACHE_PREFIX}:${voiceName}:${lang}:${clean.toLowerCase()}`)
     .digest('hex')
+}
+
+function buildApprovedStoragePath(text: string, lang: KoreLang, voiceName: string): string {
+  const hash = computePhoneVaultHash(text, lang, voiceName)
   return `${PHONE_STORAGE_DIR}/${voiceName}/${lang}/${hash}.wav`
 }
 
@@ -466,6 +506,12 @@ export class KoreVoiceSynth {
   private readonly laneTag: string
   private readonly ramClips = new Map<string, Buffer>()
   private readonly dynamicRamCache = new Map<string, Buffer>()
+  private readonly vaultDiskIndex = new Set<string>()
+  private readonly pendingUploadQueue: Array<{ lang: KoreLang; hash: string }> = []
+  private readonly pendingUploadKeys = new Set<string>()
+  private vaultSyncTimer: ReturnType<typeof setTimeout> | null = null
+  private vaultSyncRunning = false
+  private vaultSyncStopped = false
   private activeCancelToken = 0
   private activeAbortCtrl: AbortController | null = null
   private totalTurnsSpoken = 0
@@ -484,6 +530,8 @@ export class KoreVoiceSynth {
     goAwayRequested: boolean
     cachedClips: number
     dynamicCachedClips: number
+    vaultDiskClips: number
+    pendingUploads: number
     lastModelUsed: string
   } {
     return {
@@ -493,6 +541,8 @@ export class KoreVoiceSynth {
       goAwayRequested: false,
       cachedClips: this.ramClips.size,
       dynamicCachedClips: this.dynamicRamCache.size,
+      vaultDiskClips: this.vaultDiskIndex.size,
+      pendingUploads: this.pendingUploadQueue.length,
       lastModelUsed: this.lastModelUsed,
     }
   }
@@ -519,6 +569,83 @@ export class KoreVoiceSynth {
 
   private dynamicDiskClipPath(hash: string): string {
     return path.join(this.opts.cacheDir, `${DYNAMIC_DISK_PREFIX}${hash}.pcm24k`)
+  }
+
+  private vaultLangDir(lang: KoreLang): string {
+    return path.join(this.opts.cacheDir, VAULT_SUBDIR, lang)
+  }
+
+  private vaultClipPath(lang: KoreLang, hash: string): string {
+    return path.join(this.vaultLangDir(lang), `${hash}.pcm24k`)
+  }
+
+  private vaultKey(lang: KoreLang, hash: string): string {
+    return `${lang}/${hash}`
+  }
+
+  private pruneVaultDiskCache(): void {
+    if (this.vaultDiskIndex.size <= MAX_VAULT_DISK_CLIPS) return
+    try {
+      const all: Array<{ key: string; full: string; mtimeMs: number }> = []
+      for (const lang of ['es', 'en'] as const) {
+        const dir = this.vaultLangDir(lang)
+        if (!fs.existsSync(dir)) continue
+        for (const name of fs.readdirSync(dir)) {
+          if (!name.endsWith('.pcm24k')) continue
+          const hash = name.slice(0, -'.pcm24k'.length)
+          if (!/^[a-f0-9]{32}$/i.test(hash)) continue
+          const full = path.join(dir, name)
+          try {
+            all.push({ key: this.vaultKey(lang, hash), full, mtimeMs: fs.statSync(full).mtimeMs })
+          } catch {
+            // noop
+          }
+        }
+      }
+      if (all.length <= MAX_VAULT_DISK_CLIPS) return
+      all.sort((a, b) => b.mtimeMs - a.mtimeMs)
+      for (const stale of all.slice(MAX_VAULT_DISK_CLIPS)) {
+        try {
+          fs.unlinkSync(stale.full)
+          this.vaultDiskIndex.delete(stale.key)
+        } catch {
+          // noop
+        }
+      }
+    } catch {
+      // noop
+    }
+  }
+
+  private promoteToDynamicRam(cacheKey: string, pcm: Buffer): void {
+    if (pcm.length < MIN_VALID_CLIP_BYTES) return
+    if (this.dynamicRamCache.has(cacheKey)) {
+      this.dynamicRamCache.delete(cacheKey)
+    } else if (this.dynamicRamCache.size >= MAX_DYNAMIC_RAM_CLIPS) {
+      const oldest = this.dynamicRamCache.keys().next().value
+      if (oldest) this.dynamicRamCache.delete(oldest)
+    }
+    this.dynamicRamCache.set(cacheKey, pcm)
+  }
+
+  private saveToVault(lang: KoreLang, hash: string, pcm: Buffer, enqueueUpload: boolean): void {
+    if (pcm.length < MIN_VALID_CLIP_BYTES) return
+    const vKey = this.vaultKey(lang, hash)
+    this.promoteToDynamicRam(vKey, pcm)
+    try {
+      fs.mkdirSync(this.vaultLangDir(lang), { recursive: true })
+      writeFileAtomic(this.vaultClipPath(lang, hash), pcm)
+      this.vaultDiskIndex.add(vKey)
+      if (this.vaultDiskIndex.size > MAX_VAULT_DISK_CLIPS + 200) {
+        this.pruneVaultDiskCache()
+      }
+    } catch {
+      // noop si disco solo-lectura
+    }
+    if (enqueueUpload && !this.pendingUploadKeys.has(vKey) && this.pendingUploadQueue.length < 200) {
+      this.pendingUploadKeys.add(vKey)
+      this.pendingUploadQueue.push({ lang, hash })
+    }
   }
 
   private pruneDynamicDiskCache(): void {
@@ -570,6 +697,8 @@ export class KoreVoiceSynth {
 
   public async init(): Promise<void> {
     fs.mkdirSync(this.opts.cacheDir, { recursive: true })
+    fs.mkdirSync(this.vaultLangDir('es'), { recursive: true })
+    fs.mkdirSync(this.vaultLangDir('en'), { recursive: true })
 
     const candidateGreetingPaths = [
       this.opts.officialGreetingWavPath,
@@ -608,33 +737,61 @@ export class KoreVoiceSynth {
         const legacyP = this.legacyKore38DiskClipPath(key)
         if (fs.existsSync(legacyP)) {
           const buf = fs.readFileSync(legacyP)
-          if (buf.length >= MIN_VALID_CLIP_BYTES) this.ramClips.set(key, buf)
+          if (buf.length >= MIN_VALID_CLIP_BYTES) {
+            this.ramClips.set(key, buf)
+            continue
+          }
         }
+      }
+      // También aprovechar si el clip pre-calentado ya existe en la Bóveda Local (`vault/{es,en}/<phoneHash>.pcm24k`)
+      const pLang: KoreLang = PREWARMED_CLIP_LANG[key] || 'es'
+      const vPath = this.vaultClipPath(pLang, computePhoneVaultHash(PREWARMED_CLIPS[key], pLang, this.voiceName))
+      if (fs.existsSync(vPath)) {
+        const buf = fs.readFileSync(vPath)
+        if (buf.length >= MIN_VALID_CLIP_BYTES) this.ramClips.set(key, buf)
       }
     }
 
-    // Cargar caché dinámica persistente en disco (`kore38b_dyn_<md5>.pcm24k`, máx. 120 clips más recientes)
+    // Indexar Bóveda Local NVMe (`vault/{es,en}/<md5>.pcm24k`, hasta 5,000 clips) + legado `kore38b_dyn_*.pcm24k`
+    // y pre-cargar en RAM los `MAX_DYNAMIC_RAM_CLIPS` (1,000) clips más recientes (`0–1 ms`).
     try {
-      const dynFiles = fs
+      const candidates: Array<{ ramKey: string; full: string; mtimeMs: number }> = []
+      for (const vLang of ['es', 'en'] as const) {
+        const dir = this.vaultLangDir(vLang)
+        if (!fs.existsSync(dir)) continue
+        for (const name of fs.readdirSync(dir)) {
+          if (!name.endsWith('.pcm24k')) continue
+          const hash = name.slice(0, -'.pcm24k'.length)
+          if (!/^[a-f0-9]{32}$/i.test(hash)) continue
+          const full = path.join(dir, name)
+          const vKey = this.vaultKey(vLang, hash)
+          this.vaultDiskIndex.add(vKey)
+          try {
+            candidates.push({ ramKey: vKey, full, mtimeMs: fs.statSync(full).mtimeMs })
+          } catch {
+            candidates.push({ ramKey: vKey, full, mtimeMs: 0 })
+          }
+        }
+      }
+      const legacyDynFiles = fs
         .readdirSync(this.opts.cacheDir)
         .filter((f) => f.startsWith(DYNAMIC_DISK_PREFIX) && f.endsWith('.pcm24k'))
-        .map((name) => {
-          const full = path.join(this.opts.cacheDir, name)
-          const hash = name.slice(DYNAMIC_DISK_PREFIX.length, -'.pcm24k'.length)
-          try {
-            return { full, hash, mtimeMs: fs.statSync(full).mtimeMs }
-          } catch {
-            return { full, hash, mtimeMs: 0 }
-          }
-        })
-        .filter((e) => /^[a-f0-9]{32}$/i.test(e.hash))
-        .sort((a, b) => b.mtimeMs - a.mtimeMs)
-        .slice(0, MAX_DYNAMIC_DISK_CLIPS)
-      for (const entry of dynFiles) {
+      for (const name of legacyDynFiles) {
+        const hash = name.slice(DYNAMIC_DISK_PREFIX.length, -'.pcm24k'.length)
+        if (!/^[a-f0-9]{32}$/i.test(hash)) continue
+        const full = path.join(this.opts.cacheDir, name)
+        try {
+          candidates.push({ ramKey: hash, full, mtimeMs: fs.statSync(full).mtimeMs })
+        } catch {
+          candidates.push({ ramKey: hash, full, mtimeMs: 0 })
+        }
+      }
+      candidates.sort((a, b) => b.mtimeMs - a.mtimeMs)
+      for (const entry of candidates.slice(0, MAX_DYNAMIC_RAM_CLIPS)) {
         try {
           const buf = fs.readFileSync(entry.full)
           if (buf.length >= MIN_VALID_CLIP_BYTES) {
-            this.dynamicRamCache.set(entry.hash, buf)
+            this.dynamicRamCache.set(entry.ramKey, buf)
           }
         } catch {
           // noop
@@ -650,7 +807,7 @@ export class KoreVoiceSynth {
     }
 
     this.opts.onLog?.(
-      `${this.laneTag} Kore 3.8 Verbatim TTS v1.4 ready (${TTS_PRIMARY_MODEL}) | RAM fast-clips: ${this.ramClips.size}/${Object.keys(PREWARMED_CLIPS).length} | dynDiskCache: ${this.dynamicRamCache.size}`
+      `${this.laneTag} Kore 3.8 Verbatim TTS v1.5.1 ready (${TTS_PRIMARY_MODEL}) | RAM fast-clips: ${this.ramClips.size}/${Object.keys(PREWARMED_CLIPS).length} | hotRAM: ${this.dynamicRamCache.size} | localVaultSSD: ${this.vaultDiskIndex.size}`
     )
   }
 
@@ -724,6 +881,183 @@ export class KoreVoiceSynth {
     }
   }
 
+  /**
+   * Inicia el sincronizador bidireccional silencioso de Bóveda Local (v1.5.1):
+   * - Corre únicamente cuando NO hay ningún vehículo ni audio activo (`!isBusy()`).
+   * - Sube frases nuevas creadas localmente a `order-ready-tts/phone_v6/Kore/{es,en}/` y baja en lotes gentiles
+   *   (`concurrency = 1`, `250 ms` de pausa) los `1,679+` audios pregrabados existentes + cualquier frase nueva en la nube.
+   */
+  public startVaultSyncLoop(isBusy: () => boolean): void {
+    if (!this.opts.supabaseClient && !(this.opts.supabaseUrl && this.opts.supabaseServiceKey)) return
+    this.vaultSyncStopped = false
+    const scheduleNext = (delayMs: number) => {
+      if (this.vaultSyncStopped) return
+      if (this.vaultSyncTimer) clearTimeout(this.vaultSyncTimer)
+      this.vaultSyncTimer = setTimeout(async () => {
+        this.vaultSyncTimer = null
+        if (this.vaultSyncStopped) return
+        if (isBusy()) {
+          scheduleNext(30_000)
+          return
+        }
+        const res = await this.runVaultSyncCycleOnce(isBusy)
+        const nextDelay = res.hasMoreToBackfill ? VAULT_SYNC_BACKFILL_DELAY_MS : VAULT_SYNC_IDLE_INTERVAL_MS
+        scheduleNext(nextDelay)
+      }, delayMs)
+      this.vaultSyncTimer.unref()
+    }
+    scheduleNext(VAULT_SYNC_INITIAL_DELAY_MS)
+  }
+
+  public stopVaultSyncLoop(): void {
+    this.vaultSyncStopped = true
+    if (this.vaultSyncTimer) {
+      clearTimeout(this.vaultSyncTimer)
+      this.vaultSyncTimer = null
+    }
+  }
+
+  public async runVaultSyncCycleOnce(
+    isBusy: () => boolean,
+    opts?: { maxDownloads?: number; maxUploads?: number }
+  ): Promise<{ downloaded: number; uploaded: number; hasMoreToBackfill: boolean; pausedByCar: boolean }> {
+    if (this.vaultSyncRunning || this.vaultSyncStopped) {
+      return { downloaded: 0, uploaded: 0, hasMoreToBackfill: false, pausedByCar: false }
+    }
+    if (!this.opts.supabaseClient && !(this.opts.supabaseUrl && this.opts.supabaseServiceKey)) {
+      return { downloaded: 0, uploaded: 0, hasMoreToBackfill: false, pausedByCar: false }
+    }
+
+    this.vaultSyncRunning = true
+    let downloaded = 0
+    let uploaded = 0
+    let hasMoreToBackfill = false
+    let pausedByCar = false
+    const maxDl = opts?.maxDownloads ?? VAULT_DOWNLOAD_BATCH_LIMIT
+    const maxUl = opts?.maxUploads ?? VAULT_UPLOAD_BATCH_LIMIT
+
+    try {
+      const sb =
+        this.opts.supabaseClient ??
+        createClient(this.opts.supabaseUrl!, this.opts.supabaseServiceKey!, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        })
+
+      // Fase A: Subir silenciosamente frases nuevas inventadas por esta Mini PC (para compartir con futuras sucursales)
+      while (this.pendingUploadQueue.length > 0 && uploaded < maxUl) {
+        if (this.vaultSyncStopped || isBusy()) {
+          pausedByCar = true
+          break
+        }
+        const item = this.pendingUploadQueue.shift()!
+        const vKey = this.vaultKey(item.lang, item.hash)
+        this.pendingUploadKeys.delete(vKey)
+        const localPath = this.vaultClipPath(item.lang, item.hash)
+        if (!fs.existsSync(localPath)) continue
+        try {
+          const pcm = fs.readFileSync(localPath)
+          if (pcm.length < MIN_VALID_CLIP_BYTES) continue
+          const wav = encodePcm24kToWav(pcm, 24000)
+          const storagePath = `${PHONE_STORAGE_DIR}/${this.voiceName}/${item.lang}/${item.hash}.wav`
+          const up = await Promise.race([
+            sb.storage.from(STORAGE_BUCKET).upload(storagePath, wav, {
+              contentType: 'audio/wav',
+              cacheControl: '31536000',
+              upsert: false,
+            }),
+            new Promise<{ error: { message: string } }>((resolve) =>
+              setTimeout(() => resolve({ error: { message: 'upload_timeout' } }), 5_000)
+            ),
+          ])
+          const errMsg = String(up.error?.message || '')
+          if (!up.error || /already exists|duplicate|409/i.test(errMsg)) {
+            uploaded += 1
+          }
+        } catch {
+          // noop — nunca interrumpir por error transitorio de red
+        }
+        await new Promise((r) => setTimeout(r, VAULT_PER_FILE_PAUSE_MS))
+      }
+
+      // Fase B: Descargar silenciosamente todos los audios pregrabados faltantes de `order-ready-tts/phone_v6/Kore/{es,en}/`
+      if (!pausedByCar && !this.vaultSyncStopped && this.vaultDiskIndex.size < MAX_VAULT_DISK_CLIPS) {
+        outer: for (const vLang of ['es', 'en'] as const) {
+          const folder = `${PHONE_STORAGE_DIR}/${this.voiceName}/${vLang}`
+          for (let page = 0; page < 25; page++) {
+            if (this.vaultSyncStopped || isBusy()) {
+              pausedByCar = true
+              break outer
+            }
+            const listed = await Promise.race([
+              sb.storage.from(STORAGE_BUCKET).list(folder, {
+                limit: 100,
+                offset: page * 100,
+                sortBy: { column: 'created_at', order: 'desc' },
+              }),
+              new Promise<{ data: null; error: { message: string } }>((resolve) =>
+                setTimeout(() => resolve({ data: null, error: { message: 'list_timeout' } }), 5_000)
+              ),
+            ])
+            if (listed.error || !Array.isArray(listed.data) || listed.data.length === 0) break
+
+            for (const entry of listed.data) {
+              const fname = String(entry.name || '')
+              if (!fname.endsWith('.wav')) continue
+              const hash = fname.slice(0, -'.wav'.length).toLowerCase()
+              if (!/^[a-f0-9]{32}$/.test(hash)) continue
+              const vKey = this.vaultKey(vLang, hash)
+              if (this.vaultDiskIndex.has(vKey)) continue
+
+              if (downloaded >= maxDl || this.vaultDiskIndex.size >= MAX_VAULT_DISK_CLIPS) {
+                hasMoreToBackfill = this.vaultDiskIndex.size < MAX_VAULT_DISK_CLIPS
+                break outer
+              }
+              if (this.vaultSyncStopped || isBusy()) {
+                pausedByCar = true
+                hasMoreToBackfill = true
+                break outer
+              }
+
+              try {
+                const dl = await Promise.race([
+                  sb.storage.from(STORAGE_BUCKET).download(`${folder}/${fname}`),
+                  new Promise<{ data: null; error: { message: string } }>((resolve) =>
+                    setTimeout(() => resolve({ data: null, error: { message: 'dl_timeout' } }), 5_000)
+                  ),
+                ])
+                if (!dl.error && dl.data) {
+                  const wavBuf = Buffer.from(await dl.data.arrayBuffer())
+                  const pcm = parseWavToPcm24k(wavBuf)
+                  if (pcm.length >= MIN_VALID_CLIP_BYTES) {
+                    this.saveToVault(vLang, hash, pcm, false)
+                    downloaded += 1
+                  }
+                }
+              } catch {
+                // noop
+              }
+              await new Promise((r) => setTimeout(r, VAULT_PER_FILE_PAUSE_MS))
+            }
+
+            if (listed.data.length < 100) break
+          }
+        }
+      }
+
+      if (downloaded > 0 || uploaded > 0) {
+        this.opts.onLog?.(
+          `${this.laneTag} [VaultSync] +${downloaded} descargados, +${uploaded} subidos | Bóveda SSD=${this.vaultDiskIndex.size}/${MAX_VAULT_DISK_CLIPS} RAM=${this.dynamicRamCache.size}/${MAX_DYNAMIC_RAM_CLIPS}${hasMoreToBackfill ? ' (continuará en 90s)' : ' (100% al día)'}`
+        )
+      }
+    } catch (e: unknown) {
+      this.opts.onLog?.(`${this.laneTag} [VaultSync] ciclo omitido: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      this.vaultSyncRunning = false
+    }
+
+    return { downloaded, uploaded, hasMoreToBackfill, pausedByCar }
+  }
+
   public cancelCurrent(): void {
     this.activeCancelToken++
     if (this.activeAbortCtrl) {
@@ -737,6 +1071,7 @@ export class KoreVoiceSynth {
   }
 
   public async close(): Promise<void> {
+    this.stopVaultSyncLoop()
     this.cancelCurrent()
   }
 
@@ -745,13 +1080,14 @@ export class KoreVoiceSynth {
     buf: Buffer,
     myToken: number,
     utteranceId: string,
-    t0: number
+    t0: number,
+    modelUsed: 'ram_cache' | 'ssd_vault' = 'ram_cache'
   ): SpeakResult {
     const CHUNK = 4800 // 100 ms @ 24 kHz PCM16 mono
     let emitted = false
     for (let off = 0; off < buf.length; off += CHUNK) {
       if (this.activeCancelToken !== myToken) {
-        return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: emitted, modelUsed: 'ram_cache' }
+        return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: emitted, modelUsed }
       }
       this.opts.onAudioChunk(lane, buf.subarray(off, Math.min(buf.length, off + CHUNK)))
       emitted = true
@@ -766,7 +1102,7 @@ export class KoreVoiceSynth {
       fromCache: true,
       cancelled: this.activeCancelToken !== myToken,
       emittedAudio: emitted,
-      modelUsed: 'ram_cache',
+      modelUsed,
     }
   }
 
@@ -806,14 +1142,33 @@ export class KoreVoiceSynth {
 
     const lang = inferSpokenLang(cleanText, opts?.lang)
 
-    // Ruta 2 (0 ms): Frase dinámica repetida en caché RAM/NVMe LRU (verificada Kore 3.8)
-    const dynKey = cleanText.length <= MAX_DYNAMIC_CACHE_CHARS ? this.dynamicCacheHash(cleanText, lang) : null
-    if (dynKey && this.dynamicRamCache.has(dynKey)) {
-      const hit = this.dynamicRamCache.get(dynKey)!
-      // Renovar posición LRU
-      this.dynamicRamCache.delete(dynKey)
-      this.dynamicRamCache.set(dynKey, hit)
-      return this.emitBufferedPcm(lane, hit, myToken, utteranceId, t0)
+    // Ruta 2a (0–1 ms RAM): Bóveda unificada (`phone_kore38_v6`) o caché dinámica legada en RAM (hasta 1,000 clips)
+    const vHash = cleanText.length <= MAX_DYNAMIC_CACHE_CHARS ? computePhoneVaultHash(cleanText, lang, this.voiceName) : null
+    const vKey = vHash ? this.vaultKey(lang, vHash) : null
+    const legacyDynKey = cleanText.length <= MAX_DYNAMIC_CACHE_CHARS ? this.dynamicCacheHash(cleanText, lang) : null
+    const ramHitKey = vKey && this.dynamicRamCache.has(vKey)
+      ? vKey
+      : legacyDynKey && this.dynamicRamCache.has(legacyDynKey)
+        ? legacyDynKey
+        : null
+    if (ramHitKey) {
+      const hit = this.dynamicRamCache.get(ramHitKey)!
+      this.dynamicRamCache.delete(ramHitKey)
+      this.dynamicRamCache.set(ramHitKey, hit)
+      return this.emitBufferedPcm(lane, hit, myToken, utteranceId, t0, 'ram_cache')
+    }
+
+    // Ruta 2b (< 2 ms SSD NVMe local — CERO viaje a la nube!): lee de los 5,000 clips persistidos localmente
+    if (vHash && vKey && this.vaultDiskIndex.has(vKey)) {
+      try {
+        const diskBuf = fs.readFileSync(this.vaultClipPath(lang, vHash))
+        if (diskBuf.length >= MIN_VALID_CLIP_BYTES) {
+          this.promoteToDynamicRam(vKey, diskBuf)
+          return this.emitBufferedPcm(lane, diskBuf, myToken, utteranceId, t0, 'ssd_vault')
+        }
+      } catch {
+        this.vaultDiskIndex.delete(vKey)
+      }
     }
 
     // Ruta 3 (~650-850 ms TTFA): Streaming HTTPS SSE verbatim sobre `gemini-3.8-flash-tts` -> respaldo `gemini-3.8-flash-lite-tts`
@@ -853,13 +1208,13 @@ export class KoreVoiceSynth {
         this.totalTurnsSpoken++
         this.opts.onUtteranceEnd(lane, utteranceId)
         if (
-          dynKey &&
+          vHash &&
           model === TTS_PRIMARY_MODEL &&
           res.completedCleanly &&
           res.fullPcm.length >= MIN_VALID_CLIP_BYTES &&
           isVerifiedFemalePitch(res.fullPcm, 24000, false).ok
         ) {
-          this.setDynamicRamClip(dynKey, res.fullPcm)
+          this.saveToVault(lang, vHash, res.fullPcm, true)
         }
         return {
           utteranceId,

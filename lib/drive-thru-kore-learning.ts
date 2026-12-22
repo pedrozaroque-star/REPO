@@ -2406,13 +2406,41 @@ export async function analyzeUnprocessedKoreSessions(opts?: {
     }
   }
 
+  // 0) Sellar en lote acotado (<= 150 IDs) las sesiones pasivas shadow (`shadow-observer-*` y `*-shadow`)
+  //    que se destilan en Fase 2 (`distillShadowCorpusInsights`), evitando que ahoguen la cola de sesiones
+  //    en vivo de `kore-native-*` y `gemini-4-live` (`ci_small` safe: solo columna escalar `id`).
+  let passiveShadowQ = supabaseAdmin
+    .from('dt_kore_sim_sessions')
+    .select('id')
+    .is('analyzed_at', null)
+    .or('model.like.shadow-observer-%,model.like.%-shadow')
+    .order('created_at', { ascending: true })
+    .limit(150)
+  if (opts?.storeId && Number.isInteger(opts.storeId) && opts.storeId > 0) {
+    passiveShadowQ = passiveShadowQ.eq('store_id', opts.storeId)
+  }
+  const { data: passiveShadowRows } = await passiveShadowQ
+  if (passiveShadowRows && passiveShadowRows.length > 0) {
+    const passiveIds = passiveShadowRows.map((r: any) => r.id).filter(Boolean)
+    if (passiveIds.length > 0) {
+      await supabaseAdmin
+        .from('dt_kore_sim_sessions')
+        .update({ analyzed_at: new Date().toISOString() })
+        .in('id', passiveIds)
+    }
+  }
+
+  // 1) Consultar sesiones EN VIVO pendientes (`kore-native-*`, `gemini-4-live`, etc.) priorizando las más recientes
+  //    para capturar de inmediato intervenciones de cajera y dudas reales de `#6 LA Central` y futuras tiendas.
   let q = supabaseAdmin
     .from('dt_kore_sim_sessions')
     .select(
-      'id, store_id, started_at, ended_at, duration_sec, lang, transcript, order_json, outcome, avg_latency_ms, p95_latency_ms, barge_in_count, session_kind, analyzed_at'
+      'id, store_id, model, started_at, ended_at, duration_sec, lang, transcript, order_json, outcome, avg_latency_ms, p95_latency_ms, barge_in_count, session_kind, analyzed_at'
     )
     .is('analyzed_at', null)
-    .order('created_at', { ascending: true })
+    .not('model', 'like', 'shadow-observer-%')
+    .not('model', 'like', '%-shadow')
+    .order('created_at', { ascending: false })
     .limit(limit)
 
   if (opts?.storeId && Number.isInteger(opts.storeId) && opts.storeId > 0) {
@@ -2425,16 +2453,26 @@ export async function analyzeUnprocessedKoreSessions(opts?: {
   let insertedItems = 0
   let incrementedItems = 0
   let analyzedSessionsCount = 0
-  const list = sessions || []
+  // Priorizar sesiones con intervención de cajera o fallo/abandono dentro del lote reciente
+  const list = [...(sessions || [])].sort((a: any, b: any) => {
+    const aPri = a?.order_json?.cashierIntervention?.triggered === true ? 2 : a?.outcome !== 'confirmed' ? 1 : 0
+    const bPri = b?.order_json?.cashierIntervention?.triggered === true ? 2 : b?.outcome !== 'confirmed' ? 1 : 0
+    return bPri - aPri
+  })
 
   for (const s of list) {
     if (!hasTimeLeft(1_800)) {
       stoppedByDeadline = true
       break
     }
-    // Blindaje: las grabaciones pasivas reales del HME (`shadowMode: true`) NO son fallos de Kore ni
-    // rescates de cajera; sellar `analyzed_at` y omitir auto-reglas ciegas (se curan en lote revisado).
-    if (s?.order_json?.shadowMode === true || s?.order_json?.source === 'live_hme_shadow') {
+    // Blindaje adicional: las grabaciones pasivas reales del HME (`shadowMode: true`) o `*-shadow` NO son fallos de Kore
+    const modelName = String((s as any)?.model || '')
+    if (
+      s?.order_json?.shadowMode === true ||
+      s?.order_json?.source === 'live_hme_shadow' ||
+      modelName.endsWith('-shadow') ||
+      modelName.startsWith('shadow-observer-')
+    ) {
       await supabaseAdmin
         .from('dt_kore_sim_sessions')
         .update({ analyzed_at: new Date().toISOString() })

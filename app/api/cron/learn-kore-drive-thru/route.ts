@@ -74,10 +74,10 @@ async function handleRun(request: NextRequest) {
     const keyPool = await getGeminiKeyPoolWithRemote()
     const isSingleKey = keyPool.length <= 1
 
-    // Fase 1: Simulaciones Kore + llamadas telefónicas pendientes (acotado a 20s / 12 sesiones para reservar >= 26s a Fase 2)
+    // Fase 1: Sesiones en vivo Kore (`kore-native-*` prioritarias + intervenciones de cajera) + llamadas telefónicas (acotado a 20s / 18 sesiones)
     const summary = await analyzeUnprocessedKoreSessions({
       storeId,
-      limit: 12,
+      limit: 18,
       includePhoneCalls: true,
       triggerSource: 'cron_daily',
       deadlineMs: startedAtMs + 20_000
