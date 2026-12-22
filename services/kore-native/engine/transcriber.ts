@@ -136,7 +136,7 @@ export class SoftLinearLeveler {
   private prevRawRms = 0.0012
   private steadyBlocks = 0
   private readonly targetRms = 0.13
-  private readonly maxGain = 6.0
+  private readonly maxGain = 14.0
 
   public reset(): void {
     this.currentGain = 1.0
@@ -152,9 +152,9 @@ export class SoftLinearLeveler {
    */
   public resetOnUnmute(): void {
     this.steadyBlocks = 0
-    this.noiseFloorRms = Math.min(this.noiseFloorRms, 0.002)
+    this.noiseFloorRms = Math.min(this.noiseFloorRms, 0.0014)
     this.prevRawRms = this.noiseFloorRms
-    this.currentGain = Math.max(this.currentGain, 1.5)
+    this.currentGain = Math.max(this.currentGain, 2.0)
   }
 
   public process(pcm16: Buffer): LevelerOutput {
@@ -190,7 +190,7 @@ export class SoftLinearLeveler {
 
     // Evaluar VAD ANTES de dejar que un ruido nuevo arrastre el piso hacia arriba
     const preExcess = Math.max(0, rawRms - this.noiseFloorRms * 1.15)
-    const preThreshold = Math.max(0.0035, this.noiseFloorRms * 0.75)
+    const preThreshold = Math.max(0.0018, this.noiseFloorRms * 0.75)
     const likelySpeech = preExcess >= preThreshold && (isAboveFloorJump || this.steadyBlocks < 15)
 
     // Actualizar piso de ruido adaptativo (congelado durante voz activa y acotado a MAX_AMBIENT_FLOOR_RMS):
@@ -205,12 +205,12 @@ export class SoftLinearLeveler {
     this.noiseFloorRms = Math.max(0.0004, Math.min(MAX_AMBIENT_FLOOR_RMS, this.noiseFloorRms))
 
     const excessRawRms = Math.max(0, rawRms - this.noiseFloorRms * 1.15)
-    const dynamicThreshold = Math.max(0.0035, this.noiseFloorRms * 0.75)
+    const dynamicThreshold = Math.max(0.0018, this.noiseFloorRms * 0.75)
     const vadSpeech = excessRawRms >= dynamicThreshold && (isAboveFloorJump || this.steadyBlocks < 18)
 
     // Ganancia objetivo: solo amplifica cuando hay señal vocal; bajo motor estacionario regresa a 1.0x
     const instantPeakCap = peak > 0.001 ? 0.86 / peak : this.maxGain
-    if (vadSpeech && rawRms >= 0.002) {
+    if (vadSpeech && rawRms >= 0.0015) {
       const desired = Math.max(1.0, Math.min(this.maxGain, this.targetRms / rawRms, instantPeakCap))
       const alpha = desired < this.currentGain ? 1.0 : 0.45
       this.currentGain = this.currentGain + (desired - this.currentGain) * alpha
@@ -281,10 +281,12 @@ export class KoreNativeTranscriber extends EventEmitter {
   private lastInterim = ''
   private interimIdleTimer: ReturnType<typeof setTimeout> | null = null
   private postFlushFallbackTimer: ReturnType<typeof setTimeout> | null = null
+  private unheardTurnTimer: ReturnType<typeof setTimeout> | null = null
   private lastPromotedFallback: { text: string; atMs: number } | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempts = 0
   private lastSpeechAtMs = 0
+  private speechBlocksInTurn = 0
   private speechOpen = false
   private flushScheduled = false
 
@@ -322,10 +324,12 @@ export class KoreNativeTranscriber extends EventEmitter {
       // SOLO enviar audioStreamEnd si realmente había un interim abierto; nunca reiniciar el VAD en silencio!
       const hadOpenInterim = this.lastInterim.trim().length > 0
       this.speechOpen = false
+      this.speechBlocksInTurn = 0
       this.flushScheduled = false
       this.lastInterim = ''
       this.clearInterimTimer()
       this.clearPostFlushFallbackTimer()
+      this.clearUnheardTurnTimer()
       if (hadOpenInterim && this.active && this.session) {
         try {
           this.session.sendRealtimeInput({ audioStreamEnd: true })
@@ -347,7 +351,9 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.leveler.reset()
     this.lastInterim = ''
     this.speechOpen = false
+    this.speechBlocksInTurn = 0
     this.flushScheduled = false
+    this.clearUnheardTurnTimer()
     this.reconnectAttempts = 0
     await this.connectWebSocket(myEpoch)
   }
@@ -414,6 +420,7 @@ export class KoreNativeTranscriber extends EventEmitter {
             const cleanedInterim = cleanTranscriptFragment(sc.interimInputTranscription.text)
             if (cleanedInterim) {
               this.lastInterim = cleanedInterim
+              this.clearUnheardTurnTimer()
               this.emit('interim', this.lastInterim)
               this.armInterimIdleFlush(computeAdaptiveSilenceFlushMs(cleanedInterim, 1_150))
             }
@@ -423,9 +430,11 @@ export class KoreNativeTranscriber extends EventEmitter {
             const text = cleanTranscriptFragment(sc.inputTranscription.text)
             const lang = normalizeGeminiLangCode(sc.inputTranscription.languageCode)
             this.lastInterim = ''
+            this.speechBlocksInTurn = 0
             this.flushScheduled = false
             this.clearInterimTimer()
             this.clearPostFlushFallbackTimer()
+            this.clearUnheardTurnTimer()
             if (text) {
               const dup =
                 this.lastPromotedFallback &&
@@ -502,6 +511,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.active = false
     this.clearInterimTimer()
     this.clearPostFlushFallbackTimer()
+    this.clearUnheardTurnTimer()
     this.lastPromotedFallback = null
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
@@ -509,6 +519,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
     this.lastInterim = ''
     this.speechOpen = false
+    this.speechBlocksInTurn = 0
     this.flushScheduled = false
     const s = this.session
     this.session = null
@@ -568,9 +579,11 @@ export class KoreNativeTranscriber extends EventEmitter {
 
     if (leveled.vadSpeech) {
       this.speechOpen = true
+      this.speechBlocksInTurn += 1
       this.lastSpeechAtMs = now
       this.flushScheduled = false
       this.clearPostFlushFallbackTimer()
+      this.clearUnheardTurnTimer()
     } else if (this.speechOpen && !this.flushScheduled && now - this.lastSpeechAtMs >= silenceFlushMs) {
       this.flushTurn()
     }
@@ -579,10 +592,13 @@ export class KoreNativeTranscriber extends EventEmitter {
   public flushTurn(): void {
     if (!this.active || !this.session) return
     const expectedEpoch = this.connEpoch
+    const spokenBlocks = this.speechBlocksInTurn
     this.speechOpen = false
+    this.speechBlocksInTurn = 0
     this.flushScheduled = true
     this.clearInterimTimer()
     this.clearPostFlushFallbackTimer()
+    this.clearUnheardTurnTimer()
     try {
       this.session.sendRealtimeInput({ audioStreamEnd: true })
       this.lastSentAtMs = Date.now()
@@ -606,6 +622,17 @@ export class KoreNativeTranscriber extends EventEmitter {
           this.emit('final', { text: promoted, lang: null, receivedAtMs: Date.now() })
         }
       }, 750)
+    } else if (spokenBlocks >= 12) {
+      // Rescate #1018 (v1.4.2): el cliente SÍ habló (>= 480 ms VAD real) pero Google devolvió 0 palabras -> pedir repetir en 1 ms!
+      const durationMs = spokenBlocks * 40
+      this.unheardTurnTimer = setTimeout(() => {
+        this.unheardTurnTimer = null
+        if (expectedEpoch !== this.connEpoch || !this.active || this.muted) return
+        if (this.lastInterim.trim().length > 0 || this.speechOpen) return
+        this.flushScheduled = false
+        this.opts.onLog?.(`[Transcriber] Speech unheard after flush (${durationMs}ms active VAD, 0 words from ASR) -> emitting speech_unheard`)
+        this.emit('speech_unheard', { durationMs, receivedAtMs: Date.now() })
+      }, 1_500)
     }
   }
 
@@ -630,6 +657,13 @@ export class KoreNativeTranscriber extends EventEmitter {
     if (this.postFlushFallbackTimer) {
       clearTimeout(this.postFlushFallbackTimer)
       this.postFlushFallbackTimer = null
+    }
+  }
+
+  private clearUnheardTurnTimer(): void {
+    if (this.unheardTurnTimer) {
+      clearTimeout(this.unheardTurnTimer)
+      this.unheardTurnTimer = null
     }
   }
 }

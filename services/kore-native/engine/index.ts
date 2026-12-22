@@ -238,6 +238,7 @@ export class KoreLaneRunner {
   private carTakeoverLatchedUntilDeparture = false
   private remoteTakeover = false
   private autoFallbackTakeover = false
+  private consecutiveUnheardCount = 0
   private cashierIntervention: KoreCashierInterventionMeta | null = null
   private interimText = ''
   private latenciesMs: number[] = []
@@ -291,6 +292,7 @@ export class KoreLaneRunner {
 
     this.transcriber.on('final', ({ text, lang, receivedAtMs }) => {
       this.interimText = ''
+      this.consecutiveUnheardCount = 0
       this.clearSilenceNudge()
       if (!this.sessionActive) return
       if (this.isCashierTakeoverActive()) {
@@ -320,6 +322,88 @@ export class KoreLaneRunner {
           log(`[Lane ${this.lane}] handleCustomerUtterance failed (recovered): ${msg}`)
           this.clearSpeakingAndUnmute('utterance_error')
         })
+    })
+
+    // Recuperación #1018 (v1.4.2): si el cliente habló (>= 480 ms VAD) pero Google devolvió vacío tras flush,
+    // responder en 1 ms RAM con `repeat_es`/`repeat_en` (y al 2.º consecutivo transferir limpio a cajera).
+    this.transcriber.on('speech_unheard', ({ durationMs }: { durationMs: number; receivedAtMs: number }) => {
+      if (
+        !this.sessionActive ||
+        this.cfg.mode !== 'live' ||
+        !this.voice ||
+        this.koreSpeaking ||
+        this.isCashierTakeoverActive() ||
+        this.postConfirmGraceTimer
+      ) {
+        return
+      }
+      this.clearSilenceNudge()
+      const turnEpoch = this.sessionEpoch
+      this.processingQueue = this.processingQueue
+        .then(async () => {
+          if (
+            !this.sessionActive ||
+            this.sessionEpoch !== turnEpoch ||
+            this.koreSpeaking ||
+            this.isCashierTakeoverActive() ||
+            this.postConfirmGraceTimer ||
+            this.transcriber.isSpeechActiveRecently(1_200) ||
+            !this.voice
+          ) {
+            return
+          }
+          this.consecutiveUnheardCount += 1
+          const lang = this.brain.lang
+          const isHandoff = this.consecutiveUnheardCount >= 2
+          const clipKey = isHandoff
+            ? lang === 'en'
+              ? 'handoff_en'
+              : 'handoff_es'
+            : lang === 'en'
+              ? 'repeat_en'
+              : 'repeat_es'
+          const replyText = isHandoff
+            ? lang === 'en'
+              ? 'One quick second, a team member will be right with you.'
+              : 'Permítame un segundito, enseguida le atiende mi compañera.'
+            : lang === 'en'
+              ? 'Sorry, I missed that with the outside noise, could you repeat that please?'
+              : 'Disculpe, no le escuché bien por el ruido, ¿me lo repite por favor?'
+          log(
+            `[Lane ${this.lane}] SPEECH_UNHEARD (${durationMs}ms, count=${this.consecutiveUnheardCount}) -> ${isHandoff ? 'AUTO-HANDOFF' : 'REPEAT'} (${clipKey})`
+          )
+          const uttId = this.nextUtteranceId(isHandoff ? 'unheard-handoff' : 'unheard-repeat')
+          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(replyText))
+          this.brain.history.push({
+            id: `k-unheard-${Date.now()}`,
+            role: 'kore',
+            text: replyText,
+            final: true,
+            at: new Date().toISOString(),
+            lang,
+          })
+          this.emitSnapshot('live')
+          const sp = await this.voice.speak(this.lane, replyText, {
+            clipKey,
+            utteranceId: uttId,
+            lang,
+          })
+          log(
+            `[Lane ${this.lane}] TTS ttfa=${sp.ttfaMs}ms model=${sp.modelUsed || '-'} cache=${sp.fromCache} emitted=${sp.emittedAudio} cancelled=${sp.cancelled}`
+          )
+          if (this.sessionEpoch !== turnEpoch) return
+          if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
+            this.clearSpeakingAndUnmute('unheard_done')
+            this.emitSnapshot('live')
+          }
+          if (isHandoff) {
+            this.autoFallbackTakeover = true
+            this.carTakeoverLatchedUntilDeparture = true
+            this.recordCashierTakeoverStart('verbal_cue')
+            this.emitSnapshot('live')
+          }
+        })
+        .catch(() => this.clearSpeakingAndUnmute('unheard_err'))
     })
   }
 
@@ -669,6 +753,7 @@ export class KoreLaneRunner {
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
+    this.consecutiveUnheardCount = 0
     this.sessionActive = true
     this.sessionStartedMs = Date.now()
     this.sessionStartedAtIso = new Date().toISOString()
@@ -825,6 +910,7 @@ export class KoreLaneRunner {
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
+    this.consecutiveUnheardCount = 0
     this.clearSilenceNudge()
     this.cancelPendingClose()
     this.voice?.cancelCurrent()

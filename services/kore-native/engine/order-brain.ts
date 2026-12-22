@@ -198,8 +198,8 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     .replace(BURRITO_MISHEAR_WITH_QTY_RE, (_m, qty, plural) => `${qty} ${plural ? 'burritos' : 'burrito'}`)
     .replace(MULITA_MISHEAR_WITH_QTY_RE, (_m, qty, plural) => `${qty} ${plural ? 'mulitas' : 'mulita'}`)
     .replace(MULITA_MISHEAR_WITH_FILLING_RE, (_m, plural) => (plural ? 'mulitas' : 'mulita'))
-    .replace(/\b(?:chapuz[oó]nes|chocolatados|champi[ñn]ones|achurados|enchurados|chapurados|chapparados|churrascos)\b/gi, 'champurrados')
-    .replace(/\b(?:chapuz[oó]n|chocolatado|champi[ñn][oó]n|achurado|enchurado|chapurado|chapparado|churrasco)\b/gi, 'champurrado')
+    .replace(/\b(?:chapuz[oó]nes|chocolatados|champi[ñn]ones|achurados|enchurados|chapurados|chapparados|churrascos|chalupas)\b/gi, 'champurrados')
+    .replace(/\b(?:chapuz[oó]n|chocolatado|champi[ñn][oó]n|achurado|enchurado|chapurado|chapparado|churrasco|chalupa)\b/gi, 'champurrado')
     .replace(/\s{2,}/g, ' ')
     .trim()
 }
@@ -3415,6 +3415,17 @@ export class KoreOrderBrain {
       } else {
         reply = rawLlmReply
       }
+    }
+
+    // Cero lista de 11 carnes salvo que el cliente pregunte qué carnes hay (Orden #1012: 8 s -> 0.9 s clip RAM `ask_meat_es`):
+    if (
+      this.pending?.kind === 'meat' &&
+      !hadSuccessfulMutation &&
+      !customerAskedQuestion &&
+      !shouldClose &&
+      reply.length > 42
+    ) {
+      reply = this.lang === 'en' ? 'Which meat would you like?' : '¿De qué carne?'
     }
 
     // Cero sermones de 10 s por ruido ASR (`7:25:55` "8 pulgadas" -> "En Tacos Gavilan no vendemos por pulgadas..."):
