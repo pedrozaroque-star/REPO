@@ -36,6 +36,7 @@ import {
   Settings2,
   X,
   CheckCircle2,
+  Clock,
   Flame,
   Maximize2,
   Minimize2,
@@ -72,6 +73,7 @@ import {
   getAlarmingChannelsOrdered,
   getBeanTimerKorePhrase,
   getBeanTimerStaticKoreWavUrl,
+  getChampurradoPresetSecondsForBags,
   getChannelForProduct,
   getProductForChannel,
   isValidBeanChannelId,
@@ -106,6 +108,9 @@ export interface BeanCookingTimerTFS4Props {
   onToggleMaximize?: () => void
   champurradoActiveBags?: ChampurradoBagBatchOption
   externalChampurradoStartRequest?: { seq: number; bags: ChampurradoBagBatchOption } | null
+  externalPresetsOverride?: BeanTimerPresetMap | null
+  onPresetsChange?: (presets: BeanTimerPresetMap) => void
+  onOpenChampurradoTimes?: () => void
   onChampurradoSnapshotChange?: (snap: ChampurradoT3SnapshotInput) => void
   onChampurradoDirectStart?: (targetSec: number) => void
   onChampurradoCancel?: () => void
@@ -124,6 +129,9 @@ export default function BeanCookingTimerTFS4({
   onToggleMaximize,
   champurradoActiveBags = 1,
   externalChampurradoStartRequest = null,
+  externalPresetsOverride = null,
+  onPresetsChange,
+  onOpenChampurradoTimes,
   onChampurradoSnapshotChange,
   onChampurradoDirectStart,
   onChampurradoCancel,
@@ -855,13 +863,43 @@ export default function BeanCookingTimerTFS4({
   }, [hasAnyActiveChannel])
 
   // Snapshots en vivo de los 3 cronómetros dedicados (T1 Olla, T2 Molidos, T3 Champurrado)
+  const champIdlePresetSeconds = useMemo(
+    () => getChampurradoPresetSecondsForBags(presets, champurradoActiveBags),
+    [presets, champurradoActiveBags]
+  )
+
+  const onPresetsChangeRef = useRef(onPresetsChange)
+  onPresetsChangeRef.current = onPresetsChange
+
+  useEffect(() => {
+    onPresetsChangeRef.current?.(presets)
+  }, [presets])
+
+  useEffect(() => {
+    if (!externalPresetsOverride) return
+    const nextSanitized = sanitizeBeanPresetMap(externalPresetsOverride)
+    setPresets((prev) => {
+      if (
+        prev.FRIJOLES_OLLA === nextSanitized.FRIJOLES_OLLA &&
+        prev.FRIJOLES_MOLIDOS === nextSanitized.FRIJOLES_MOLIDOS &&
+        prev.CHAMPURRADO === nextSanitized.CHAMPURRADO &&
+        prev.CHAMPURRADO_2 === nextSanitized.CHAMPURRADO_2 &&
+        prev.CHAMPURRADO_3 === nextSanitized.CHAMPURRADO_3
+      ) {
+        return prev
+      }
+      return nextSanitized
+    })
+  }, [externalPresetsOverride])
+
   const channelSnapshots = useMemo(
     () =>
       BEAN_TIMER_CHANNELS.map((ch) => {
         const prod = getProductForChannel(ch)
-        return evaluateChannelLiveSnapshot(ch, channels[ch], nowMs, presets[prod])
+        const idleSec = prod === 'CHAMPURRADO' ? champIdlePresetSeconds : presets[prod]
+        return evaluateChannelLiveSnapshot(ch, channels[ch], nowMs, idleSec)
       }),
-    [channels, nowMs, presets]
+    [channels, nowMs, presets, champIdlePresetSeconds]
   )
 
   const alarmingSnapshots = useMemo(
@@ -894,7 +932,7 @@ export default function BeanCookingTimerTFS4({
       state: t3ChannelSnapshot.state,
       remainingSeconds: t3ChannelSnapshot.remainingSeconds,
       overtimeSeconds: t3ChannelSnapshot.overtimeSeconds,
-      targetSeconds: t3ChannelSnapshot.session?.targetSeconds ?? presets.CHAMPURRADO,
+      targetSeconds: t3ChannelSnapshot.session?.targetSeconds ?? champIdlePresetSeconds,
       cookingBags: t3ChannelSnapshot.state !== 'IDLE' ? champurradoActiveBags : 0,
     })
   }, [
@@ -902,7 +940,7 @@ export default function BeanCookingTimerTFS4({
     t3ChannelSnapshot?.remainingSeconds,
     t3ChannelSnapshot?.overtimeSeconds,
     t3ChannelSnapshot?.session?.targetSeconds,
-    presets.CHAMPURRADO,
+    champIdlePresetSeconds,
     champurradoActiveBags,
   ])
 
@@ -1015,14 +1053,21 @@ export default function BeanCookingTimerTFS4({
    * Inicia directamente el cronómetro dedicado del producto (`FRIJOLES_MOLIDOS` / `FRIJOLES_OLLA` / `CHAMPURRADO`).
    */
   const handleStartProductTimer = useCallback(
-    async (productKey: BeanProductKey, options?: { fromExternalRequest?: boolean }) => {
+    async (
+      productKey: BeanProductKey,
+      options?: { fromExternalRequest?: boolean; champurradoBags?: ChampurradoBagBatchOption }
+    ) => {
       ensureAudioContextUnlocked()
       const targetChannel = getChannelForProduct(productKey)
       if (channels[targetChannel]) return
 
       playTactileBeep(1175, 85)
       const startMs = Date.now()
-      const durationSec = presets[productKey]
+      const effectiveChampBags = options?.champurradoBags ?? champurradoActiveBags
+      const durationSec =
+        productKey === 'CHAMPURRADO'
+          ? getChampurradoPresetSecondsForBags(presets, effectiveChampBags)
+          : presets[productKey]
       const { businessDate, shiftPeriod } = resolveBeanBusinessContext(startMs)
 
       if (productKey === 'CHAMPURRADO' && !options?.fromExternalRequest) {
@@ -1057,6 +1102,7 @@ export default function BeanCookingTimerTFS4({
             action: 'START',
             channelId: targetChannel,
             productKey,
+            ...(productKey === 'CHAMPURRADO' ? { champurradoBags: effectiveChampBags } : {}),
             clientStartedAtMs: startMs,
           }),
         })
@@ -1082,6 +1128,7 @@ export default function BeanCookingTimerTFS4({
       }
     },
     [
+      champurradoActiveBags,
       channels,
       ensureAudioContextUnlocked,
       fetchBeanTimerAuth,
@@ -1100,7 +1147,10 @@ export default function BeanCookingTimerTFS4({
     lastExternalChampSeqRef.current = nextSeq
     const t3Ch = getChannelForProduct('CHAMPURRADO')
     if (!channels[t3Ch]) {
-      void handleStartProductTimer('CHAMPURRADO', { fromExternalRequest: true })
+      void handleStartProductTimer('CHAMPURRADO', {
+        fromExternalRequest: true,
+        champurradoBags: externalChampurradoStartRequest.bags,
+      })
     }
   }, [externalChampurradoStartRequest, channels, handleStartProductTimer])
 
@@ -1378,8 +1428,8 @@ export default function BeanCookingTimerTFS4({
             const isIdle = snap.state === 'IDLE'
             const isConfirmingCancel = confirmCancelChannel === snap.channelId
             const productTitle = getProductLabel(snap.productKey)
-            const presetSeconds = presets[snap.productKey]
             const isChamp = snap.productKey === 'CHAMPURRADO'
+            const presetSeconds = isChamp ? champIdlePresetSeconds : presets[snap.productKey]
 
             return (
               <div
@@ -1475,13 +1525,29 @@ export default function BeanCookingTimerTFS4({
                             {isChamp ? champT3RunningLabel : t('prep.beanTimer.cookingInProgress')}
                           </span>
                         ) : (
-                          <span
-                            className={`text-[11px] font-bold uppercase tracking-wider ${
-                              isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
-                            }`}
-                          >
-                            {t('prep.beanTimer.channelIdle')} · {formatPresetDurationCompact(presetSeconds)}
-                          </span>
+                          <>
+                            <span
+                              className={`text-[11px] font-bold uppercase tracking-wider ${
+                                isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+                              }`}
+                            >
+                              {t('prep.beanTimer.channelIdle')} · {formatPresetDurationCompact(presetSeconds)}
+                            </span>
+                            {isChamp && onOpenChampurradoTimes && (
+                              <button
+                                type="button"
+                                {...bindGloveTap(() => onOpenChampurradoTimes())}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wide cursor-pointer touch-manipulation ${
+                                  isDark
+                                    ? 'bg-[#142442] border-[#1D4ED8] text-[#93C5FD] hover:bg-[#1E3A8A]'
+                                    : 'bg-[#E8F0FE] border-[#93C5FD] text-[#1D4ED8] hover:bg-[#DBEAFE]'
+                                }`}
+                              >
+                                <Clock size={11} className="shrink-0" />
+                                <span>{t('champurradoMaestro.adjustTimesBtn')}</span>
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
 
@@ -1502,7 +1568,11 @@ export default function BeanCookingTimerTFS4({
                           }`}
                         >
                           {isIdle
-                            ? t('champurradoMaestro.t3IdleDefaultCredit')
+                            ? champurradoActiveBags === 1
+                              ? t('champurradoMaestro.t3IdleDefaultCredit')
+                              : t('champurradoMaestro.t3IdleManyBagsCredit', {
+                                  count: champurradoActiveBags,
+                                })
                             : isAlarm
                               ? `${champT3RunningLabel} · ${champT3WaterLabel}`
                               : champT3WaterLabel}

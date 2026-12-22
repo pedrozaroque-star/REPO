@@ -91,11 +91,13 @@ async function getSeasonalChampurradoBagsCached(
   }
 
   try {
-    // Pasar explícitamente p_target_date en hora laboral de California para evitar salto UTC los domingos por la tarde
+    // Pasar explícitamente p_target_date en hora laboral de California y p_match_dow: true para mediana estacional del mismo DOW
+    // (evita mezclar fines de semana altos en lunes–jueves o incluir ventas parciales del día en curso)
     const { data, error } = await supabaseAdmin.rpc('get_seasonal_avg_gallons', {
       p_store_id: storeId,
       p_meat_type: 'CHAMPURRADO',
       p_target_date: businessDate,
+      p_match_dow: true,
     })
     if (error || !data) {
       return hit ? hit.bags : null

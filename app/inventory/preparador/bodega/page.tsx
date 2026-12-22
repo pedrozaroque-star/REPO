@@ -98,6 +98,11 @@ import {
   BEAN_TIMER_ALARM_BOOST_GAIN,
   BEAN_TIMER_KORE_VOICE_BOOST_GAIN,
   BEAN_TIMER_OFFICIAL_VOICE,
+  DEFAULT_BEAN_TIMER_PRESETS,
+  getChampurradoBagMinutesMap,
+  getChampurradoPresetSecondsForBags,
+  sanitizeBeanPresetMap,
+  type BeanTimerPresetMap,
 } from '@/lib/bean-timer'
 import { pickStrictFemaleBrowserVoice } from '@/lib/phone-speech-format'
 import {
@@ -114,6 +119,7 @@ import {
   ChampurradoMasterPanel,
   ChampurradoMiniPrepCard,
 } from '@/components/preparador/ChampurradoVisualControl'
+import ChampurradoTimesModal from '@/components/preparador/ChampurradoTimesModal'
 
 interface PrepRequest {
   id: string
@@ -549,6 +555,10 @@ export default function BodegaPWA() {
   const [champLoading, setChampLoading] = useState<boolean>(false)
   const [champMutating, setChampMutating] = useState<boolean>(false)
   const [selectedChampBags, setSelectedChampBags] = useState<ChampurradoBagBatchOption>(1)
+  const [champBeanPresets, setChampBeanPresets] = useState<BeanTimerPresetMap>(() => ({
+    ...DEFAULT_BEAN_TIMER_PRESETS,
+  }))
+  const [showChampTimesModal, setShowChampTimesModal] = useState<boolean>(false)
   const lastAutoRecommendedBagsRef = useRef<number>(-1)
   const [t3Snapshot, setT3Snapshot] = useState<ChampurradoT3SnapshotInput | null>(null)
   const [externalChampStartRequest, setExternalChampStartRequest] = useState<{
@@ -1280,8 +1290,25 @@ export default function BodegaPWA() {
     [meatData]
   )
 
+  // Máximo de muestras (`samples`) entre las 6 preparaciones de Bodega = días reales del DOW en los últimos 3 meses (12–13)
+  const bodegaHistoryDayCount = useMemo(() => {
+    let maxSamples = 0
+    for (const m of meatData) {
+      const s = Number(m?.samples)
+      if (Number.isFinite(s) && s > maxSamples) maxSamples = s
+    }
+    return maxSamples > 0 ? maxSamples : null
+  }, [meatData])
+
+  const champBagTimerMinutes = useMemo(
+    () => getChampurradoBagMinutesMap(champBeanPresets),
+    [champBeanPresets]
+  )
+
   const champTimerDurationSec =
-    Number(t3Snapshot?.targetSeconds) > 0 ? Number(t3Snapshot?.targetSeconds) : 900
+    t3Snapshot && t3Snapshot.state !== 'IDLE' && Number(t3Snapshot.targetSeconds) > 0
+      ? Number(t3Snapshot.targetSeconds)
+      : getChampurradoPresetSecondsForBags(champBeanPresets, selectedChampBags)
   const champTimerDurationMin = Math.max(1, Math.round(champTimerDurationSec / 60))
 
   const effectiveChampTempF = liveStoreTempF ?? intelligenceTempF
@@ -1294,6 +1321,7 @@ export default function BodegaPWA() {
         liveState: champLiveState,
         historyBuckets: champHistoryBuckets,
         todayActualBuckets: champTodayActualBuckets,
+        historyDayCount: bodegaHistoryDayCount,
         seasonalDailyBags: champSeasonalDailyBags,
         growthFactor: intelligenceAcelerador,
         tempF: effectiveChampTempF,
@@ -1318,6 +1346,7 @@ export default function BodegaPWA() {
       champLiveState,
       champHistoryBuckets,
       champTodayActualBuckets,
+      bodegaHistoryDayCount,
       champSeasonalDailyBags,
       intelligenceAcelerador,
       effectiveChampTempF,
@@ -1447,6 +1476,9 @@ export default function BodegaPWA() {
       champDirective.freshnessState === 'EXPIRED_6H' ||
       champDirective.alertReason === 'EXPIRED_6H'
     ) {
+      if (champDirective.isHardCloseBrake && champDirective.recommendedBags === 0) {
+        return t('champurradoMaestro.voiceExpired6hClosingAlert')
+      }
       return t('champurradoMaestro.voiceExpired6hAlert')
     }
     if (
@@ -1464,6 +1496,7 @@ export default function BodegaPWA() {
   }, [
     champDirective.freshnessState,
     champDirective.alertReason,
+    champDirective.isHardCloseBrake,
     champDirective.recommendedBags,
     selectedChampBags,
     t,
@@ -1673,19 +1706,70 @@ export default function BodegaPWA() {
     playSubtleConfirmTick()
     stopChampActiveAlertAudio()
     setSelectedChampBags(bags)
+    const bagsDurationSec = getChampurradoPresetSecondsForBags(champBeanPresets, bags)
     setExternalChampStartRequest((prev) => ({ seq: (prev?.seq || 0) + 1, bags }))
     void postChampurradoEvent({
       action: 'START_COOKING',
       bags,
-      duration_sec: champTimerDurationSec,
+      duration_sec: bagsDurationSec,
     })
+  }
+
+  const handleSaveChampBagTimes = async (
+    nextMinutes: Record<ChampurradoBagBatchOption, number>
+  ): Promise<boolean> => {
+    if (!storeId) return false
+    recordUserActivity()
+    try {
+      const doPut = () =>
+        fetch('/api/preparador/bean-timer', {
+          method: 'PUT',
+          credentials: 'include',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(8000),
+          headers: {
+            'Content-Type': 'application/json',
+            ...getTabletNoCacheHeaders(),
+          },
+          body: JSON.stringify({
+            mode: 'CHAMPURRADO_BATCH_TIMES',
+            storeId,
+            bag1Minutes: nextMinutes[1],
+            bag2Minutes: nextMinutes[2],
+            bag3Minutes: nextMinutes[3],
+          }),
+        })
+
+      let res = await doPut()
+      if (res.status === 401) {
+        const refreshed = await ensureFreshTabletAuth(true).catch(() => null)
+        if (refreshed) res = await doPut()
+      }
+      if (!res.ok) return false
+      const data = await res.json().catch(() => null)
+      if (data?.presets) {
+        setChampBeanPresets(sanitizeBeanPresetMap(data.presets))
+      } else {
+        setChampBeanPresets((prev) =>
+          sanitizeBeanPresetMap({
+            ...prev,
+            CHAMPURRADO: nextMinutes[1] * 60,
+            CHAMPURRADO_2: nextMinutes[2] * 60,
+            CHAMPURRADO_3: nextMinutes[3] * 60,
+          })
+        )
+      }
+      playSubtleConfirmTick()
+      return true
+    } catch {
+      return false
+    }
   }
 
   const handleChampDirectStartFromT3 = (targetSec: number) => {
     recordUserActivity()
     stopChampActiveAlertAudio()
-    const rec = champDirective.recommendedBags
-    const bagsToBoil: ChampurradoBagBatchOption = rec !== 0 ? rec : selectedChampBags
+    const bagsToBoil: ChampurradoBagBatchOption = activeChampBagsForT3
     setSelectedChampBags(bagsToBoil)
     void postChampurradoEvent({
       action: 'START_COOKING',
@@ -2594,6 +2678,12 @@ export default function BodegaPWA() {
                   onDiscardExpiredPot={handleDiscardExpiredChampPot}
                   onAckBulkOrder={handleChampAckBulkOrder}
                   timerDurationMin={champTimerDurationMin}
+                  bagTimerMinutes={champBagTimerMinutes}
+                  onOpenAdjustTimes={() => {
+                    recordUserActivity()
+                    playSubtleConfirmTick()
+                    setShowChampTimesModal(true)
+                  }}
                   loading={champLoading && !champLiveState}
                   mutating={champMutating}
                   className="flex-1 min-h-0"
@@ -2862,6 +2952,13 @@ export default function BodegaPWA() {
               onToggleMaximize={() => setIsTimerMaximized((prev) => !prev)}
               champurradoActiveBags={activeChampBagsForT3}
               externalChampurradoStartRequest={externalChampStartRequest}
+              externalPresetsOverride={champBeanPresets}
+              onPresetsChange={setChampBeanPresets}
+              onOpenChampurradoTimes={() => {
+                recordUserActivity()
+                playSubtleConfirmTick()
+                setShowChampTimesModal(true)
+              }}
               onChampurradoSnapshotChange={setT3Snapshot}
               onChampurradoDirectStart={handleChampDirectStartFromT3}
               onChampurradoCancel={handleChampCancelFromT3}
@@ -2870,6 +2967,14 @@ export default function BodegaPWA() {
           </div>
         </div>
       </div>
+
+      {/* Modal Sencillo en Tableta: Ajuste de Tiempos 1 / 2 / 3 Bolsas de Champurrado */}
+      <ChampurradoTimesModal
+        open={showChampTimesModal}
+        initialMinutes={champBagTimerMinutes}
+        onClose={() => setShowChampTimesModal(false)}
+        onSave={handleSaveChampBagTimes}
+      />
 
       {/* Info Modal 100% Bilingüe ES/EN (Warm Ceramic Día / Comal Graphite Noche) */}
       <AnimatePresence>

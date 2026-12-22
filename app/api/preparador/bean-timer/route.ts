@@ -34,13 +34,17 @@ import {
   MAX_ACTIVE_BEAN_TIMER_AGE_MS,
   MIN_BEAN_PRESET_SECONDS,
   MAX_BEAN_PRESET_SECONDS,
+  MIN_CHAMPURRADO_TABLET_MINUTES,
+  MAX_CHAMPURRADO_TABLET_MINUTES,
   BeanTimerPresetMap,
   createEmptyBeanChannelsMap,
   dbLogRowToActiveSession,
+  getChampurradoPresetSecondsForBags,
   getChannelForProduct,
   getProductForChannel,
   isValidBeanChannelId,
   isValidBeanProductKey,
+  normalizeChampurradoBagCount,
   resolveBeanBusinessContext,
   sanitizeBeanPresetMap,
 } from '@/lib/bean-timer'
@@ -282,9 +286,13 @@ export async function POST(request: NextRequest) {
 
       await purgeStaleActiveChannels(numericStoreId, nowMs)
 
-      // Consultar el tiempo oficial configurado para esta sucursal (jamás confiar en segundos del cliente)
+      // Consultar el tiempo oficial configurado para esta sucursal (jamás confiar en segundos del cliente).
+      // Para CHAMPURRADO aplica automáticamente el tiempo guardado de 1, 2 o 3 bolsas.
       const presets = await loadAuthoritativePresetsForStore(numericStoreId, true)
-      const targetSeconds = presets[productKey]
+      const targetSeconds =
+        productKey === 'CHAMPURRADO'
+          ? getChampurradoPresetSecondsForBags(presets, body?.champurradoBags ?? 1)
+          : presets[productKey]
 
       let startedAtMs = nowMs
       if (body?.clientStartedAtMs !== undefined) {
@@ -497,14 +505,18 @@ export async function PUT(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Sesión requerida' }, { status: 401 })
     }
-    if (!canRoleEditTimerPresets(user.role)) {
+
+    const body = await request.json()
+    const mode = String(body?.mode || '').trim().toUpperCase()
+    const isChampBatchTabletMode = mode === 'CHAMPURRADO_BATCH_TIMES'
+
+    if (!isChampBatchTabletMode && !canRoleEditTimerPresets(user.role)) {
       return NextResponse.json(
         { error: 'Solo Manager, Asistente, Supervisor o Admin puede editar los tiempos.' },
         { status: 403 }
       )
     }
 
-    const body = await request.json()
     const rawStoreId = body?.storeId ?? body?.storeCode ?? user.store_id
     if (!rawStoreId) {
       return NextResponse.json({ error: 'Parámetro storeId requerido' }, { status: 400 })
@@ -522,11 +534,94 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Sucursal inválida' }, { status: 400 })
     }
 
+    const existingPresets = await loadAuthoritativePresetsForStore(numericStoreId, true)
+    const updatedBy = user.email || user.name || 'cocina'
+    const nowIso = new Date().toISOString()
+
+    if (isChampBatchTabletMode) {
+      const minSec = MIN_CHAMPURRADO_TABLET_MINUTES * 60
+      const maxSec = MAX_CHAMPURRADO_TABLET_MINUTES * 60
+      const c1 = Number(body?.CHAMPURRADO ?? body?.bag1Seconds ?? (body?.bag1Minutes !== undefined ? Number(body.bag1Minutes) * 60 : NaN))
+      const c2 = Number(body?.CHAMPURRADO_2 ?? body?.bag2Seconds ?? (body?.bag2Minutes !== undefined ? Number(body.bag2Minutes) * 60 : NaN))
+      const c3 = Number(body?.CHAMPURRADO_3 ?? body?.bag3Seconds ?? (body?.bag3Minutes !== undefined ? Number(body.bag3Minutes) * 60 : NaN))
+
+      const champValues = [c1, c2, c3]
+      const invalidChamp = champValues.some(
+        (v) => !Number.isFinite(v) || Math.round(v) < minSec || Math.round(v) > maxSec
+      )
+      if (invalidChamp) {
+        return NextResponse.json(
+          {
+            error: `Los tiempos de Champurrado deben estar entre ${MIN_CHAMPURRADO_TABLET_MINUTES} y ${MAX_CHAMPURRADO_TABLET_MINUTES} minutos.`,
+          },
+          { status: 400 }
+        )
+      }
+
+      const sec1 = Math.round(c1)
+      const sec2 = Math.round(c2)
+      const sec3 = Math.round(c3)
+
+      const { error: storeErr } = await supabaseAdmin.from('bean_timer_store_presets').upsert(
+        [
+          {
+            store_id: numericStoreId,
+            product_key: 'CHAMPURRADO',
+            duration_seconds: sec1,
+            updated_by: updatedBy,
+            updated_at: nowIso,
+          },
+          {
+            store_id: numericStoreId,
+            product_key: 'CHAMPURRADO_2',
+            duration_seconds: sec2,
+            updated_by: updatedBy,
+            updated_at: nowIso,
+          },
+          {
+            store_id: numericStoreId,
+            product_key: 'CHAMPURRADO_3',
+            duration_seconds: sec3,
+            updated_by: updatedBy,
+            updated_at: nowIso,
+          },
+        ],
+        { onConflict: 'store_id,product_key' }
+      )
+
+      if (storeErr) {
+        console.error('[bean-timer] Error guardando tiempos 1/2/3 bolsas de Champurrado:', storeErr)
+        return NextResponse.json({ error: storeErr.message }, { status: 500 })
+      }
+
+      const updatedPresets: BeanTimerPresetMap = {
+        ...existingPresets,
+        CHAMPURRADO: sec1,
+        CHAMPURRADO_2: sec2,
+        CHAMPURRADO_3: sec3,
+      }
+      storePresetsRamCache.set(numericStoreId, { at: Date.now(), presets: updatedPresets })
+
+      return NextResponse.json({
+        success: true,
+        storeId: numericStoreId,
+        presets: updatedPresets,
+      })
+    }
+
     const rawMolidos = Number(body?.FRIJOLES_MOLIDOS ?? body?.frijolesMolidosSeconds)
     const rawOlla = Number(body?.FRIJOLES_OLLA ?? body?.frijolesOllaSeconds)
     const rawChampurrado = Number(body?.CHAMPURRADO ?? body?.champurradoSeconds)
+    const rawChampurrado2 =
+      body?.CHAMPURRADO_2 !== undefined || body?.champurrado2Seconds !== undefined
+        ? Number(body?.CHAMPURRADO_2 ?? body?.champurrado2Seconds)
+        : existingPresets.CHAMPURRADO_2
+    const rawChampurrado3 =
+      body?.CHAMPURRADO_3 !== undefined || body?.champurrado3Seconds !== undefined
+        ? Number(body?.CHAMPURRADO_3 ?? body?.champurrado3Seconds)
+        : existingPresets.CHAMPURRADO_3
 
-    const valuesToValidate = [rawMolidos, rawOlla, rawChampurrado]
+    const valuesToValidate = [rawMolidos, rawOlla, rawChampurrado, rawChampurrado2, rawChampurrado3]
     const anyInvalid = valuesToValidate.some(
       (v) => !Number.isFinite(v) || Math.round(v) < MIN_BEAN_PRESET_SECONDS || Math.round(v) > MAX_BEAN_PRESET_SECONDS
     )
@@ -543,8 +638,8 @@ export async function PUT(request: NextRequest) {
     const molidosSeconds = Math.round(rawMolidos)
     const ollaSeconds = Math.round(rawOlla)
     const champurradoSeconds = Math.round(rawChampurrado)
-    const updatedBy = user.email || user.name || 'manager'
-    const nowIso = new Date().toISOString()
+    const champurrado2Seconds = Math.round(rawChampurrado2)
+    const champurrado3Seconds = Math.round(rawChampurrado3)
 
     const { error: storeErr } = await supabaseAdmin.from('bean_timer_store_presets').upsert(
       [
@@ -569,6 +664,20 @@ export async function PUT(request: NextRequest) {
           updated_by: updatedBy,
           updated_at: nowIso,
         },
+        {
+          store_id: numericStoreId,
+          product_key: 'CHAMPURRADO_2',
+          duration_seconds: champurrado2Seconds,
+          updated_by: updatedBy,
+          updated_at: nowIso,
+        },
+        {
+          store_id: numericStoreId,
+          product_key: 'CHAMPURRADO_3',
+          duration_seconds: champurrado3Seconds,
+          updated_by: updatedBy,
+          updated_at: nowIso,
+        },
       ],
       { onConflict: 'store_id,product_key' }
     )
@@ -582,6 +691,8 @@ export async function PUT(request: NextRequest) {
       FRIJOLES_MOLIDOS: molidosSeconds,
       FRIJOLES_OLLA: ollaSeconds,
       CHAMPURRADO: champurradoSeconds,
+      CHAMPURRADO_2: champurrado2Seconds,
+      CHAMPURRADO_3: champurrado3Seconds,
     }
     storePresetsRamCache.set(numericStoreId, { at: Date.now(), presets: updatedPresets })
 

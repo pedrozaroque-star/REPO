@@ -27,6 +27,9 @@
  * - Cálculos protegidos contra divisiones por cero (`0/0`), `NaN`, `Infinity` y deriva de `setInterval`.
  * - 2026-12-10: Intercambiada la posición física de frijoles (`T1 = FRIJOLES_OLLA`, `T2 = FRIJOLES_MOLIDOS`, `T3 = CHAMPURRADO`)
  *   para coincidir 1:1 con el orden físico de las ollas en cocina trasera; `dbLogRowToActiveSession` siempre mapea por `product_key`.
+ * - 2026-12-21: Soporte de tiempos de cocción diferenciados por cantidad de bolsas de Champurrado
+ *   (`CHAMPURRADO` = 1 Bolsa [15 min], `CHAMPURRADO_2` = 2 Bolsas [20 min], `CHAMPURRADO_3` = 3 Bolsas [25 min]),
+ *   ajustables directamente desde la tableta en minutos enteros y persistidos por sucursal en `bean_timer_store_presets`.
  */
 
 export const BEAN_TIMER_CHANNELS = ['T1', 'T2', 'T3'] as const
@@ -34,6 +37,17 @@ export type BeanTimerChannelId = (typeof BEAN_TIMER_CHANNELS)[number]
 
 export const BEAN_PRODUCT_KEYS = ['FRIJOLES_OLLA', 'FRIJOLES_MOLIDOS', 'CHAMPURRADO'] as const
 export type BeanProductKey = (typeof BEAN_PRODUCT_KEYS)[number]
+
+/** Llaves persistidas en `bean_timer_presets` y `bean_timer_store_presets` (incluye 2 y 3 bolsas de Champurrado). */
+export const BEAN_PRESET_KEYS = [
+  'FRIJOLES_OLLA',
+  'FRIJOLES_MOLIDOS',
+  'CHAMPURRADO',
+  'CHAMPURRADO_2',
+  'CHAMPURRADO_3',
+] as const
+export type BeanPresetKey = (typeof BEAN_PRESET_KEYS)[number]
+export type ChampurradoBagCountKey = 1 | 2 | 3
 
 /** Incluye `FRIJOLES_ENTEROS` solo para lectura limpia de registros históricos antiguos en bitácora. */
 export type BeanHistoryProductKey = BeanProductKey | 'FRIJOLES_ENTEROS'
@@ -53,14 +67,18 @@ export const CHANNEL_TO_PRODUCT: Record<BeanTimerChannelId, BeanProductKey> = {
   T3: 'CHAMPURRADO',
 }
 
-export const DEFAULT_BEAN_TIMER_PRESETS: Record<BeanProductKey, number> = {
+export const DEFAULT_BEAN_TIMER_PRESETS: Record<BeanPresetKey, number> = {
   FRIJOLES_MOLIDOS: 12 * 60, // 12:00 min por defecto (editable por manager)
   FRIJOLES_OLLA: 11 * 60, // 11:00 min por defecto (editable por manager)
-  CHAMPURRADO: 15 * 60, // 15:00 min por defecto (editable por manager)
+  CHAMPURRADO: 15 * 60, // 15:00 min por defecto — 1 Bolsa (+ 1 Gal Agua)
+  CHAMPURRADO_2: 20 * 60, // 20:00 min por defecto — 2 Bolsas (+ 2 Gal Agua)
+  CHAMPURRADO_3: 25 * 60, // 25:00 min por defecto — 3 Bolsas (+ 3 Gal Agua)
 }
 
 export const MIN_BEAN_PRESET_SECONDS = 10
 export const MAX_BEAN_PRESET_SECONDS = 12 * 60 * 60 // 12 horas máx
+export const MIN_CHAMPURRADO_TABLET_MINUTES = 5
+export const MAX_CHAMPURRADO_TABLET_MINUTES = 90
 export const MAX_ACTIVE_BEAN_TIMER_AGE_MS = 6 * 60 * 60 * 1000 // 6 horas máx de vigencia para sesiones activas
 
 // Configuración acústica de alta potencia (misma alarma de Tableta 1 + voz oficial Kore amplificadas)
@@ -71,7 +89,7 @@ export const BEAN_TIMER_ALARM_DUCKED_GAIN = 0.22
 export const BEAN_TIMER_KORE_VOICE_BOOST_GAIN = 2.8
 export const BEAN_TIMER_STATIC_WAV_VERSION = '3' as const
 
-export type BeanTimerPresetMap = Record<BeanProductKey, number>
+export type BeanTimerPresetMap = Record<BeanPresetKey, number>
 
 export interface ActiveBeanChannelSession {
   logId: string | null
@@ -230,6 +248,15 @@ export function sanitizeBeanPresetSeconds(raw: unknown, fallbackSeconds: number)
 }
 
 export function sanitizeBeanPresetMap(raw?: Partial<Record<string, unknown>> | null): BeanTimerPresetMap {
+  const champ1 = sanitizeBeanPresetSeconds(
+    raw?.CHAMPURRADO,
+    DEFAULT_BEAN_TIMER_PRESETS.CHAMPURRADO
+  )
+  const champ2Fallback = Math.max(DEFAULT_BEAN_TIMER_PRESETS.CHAMPURRADO_2, champ1)
+  const champ2 = sanitizeBeanPresetSeconds(raw?.CHAMPURRADO_2, champ2Fallback)
+  const champ3Fallback = Math.max(DEFAULT_BEAN_TIMER_PRESETS.CHAMPURRADO_3, champ2)
+  const champ3 = sanitizeBeanPresetSeconds(raw?.CHAMPURRADO_3, champ3Fallback)
+
   return {
     FRIJOLES_MOLIDOS: sanitizeBeanPresetSeconds(
       raw?.FRIJOLES_MOLIDOS ?? raw?.FRIJOLES_ENTEROS,
@@ -239,10 +266,47 @@ export function sanitizeBeanPresetMap(raw?: Partial<Record<string, unknown>> | n
       raw?.FRIJOLES_OLLA,
       DEFAULT_BEAN_TIMER_PRESETS.FRIJOLES_OLLA
     ),
-    CHAMPURRADO: sanitizeBeanPresetSeconds(
-      raw?.CHAMPURRADO,
-      DEFAULT_BEAN_TIMER_PRESETS.CHAMPURRADO
-    ),
+    CHAMPURRADO: champ1,
+    CHAMPURRADO_2: champ2,
+    CHAMPURRADO_3: champ3,
+  }
+}
+
+/** Normaliza cantidad de bolsas de Champurrado para cronómetro a `1 | 2 | 3`. */
+export function normalizeChampurradoBagCount(raw: unknown): ChampurradoBagCountKey {
+  const num = Math.round(Number(raw))
+  if (num >= 3) return 3
+  if (num === 2) return 2
+  return 1
+}
+
+/** Devuelve la llave de preset (`CHAMPURRADO`, `CHAMPURRADO_2` o `CHAMPURRADO_3`) según cantidad de bolsas. */
+export function getChampurradoPresetKeyForBags(bags: unknown): 'CHAMPURRADO' | 'CHAMPURRADO_2' | 'CHAMPURRADO_3' {
+  const count = normalizeChampurradoBagCount(bags)
+  if (count === 3) return 'CHAMPURRADO_3'
+  if (count === 2) return 'CHAMPURRADO_2'
+  return 'CHAMPURRADO'
+}
+
+/** Devuelve los segundos de cocción configurados para `1`, `2` o `3` bolsas de Champurrado. */
+export function getChampurradoPresetSecondsForBags(
+  presets: Partial<Record<string, unknown>> | null | undefined,
+  bags: unknown
+): number {
+  const safe = sanitizeBeanPresetMap(presets)
+  const key = getChampurradoPresetKeyForBags(bags)
+  return safe[key]
+}
+
+/** Devuelve mapa limpio de minutos enteros `{ 1, 2, 3 }` para mostrar y editar en la tableta. */
+export function getChampurradoBagMinutesMap(
+  presets: Partial<Record<string, unknown>> | null | undefined
+): Record<ChampurradoBagCountKey, number> {
+  const safe = sanitizeBeanPresetMap(presets)
+  return {
+    1: Math.max(1, Math.round(safe.CHAMPURRADO / 60)),
+    2: Math.max(1, Math.round(safe.CHAMPURRADO_2 / 60)),
+    3: Math.max(1, Math.round(safe.CHAMPURRADO_3 / 60)),
   }
 }
 

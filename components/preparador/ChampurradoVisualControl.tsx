@@ -74,6 +74,10 @@ export interface ChampurradoMasterPanelProps {
   onDiscardExpiredPot?: () => void | Promise<void>
   onAckBulkOrder?: () => void | Promise<void>
   timerDurationMin?: number
+  /** Minutos configurados por tienda para cada cantidad entera de bolsas (`1 | 2 | 3`). */
+  bagTimerMinutes?: Record<ChampurradoBagBatchOption, number>
+  /** Abre el modal sencillo de ajuste de tiempos `1 / 2 / 3 Bolsas` directo en la tableta. */
+  onOpenAdjustTimes?: () => void
   loading?: boolean
   mutating?: boolean
   className?: string
@@ -698,6 +702,8 @@ export function ChampurradoMasterPanel({
   onDiscardExpiredPot,
   onAckBulkOrder,
   timerDurationMin = 15,
+  bagTimerMinutes,
+  onOpenAdjustTimes,
   loading = false,
   mutating = false,
   className = '',
@@ -713,10 +719,17 @@ export function ChampurradoMasterPanel({
     )
   }
 
-  const safeTimerMin = Math.max(1, Math.round(Number(timerDurationMin) || 15))
+  const minutesByBags: Record<ChampurradoBagBatchOption, number> = {
+    1: Math.max(1, Math.round(Number(bagTimerMinutes?.[1] ?? timerDurationMin) || 15)),
+    2: Math.max(1, Math.round(Number(bagTimerMinutes?.[2]) || 20)),
+    3: Math.max(1, Math.round(Number(bagTimerMinutes?.[3]) || 25)),
+  }
+  const safeTimerMin = minutesByBags[selectedBags] ?? Math.max(1, Math.round(Number(timerDurationMin) || 15))
   const mode = directive.visualMode
   const isBoiling = mode === 'BOILING_BLUE' || directive.isBoiling
   const isExpired6h = directive.freshnessState === 'EXPIRED_6H'
+  const isExpired6hClosingBrake =
+    isExpired6h && Boolean(directive.isHardCloseBrake) && directive.recommendedBags === 0
   const isExpiringSoon = directive.freshnessState === 'EXPIRING_SOON'
   const isSafeGreen = mode === 'SAFE_GREEN' && !isBoiling && !isExpired6h
   const isClosingLastBag = mode === 'CLOSING_LAST_BAG' && !isBoiling && !isExpired6h
@@ -863,6 +876,22 @@ export function ChampurradoMasterPanel({
         ? t('champurradoMaestro.calmSubThreeQuarters')
         : t('champurradoMaestro.calmSubHalf')
 
+  const renderAdjustTimesButton = () => {
+    if (!onOpenAdjustTimes) return null
+    return (
+      <button
+        type="button"
+        aria-label={t('champurradoMaestro.adjustTimesAria')}
+        {...bindInstantTap('champurrado:open-adjust-times', () => onOpenAdjustTimes())}
+        style={{ fontSize: 'clamp(0.78rem, 1.05vw, 0.98rem)' }}
+        className="ml-auto px-2.5 lg:px-3 py-1 rounded-lg border-[1.5px] border-b-[3px] bg-white hover:bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614] dark:bg-[#181A1F] dark:hover:bg-[#23272F] dark:border-[#343944] dark:border-b-[#090A0C] dark:text-[#F5F2EB] font-black uppercase tracking-wide inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation shrink-0"
+      >
+        <Clock className="w-3.5 h-3.5 lg:w-4 lg:h-4 text-[#2563EB] dark:text-[#93C5FD] shrink-0" />
+        <span>{t('champurradoMaestro.adjustTimesBtn')}</span>
+      </button>
+    )
+  }
+
   const renderBagQuantitySelector = () => (
     <div className="grid grid-cols-3 gap-1.5 rounded-xl p-1 border bg-[#E8E2D6] border-[#D8D0C2] dark:bg-[#111214] dark:border-[#2C3038] shrink-0 w-full">
       {CHAMPURRADO_BAG_OPTIONS.map((opt) => {
@@ -872,6 +901,7 @@ export function ChampurradoMasterPanel({
           opt === 1
             ? t('champurradoMaestro.oneBag')
             : t('champurradoMaestro.nBags', { count: opt })
+        const optMin = minutesByBags[opt]
 
         let btnStyle =
           'text-[#5C574F] hover:text-[#171614] dark:text-[#9CA3AF] dark:hover:text-[#F5F2EB]'
@@ -892,13 +922,16 @@ export function ChampurradoMasterPanel({
             {...(!isLocked
               ? bindInstantTap(`champurrado:select-bags-${opt}`, () => onSelectBags(opt))
               : {})}
-            style={{ fontSize: 'clamp(0.88rem, 1.28vw, 1.25rem)' }}
+            style={{ fontSize: 'clamp(0.84rem, 1.22vw, 1.18rem)' }}
             className={`h-10 lg:h-11 2xl:h-[52px] rounded-lg font-black uppercase flex items-center justify-center gap-1 whitespace-nowrap select-none touch-manipulation cursor-pointer transition-colors px-1 ${btnStyle}`}
           >
             {isLocked && <Lock className="w-3.5 h-3.5 shrink-0" />}
             <span>
               {optLabel}
               {!isSafeGreen && isSelected ? ' ✓' : ''}
+            </span>
+            <span className="text-[0.8em] font-extrabold opacity-75 tabular-nums">
+              · {t('champurradoMaestro.timesMinShort', { minutes: optMin })}
             </span>
           </button>
         )
@@ -1038,6 +1071,7 @@ export function ChampurradoMasterPanel({
                   <span className="w-2.5 h-2.5 rounded-full bg-[#15803D] dark:bg-[#22C55E]" />
                   <span>{t('champurradoMaestro.stateEnough')}</span>
                 </span>
+                {renderAdjustTimesButton()}
               </div>
 
               <div className="flex-1 min-h-0 rounded-2xl border-2 bg-white border-[#B7DFC2] dark:bg-[#141619] dark:border-[#1E4D33] px-3.5 py-2.5 flex flex-col items-center justify-center text-center gap-1.5">
@@ -1095,6 +1129,7 @@ export function ChampurradoMasterPanel({
                   <span className="w-2.5 h-2.5 rounded-full bg-[#2563EB] animate-pulse" />
                   <span>{t('champurradoMaestro.stateBoilingOnStove')}</span>
                 </span>
+                {renderAdjustTimesButton()}
               </div>
 
               {isExpired6h && (
@@ -1166,7 +1201,11 @@ export function ChampurradoMasterPanel({
                     className="px-3 py-1 rounded-lg border-[1.5px] bg-[#FDECE8] border-[#C8371A] text-[#9A2711] dark:bg-[#3A1614] dark:border-[#EF4444] dark:text-[#FCA5A5] font-black uppercase tracking-wide inline-flex items-center gap-1.5 leading-tight"
                   >
                     <Ban className="w-4 h-4 shrink-0" />
-                    <span>{t('champurradoMaestro.stateExpired6h')}</span>
+                    <span>
+                      {isExpired6hClosingBrake
+                        ? t('champurradoMaestro.stateExpired6hClosing')
+                        : t('champurradoMaestro.stateExpired6h')}
+                    </span>
                   </span>
                 ) : isExpiringSoon ? (
                   <span
@@ -1235,6 +1274,7 @@ export function ChampurradoMasterPanel({
                     <span>{t('champurradoMaestro.rushActivePill')}</span>
                   </span>
                 )}
+                {renderAdjustTimesButton()}
               </div>
 
               {isExpired6h && onDiscardExpiredPot && (
@@ -1256,34 +1296,53 @@ export function ChampurradoMasterPanel({
                 </button>
               )}
 
-              {renderIllustratedRecipeCard(isUrgentRed ? 'terracotta' : 'amber')}
+              {isExpired6hClosingBrake ? (
+                <div className="flex-1 min-h-0 rounded-2xl border-2 bg-white border-[#B7DFC2] dark:bg-[#141619] dark:border-[#1E4D33] px-3.5 py-2.5 flex flex-col items-center justify-center text-center gap-1.5">
+                  <h3
+                    style={{ fontSize: 'clamp(1.95rem, 3.1vw, 3.1rem)' }}
+                    className="font-black uppercase tracking-tight leading-[1.02] text-[#14532D] dark:text-[#86EFAC]"
+                  >
+                    {t('champurradoMaestro.doNotPrepMoreClosing')}
+                  </h3>
+                  <p
+                    style={{ fontSize: 'clamp(1.04rem, 1.55vw, 1.5rem)' }}
+                    className="font-extrabold leading-snug text-[#4A453E] dark:text-[#E5E7EB]"
+                  >
+                    {t('champurradoMaestro.calmSubClosingBrake')}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {renderIllustratedRecipeCard(isUrgentRed ? 'terracotta' : 'amber')}
 
-              {renderBagQuantitySelector()}
+                  {renderBagQuantitySelector()}
 
-              <button
-                type="button"
-                disabled={mutating}
-                {...bindInstantTap('champurrado:primary-boil', () => {
-                  void onStartBoiling(selectedBags)
-                })}
-                style={{ fontSize: 'clamp(1.05rem, 1.55vw, 1.52rem)' }}
-                className={`h-12 lg:h-[54px] 2xl:h-16 rounded-2xl px-4 text-white font-black uppercase tracking-wide flex items-center justify-center gap-2 shrink-0 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50 ${
-                  isClosingLastBag
-                    ? 'bg-[#D97706] hover:bg-[#B45309] border border-[#F59E0B] border-b-[4px] border-b-[#92400E]'
-                    : 'bg-[#C8371A] hover:bg-[#A82D15] border border-[#E04F33] border-b-[4px] border-b-[#7F1D1D]'
-                }`}
-              >
-                {mutating ? (
-                  <Loader2 className="w-5 h-5 lg:w-6 lg:h-6 animate-spin shrink-0" />
-                ) : (
-                  <Play className="w-5 h-5 lg:w-6 lg:h-6 fill-current shrink-0" />
-                )}
-                <span>
-                  {safeTimerMin === 15
-                    ? t('champurradoMaestro.boilActionBtn15')
-                    : t('champurradoMaestro.boilActionBtn', { minutes: safeTimerMin })}
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    disabled={mutating}
+                    {...bindInstantTap('champurrado:primary-boil', () => {
+                      void onStartBoiling(selectedBags)
+                    })}
+                    style={{ fontSize: 'clamp(1.05rem, 1.55vw, 1.52rem)' }}
+                    className={`h-12 lg:h-[54px] 2xl:h-16 rounded-2xl px-4 text-white font-black uppercase tracking-wide flex items-center justify-center gap-2 shrink-0 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50 ${
+                      isClosingLastBag
+                        ? 'bg-[#D97706] hover:bg-[#B45309] border border-[#F59E0B] border-b-[4px] border-b-[#92400E]'
+                        : 'bg-[#C8371A] hover:bg-[#A82D15] border border-[#E04F33] border-b-[4px] border-b-[#7F1D1D]'
+                    }`}
+                  >
+                    {mutating ? (
+                      <Loader2 className="w-5 h-5 lg:w-6 lg:h-6 animate-spin shrink-0" />
+                    ) : (
+                      <Play className="w-5 h-5 lg:w-6 lg:h-6 fill-current shrink-0" />
+                    )}
+                    <span>
+                      {safeTimerMin === 15
+                        ? t('champurradoMaestro.boilActionBtn15')
+                        : t('champurradoMaestro.boilActionBtn', { minutes: safeTimerMin })}
+                    </span>
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>

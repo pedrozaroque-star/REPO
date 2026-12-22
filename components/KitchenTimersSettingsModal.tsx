@@ -22,7 +22,7 @@ import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { ensureFreshTabletAuth, getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner'
 import {
-  BeanProductKey,
+  BeanPresetKey,
   BeanTimerPresetMap,
   DEFAULT_BEAN_TIMER_PRESETS,
   formatPresetDurationCompact,
@@ -40,32 +40,46 @@ interface KitchenTimersSettingsModalProps {
 }
 
 const TIMER_ROWS: Array<{
-  key: BeanProductKey
+  key: BeanPresetKey
   labelKey: string
   accentClass: string
   badgeClass: string
-  num: number
+  num: string
 }> = [
   {
     key: 'FRIJOLES_OLLA',
     labelKey: 'prep.beanTimer.frijolesOlla',
     accentClass: 'border-l-emerald-600',
     badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
-    num: 1,
+    num: '1',
   },
   {
     key: 'FRIJOLES_MOLIDOS',
     labelKey: 'prep.beanTimer.frijolesMolidos',
     accentClass: 'border-l-amber-600',
     badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
-    num: 2,
+    num: '2',
   },
   {
     key: 'CHAMPURRADO',
-    labelKey: 'prep.beanTimer.champurrado',
+    labelKey: 'prep.beanTimer.champurrado1Bag',
     accentClass: 'border-l-blue-600',
     badgeClass: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300',
-    num: 3,
+    num: '3·1B',
+  },
+  {
+    key: 'CHAMPURRADO_2',
+    labelKey: 'prep.beanTimer.champurrado2Bags',
+    accentClass: 'border-l-blue-600',
+    badgeClass: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300',
+    num: '3·2B',
+  },
+  {
+    key: 'CHAMPURRADO_3',
+    labelKey: 'prep.beanTimer.champurrado3Bags',
+    accentClass: 'border-l-blue-600',
+    badgeClass: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300',
+    num: '3·3B',
   },
 ]
 
@@ -83,12 +97,14 @@ export default function KitchenTimersSettingsModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [savedMsg, setSavedMsg] = useState<string | null>(null)
 
-  const [draft, setDraft] = useState<Record<BeanProductKey, { min: number; sec: number }>>(() => {
+  const [draft, setDraft] = useState<Record<BeanPresetKey, { min: number; sec: number }>>(() => {
     const base = sanitizeBeanPresetMap(initialPresets || DEFAULT_BEAN_TIMER_PRESETS)
     return {
       FRIJOLES_MOLIDOS: { min: Math.floor(base.FRIJOLES_MOLIDOS / 60), sec: base.FRIJOLES_MOLIDOS % 60 },
       FRIJOLES_OLLA: { min: Math.floor(base.FRIJOLES_OLLA / 60), sec: base.FRIJOLES_OLLA % 60 },
       CHAMPURRADO: { min: Math.floor(base.CHAMPURRADO / 60), sec: base.CHAMPURRADO % 60 },
+      CHAMPURRADO_2: { min: Math.floor(base.CHAMPURRADO_2 / 60), sec: base.CHAMPURRADO_2 % 60 },
+      CHAMPURRADO_3: { min: Math.floor(base.CHAMPURRADO_3 / 60), sec: base.CHAMPURRADO_3 % 60 },
     }
   })
 
@@ -97,6 +113,8 @@ export default function KitchenTimersSettingsModal({
       FRIJOLES_MOLIDOS: { min: Math.floor(p.FRIJOLES_MOLIDOS / 60), sec: p.FRIJOLES_MOLIDOS % 60 },
       FRIJOLES_OLLA: { min: Math.floor(p.FRIJOLES_OLLA / 60), sec: p.FRIJOLES_OLLA % 60 },
       CHAMPURRADO: { min: Math.floor(p.CHAMPURRADO / 60), sec: p.CHAMPURRADO % 60 },
+      CHAMPURRADO_2: { min: Math.floor(p.CHAMPURRADO_2 / 60), sec: p.CHAMPURRADO_2 % 60 },
+      CHAMPURRADO_3: { min: Math.floor(p.CHAMPURRADO_3 / 60), sec: p.CHAMPURRADO_3 % 60 },
     })
   }, [])
 
@@ -154,7 +172,7 @@ export default function KitchenTimersSettingsModal({
 
   if (!open) return null
 
-  const adjustMinutes = (key: BeanProductKey, delta: number) => {
+  const adjustMinutes = (key: BeanPresetKey, delta: number) => {
     setDraft((prev) => {
       const cur = prev[key]
       const nextMin = Math.min(720, Math.max(0, cur.min + delta))
@@ -172,6 +190,8 @@ export default function KitchenTimersSettingsModal({
       FRIJOLES_MOLIDOS: Math.max(10, Math.round(draft.FRIJOLES_MOLIDOS.min) * 60 + Math.round(draft.FRIJOLES_MOLIDOS.sec)),
       FRIJOLES_OLLA: Math.max(10, Math.round(draft.FRIJOLES_OLLA.min) * 60 + Math.round(draft.FRIJOLES_OLLA.sec)),
       CHAMPURRADO: Math.max(10, Math.round(draft.CHAMPURRADO.min) * 60 + Math.round(draft.CHAMPURRADO.sec)),
+      CHAMPURRADO_2: Math.max(10, Math.round(draft.CHAMPURRADO_2.min) * 60 + Math.round(draft.CHAMPURRADO_2.sec)),
+      CHAMPURRADO_3: Math.max(10, Math.round(draft.CHAMPURRADO_3.min) * 60 + Math.round(draft.CHAMPURRADO_3.sec)),
     }
 
     setSaving(true)
