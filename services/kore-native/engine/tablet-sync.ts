@@ -86,6 +86,7 @@ export interface SaveCompletedSessionParams {
   p95LatencyMs: number | null
   bargeInCount?: number
   cashierIntervention?: KoreCashierInterventionMeta | null
+  autoConfirmedOnDeparture?: boolean
   shadowOnly: boolean
 }
 
@@ -184,8 +185,9 @@ export function buildSanitizedCompletedSessionPayload(params: SaveCompletedSessi
       ...params.order,
       lane: params.laneNum,
       ...(sanitizedCashier ? { cashierIntervention: sanitizedCashier } : {}),
+      ...(params.autoConfirmedOnDeparture ? { autoConfirmedOnDeparture: true } : {}),
       nativeEngine: true,
-      engineVersion: '1.4',
+      engineVersion: '1.5.3',
       shadowMode: params.shadowOnly,
     },
     transcript: sanitizedTranscript,
@@ -442,6 +444,7 @@ export class KoreTabletSync {
     p95LatencyMs: number | null
     bargeInCount?: number
     cashierIntervention?: KoreCashierInterventionMeta | null
+    autoConfirmedOnDeparture?: boolean
     shadowOnly: boolean
   }): Promise<string | null> {
     const payload = buildSanitizedCompletedSessionPayload({

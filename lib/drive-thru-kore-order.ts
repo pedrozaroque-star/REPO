@@ -1074,8 +1074,8 @@ const PHRASE_REWRITES: Array<[RegExp, string]> = [
   [/\bsuper\s+sopes?\b/g, 'sope'],
   [/\bmuletas?\b/g, 'mulita'],
   [/\bcrema(?: agria)?\b/g, 'sour cream'],
-  // Pickled Jalapeños SOLO cuando el cliente dice explícitamente vinagre/curtidos/escabeche/pickled (regla dueño 2026-12-18).
-  [/\b(?:chiles?\s+(?:jalapenos?\s+)?(?:en\s+vinagre|curtidos?|en\s+escabeche)|jalapenos?\s+(?:en\s+vinagre|curtidos?|en\s+escabeche|pickled)|pickled\s+jalapenos?)\b/g, 'pickled jalapenos'],
+  // Pickled Jalapeños SOLO cuando el cliente dice explícitamente vinagre/curtidos/escabeche/pickled o hot/pickled carrots/zanahorias (v1.5.3 #13:37).
+  [/\b(?:chiles?\s+(?:jalapenos?\s+)?(?:en\s+vinagre|curtidos?|en\s+escabeche)|jalapenos?\s+(?:en\s+vinagre|curtidos?|en\s+escabeche|pickled)|pickled\s+jalapenos?|(?:(?:extra|hot|spicy|pickled|jalapeno)\s+)*carrots?|zanahorias?(?:\s+(?:en\s+vinagre|curtidas?|picantes?|en\s+escabeche))?)\b/g, 'pickled jalapenos'],
   // "Chiles jalapeños" / "jalapeños" / "chiles toreados" / "chiles asados" = jalapeños asados que vienen JUNTO con la Cebolla Asada (cortesía $0.00), NUNCA Pickled Jalapeños.
   [/\b(?:chiles?\s+(?:jalapenos?|toreados?|asados?)(?:\s+asados?)?|jalapenos?\s+(?:asados?|toreados?)|(?<!pickled\s)jalapenos?)\b(?!\s+(?:en\s+vinagre|curtid|en\s+escabeche|pickled))/g, 'cebolla asada'],
   [/\b(?:chiles?\s+verdes?|picante\s+verde)\b/g, 'salsa verde'],
@@ -1776,7 +1776,7 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
       if (nonContainerTokens.every((t) => ['lime'].includes(t))) {
         return { ...empty, item: KORE_COURTESY_STANDALONE_ITEMS['courtesy:item:limes'], wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
       }
-      if (nonContainerTokens.every((t) => ['jalapeno', 'pickled', 'chile', 'roasted', 'toreado', 'toreada', 'asada'].includes(t)) && (nonContainerTokens.includes('jalapeno') || (nonContainerTokens.includes('chile') && nonContainerTokens.some((t) => ['roasted', 'toreado', 'toreada', 'asada', 'pickled'].includes(t))))) {
+      if (nonContainerTokens.every((t) => ['jalapeno', 'pickled', 'chile', 'roasted', 'toreado', 'toreada', 'asada', 'carrot', 'carrots', 'hot', 'spicy', 'zanahoria', 'zanahorias'].includes(t)) && (nonContainerTokens.includes('jalapeno') || nonContainerTokens.includes('carrot') || nonContainerTokens.includes('carrots') || nonContainerTokens.includes('zanahoria') || nonContainerTokens.includes('zanahorias') || (nonContainerTokens.includes('chile') && nonContainerTokens.some((t) => ['roasted', 'toreado', 'toreada', 'asada', 'pickled'].includes(t))))) {
         return { ...empty, item: KORE_COURTESY_STANDALONE_ITEMS['courtesy:item:jalapenos'], wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
       }
     }
@@ -2167,7 +2167,16 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
   }
 
   // Evitar confundir "plato de tres tacos [de asada]" con "Plato Asada": siempre es Taco Plate ($9.69)
-  if (tokens.includes('taco') && tokens.includes('plate')) {
+  // EXCEPTO si el texto usa frase de empacado ("cinco tacos de cabeza en un plato" / "en otro plato", Orden #672)!
+  const isPackagingPlatePhrase =
+    /\b(?:en\s+(?:un|el|otro|un\s+solo|el\s+mismo)\s+plato|en\s+platos?\s+separados?|puestos?\s+en\s+(?:un|otro)\s+plato|on\s+(?:a|one|the\s+same|a\s+separate)\s+plate)\b/i.test(
+      norm
+    )
+  if (isPackagingPlatePhrase && tokens.includes('plate')) {
+    const withoutPlate = tokens.filter((t) => t !== 'plate')
+    if (withoutPlate.length > 0) tokens = withoutPlate
+  }
+  if (tokens.includes('taco') && tokens.includes('plate') && !isPackagingPlatePhrase) {
     const tacoPlateItem = safeMenu.find((m) => normalizeKoreText(m.name) === 'taco plate')
     const extraTokens = tokens.filter((t) => t !== 'taco' && t !== 'plate' && !SOFT_TOKENS.has(t))
     if (tacoPlateItem && extraTokens.every((t) => TACO_PLATE_MEAT_TOKENS.has(t))) {
@@ -10993,12 +11002,24 @@ const CASHIER_VERBAL_TAKEOVER_PATTERNS: readonly RegExp[] = [
 ]
 
 const CASHIER_VERBAL_TAKEOVER_QUESTION_PATTERNS: readonly RegExp[] = [
-  // Preguntas exclusivas de cajera atendiendo al cliente (jamás dichas por un cliente hacia Kore)
+  // Preguntas y cobros exclusivos de cajera atendiendo al cliente (jamás dichas por un cliente hacia Kore)
   /\b(?:en\s+que|como|con\s+que)\s+le\s+puedo\s+(?:ayudar|servir)\b/,
   /\b(?:que\s+le\s+(?:puedo\s+)?(?:servir|ofrecer|doy|damos)|que\s+se\s+le\s+ofrece|que\s+va\s+a\s+(?:llevar|ordenar|pedir))\b/,
   /\b(?:le\s+puedo\s+tomar|le\s+tomo)\s+(?:su|la)\s+orden\b/,
-  /\b(?:desea\s+(?:ordenar\s+)?algo\s+mas|algo\s+mas\s+que\s+le\s+pueda\s+(?:servir|ayudar))\b/,
-  /\b(?:how\s+can\s+i\s+help\s+you|what\s+can\s+i\s+get\s+(?:started\s+)?for\s+you|(?:may|can)\s+i\s+take\s+your\s+order|would\s+you\s+like\s+anything\s+else)\b/
+  /\b(?:desea\s+(?:ordenar\s+)?algo\s+mas|algo\s+mas\s+(?:para\s+su\s+orden|que\s+(?:ordenar|pedir|llevar|le\s+pueda\s+(?:servir|ayudar))))\b/,
+  /\b(?:le\s+(?:doy|pongo|cobro|paso)\s+(?:su|el|la|los|las)|que\s+mas\s+(?:va\s+a\s+llevar|le\s+(?:doy|pongo|sirvo)))\b/,
+  /\bde\s+que\s+carne\s+(?:lo|la|los|las|le)\s+(?:quiere|prefiere|gustaria|pongo|doy)\b/,
+  /\b(?:(?:pase|pasele|avance|avancele)\s+a\s+la\s+(?:primera\s+|segunda\s+)?ventan(?:a|illa)|(?:primera|segunda)\s+ventan(?:a|illa)\s+por\s+favor|pasele\s+por\s+favor)\b/,
+  /\b(?:(?:su\s+total\s+(?:es|seria)(?:\s+de)?|van\s+a\s+ser|serian|son)\s+(?:\d+|un|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieci\w+|veint\w+|treint\w+|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa)(?:\s+(?:dolares|con|y|\d+)))\b/,
+  /\b(?:(?:please\s+|go\s+ahead\s+and\s+)?pull\s+(?:up|forward)\s+to\s+the\s+(?:first\s+|second\s+|1st\s+|2nd\s+)?window|go\s+ahead\s+and\s+pull\s+(?:up|forward)|next\s+window\s+please|(?:your\s+total\s+(?:is|will\s+be)|that(?:\s+will|ll)\s+be)\s+\d+)\b/,
+  /\b(?:how\s+can\s+i\s+help\s+you|what\s+can\s+i\s+get\s+(?:started\s+)?for\s+you|(?:may|can)\s+i\s+take\s+your\s+order|would\s+you\s+like\s+anything\s+else|which\s+meat\s+(?:would\s+you\s+like|do\s+you\s+want))\b/
+]
+
+/** Frases breves de cajera (solo activas cuando Kore lleva >= 1.8 s callada para cero riesgo de auto-eco). */
+const CASHIER_SHORT_PROMPT_PATTERNS: readonly RegExp[] = [
+  /^(?:y\s+)?algo\s+(?:mas|de\s+tomar)$/,
+  /^(?:lo\s+prefiere\s+|la\s+prefiere\s+)?(?:regular\s+o\s+super|mediana?\s+o\s+grande|salsa\s+verde\s+o\s+(?:salsa\s+)?roja|con\s+todo\s+o\s+aparte)$/,
+  /^(?:anything\s+else|anything\s+to\s+drink|regular\s+or\s+super|medium\s+or\s+large|green\s+or\s+red\s+salsa)$/
 ]
 
 /**
@@ -11010,10 +11031,11 @@ const CASHIER_VERBAL_TAKEOVER_QUESTION_PATTERNS: readonly RegExp[] = [
  */
 export function detectKoreCashierVerbalTakeoverCue(
   text: string,
-  opts?: { allowCashierQuestions?: boolean }
+  opts?: { allowCashierQuestions?: boolean; allowShortCashierPrompts?: boolean }
 ): boolean {
   const raw = String(text ?? '').trim()
-  if (raw.length < 12) return false
+  const minLen = opts?.allowShortCashierPrompts ? 8 : 12
+  if (raw.length < minLen) return false
   const norm = raw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -11026,11 +11048,15 @@ export function detectKoreCashierVerbalTakeoverCue(
 
   // Jamás activar takeover de cajera ante preguntas o peticiones iniciadas por el cliente
   if (
-    /^(?:quiero|quisiera|puedo|podria|vamos\s+a|voy\s+a|me\s+(?:dejas?|das?|da|puede|puedes)|entonces|me\s+dijo|cuanto|tienen|tienes|can\s+i\s+(?:get|have|order|pull)|could\s+i|do\s+i|do\s+you|should\s+i|so\s+i|i\s+want\s+to|id\s+like\s+to)\b/.test(
+    /^(?:quiero|quisiera|puedo|podria|vamos\s+a|voy\s+a|me\s+(?:dejas?|das?|da|puede|puedes)|entonces|me\s+dijo|cuanto|tiene|tienen|tienes|que\s+carnes|can\s+i\s+(?:get|have|order|pull)|could\s+i|do\s+i|do\s+you|how\s+much|should\s+i|so\s+i|i\s+want\s+to|id\s+like\s+to)\b/.test(
       norm
     )
   ) {
     return false
+  }
+
+  if (opts?.allowShortCashierPrompts === true && CASHIER_SHORT_PROMPT_PATTERNS.some((re) => re.test(norm))) {
+    return true
   }
 
   if (opts?.allowCashierQuestions === true && CASHIER_VERBAL_TAKEOVER_QUESTION_PATTERNS.some((re) => re.test(norm))) {

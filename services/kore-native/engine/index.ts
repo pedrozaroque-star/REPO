@@ -29,7 +29,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { formatCustomerStoreName } from '../../../lib/customer-store-names'
-import type { KoreCashierInterventionMeta } from '../../../lib/drive-thru-kore-order'
+import { detectKoreCashierVerbalTakeoverCue, type KoreCashierInterventionMeta } from '../../../lib/drive-thru-kore-order'
 import type { KoreLiveControlPayload } from '../../../lib/kore-live-broadcast'
 import { AudioIoClient } from './audio-io-client'
 import { ensureKoreNativeEnvLoaded } from './env'
@@ -240,6 +240,7 @@ export class KoreLaneRunner {
   private autoFallbackTakeover = false
   private consecutiveUnheardCount = 0
   private lastUnheardReplyAtMs = 0
+  private lastKoreSpeakEndedMs = 0
   private cashierIntervention: KoreCashierInterventionMeta | null = null
   private interimText = ''
   private latenciesMs: number[] = []
@@ -574,6 +575,7 @@ export class KoreLaneRunner {
     this.activeUtteranceId = null
     this.transcriber.setMuted(false)
     if (wasSpeaking) {
+      this.lastKoreSpeakEndedMs = Date.now()
       log(`[Lane ${this.lane}] Mic unmuted & speaking=false (${reason})`)
     }
   }
@@ -765,6 +767,7 @@ export class KoreLaneRunner {
     this.transcriber.setLastAssistantPrompt('')
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
+    this.lastKoreSpeakEndedMs = 0
     this.sessionActive = true
     this.sessionStartedMs = Date.now()
     this.sessionStartedAtIso = new Date().toISOString()
@@ -844,6 +847,34 @@ export class KoreLaneRunner {
     turnEpoch: number
   ): Promise<void> {
     if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
+    // Respaldo verbal anti-cajera 100% por software v1.5.3 (con guarda anti-eco 1.8 s para prompts breves):
+    const quietSinceKoreMs = Date.now() - this.lastKoreSpeakEndedMs
+    if (
+      detectKoreCashierVerbalTakeoverCue(text, {
+        allowCashierQuestions: true,
+        allowShortCashierPrompts: quietSinceKoreMs >= 1_800,
+      })
+    ) {
+      log(`[Lane ${this.lane}] VERBAL CASHIER TAKEOVER DETECTED ("${text}") -> Silencing Kore & latching until departure`)
+      this.brain.history.push({
+        id: `cashier-${Date.now()}`,
+        role: 'cashier',
+        text,
+        final: true,
+        at: new Date().toISOString(),
+        lang: langHint || this.brain.lang,
+      })
+      this.autoFallbackTakeover = true
+      this.carTakeoverLatchedUntilDeparture = true
+      this.clearSilenceNudge()
+      this.cancelPendingClose()
+      this.voice?.cancelCurrent()
+      this.audioIo?.flushOut(this.lane)
+      this.clearSpeakingAndUnmute('verbal_cashier_takeover')
+      this.recordCashierTakeoverStart('verbal_cue')
+      this.emitSnapshot('live')
+      return
+    }
     log(`[Lane ${this.lane}] CUSTOMER (${langHint || '?'}): "${text}"`)
 
     const res = await this.brain.processCustomerTurn(text, langHint)
@@ -925,6 +956,7 @@ export class KoreLaneRunner {
     this.transcriber.setLastAssistantPrompt('')
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
+    this.lastKoreSpeakEndedMs = 0
     this.clearSilenceNudge()
     this.cancelPendingClose()
     this.voice?.cancelCurrent()
@@ -933,8 +965,12 @@ export class KoreLaneRunner {
 
     try {
       if (this.sessionActive) {
-        const outcome = this.brain.order.status === 'confirmed' ? 'confirmed' : 'abandoned'
-        await this.finalizeSession(outcome, this.sessionEpoch)
+        const pullForwardConfirmed =
+          this.brain.order.status !== 'confirmed' &&
+          !this.cashierIntervention?.triggered &&
+          this.brain.canAutoConfirmOnDeparture()
+        const outcome = this.brain.order.status === 'confirmed' || pullForwardConfirmed ? 'confirmed' : 'abandoned'
+        await this.finalizeSession(outcome, this.sessionEpoch, pullForwardConfirmed)
       }
     } finally {
       // SIEMPRE emitir snapshot `idle` con `vehiclePresent: false` incluso si falló finalizeSession
@@ -951,7 +987,11 @@ export class KoreLaneRunner {
     return hasHumanTurn || hasLines || hasDriverPickup || hasCashierInt
   }
 
-  private async finalizeSession(outcome: 'confirmed' | 'abandoned' | 'cancelled', expectedEpoch: number): Promise<void> {
+  private async finalizeSession(
+    outcome: 'confirmed' | 'abandoned' | 'cancelled',
+    expectedEpoch: number,
+    autoConfirmedOnDeparture = false
+  ): Promise<void> {
     if (!this.sessionActive || this.sessionEpoch !== expectedEpoch) return
     this.sessionActive = false
     this.sessionEpoch++
@@ -982,10 +1022,11 @@ export class KoreLaneRunner {
         avgLatencyMs: avgMs,
         p95LatencyMs: p95Ms,
         cashierIntervention: this.cashierIntervention,
+        autoConfirmedOnDeparture,
         shadowOnly: this.cfg.mode === 'shadow-only',
       })
       log(
-        `[Lane ${this.lane}] Saved session id=${savedId ?? 'err'} outcome=${outcome} lines=${this.brain.order.lines.length} cashierInt=${Boolean(this.cashierIntervention?.triggered)} avgLat=${avgMs ?? '-'}ms`
+        `[Lane ${this.lane}] Saved session id=${savedId ?? 'err'} outcome=${outcome}${autoConfirmedOnDeparture ? '(pull_forward)' : ''} lines=${this.brain.order.lines.length} cashierInt=${Boolean(this.cashierIntervention?.triggered)} avgLat=${avgMs ?? '-'}ms`
       )
     } else {
       log(`[Lane ${this.lane}] Skipped saving empty drive-by session (0 customer turns, 0 items)`)

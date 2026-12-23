@@ -130,6 +130,7 @@ export interface PendingClarification {
   lineId?: string
   meat?: string
   partialSelectedMeats?: Array<{ meat: string; qty: number }>
+  drinkSize?: 'medium' | 'large'
   tier?: 'regular' | 'super'
   modifiers?: string[]
   notes?: string

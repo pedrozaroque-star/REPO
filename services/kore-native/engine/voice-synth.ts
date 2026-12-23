@@ -41,8 +41,8 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   greeting: 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?',
   ask_tier_es: '¿Lo prefiere Regular o Super?',
   ask_tier_en: 'Would you like that Regular or Super?',
-  ask_meat_es: '¿De qué carne?',
-  ask_meat_en: 'Which meat would you like?',
+  ask_meat_es: 'Claro, ¿de qué carne le gustaría?',
+  ask_meat_en: 'Sure, which meat would you like?',
   ask_size_es: '¿La prefiere mediana o grande?',
   ask_size_en: 'Medium or Large?',
   ask_tortilla_es: '¿Con tortillas de maíz o de harina?',
@@ -51,8 +51,8 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   ask_placement_en: 'In your dish or on the side?',
   ask_salsa_es: '¿Salsa verde o salsa roja?',
   ask_salsa_en: 'Green or red salsa?',
-  ask_meat_and_tier_es: '¿De qué carne, y Regular o Super?',
-  ask_meat_and_tier_en: 'Which meat, and Regular or Super?',
+  ask_meat_and_tier_es: 'Claro, ¿de qué carne le gustaría, y Regular o Super?',
+  ask_meat_and_tier_en: 'Sure, which meat would you like, and Regular or Super?',
   silence_nudge_es: 'Tómese su tiempo, cuando guste aquí le escucho.',
   silence_nudge_en: "Take your time, I'm right here whenever you're ready.",
   handoff_es: 'Permítame un segundito, enseguida le atiende mi compañera.',
@@ -66,6 +66,8 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   listen_en: "Go ahead, I'm listening.",
   no_drink_more_es: 'Muy bien, ¿algo más para su orden?',
   no_drink_more_en: 'No problem, anything else for your order?',
+  fast_sendoff_es: '¡Perfecto, muchas gracias, pase a la ventanilla por favor!',
+  fast_sendoff_en: 'All set, thank you so much, please pull forward to the window!',
   ask_coffee_cond_es: '¿Cuántas cremas y sobres de azúcar va a querer?',
   ask_coffee_cond_en: 'How many creamers and sugars would you like?',
   ask_driver_es: 'Claro, ¿cuál es el nombre del cliente o el código de la orden en su aplicación?',
@@ -119,6 +121,8 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   listen_en: 'en',
   no_drink_more_es: 'es',
   no_drink_more_en: 'en',
+  fast_sendoff_es: 'es',
+  fast_sendoff_en: 'en',
   ask_coffee_cond_es: 'es',
   ask_coffee_cond_en: 'en',
   ask_driver_es: 'es',
@@ -178,6 +182,8 @@ const VAULT_UPLOAD_BATCH_LIMIT = 20
 const VAULT_PER_FILE_PAUSE_MS = 250
 const VAULT_SUBDIR = 'vault'
 const DISK_CACHE_PREFIX = 'kore38b_'
+const POLITE_V2_DISK_PREFIX = 'kore38c_'
+const POLITE_V2_CLIP_KEYS = new Set(['ask_meat_es', 'ask_meat_en', 'ask_meat_and_tier_es', 'ask_meat_and_tier_en'])
 const LEGACY_KORE38_DISK_PREFIX = 'kore38_'
 const DYNAMIC_DISK_PREFIX = 'kore38b_dyn_'
 const STORAGE_BUCKET = 'order-ready-tts'
@@ -461,8 +467,8 @@ export function parseWavToPcm24k(wavBuf: Buffer): Buffer {
 
 function getDriveThruStylePrompt(lang: KoreLang): string {
   return lang === 'es'
-    ? 'warm, upbeat, and friendly female voice, speaking with a natural Mexican Spanish accent at a brisk, natural drive-thru cashier pace, crisp diction without long pauses or loud inhales, polite and welcoming, never exaggerated and never shouting'
-    : 'warm, upbeat, and friendly female voice, speaking with a natural American English accent at a brisk, natural drive-thru cashier pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never exaggerated and never shouting'
+    ? 'warm, gentle, smiling, and friendly female voice, speaking with a natural Mexican Spanish accent at an approachable, courteous drive-thru cashier pace, crisp diction without long pauses or loud inhales, polite and welcoming, never abrupt, never harsh, never exaggerated and never shouting'
+    : 'warm, gentle, smiling, and friendly female voice, speaking with a natural American English accent at an approachable, courteous drive-thru cashier pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never abrupt, never harsh, never exaggerated and never shouting'
 }
 
 export function inferSpokenLang(text: string, hint?: KoreLang): KoreLang {
@@ -584,7 +590,8 @@ export class KoreVoiceSynth {
   }
 
   private diskClipPath(key: string): string {
-    return path.join(this.opts.cacheDir, `${DISK_CACHE_PREFIX}${key}.pcm24k`)
+    const prefix = POLITE_V2_CLIP_KEYS.has(key) ? POLITE_V2_DISK_PREFIX : DISK_CACHE_PREFIX
+    return path.join(this.opts.cacheDir, `${prefix}${key}.pcm24k`)
   }
 
   private legacyKore38DiskClipPath(key: string): string {
@@ -765,7 +772,7 @@ export class KoreVoiceSynth {
           continue
         }
       }
-      if (key !== 'silence_nudge_es') {
+      if (key !== 'silence_nudge_es' && !POLITE_V2_CLIP_KEYS.has(key)) {
         const legacyP = this.legacyKore38DiskClipPath(key)
         if (fs.existsSync(legacyP)) {
           const buf = fs.readFileSync(legacyP)
