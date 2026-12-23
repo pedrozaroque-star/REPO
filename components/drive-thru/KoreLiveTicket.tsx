@@ -35,6 +35,9 @@
  *   pie de totales `bg-slate-100 dark:bg-slate-800/90 border-t-2`, cero bloques negros fijos ni brillitos decorativos).
  * - Cumple `.agents/rules/mandatory-surprise-loader.md` (`<SurpriseLoader size="sm" />` en `loading`,
  *   cero spinners genéricos fuera de botones de acción).
+ * - TEG-KoreNative v1.5.9 (2026-12-23): muestra renglón de descuento automático (`totals.discountCents` / `promoApplied`,
+ *   ej. `Taco Tuesday −$0.60`) y subtotal bruto antes del descuento cuando `discountCents > 0`, para que el desglose
+ *   visual cuadre aritméticamente sin recalcular impuestos.
  */
 'use client'
 
@@ -261,6 +264,17 @@ export default function KoreLiveTicket({
     const itemCount = isDriverPickup ? pickupOrders.length : (Number.isFinite(totals.itemCount) ? totals.itemCount : 0)
     const ratePct = typeof taxRatePct === 'number' && Number.isFinite(taxRatePct) ? taxRatePct : null
     const cancelReasonText = typeof order.cancelReason === 'string' && order.cancelReason.trim() ? order.cancelReason.trim() : null
+    const discountCents =
+        typeof totals.discountCents === 'number' && Number.isFinite(totals.discountCents) && totals.discountCents > 0
+            ? Math.round(totals.discountCents)
+            : 0
+    const rawPromoApplied = (order as { promoApplied?: unknown }).promoApplied
+    const promoLabel =
+        typeof rawPromoApplied === 'string' && rawPromoApplied.trim()
+            ? rawPromoApplied.trim()
+            : t('drive_thru.kore_taco_tuesday_badge')
+    const grossSubtotalCents =
+        (Number.isFinite(totals.subtotalCents) ? Math.round(totals.subtotalCents) : 0) + discountCents
 
     return (
         <div className="relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs flex flex-col min-h-[460px]">
@@ -581,9 +595,22 @@ export default function KoreLiveTicket({
                         {t('drive_thru.kore_subtotal')} · {t('drive_thru.kore_items_count', { count: itemCount })}
                     </span>
                     <span className="tabular-nums font-bold text-slate-900 dark:text-white">
-                        {formatUsdCents(totals.subtotalCents)}
+                        {formatUsdCents(grossSubtotalCents)}
                     </span>
                 </div>
+                {discountCents > 0 && (
+                    <div className="flex justify-between items-center text-sm sm:text-base text-emerald-700 dark:text-emerald-400">
+                        <span className="inline-flex items-center gap-2 font-semibold">
+                            <span className="rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 px-1.5 py-0.5 text-[11px] font-black uppercase tracking-wide text-amber-900 dark:text-amber-200">
+                                {promoLabel}
+                            </span>
+                            <span>{t('drive_thru.kore_promo_discount')}</span>
+                        </span>
+                        <span className="tabular-nums font-black">
+                            −{formatUsdCents(discountCents)}
+                        </span>
+                    </div>
+                )}
                 <div className="flex justify-between text-sm sm:text-base text-slate-600 dark:text-slate-300">
                     <span>
                         {t('drive_thru.kore_tax')}

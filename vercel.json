@@ -177,7 +177,7 @@
         },
         {
             "path": "/api/cron/sync-holiday-hours",
-            "schedule": "17 11 1 * *"
+            "schedule": "24 11 1 * *"
         },
         {
             "path": "/api/cron/ubereats-holiday-watchdog",
@@ -189,7 +189,7 @@
         },
         {
             "path": "/api/cron/monitor-minipc-health",
-            "schedule": "8,35 10-17 * * *"
+            "schedule": "20,55 10-17 * * *"
         },
         {
             "path": "/api/cron/remote-pc-install-followup",

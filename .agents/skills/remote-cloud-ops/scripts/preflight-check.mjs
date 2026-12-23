@@ -4,9 +4,9 @@
  * @businessRules
  * - AGENTS.md debe mantenerse por debajo de 24,000 bytes para evitar truncamiento silencioso de reglas en Antigravity.
  * - vercel.json debe ser JSON válido y conservar los dos crons críticos de Toast API: /api/cron/sync-sales y /api/cron/sync-labor.
- * - TypeScript debe compilar limpio con `next typegen` + `tsc --noEmit` sin depender de archivos `.env` locales.
+ * - TypeScript debe compilar limpio con `next typegen` + `tsc --noEmit` + `tsc -p services/kore-native/tsconfig.json --noEmit --incremental false` sin depender de archivos `.env` locales.
  * @dataFlow
- * - Lee AGENTS.md y vercel.json -> valida estructura y límites -> ejecuta `npx next typegen` y `npx tsc --noEmit` -> reporta resumen con rama git actual.
+ * - Lee AGENTS.md y vercel.json -> valida estructura y límites -> ejecuta `npx next typegen`, `npx tsc --noEmit` y `typecheck:kore` -> reporta resumen con rama git actual.
  * @notes
  * - No modifica archivos ni ejecuta git commit/push; solo valida integridad antes de solicitar aprobación al usuario.
  */
@@ -35,7 +35,7 @@ if (agentsBytes >= MAX_AGENTS_BYTES) {
     `AGENTS.md pesa ${agentsBytes} bytes y supera el límite seguro de ${MAX_AGENTS_BYTES} bytes.`
   );
 }
-console.log(`[1/4] AGENTS.md OK (${agentsBytes} / ${MAX_AGENTS_BYTES} bytes)`);
+console.log(`[1/5] AGENTS.md OK (${agentsBytes} / ${MAX_AGENTS_BYTES} bytes)`);
 
 // 2. Validar vercel.json y crons críticos de Toast API
 const vercelPath = path.join(ROOT_DIR, 'vercel.json');
@@ -58,22 +58,32 @@ for (const requiredCron of REQUIRED_CRONS) {
   }
 }
 console.log(
-  `[2/4] vercel.json OK (${vercelConfig.crons.length} crons configurados; Toast sync-sales & sync-labor presentes)`
+  `[2/5] vercel.json OK (${vercelConfig.crons.length} crons configurados; Toast sync-sales & sync-labor presentes)`
 );
 
 // 3. Generar tipos de rutas de Next.js 16 y correr chequeo estricto de TypeScript
-console.log('[3/4] Ejecutando npx next typegen...');
+console.log('[3/5] Ejecutando npx next typegen...');
 try {
   execSync('npx next typegen', { cwd: ROOT_DIR, stdio: 'inherit' });
 } catch {
   fail('Falló `npx next typegen`. Revisa errores de rutas o configuración de Next.js.');
 }
 
-console.log('[4/4] Ejecutando npx tsc --noEmit...');
+console.log('[4/5] Ejecutando npx tsc --noEmit...');
 try {
   execSync('npx tsc --noEmit', { cwd: ROOT_DIR, stdio: 'inherit' });
 } catch {
   fail('Falló `npx tsc --noEmit`. Corrige los errores de TypeScript antes de desplegar.');
+}
+
+console.log('[5/5] Ejecutando npx tsc -p services/kore-native/tsconfig.json --noEmit --incremental false...');
+try {
+  execSync('npx tsc -p services/kore-native/tsconfig.json --noEmit --incremental false', {
+    cwd: ROOT_DIR,
+    stdio: 'inherit',
+  });
+} catch {
+  fail('Falló `typecheck:kore` (services/kore-native). Corrige los errores de TypeScript antes de desplegar.');
 }
 
 let currentBranch = 'desconocida';

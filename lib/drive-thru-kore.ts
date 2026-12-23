@@ -259,6 +259,18 @@ export const KORE_CDTFA_TAX_RATES_PCT: Readonly<Record<number, number>> = Object
   16: 11.0
 })
 
+/**
+ * Devuelve la tasa oficial CDTFA vigente para `storeId` en `America/Los_Angeles` (día laboral 06:00 AM PT).
+ * Regla fiscal 2027 (v1.5.9): #13 Bell sube de 10.25% a 11.25% a partir del 2027-01-01 (business date PT).
+ */
+export function getKoreStoreTaxRatePct(storeId: number, now: Date = new Date()): number {
+  const businessDatePt = currentCaliforniaBusinessDate(now)
+  if (Number(storeId) === 13 && businessDatePt >= '2027-01-01') {
+    return 11.25
+  }
+  return KORE_CDTFA_TAX_RATES_PCT[Number(storeId)] ?? 0
+}
+
 export interface KoreStoreRow {
   id: number
   name: string
@@ -595,7 +607,7 @@ interface CachedKoreKnowledgePayload {
 }
 const kbCache = new Map<number, CachedKoreKnowledgePayload>()
 const kbInFlight = new Map<number, Promise<CachedKoreKnowledgePayload>>()
-const taxCache = new Map<number, { info: KoreTaxInfo; fetchedAt: number }>()
+const taxCache = new Map<string, { info: KoreTaxInfo; fetchedAt: number }>()
 let ebtMatrixCache: { matrix: KoreEbtStoreMatrix; fetchedAt: number } | null = null
 let ebtMatrixInFlight: Promise<KoreEbtStoreMatrix> | null = null
 let keyCursor = 0
@@ -1195,12 +1207,16 @@ function currentCaliforniaBusinessDate(now = new Date()): string {
  * Tasa de impuesto ESTIMADA por sucursal: CDTFA oficial (matriz oct-2026) y, como contraste, la tasa observada en
  * `sales_daily_cache` (últimos 30 días laborales cerrados). Si la tienda no está en la matriz se usa la observada.
  */
-export async function getKoreStoreTaxRate(store: Pick<KoreStoreRow, 'id' | 'externalId'>): Promise<KoreTaxInfo> {
-  const hit = taxCache.get(store.id)
+export async function getKoreStoreTaxRate(
+  store: Pick<KoreStoreRow, 'id' | 'externalId'>,
+  now: Date = new Date()
+): Promise<KoreTaxInfo> {
+  const today = currentCaliforniaBusinessDate(now)
+  const cacheKey = `${store.id}:${today}`
+  const hit = taxCache.get(cacheKey)
   if (hit && Date.now() - hit.fetchedAt < TAX_CACHE_TTL_MS) return hit.info
   let observed: number | null = null
   if (store.externalId) {
-    const today = currentCaliforniaBusinessDate()
     const { data, error } = await supabaseAdmin
       .from('sales_daily_cache')
       .select('net_sales, taxes')
@@ -1225,7 +1241,9 @@ export async function getKoreStoreTaxRate(store: Pick<KoreStoreRow, 'id' | 'exte
       }
     }
   }
-  const official = KORE_CDTFA_TAX_RATES_PCT[store.id]
+  const official = Object.prototype.hasOwnProperty.call(KORE_CDTFA_TAX_RATES_PCT, store.id)
+    ? getKoreStoreTaxRatePct(store.id, now)
+    : undefined
   const info: KoreTaxInfo =
     typeof official === 'number'
       ? { taxRatePct: official, taxIsEstimate: true, taxSource: 'cdtfa_matrix_2026_10', observedTaxRatePct: observed }
@@ -1235,7 +1253,7 @@ export async function getKoreStoreTaxRate(store: Pick<KoreStoreRow, 'id' | 'exte
           taxSource: 'observed_sales_30d',
           observedTaxRatePct: observed
         }
-  taxCache.set(store.id, { info, fetchedAt: Date.now() })
+  taxCache.set(cacheKey, { info, fetchedAt: Date.now() })
   return info
 }
 

@@ -4317,7 +4317,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 return
             }
             if (openEntry && orderRef.current.lines.length > 0 && orderRef.current.status === 'building') {
-                const curTotals = computeKoreTotals(orderRef.current, sessionRef.current?.store.taxRatePct ?? 0)
+                const curTotals = computeKoreTotals(orderRef.current, sessionRef.current?.store.taxRatePct ?? 0, {
+                    applyTacoTuesday: true,
+                    ...(startedAtRef.current !== null ? { now: new Date(startedAtRef.current) } : {}),
+                })
                 const totalStr = (curTotals.totalCents / 100).toFixed(2)
                 const [dollarsPart, centsPart] = totalStr.split('.')
                 const spokenTxt = openEntry.text
@@ -6771,7 +6774,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     }
                 } else {
                     const preCallUnfulfilled = findUnfulfilledSessionOrderCategories(sessionCustomerTurns, before.lines)
-                    const beforeTotals = computeKoreTotals(before, sessionRef.current?.store.taxRatePct ?? 0)
+                    const beforeTotals = computeKoreTotals(before, sessionRef.current?.store.taxRatePct ?? 0, {
+                        applyTacoTuesday: true,
+                        ...(startedAtRef.current !== null ? { now: new Date(startedAtRef.current) } : {}),
+                    })
                     const unchangedConfirmedZeroDollarEdit =
                         before.lines.length > 0 &&
                         !before.lines.some(l => l.needsSalsaChoice === true) &&
@@ -6814,7 +6820,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 if (name === 'confirm_order' && response.ok === true) {
                     confirmedOrderInCurrentTurnRef.current = true
                     hadPriorConfirmInSessionRef.current = true
-                    const confirmedTotals = computeKoreTotals(orderRef.current, sessionRef.current?.store.taxRatePct ?? 0)
+                    const confirmedTotals = computeKoreTotals(orderRef.current, sessionRef.current?.store.taxRatePct ?? 0, {
+                        applyTacoTuesday: true,
+                        ...(startedAtRef.current !== null ? { now: new Date(startedAtRef.current) } : {}),
+                    })
                     if (confirmedTotals.totalCents > 0) {
                         lastSpokenOrConfirmedTotalCentsRef.current = confirmedTotals.totalCents
                     }
@@ -6840,7 +6849,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     mutatedOrderInCurrentTurnRef.current = true
                     mutatedInCurrentModelTurnRef.current = true
                     koreSpokenTotalForVersionRef.current = null
-                    const afterMutTotals = computeKoreTotals(orderRef.current, sessionRef.current?.store.taxRatePct ?? 0)
+                    const afterMutTotals = computeKoreTotals(orderRef.current, sessionRef.current?.store.taxRatePct ?? 0, {
+                        applyTacoTuesday: true,
+                        ...(startedAtRef.current !== null ? { now: new Date(startedAtRef.current) } : {}),
+                    })
                     if (
                         orderRef.current.lines.length === 0 ||
                         afterMutTotals.totalCents !== lastSpokenOrConfirmedTotalCentsRef.current
@@ -8161,7 +8173,14 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     // ─────────────────────────────────────────────
     // Derivados de UI
     // ─────────────────────────────────────────────
-    const totals = useMemo(() => computeKoreTotals(order, sessionStore?.taxRatePct ?? 0), [order, sessionStore])
+    const totals = useMemo(
+        () =>
+            computeKoreTotals(order, sessionStore?.taxRatePct ?? 0, {
+                applyTacoTuesday: true,
+                ...(startedAtRef.current !== null ? { now: new Date(startedAtRef.current) } : {}),
+            }),
+        [order, sessionStore, phase]
+    )
     const fastClipCatalogRows = useMemo(
         () => buildKoreFastClipCatalogRows(selectedStore?.id ?? 0, fastClipsMapRef.current),
         // eslint-disable-next-line react-hooks/exhaustive-deps

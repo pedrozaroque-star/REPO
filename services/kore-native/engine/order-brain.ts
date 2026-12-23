@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/order-brain
- * @description Cerebro determinista blindado v1.5.0 ("Edición Perfección — Calibrado con 4,387 Audios HME + Toast POS") de órdenes Drive-Thru para `TEG-KoreNative`.
+ * @description Cerebro determinista blindado v1.5.9 (Taco Tuesday unificado + reloj de sesión fijo + Café de olla bulk qty + #1191 1..999 + Split Orders askedTotal + langLocked estricto + Holiday/businessDate PT) de órdenes Drive-Thru para `TEG-KoreNative`.
  *   Combina **Fast-Path Determinista (`0–2 ms`)** con **LLM estructurado (`gemini-3.5-flash-lite` + `responseSchema`
  *   estricto + `AbortSignal.timeout(10s)`)** ejecutando exclusivamente las herramientas reales de `lib/drive-thru-kore-order.ts`,
  *   hidratado con `recipeMeta` real de Supabase, reglas aprendidas (`dt_kore_learning_items`) y `phone_knowledge_base`.
@@ -1100,12 +1100,8 @@ function getPacificTimeContext(now = new Date()): {
     minute: '2-digit',
     hour12: true,
   }).format(now)
-  const dateIso = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Los_Angeles',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now)
+  // Fix v1.5.9 (HOL-DATEISO): usar día laboral PT (06:00 AM–05:59 AM) para evitar "2026-12-23 | ¿Hoy es Taco Tuesday?: SÍ"
+  const dateIso = getPacificBusinessDate(now)
   const hour24 = Number(
     new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/Los_Angeles',
@@ -1372,6 +1368,7 @@ export class KoreOrderBrain {
   private splitOrdersRequested = false
   private hadCorrectionOrEditInSession = false
   private hadConfusionOrRepeatInSession = false
+  private sessionStartedAt: Date | null = null
 
   constructor(
     private readonly params: {
@@ -1398,7 +1395,7 @@ export class KoreOrderBrain {
     this.store = await loadKoreStore(this.params.storeId)
     this.menu = await loadKoreMenu(this.params.storeId)
     if (this.store) {
-      const tax = await getKoreStoreTaxRate(this.store)
+      const tax = await getKoreStoreTaxRate(this.store, this.getSessionNow())
       this.taxRatePct = tax.taxRatePct
       this.taxIsEstimate = tax.taxIsEstimate
     }
@@ -1447,7 +1444,15 @@ export class KoreOrderBrain {
     }
   }
 
-  public resetForNewCar(): void {
+  public getSessionNow(): Date {
+    return this.sessionStartedAt ?? new Date()
+  }
+
+  public resetForNewCar(sessionNow?: Date): void {
+    this.sessionStartedAt =
+      sessionNow instanceof Date && Number.isFinite(sessionNow.getTime())
+        ? new Date(sessionNow.getTime())
+        : new Date()
     this.order = createKoreOrderState()
     this.lang = 'es'
     this.langLocked = false
@@ -1715,7 +1720,7 @@ export class KoreOrderBrain {
     const hasModsOrNotes = this.order.lines.some(
       (l) => l.modifiers.length > 0 || Boolean((l.notes || '').trim())
     )
-    const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true })
+    const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() })
     const shouldSpeakTotal = KORE_SPEAK_TOTAL_AT_SPEAKER_POST || askedTotal
     const canUseFastSendoff =
       this.order.sessionKind !== 'driver_pickup' &&
@@ -1748,6 +1753,7 @@ export class KoreOrderBrain {
       includeTotal: shouldSpeakTotal,
       fastSendoff: true,
       applyTacoTuesday: true,
+      now: this.getSessionNow(),
     })
     if (!shouldSpeakTotal && this.order.lines.length >= 5 && readback.fullConfirmScript.length > 220) {
       const compactItems = formatKoreSpokenOrderReadback(
@@ -1889,6 +1895,8 @@ export class KoreOrderBrain {
       lang: this.lang,
       taxRatePct: this.taxRatePct,
       sessionCustomerTurns: turns,
+      applyTacoTuesday: true,
+      now: this.getSessionNow(),
     }
   }
 
@@ -1953,7 +1961,7 @@ export class KoreOrderBrain {
         replyText: '',
         lang: this.lang,
         order: this.order,
-        totals: computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true }),
+        totals: computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() }),
         toolsExecuted: ['silent:hesitation_filler'],
         shouldCloseSession: false,
         usedFastPath: true,
@@ -2368,12 +2376,21 @@ export class KoreOrderBrain {
       !CUSTOMER_QUESTION_RE.test(customerText)
     ) {
       const isChamp = /\bchampurrados?\b/i.test(customerText)
-      const wantsMultiBulk = MULTI_BULK_RE.test(customerText)
+      // Fix v1.5.9 (C12/C16): extraer cantidad real en pedidos bulk ("dos cajas de café de olla" / "dos ollas de café de olla" -> qty=2, nunca 1!)
+      const bulkQtyMatch =
+        /\b(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|ollas?|termo|jug)\b/i.exec(
+          norm
+        )
+      const rawBulkQty = bulkQtyMatch ? bulkQtyMatch[1].toLowerCase() : ''
+      const parsedBulkQty = rawBulkQty ? NUMBER_WORD_MAP[rawBulkQty] ?? Number.parseInt(rawBulkQty, 10) : 1
+      const bulkQty = Number.isFinite(parsedBulkQty) && parsedBulkQty >= 1 && parsedBulkQty <= 999 ? parsedBulkQty : 1
+      const use2xChampSku = isChamp && bulkQty === 2 && Boolean(this.findMenuItem('2x Ollas Champurrado (192oz · 40 Min Prep)'))
       const targetSku = isChamp
-        ? wantsMultiBulk && this.findMenuItem('2x Ollas Champurrado (192oz · 40 Min Prep)')
+        ? use2xChampSku
           ? '2x Ollas Champurrado (192oz · 40 Min Prep)'
           : 'Champurrado To-Go Box (96oz)'
         : 'Olla Café de olla'
+      const lineQty = use2xChampSku ? 1 : bulkQty
       const oosBulk = this.checkOutOfStockViolation(targetSku)
       if (oosBulk) {
         const lbl = this.lang === 'en' ? oosBulk.labelEn : oosBulk.labelEs
@@ -2400,32 +2417,36 @@ export class KoreOrderBrain {
             this.order,
             this.menu,
             'update_item',
-            { line_id: existingCup.lineId, item_name: targetSku, quantity: 1 },
+            { line_id: existingCup.lineId, item_name: targetSku, quantity: lineQty },
             this.buildToolOpts(customerText)
           )
         : applyKoreTool(
             this.order,
             this.menu,
             'add_item',
-            { item_name: targetSku, quantity: 1 },
+            { item_name: targetSku, quantity: lineQty },
             this.buildToolOpts(customerText)
           )
       if (out.result.ok) {
         this.order = out.state
         this.pending = null
-        toolsExecuted.push(`${isReplacementCue ? 'update_item' : 'add_item'}(1x ${targetSku})`)
+        toolsExecuted.push(`${isReplacementCue ? 'update_item' : 'add_item'}(${lineQty}x ${targetSku})`)
         const ack = this.nextAck(this.lang)
         const desc = isChamp
-          ? wantsMultiBulk
+          ? bulkQty === 1
             ? this.lang === 'en'
-              ? 'two champurrado to-go boxes'
-              : 'dos ollas de champurrado para llevar'
-            : this.lang === 'en'
               ? 'one champurrado to-go box with six cups'
               : 'una caja de champurrado para llevar con seis vasos'
-          : this.lang === 'en'
-            ? 'one café de olla to-go box'
-            : 'una olla de café de olla para llevar'
+            : this.lang === 'en'
+              ? `${bulkQty} champurrado to-go boxes`
+              : `${bulkQty} ollas de champurrado para llevar`
+          : bulkQty === 1
+            ? this.lang === 'en'
+              ? 'one café de olla to-go box'
+              : 'una olla de café de olla para llevar'
+            : this.lang === 'en'
+              ? `${bulkQty} café de olla to-go boxes`
+              : `${bulkQty} ollas de café de olla para llevar`
         const reply = `${ack}, ${desc}. ${this.nextTailPrompt()}`
         return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
@@ -3136,14 +3157,42 @@ export class KoreOrderBrain {
         customerText.trim()
       )
 
+    const cancelSplitOrder2Re =
+      /\b(?:cancelar?\s+la\s+segunda|nada\s+(?:para|en)\s+la\s+(?:segunda|orden\s+2)|cancel\s+(?:the\s+)?second\s+order|no\s+second\s+order|skip\s+(?:the\s+)?second\s+order|solo\s+la\s+primera(?:\s+orden)?|just\s+the\s+first\s+order)\b/i
+    if (this.splitOrdersRequested && this.activeSplitOrderIndex === 2 && hasConfirmableOrder && !this.pending && cancelSplitOrder2Re.test(norm)) {
+      this.splitOrdersRequested = false
+      this.activeSplitOrderIndex = null
+      toolsExecuted.push('split_order:cancelled_order_2')
+      const opts = this.buildToolOpts(customerText)
+      const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, opts)
+      if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
+        this.order = conf.state
+        return this.finishTurn(this.buildConsolidatedConfirmScript(askedTotal), toolsExecuted, true, 'order_confirmed', true, t0, customerAskedOunces, askedTotal)
+      }
+    }
+
     if ((DONE_PHRASE_RE.test(customerText) || isClosingThanks || isTotalConfirmClose || isClippedEsTodo) && hasConfirmableOrder && !this.pending) {
-      if (this.splitOrdersRequested && this.activeSplitOrderIndex === 1 && !askedTotal) {
+      // Fix v1.5.9 (S3): jamás cerrar toda la sesión antes de Orden 2 aunque el cliente pregunte el total de Orden 1!
+      if (this.splitOrdersRequested && this.activeSplitOrderIndex === 1) {
         this.activeSplitOrderIndex = 2
         toolsExecuted.push('split_order:order_1_done_prompt_2')
-        const reply =
-          this.lang === 'en'
-            ? 'Got it for the first order! What would you like for your second order?'
-            : 'Perfecto para la primera orden. ¿Qué le gustaría para la segunda orden?'
+        let reply: string
+        if (askedTotal) {
+          const order1Lines = this.order.lines.filter((l) => /\[Orden\s+1\]/i.test(l.notes || '') || !/\[Orden\s+2\]/i.test(l.notes || ''))
+          const t1Totals = computeKoreTotals({ ...this.order, lines: order1Lines }, this.taxRatePct, {
+            applyTacoTuesday: true,
+            now: this.getSessionNow(),
+          })
+          reply =
+            this.lang === 'en'
+              ? `Got it, the first order with tax is ${formatKoreUsd(t1Totals.totalCents)}. What would you like for your second order?`
+              : `Perfecto, la primera orden con impuesto es de ${formatKoreSpokenUsdEs(t1Totals.totalCents)}. ¿Qué le gustaría para la segunda orden?`
+        } else {
+          reply =
+            this.lang === 'en'
+              ? 'Got it for the first order! What would you like for your second order?'
+              : 'Perfecto para la primera orden. ¿Qué le gustaría para la segunda orden?'
+        }
         return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
       const opts = this.buildToolOpts(customerText)
@@ -3201,7 +3250,7 @@ export class KoreOrderBrain {
     }
 
     // ─── FAST-PATH #5b: Desayunos cerrados (> 2:00 PM PT) — rechazo determinista sin preguntar Regular o Super ───
-    const ptNow = getPacificTimeContext()
+    const ptNow = getPacificTimeContext(this.getSessionNow())
     if (
       !ptNow.breakfastOpen &&
       !looksMultiItemTurn &&
@@ -3328,7 +3377,7 @@ export class KoreOrderBrain {
         },
       ],
     }
-    return computeKoreTotals(simState, this.taxRatePct, { applyTacoTuesday: true }).totalCents
+    return computeKoreTotals(simState, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() }).totalCents
   }
 
   /**
@@ -3417,7 +3466,7 @@ export class KoreOrderBrain {
 
     // Caso 3: Carrito activo con 1+ líneas — dar el total exacto con impuesto al instante!
     if (this.order.lines.length > 0) {
-      const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true })
+      const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() })
       const amtEs = formatKoreSpokenUsdEs(totalsNow.totalCents)
       const amtEn = formatKoreUsd(totalsNow.totalCents)
       toolsExecuted.push(`fast:quote_total(${amtEn})`)
@@ -3473,7 +3522,19 @@ export class KoreOrderBrain {
       )
     if (CUSTOMER_QUESTION_RE.test(customerText) && (!askedTotal || asksIngredientsOrDifference)) return null
 
-    // Si el cliente rechaza explícitamente el ítem pendiente ("No", "Mejor no", "Never mind"), limpiar pending zombi
+    // Fix v1.5.9 (P5): un "No." aislado en pending='tier' es ambiguo ("¿no Super/solo Regular?" vs "quitar platillo"); aclarar en vez de borrar!
+    if (p.kind === 'tier' && /^(?:no|nope|nah)[.!?]*$/i.test(customerText.trim())) {
+      this.pending = { ...p, askedAtMs: Date.now() }
+      toolsExecuted.push('clarify:tier_bare_no')
+      const dishLabel = p.rawDishName.trim()
+      const reply =
+        this.lang === 'en'
+          ? `Sorry, would you like the regular ${dishLabel}, or should we leave it off your order?`
+          : `Disculpe, ¿prefiere ${dishLabel} regular o mejor lo quitamos de su orden?`
+      return { reply }
+    }
+
+    // Si el cliente rechaza explícitamente el ítem pendiente ("Mejor no", "Never mind", "No gracias"), limpiar pending zombi
     if (REJECT_PENDING_RE.test(customerText)) {
       this.pending = null
       const reply =
@@ -3538,7 +3599,7 @@ export class KoreOrderBrain {
             }
           }
           if (askedTotal) {
-            const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true })
+            const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() })
             const totalClause =
               this.lang === 'en'
                 ? `Your total with tax is ${formatKoreUsd(totalsNow.totalCents)}. Would you like anything else, or is that everything?`
@@ -3837,12 +3898,12 @@ export class KoreOrderBrain {
               return { reply: `${this.nextAck(this.lang)}, ${spoken}. ${this.nextTailPrompt()}` }
             }
           } else {
-            // Fix v1.5.8 (#1191): respetar cantidad explícita al final/inicio de la respuesta de carne ("asada dos", "de asada, 2", "two asada")
+            // Fix v1.5.9 (M9/M10, #1191): respetar cantidad explícita 1..999 (incluye "uno"/"one"/"1" y >50 según Regla #5 sin límites)
             const meatReplyQtyMatch =
-              /^(?:(?:de|al|of|the|y|and|por\s+favor|please)\s+)*(\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:de|al|of))?(?:\s+(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))(?:\s+(?:por\s+favor|please))?$/i.exec(
+              /^(?:(?:de|al|of|the|y|and|por\s+favor|please)\s+)*(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:de|al|of))?(?:\s+(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))(?:\s+(?:por\s+favor|please))?$/i.exec(
                 norm
               ) ||
-              /^(?:(?:de|al|of|the)\s+)*(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\s+(\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:por\s+favor|please))?$/i.exec(
+              /^(?:(?:de|al|of|the)\s+)*(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\s+(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:por\s+favor|please))?$/i.exec(
                 norm
               )
             const rawMeatQtyTok = meatReplyQtyMatch ? meatReplyQtyMatch[1].toLowerCase() : ''
@@ -3850,7 +3911,7 @@ export class KoreOrderBrain {
               ? NUMBER_WORD_MAP[rawMeatQtyTok] ?? Number.parseInt(rawMeatQtyTok, 10)
               : NaN
             const effectiveQty =
-              Number.isFinite(parsedMeatQty) && parsedMeatQty >= 2 && parsedMeatQty <= 50
+              Number.isFinite(parsedMeatQty) && parsedMeatQty >= 1 && parsedMeatQty <= 999
                 ? parsedMeatQty
                 : p.quantity || 1
             const cleanBase = p.rawDishName.replace(/\bsuper\s+/gi, '').trim()
@@ -4245,7 +4306,7 @@ export class KoreOrderBrain {
             }
           }
           if (askedTotal) {
-            const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true })
+            const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() })
             const totalClause =
               this.lang === 'en'
                 ? `Your total with tax is ${formatKoreUsd(totalsNow.totalCents)}. Would you like anything else, or is that everything?`
@@ -4434,7 +4495,7 @@ export class KoreOrderBrain {
             }
           }
           if (askedTotal) {
-            const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true })
+            const totalsNow = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() })
             const totalClause =
               this.lang === 'en'
                 ? `Your total with tax is ${formatKoreUsd(totalsNow.totalCents)}. Would you like anything else, or is that everything?`
@@ -5310,7 +5371,7 @@ export class KoreOrderBrain {
       ? `ACLARACIÓN PENDIENTE ACTIVA: El cliente YA pidió "${this.pending.rawDishName}" (cantidad: ${this.pending.quantity}${this.pending.meat ? `, carne: ${this.pending.meat}` : ''}${this.pending.partialSelectedMeats?.length ? `, carnes ya elegidas: ${this.pending.partialSelectedMeats.map((m) => `${m.qty}x ${m.meat}`).join(', ')}` : ''}${this.pending.modifiers?.length ? `, mods previos: ${this.pending.modifiers.join(', ')}` : ''}) y solo le faltaba aclarar "${this.pending.kind}". Si el cliente responde ahora a esa aclaración (ej. "Super, sin crema y con tortilla dorada" o "No super, regular, y una horchata grande"), USA EL PLATILLO Y CARNE YA PEDIDOS ("${this.pending.rawDishName}") sin volver a preguntar la carne, e incluye TODOS los modificadores en modifiers[] y cualquier producto adicional en actions[]!`
       : 'Sin aclaración pendiente.'
 
-    const ptClock = getPacificTimeContext()
+    const ptClock = getPacificTimeContext(this.getSessionNow())
     const storeCustomerNameEs = formatCustomerStoreName({ id: this.params.storeId, name: this.store?.name }, 'es')
     const storeCustomerNameEn = formatCustomerStoreName({ id: this.params.storeId, name: this.store?.name }, 'en')
     const ebtNote =
@@ -5427,18 +5488,9 @@ export class KoreOrderBrain {
 
     // Fix Orden #1191 (v1.5.7): si el LLM responde claramente en EN/ES opuesto (no estando bloqueado por saludo),
     // sincronizar `this.lang` cuando la propia respuesta usa >4 palabras exclusivas de EN (ej. "What kind of meat would you like...").
-    if (parsed.lang === 'en' || parsed.lang === 'es') {
-      if (!this.langLocked) {
-        this.lang = parsed.lang
-      } else if (
-        parsed.lang !== this.lang &&
-        typeof parsed.reply === 'string' &&
-        (parsed.lang === 'en'
-          ? /\b(?:what\s+kind\s+of|would\s+you\s+like|how\s+can\s+i\s+help|anything\s+else|your\s+order)\b/i.test(parsed.reply)
-          : /\b(?:le\s+gustar[ií]a|algo\s+m[aá]s|su\s+orden|en\s+qu[eé]\s+le)\b/i.test(parsed.reply))
-      ) {
-        this.lang = parsed.lang
-      }
+    // Fix v1.5.9: respetar langLocked estrictamente — ninguna frase alucinada del LLM puede romper un bloqueo explícito de idioma!
+    if (!this.langLocked && (parsed.lang === 'en' || parsed.lang === 'es')) {
+      this.lang = parsed.lang
     }
 
     const opts = this.buildToolOpts(customerText)
@@ -6360,15 +6412,27 @@ export class KoreOrderBrain {
           }
         }
       } else if (toolName === 'confirm_order') {
-        if (this.splitOrdersRequested && this.activeSplitOrderIndex === 1 && !askedTotal) {
+        if (this.splitOrdersRequested && this.activeSplitOrderIndex === 1) {
           this.activeSplitOrderIndex = 2
           this.order = { ...this.order, status: 'building' }
           hadNonRemoveSuccess = true
           hadSuccessfulMutation = true
-          confirmedReadbackReply =
-            this.lang === 'en'
-              ? 'Got it for the first order! What would you like for your second order?'
-              : 'Perfecto para la primera orden. ¿Qué le gustaría para la segunda orden?'
+          if (askedTotal) {
+            const order1Lines = this.order.lines.filter((l) => /\[Orden\s+1\]/i.test(l.notes || '') || !/\[Orden\s+2\]/i.test(l.notes || ''))
+            const t1Totals = computeKoreTotals({ ...this.order, lines: order1Lines }, this.taxRatePct, {
+              applyTacoTuesday: true,
+              now: this.getSessionNow(),
+            })
+            confirmedReadbackReply =
+              this.lang === 'en'
+                ? `Got it, the first order with tax is ${formatKoreUsd(t1Totals.totalCents)}. What would you like for your second order?`
+                : `Perfecto, la primera orden con impuesto es de ${formatKoreSpokenUsdEs(t1Totals.totalCents)}. ¿Qué le gustaría para la segunda orden?`
+          } else {
+            confirmedReadbackReply =
+              this.lang === 'en'
+                ? 'Got it for the first order! What would you like for your second order?'
+                : 'Perfecto para la primera orden. ¿Qué le gustaría para la segunda orden?'
+          }
         } else {
           shouldClose = true
           closeReason = 'order_confirmed'
@@ -6859,7 +6923,7 @@ export class KoreOrderBrain {
       lang: this.lang,
     })
 
-    const totals = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true })
+    const totals = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() })
     const resolvedClipKey = clipKey ?? matchPrewarmedClipKey(cleanReply)
     return {
       replyText: cleanReply,

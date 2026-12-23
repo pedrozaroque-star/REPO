@@ -41,6 +41,8 @@
  *   el consumo de ~9–11 h/día de audio en `gemini-4-hydrogen` (~$20+/día). Cuando está pausado devuelve `HTTP 200`
  *   `{ ok: true, skipped: true, paused: true, reason: 'shadow_ingest_paused' }` (cero reintentos infinitos en la Mini PC,
  *   cero llamadas a Gemini y cero subidas nuevas a Storage). Para reactivar al entrenar otra tienda, fijar `DT_SHADOW_INGEST_ENABLED=true`.
+ * - TEG-KoreNative v1.5.9 (2026-12-23): `computeKoreTotals` aplica `Taco Tuesday` (`applyTacoTuesday: true`, anclado a
+ *   `startedAt`) y guarda `discountCents` + `promoApplied: 'Taco Tuesday'` en `order_json` cuando `discountCents > 0`.
  */
 
 import { NextResponse } from 'next/server'
@@ -706,12 +708,18 @@ export async function POST(request: Request) {
       }
     }
 
-    const totals = computeKoreTotals(pricedState, taxRatePct)
+    const totals = computeKoreTotals(pricedState, taxRatePct, {
+      applyTacoTuesday: true,
+      now: startedAt,
+    })
     const effectiveItemCount = totals.itemCount > 0 ? totals.itemCount : observedItems.length
 
     const orderJson = {
       source: 'live_hme_shadow',
       shadowMode: true,
+      ...(totals.discountCents && totals.discountCents > 0
+        ? { discountCents: totals.discountCents, promoApplied: 'Taco Tuesday' }
+        : {}),
       lane,
       hmeConnector: lane === 1 ? 'J7' : 'J16',
       clipName,

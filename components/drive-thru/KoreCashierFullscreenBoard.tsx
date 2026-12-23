@@ -48,6 +48,8 @@
  * @notes
  * - Usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) acoplado con `useWakeLock` (`lib/use-wake-lock.ts`).
  * - Cumple `.agents/rules/mandatory-surprise-loader.md` y `.agents/rules/ui-design-native-teg.md`.
+ * - TEG-KoreNative v1.5.9 (2026-12-23): muestra renglón de descuento automático (`activeTotals.discountCents` /
+ *   `promoApplied`, ej. `Taco Tuesday −$0.60`) y subtotal bruto antes del descuento cuando `discountCents > 0`.
  */
 'use client'
 
@@ -1892,14 +1894,41 @@ export default function KoreCashierFullscreenBoard({
                     </div>
 
                     {/* Pie de comanda claro nativo SM TEG (sin barra negra) */}
+                    {(() => {
+                        const activeDiscountCents =
+                            typeof activeTotals.discountCents === 'number' &&
+                            Number.isFinite(activeTotals.discountCents) &&
+                            activeTotals.discountCents > 0
+                                ? Math.round(activeTotals.discountCents)
+                                : 0
+                        const rawActivePromo = (activeOrder as { promoApplied?: unknown }).promoApplied
+                        const activePromoLabel =
+                            typeof rawActivePromo === 'string' && rawActivePromo.trim()
+                                ? rawActivePromo.trim()
+                                : t('drive_thru.kore_taco_tuesday_badge')
+                        const activeGrossSubtotalCents =
+                            (Number.isFinite(activeTotals.subtotalCents) ? Math.round(activeTotals.subtotalCents) : 0) +
+                            activeDiscountCents
+                        return (
                     <div className="shrink-0 px-5 py-3.5 bg-slate-100 dark:bg-slate-800/90 border-t-2 border-slate-300 dark:border-slate-700 flex items-center justify-between gap-4 flex-wrap">
                         <div className="flex items-center gap-4 text-sm sm:text-base font-bold text-slate-600 dark:text-slate-300 flex-wrap">
                             <span>
                                 {t('drive_thru.kore_subtotal')}:{' '}
                                 <strong className="text-slate-900 dark:text-white tabular-nums">
-                                    {formatUsdCents(activeTotals.subtotalCents)}
+                                    {formatUsdCents(activeGrossSubtotalCents)}
                                 </strong>
                             </span>
+                            {activeDiscountCents > 0 && (
+                                <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+                                    <span className="rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 px-1.5 py-0.5 text-[11px] font-black uppercase tracking-wide text-amber-900 dark:text-amber-200">
+                                        {activePromoLabel}
+                                    </span>
+                                    <span>{t('drive_thru.kore_promo_discount')}:</span>
+                                    <strong className="tabular-nums font-black">
+                                        −{formatUsdCents(activeDiscountCents)}
+                                    </strong>
+                                </span>
+                            )}
                             <span>
                                 {t('drive_thru.kore_tax')}
                                 {typeof activeTaxRatePct === 'number' && Number.isFinite(activeTaxRatePct)
@@ -1925,6 +1954,8 @@ export default function KoreCashierFullscreenBoard({
                             </span>
                         </div>
                     </div>
+                        )
+                    })()}
                 </section>
 
                 {/* DERECHA (4 cols): Voz en vivo del cliente + últimos turnos */}

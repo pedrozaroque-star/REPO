@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/index
- * @description Orquestador principal 24/7 de **TEG-KoreNative v1.4** (Servicio Nativo de Windows sin navegador Edge).
+ * @description Orquestador principal 24/7 de **TEG-KoreNative v1.5.9** (Servicio Nativo de Windows sin navegador Edge).
  *   Integra:
  *   - `TegKoreAudioIO.exe` (C# `.NET 8` WASAPI `WaveFormatExtensible` + `NAudio.Dsp.WdlResampler` FeedMode + COM3 HME J1)
  *   - `KoreNativeTranscriber` (`gemini-transcribe-live-1` + vocabulario cerrado `100/100` + VAD piso adaptativo + `isSpeechActiveRecently`)
@@ -11,6 +11,9 @@
  * @businessRules
  * - Enclavamiento `carTakeoverLatchedUntilDeparture`: al primer `CTS=true` (con `sessionActive=true`), `takeover` remoto o `shouldHandoffToCashier`, silencia a Kore **por todo el resto del carro** hasta `onCarDeparted()`/`onCarArrived()` o `release_takeover` explícito (soltar `A1 Talk` para escuchar al cliente JAMÁS deja hablar encima a Kore).
  * - Anti-colisión 2 TTS (#727) + guardia VAD `isSpeechActiveRecently(2_500)` en nudge de silencio `28 s` (#728) + watchdog dinámico de habla `18–35 s`.
+ * - `StoreHoursHolidayGate`: consulta `stores` y `phone_special_hours` (más festivos perpetuos `lib/holidays.ts`)
+ *   cada 30 min y bloquea saludo/toma de órdenes si la sucursal está cerrada (salvo `--ignore-store-hours` o `KORE_IGNORE_STORE_HOURS=1`).
+ * - Tope `MAX_CART_IDLE_DEFERRALS = 3` en `armCartIdleNudge` (evita bucle infinito por ruido de fondo).
  * - Carga `.env` vía `./env` ANTES de evaluar cualquier import de `lib/drive-thru-kore` o `lib/supabase`.
  * - Comparte **1 solo `SupabaseClient`** (con `AbortSignal.timeout(15s)`) entre cerebro, voz y tableta.
  * - Pre-genera `utteranceId` ANTES de `markSpeakingStarted(utteranceId)` (elimina ventana `activeUtteranceId === null`
@@ -31,6 +34,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { formatCustomerStoreName } from '../../../lib/customer-store-names'
 import { detectKoreCashierVerbalTakeoverCue, type KoreCashierInterventionMeta } from '../../../lib/drive-thru-kore-order'
 import type { KoreLiveControlPayload } from '../../../lib/kore-live-broadcast'
+import {
+  evaluateStoreSleepWakeStatus,
+  type SpecialHourOverrideRow,
+  type StoreSleepWakeEvaluation,
+} from '../../../lib/store-hours-schedule'
 import { AudioIoClient } from './audio-io-client'
 import { ensureKoreNativeEnvLoaded } from './env'
 import { KoreOrderBrain } from './order-brain'
@@ -52,6 +60,106 @@ const POST_CONFIRM_GRACE_MS = 2_200
 const SILENCE_NUDGE_MS = 28_000
 const SILENCE_NUDGE_FINAL_MS = 22_000
 const CART_IDLE_NUDGE_MS = 25_000
+const MAX_CART_IDLE_DEFERRALS = 3
+const STORE_HOURS_REFRESH_MS = 30 * 60_000
+
+/**
+ * Compuerta de horarios y festivos para Drive-Thru (v1.5.9).
+ * Reutiliza `evaluateStoreSleepWakeStatus` (precedencia: `phone_special_hours` sucursal -> global -> 7 festivos oficiales -> `weekly_hours`).
+ * Fail-open si aún no se cargó horario de la sucursal para no bloquear autos reales ante fallos transitorios de red.
+ */
+export class StoreHoursHolidayGate {
+  private loaded = false
+  private weeklyHours: unknown = null
+  private openingTime: string | null = null
+  private closingTime: string | null = null
+  private specialHours: SpecialHourOverrideRow[] = []
+
+  constructor(
+    private readonly supabase: SupabaseClient,
+    private readonly storeId: number,
+    private readonly ignoreStoreHours: boolean,
+    private readonly onLog: (msg: string) => void
+  ) {}
+
+  public async refresh(forceLog = false): Promise<boolean> {
+    if (this.ignoreStoreHours) {
+      if (forceLog) {
+        this.onLog(`[HolidayGate] DISABLED via --ignore-store-hours / KORE_IGNORE_STORE_HOURS=1 (store=#${this.storeId})`)
+      }
+      return true
+    }
+
+    let ok = true
+    try {
+      const { data: storeRow, error: storeErr } = await this.supabase
+        .from('stores')
+        .select('id, weekly_hours, opening_time, closing_time')
+        .eq('id', this.storeId)
+        .limit(1)
+        .maybeSingle()
+
+      if (storeErr) {
+        ok = false
+        this.onLog(`[HolidayGate] WARN loading stores row (#${this.storeId}): ${storeErr.message}`)
+      } else if (storeRow) {
+        this.weeklyHours = storeRow.weekly_hours ?? null
+        this.openingTime = typeof storeRow.opening_time === 'string' ? storeRow.opening_time : null
+        this.closingTime = typeof storeRow.closing_time === 'string' ? storeRow.closing_time : null
+        this.loaded = true
+      } else {
+        ok = false
+        this.onLog(`[HolidayGate] WARN store #${this.storeId} not found in public.stores`)
+      }
+    } catch (err: unknown) {
+      ok = false
+      this.onLog(`[HolidayGate] WARN unexpected error loading stores: ${err instanceof Error ? err.message : String(err)}`)
+    }
+
+    try {
+      const cutoffIso = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10)
+      const { data: spRows, error: spErr } = await this.supabase
+        .from('phone_special_hours')
+        .select('store_id, event_date, holiday_name, is_closed, open_time, close_time')
+        .or(`store_id.eq.${this.storeId},store_id.is.null`)
+        .gte('event_date', cutoffIso)
+        .order('event_date', { ascending: true })
+        .limit(40)
+
+      if (spErr) {
+        ok = false
+        this.onLog(`[HolidayGate] WARN loading phone_special_hours (#${this.storeId}): ${spErr.message}`)
+      } else if (Array.isArray(spRows)) {
+        this.specialHours = spRows as SpecialHourOverrideRow[]
+      }
+    } catch (err: unknown) {
+      ok = false
+      this.onLog(
+        `[HolidayGate] WARN unexpected error loading phone_special_hours: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+
+    if (forceLog && this.loaded) {
+      const snap = this.evaluate(new Date())
+      this.onLog(
+        `[HolidayGate] Loaded store=#${this.storeId} specialRows=${this.specialHours.length} isOpenNow=${snap?.isOpenNow ?? 'unknown'}${snap?.isHoliday ? ` holiday="${snap.holidayNameEs}"` : ''}`
+      )
+    }
+    return ok
+  }
+
+  public evaluate(now: Date = new Date()): StoreSleepWakeEvaluation | null {
+    if (this.ignoreStoreHours || !this.loaded) return null
+    return evaluateStoreSleepWakeStatus({
+      storeId: this.storeId,
+      weeklyHours: this.weeklyHours,
+      openingTime: this.openingTime,
+      closingTime: this.closingTime,
+      specialHours: this.specialHours,
+      now,
+    })
+  }
+}
 
 function computeSpeakingWatchdogMs(replyText?: string): number {
   const len = typeof replyText === 'string' ? replyText.length : 0
@@ -241,6 +349,7 @@ export class KoreLaneRunner {
   private silenceNudgeCount = 0
   private silenceNudgeSkipRetries = 0
   private cartIdleNudgeSent = false
+  private cartIdleDeferrals = 0
   private pendingSilenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
   private lastPendingNudgedAskedAtMs = 0
   private hardwareTakeover = false
@@ -261,7 +370,8 @@ export class KoreLaneRunner {
     private readonly brain: KoreOrderBrain,
     private readonly voice: KoreVoiceSynth | null,
     private readonly audioIo: AudioIoClient | null,
-    sharedSupabase?: SupabaseClient
+    sharedSupabase?: SupabaseClient,
+    private readonly holidayGate?: StoreHoursHolidayGate
   ) {
     const vocab = buildTacosGavilanCustomVocabulary(brain.menu)
     this.transcriber = new KoreNativeTranscriber({
@@ -304,6 +414,7 @@ export class KoreLaneRunner {
     this.transcriber.on('final', ({ text, lang, receivedAtMs }) => {
       this.interimText = ''
       this.consecutiveUnheardCount = 0
+      this.cartIdleDeferrals = 0
       this.clearSilenceNudge()
       if (!this.sessionActive) return
       if (this.isCashierTakeoverActive()) {
@@ -698,9 +809,18 @@ export class KoreLaneRunner {
         return
       }
       if (this.transcriber.isSpeechActiveRecently(2_500)) {
-        this.armCartIdleNudge(expectedEpoch)
+        if (this.cartIdleDeferrals < MAX_CART_IDLE_DEFERRALS) {
+          this.cartIdleDeferrals += 1
+          log(
+            `[Lane ${this.lane}] Cart idle nudge deferred (speech detected) -> retrying (${this.cartIdleDeferrals}/${MAX_CART_IDLE_DEFERRALS})`
+          )
+          this.armCartIdleNudge(expectedEpoch)
+        } else {
+          log(`[Lane ${this.lane}] Cart idle nudge skipped — max defer retries (${MAX_CART_IDLE_DEFERRALS}) reached`)
+        }
         return
       }
+      this.cartIdleDeferrals = 0
       this.cartIdleNudgeSent = true
       const isEn = this.brain.lang === 'en'
       const text = isEn
@@ -1011,16 +1131,19 @@ export class KoreLaneRunner {
     this.silenceNudgeCount = 0
     this.silenceNudgeSkipRetries = 0
     this.cartIdleNudgeSent = false
+    this.cartIdleDeferrals = 0
     this.lastPendingNudgedAskedAtMs = 0
     this.cancelPendingClose()
     const myEpoch = ++this.sessionEpoch
+    const sessionNowMs = Date.now()
+    const sessionNow = new Date(sessionNowMs)
     log(`[Lane ${this.lane}] === CAR ARRIVED (${this.cfg.mode}, epoch=${myEpoch}) ===`)
 
     this.voice?.cancelCurrent()
     this.audioIo?.flushOut(this.lane)
     this.clearSpeakingAndUnmute('new_car')
 
-    this.brain.resetForNewCar()
+    this.brain.resetForNewCar(sessionNow)
     this.tabletSync.bumpResetKey()
     this.orderConfirmedAwaitingDeparture = false
     this.carTakeoverLatchedUntilDeparture = false
@@ -1030,12 +1153,25 @@ export class KoreLaneRunner {
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
-    this.sessionActive = true
-    this.sessionStartedMs = Date.now()
-    this.sessionStartedAtIso = new Date().toISOString()
     this.latenciesMs = []
     this.interimText = ''
     this.cashierIntervention = null
+
+    const hoursEval = this.holidayGate?.evaluate(sessionNow) ?? null
+    if (hoursEval && !hoursEval.isOpenNow && !this.manualSessionActive) {
+      log(
+        `[Lane ${this.lane}] [HolidayGate] Store CLOSED (${hoursEval.holidayNameEs || 'horario regular'} · próxima apertura: ${hoursEval.nextOpenFormattedEs || hoursEval.todayOpenFormattedEs}) -> skipping greeting & order taking`
+      )
+      this.sessionActive = false
+      this.sessionStartedMs = 0
+      this.sessionStartedAtIso = ''
+      this.emitSnapshot('idle')
+      return
+    }
+
+    this.sessionActive = true
+    this.sessionStartedMs = sessionNowMs
+    this.sessionStartedAtIso = sessionNow.toISOString()
     if (this.hardwareTakeover) {
       // Si la cajera ya tenía A1 presionado al llegar el auto, enclavar silencio desde el inicio y suprimir saludo
       this.carTakeoverLatchedUntilDeparture = true
@@ -1254,6 +1390,7 @@ export class KoreLaneRunner {
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
     this.lastPendingNudgedAskedAtMs = 0
+    this.cartIdleDeferrals = 0
     this.clearSilenceNudge()
     this.cancelPendingClose()
     this.voice?.cancelCurrent()
@@ -1343,6 +1480,7 @@ export class KoreLaneRunner {
       cashierTakeoverActive: this.isCashierTakeoverActive(),
       nativeMode: this.cfg.mode === 'live' ? 'live' : 'shadow-only',
       elapsedSec,
+      sessionStartedMs: this.sessionActive && this.sessionStartedMs > 0 ? this.sessionStartedMs : undefined,
     })
   }
 
@@ -1453,12 +1591,14 @@ async function main(): Promise<void> {
   })
 
   const cfg = parseCliConfig(process.argv.slice(2))
+  const ignoreStoreHours =
+    process.argv.includes('--ignore-store-hours') || process.env.KORE_IGNORE_STORE_HOURS === '1'
   if (!cfg.supabaseUrl || !cfg.supabaseServiceKey || !cfg.geminiApiKey) {
     throw new Error('Missing NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY or GEMINI_API_KEY')
   }
 
   log(
-    `Starting TEG-KoreNative v1.4 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}]`
+    `Starting TEG-KoreNative v1.5.9 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}] | ignoreStoreHours=${ignoreStoreHours}`
   )
 
   // 1 solo cliente Supabase compartido con timeout de 15 s (protección ci_small)
@@ -1549,6 +1689,9 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
     onLog: log,
   })
 
+  const holidayGate = new StoreHoursHolidayGate(sharedSupabase, cfg.storeId, ignoreStoreHours, log)
+  await holidayGate.refresh(true)
+
   const runners = new Map<KoreLaneNum, KoreLaneRunner>()
   const voiceSynths: KoreVoiceSynth[] = []
   for (let idx = 0; idx < cfg.lanes.length; idx++) {
@@ -1573,7 +1716,7 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
       await laneVoice.prewarmMissingClips()
     }
     voiceSynths.push(laneVoice)
-    const r = new KoreLaneRunner(ln, cfg, brainByLane.get(ln)!, laneVoice, audioIo, sharedSupabase)
+    const r = new KoreLaneRunner(ln, cfg, brainByLane.get(ln)!, laneVoice, audioIo, sharedSupabase, holidayGate)
     await r.init()
     runners.set(ln, r)
   }
@@ -1596,6 +1739,11 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
   }, 20_000)
   modeSyncTimer.unref()
 
+  const storeHoursTimer = setInterval(() => {
+    void holidayGate.refresh(false)
+  }, STORE_HOURS_REFRESH_MS)
+  storeHoursTimer.unref()
+
   audioIo.on('pcm_in', (lane: KoreLaneNum, pcm: Buffer) => {
     runners.get(lane)?.handlePcmIn(pcm)
   })
@@ -1616,8 +1764,9 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
     if (shuttingDown) return
     shuttingDown = true
     clearInterval(modeSyncTimer)
+    clearInterval(storeHoursTimer)
     for (const v of voiceSynths) v.stopVaultSyncLoop()
-    log('Shutting down TEG-KoreNative v1.5 cleanly...')
+    log('Shutting down TEG-KoreNative v1.5.9 cleanly...')
     const forceExit = setTimeout(() => {
       log('Shutdown timeout (5s) -> forcing exit')
       process.exit(0)

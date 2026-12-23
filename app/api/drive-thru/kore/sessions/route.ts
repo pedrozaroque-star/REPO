@@ -26,6 +26,8 @@
  *   `(created_at DESC, id DESC)`, excluye `transcript` y líneas pesadas de `order_json` por defecto (`SELECT_SUMMARY_COLUMNS`,
  *   extrayendo solo `lane` y `cashierIntervention` para paridad 100% con la tabla de historial; `?include_details=1` o `session_id`
  *   devuelven `transcript` acotado), y `after()` en `POST` pasa `deadlineMs: Date.now() + 20_000`.
+ * - TEG-KoreNative v1.5.9 (2026-12-23): `computeKoreTotals` aplica `Taco Tuesday` (`applyTacoTuesday: true`, anclado a
+ *   `startedAt`) y guarda `discountCents` + `promoApplied: 'Taco Tuesday'` en `order_json` cuando `discountCents > 0`.
  */
 
 import { NextRequest, NextResponse, after } from 'next/server'
@@ -343,7 +345,14 @@ export async function POST(request: NextRequest) {
       ...(cashierMeta ? { cashierIntervention: cashierMeta } : {}),
       ...(lane !== null ? { lane } : {})
     }
-    const totals = computeKoreTotals(finalState, tax.taxRatePct)
+    const totals = computeKoreTotals(finalState, tax.taxRatePct, {
+      applyTacoTuesday: true,
+      now: startedAt
+    })
+    const orderJsonToSave =
+      totals.discountCents && totals.discountCents > 0
+        ? { ...finalState, discountCents: totals.discountCents, promoApplied: 'Taco Tuesday' }
+        : finalState
     const avgLatencyMs = parseOptionalMetric(b.avgLatencyMs ?? b.avg_latency_ms, 120000)
     const p95LatencyMs = parseOptionalMetric(b.p95LatencyMs ?? b.p95_latency_ms, 120000)
     const bargeInCount = parseOptionalMetric(b.bargeInCount ?? b.barge_in_count, 1000) ?? 0
@@ -357,7 +366,7 @@ export async function POST(request: NextRequest) {
       duration_sec: Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000)),
       lang,
       transcript: tr.turns,
-      order_json: finalState,
+      order_json: orderJsonToSave,
       subtotal_cents: totals.subtotalCents,
       tax_cents: totals.taxCents,
       total_cents: totals.totalCents,

@@ -595,6 +595,8 @@ export interface KoreToolOptions {
   customerAskedTotal?: boolean
   /** Reloj inyectable (pruebas). Por defecto `new Date()`; se evalúa SIEMPRE en `America/Los_Angeles`. */
   now?: Date
+  /** Si `true`, aplica el descuento automático de Taco Tuesday ($2.29 -> $1.99 en 9 tacos regulares) en `orderSummary`. */
+  applyTacoTuesday?: boolean
   /** Si la ciudad/sucursal acepta EBT CalFresh en mostrador del comedor (`true` en las 13 del Condado de LA; `false` en Rialto #1 y Santa Ana #9). */
   acceptsEbt?: boolean
   /** Idioma activo detectado en el turno del cliente (`'es' | 'en'`); inyecta `reply_language` + `language_directive` en el resultado. */
@@ -5198,18 +5200,35 @@ function orderSummary(state: KoreOrderState, opts?: KoreToolOptions): Record<str
     Number.isFinite(Number(opts.taxRatePct)) &&
     Number(opts.taxRatePct) >= 0 &&
     Number(opts.taxRatePct) <= MAX_TAX_RATE_PCT
-  const totals = computeKoreTotals(state, hasTax ? Number(opts!.taxRatePct) : 0)
+  const applyTacoTuesday = opts?.applyTacoTuesday ?? true
+  const totals = computeKoreTotals(
+    state,
+    hasTax ? Number(opts!.taxRatePct) : 0,
+    applyTacoTuesday ? { applyTacoTuesday: true, now: opts?.now } : undefined
+  )
   const sessionKind: KoreSessionKind = state.sessionKind === 'driver_pickup' ? 'driver_pickup' : 'customer_order'
   const summary: Record<string, unknown> = {
     status: state.status,
     session_kind: sessionKind,
     ticket: state.lines.map(formatKoreTicketLine),
     item_count: totals.itemCount,
-    subtotal: formatKoreUsd(totals.subtotalCents)
+    subtotal: formatKoreUsd(totals.subtotalCents),
+    ...(totals.discountCents && totals.discountCents > 0
+      ? {
+          discount_cents: totals.discountCents,
+          discount: formatKoreUsd(totals.discountCents),
+          promo_applied: 'Taco Tuesday'
+        }
+      : {})
   }
   const wantSpokenReadback = Boolean(opts?.includeSpokenReadback || opts?.includeTicketCheaperAlternatives)
   if (wantSpokenReadback && sessionKind === 'customer_order' && state.lines.length > 0 && state.status !== 'cancelled') {
-    const readback = formatKoreSpokenOrderReadback(state, { lang: opts?.lang, taxRatePct: opts?.taxRatePct })
+    const readback = formatKoreSpokenOrderReadback(state, {
+      lang: opts?.lang,
+      taxRatePct: opts?.taxRatePct,
+      applyTacoTuesday,
+      now: opts?.now
+    })
     summary.spoken_line_readbacks = readback.lineReadbacks
     summary.spoken_items_summary = readback.itemsReadback
   }

@@ -190,7 +190,7 @@ export function buildSanitizedCompletedSessionPayload(params: SaveCompletedSessi
       ...(sanitizedCashier ? { cashierIntervention: sanitizedCashier } : {}),
       ...(params.autoConfirmedOnDeparture ? { autoConfirmedOnDeparture: true } : {}),
       nativeEngine: true,
-      engineVersion: '1.5.8',
+      engineVersion: '1.5.9',
       ...(totals.discountCents ? { discountCents: totals.discountCents, promoApplied: 'Taco Tuesday' } : {}),
       shadowMode: params.shadowOnly,
     },
@@ -383,11 +383,19 @@ export class KoreTabletSync {
     cashierTakeoverActive: boolean
     nativeMode?: 'live' | 'shadow-only'
     elapsedSec: number
+    sessionStartedMs?: number
   }): void {
     // Retorno temprano ANTES de computeKoreTotals cuando Broadcast está deshabilitado
     if (!this.opts.enabled) return
 
-    const totals = computeKoreTotals(params.order, this.opts.taxRatePct, { applyTacoTuesday: true })
+    const totalsNow =
+      typeof params.sessionStartedMs === 'number' && Number.isFinite(params.sessionStartedMs) && params.sessionStartedMs > 0
+        ? new Date(params.sessionStartedMs)
+        : undefined
+    const totals = computeKoreTotals(params.order, this.opts.taxRatePct, {
+      applyTacoTuesday: true,
+      ...(totalsNow ? { now: totalsNow } : {}),
+    })
     const snapshot: KoreLiveBroadcastSnapshot = {
       ...buildKoreLiveBroadcastSnapshot({
         storeId: this.opts.storeId,

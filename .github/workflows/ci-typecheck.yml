@@ -29,3 +29,6 @@ jobs:
 
       - name: Run cloud preflight checks
         run: npm run preflight:cloud
+
+      - name: Typecheck Kore Native (explicit gate)
+        run: npm run typecheck:kore

@@ -40,12 +40,22 @@
  * - [2026-12-15] Añadido diagnóstico informativo seguro `AUDIO_CAPTURE_CLIPPING_WARNING` (`peakL >= 0.88` / `peakR >= 0.88`
  *   RMS de bloque 250ms > límite senoidal `0.707`, onda cuadrada por boost digital `+30 dB` en Windows `USB Audio CODEC`),
  *   100% compatible con telemetría existente y sin disparar auto-remediaciones destructivas ni reinicios a ciegas.
+ * - [2026-12-23] Integración de horarios y festivos vía `evaluateStoreSleepWakeStatus` (`lib/store-hours-schedule.ts`):
+ *   en cierres por festivo (`isHoliday && !isOpenNow`, ej. Nochebuena/Fin de Año >= 16:00 PT, Navidad todo el día,
+ *   Año Nuevo < 11:00 PT) suprime falsas alarmas `MINIPC_OFFLINE_CRITICAL`, `MINIPC_HEARTBEAT_DELAYED`,
+ *   `EDGE_CLOSED_CRITICAL`, `EDGE_SINGLE_WINDOW_WARNING`, `SHADOW_RECORDER_DOWN`, `SHADOW_NO_AUDIO_IN_PEAK` y
+ *   `THERMAL_TELEMETRY_STALE`, manteniendo activas las alertas de hardware/CPU/SSD/RAM/disco/audio si la PC sigue en línea.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
 import { sendSystemEmail } from '@/lib/system-mailer'
 import { sendWebPushToUsers } from '@/lib/web-push'
 import { formatStoreDisplayName } from '@/lib/store-display'
+import {
+  evaluateStoreSleepWakeStatus,
+  type SpecialHourOverrideRow,
+  type StoreSleepWakeEvaluation,
+} from '@/lib/store-hours-schedule'
 
 export type MiniPcHealthSeverity = 'HEALTHY' | 'WARNING' | 'CRITICAL'
 export type TrafficWindowKind = 'SUPER_PEAK' | 'LUNCH_AFTERNOON' | 'MORNING_LATE' | 'CLOSED_DEAD_HOURS'
@@ -511,11 +521,24 @@ export function evaluateMiniPcHealth(params: {
   prevState: PersistedDeviceSentinelState
   now?: Date
   forceAlert?: boolean
+  storeSchedule?: StoreSleepWakeEvaluation | null
 }): MiniPcEvaluationResult {
   const now = params.now || new Date()
   const nowMs = now.getTime()
   const nowIso = now.toISOString()
   const tw = classifyTrafficWindow(now)
+  const storeSchedule = params.storeSchedule ?? null
+  const isHolidayClosed = Boolean(
+    storeSchedule && (storeSchedule.isClosedAllDayHoliday || (storeSchedule.isHoliday && !storeSchedule.isOpenNow))
+  )
+  if (storeSchedule && !storeSchedule.isOpenNow) {
+    tw.isDriveThruOpen = false
+    if (isHolidayClosed) {
+      tw.window = 'CLOSED_DEAD_HOURS'
+      tw.expectedCarsPerHour = '0 carros/h'
+      tw.labelEs = `Cerrado por festivo (${storeSchedule.holidayNameEs || 'Día festivo'})`
+    }
+  }
   const dev = params.device
   const tel = (dev.telemetry || {}) as Record<string, any>
   const dt = ((tel.driveThruHealth || {}) as DriveThruHealthSnapshot) || {}
@@ -636,20 +659,22 @@ export function evaluateMiniPcHealth(params: {
           ? `💻 FALLA AISLADA EN LA MINI PC DRIVE-THRU (la PC de Oficina SÍ está en línea hace ${peerOfficeHeartbeatAgeMin} min — el internet de la tienda funciona)`
           : 'Sin referencia reciente de la PC de Oficina para cruce'
 
-    incidents.push({
-      code: isCrit ? 'MINIPC_OFFLINE_CRITICAL' : 'MINIPC_HEARTBEAT_DELAYED',
-      severity: isCrit ? 'CRITICAL' : 'WARNING',
-      category: 'connectivity',
-      title: isCrit
-        ? `Mini PC CAÍDA / Sin conexión (${heartbeatAgeMin !== null ? `${heartbeatAgeMin} min` : 'nunca vista'})`
-        : `Latido de Mini PC demorado (${heartbeatAgeMin} min sin reportar)`,
-      detail: `${diagLabel}. Ventana actual: ${tw.labelEs} (${tw.expectedCarsPerHour}).`,
-      recommendedAction:
-        crossStoreDiagnosis === 'STORE_WIDE_OUTAGE'
-          ? 'Verificar módem/router Spectrum/AT&T o energía eléctrica en la sucursal.'
-          : 'Revisar en Action1 si responde; si no responde, pedir al gerente verificar corriente USB-C/luz LED de la Mini PC MeLE Quieter 4C y su Wi-Fi.',
-      predictive: !isCrit,
-    })
+    if (!isHolidayClosed) {
+      incidents.push({
+        code: isCrit ? 'MINIPC_OFFLINE_CRITICAL' : 'MINIPC_HEARTBEAT_DELAYED',
+        severity: isCrit ? 'CRITICAL' : 'WARNING',
+        category: 'connectivity',
+        title: isCrit
+          ? `Mini PC CAÍDA / Sin conexión (${heartbeatAgeMin !== null ? `${heartbeatAgeMin} min` : 'nunca vista'})`
+          : `Latido de Mini PC demorado (${heartbeatAgeMin} min sin reportar)`,
+        detail: `${diagLabel}. Ventana actual: ${tw.labelEs} (${tw.expectedCarsPerHour}).`,
+        recommendedAction:
+          crossStoreDiagnosis === 'STORE_WIDE_OUTAGE'
+            ? 'Verificar módem/router Spectrum/AT&T o energía eléctrica en la sucursal.'
+            : 'Revisar en Action1 si responde; si no responde, pedir al gerente verificar corriente USB-C/luz LED de la Mini PC MeLE Quieter 4C y su Wi-Fi.',
+        predictive: !isCrit,
+      })
+    }
   }
 
   // --- ESCENARIO 2: Reinicio Inesperado y Detección de Crash Loop ---
@@ -1010,7 +1035,7 @@ export function evaluateMiniPcHealth(params: {
 
     // --- ESCENARIO 12: Telemetría Térmica / Hardware Obsoleta (El propio monitor dejó de reportar) ---
     const maxThermalStaleMin = tw.window === 'SUPER_PEAK' || tw.window === 'LUNCH_AFTERNOON' ? 40 : 85
-    if (thermalAgeMin === null || thermalAgeMin > maxThermalStaleMin) {
+    if (!isHolidayClosed && (thermalAgeMin === null || thermalAgeMin > maxThermalStaleMin)) {
       incidents.push({
         code: 'THERMAL_TELEMETRY_STALE',
         severity: 'WARNING',
@@ -1435,12 +1460,78 @@ export async function runMiniPcHealthCheck(
     action1Url = null
   }
 
+  // 5b) Horarios de sucursal y festivos (consultas escalares secuenciales para suprimir falsas alarmas en cierres festivos)
+  interface StoreScheduleRow {
+    id: number
+    code: string | null
+    name: string | null
+    weekly_hours: unknown
+    opening_time: string | null
+    closing_time: string | null
+  }
+  const normalizeStoreKey = (v: string | null | undefined): string =>
+    String(v || '').replace(/[^a-z0-9]/gi, '').toUpperCase()
+  const storeByKey = new Map<string, StoreScheduleRow>()
+  let specialHoursRows: SpecialHourOverrideRow[] = []
+
+  if (targetMiniPcs.length > 0) {
+    try {
+      const { data: storeRows, error: storeErr } = await supabaseAdmin
+        .from('stores')
+        .select('id, code, name, weekly_hours, opening_time, closing_time')
+        .limit(30)
+      if (storeErr) {
+        console.warn('[minipc-health-sentinel] WARN leyendo stores para horarios festivos:', storeErr.message)
+      } else {
+        for (const s of (storeRows || []) as StoreScheduleRow[]) {
+          const kc = normalizeStoreKey(s.code)
+          const kn = normalizeStoreKey(s.name)
+          if (kc) storeByKey.set(kc, s)
+          if (kn && !storeByKey.has(kn)) storeByKey.set(kn, s)
+        }
+      }
+    } catch (err: any) {
+      console.warn('[minipc-health-sentinel] WARN error inesperado leyendo stores:', err?.message || err)
+    }
+
+    try {
+      const cutoffDateIso = new Date(now.getTime() - 2 * 86_400_000).toISOString().slice(0, 10)
+      const { data: spRows, error: spErr } = await supabaseAdmin
+        .from('phone_special_hours')
+        .select('store_id, event_date, holiday_name, is_closed, open_time, close_time')
+        .gte('event_date', cutoffDateIso)
+        .order('event_date', { ascending: true })
+        .limit(80)
+      if (spErr) {
+        console.warn('[minipc-health-sentinel] WARN leyendo phone_special_hours:', spErr.message)
+      } else if (Array.isArray(spRows)) {
+        specialHoursRows = spRows as SpecialHourOverrideRow[]
+      }
+    } catch (err: any) {
+      console.warn('[minipc-health-sentinel] WARN error inesperado leyendo phone_special_hours:', err?.message || err)
+    }
+  }
+
   // 6) Evaluar cada Mini PC contra su estado previo persistido (ya cargado en paso 0)
   const results: RunMiniPcHealthCheckReport['results'] = []
   let overallStatus: MiniPcHealthSeverity = 'HEALTHY'
 
   for (const dev of targetMiniPcs) {
     const prevState = rootState.devices[dev.id] || createEmptyDeviceState()
+    const matchedStore =
+      storeByKey.get(normalizeStoreKey(dev.store_code)) ||
+      storeByKey.get(normalizeStoreKey(formatStoreDisplayName(dev.store_code))) ||
+      null
+    const storeSchedule = matchedStore
+      ? evaluateStoreSleepWakeStatus({
+          storeId: matchedStore.id,
+          weeklyHours: matchedStore.weekly_hours,
+          openingTime: matchedStore.opening_time,
+          closingTime: matchedStore.closing_time,
+          specialHours: specialHoursRows.filter((r) => r.store_id === null || r.store_id === matchedStore.id),
+          now,
+        })
+      : null
     const evaluation = evaluateMiniPcHealth({
       device: dev,
       peerOfficePc: peerByStore.get(dev.store_code) || null,
@@ -1449,6 +1540,7 @@ export async function runMiniPcHealthCheck(
       prevState,
       now,
       forceAlert,
+      storeSchedule,
     })
 
     if (evaluation.status === 'CRITICAL') {
