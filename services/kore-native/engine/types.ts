@@ -17,6 +17,32 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.7'
+
+export interface KoreOrderBrainSnapshot {
+  order: KoreOrderState
+  lang: KoreLang
+  langLocked: boolean
+  pending: PendingClarification | null
+  history: TranscriptEntry[]
+  ackCounter: number
+  sessionMeatTierByFamily: Array<['burrito' | 'quesadilla' | 'mulita', 'regular' | 'super']>
+  askedDrinkPrompt: boolean
+  consecutiveFailureTurns: number
+  lastAddedLineId: string | null
+  lastAddedAtMs: number
+  lastTurnAddedLineIds: string[]
+  lastTurnAddedAtMs: number
+  turnStartLineIds: string[]
+  expectedSubOrders: 1 | 2 | 3 | 4
+  activeSubOrder: 1 | 2 | 3 | 4
+  activeSplitOrderIndex: 1 | 2 | 3 | 4 | null
+  splitOrdersRequested: boolean
+  hadCorrectionOrEditInSession: boolean
+  hadConfusionOrRepeatInSession: boolean
+  sessionStartedAt: string | null
+}
+
 export type KoreNativeMode = 'shadow-only' | 'live' | 'replay'
 export type KoreLaneNum = 1 | 2
 export type KoreLang = 'es' | 'en'

@@ -1173,7 +1173,7 @@ const PHRASE_REWRITES: Array<[RegExp, string]> = [
   // "Chiles jalapeños" / "jalapeños en grill" / "dorados" / "chiles toreados" / "chiles asados" = Cebolla Asada (cortesía $0.00), NUNCA Pickled Jalapeños.
   // v1.6.5: Emitir COURTESY_CEBOLLA_ASADA_TOKEN directo porque la regla de cebolla asada (L1054) ya corrió antes!
   // v1.6.6: Cubre "en grill", "al grill", "grill", "dorados", "fritos", "tatemados", "chiles dorados", "chilitos asados", "grilled/roasted/charred/fried/toasted jalapeños/chiles/peppers" sin dejar tokens sueltos.
-  [/(?<!\b(?:sin|no|without)\s+)\b(?:(?:chiles?|chilitos?)\s+(?:jalapenos?(?:\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|on\s+(?:the\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?))?|toreados?|asados?|dorados?|fritos?|tatemados?|(?:en\s+(?:el\s+)?|al\s+)?grill)(?:\s+asados?)?|jalapenos?\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|on\s+(?:the\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?)|(?:grilled|roasted|charred|fried|toasted)\s+(?:jalapenos?|chiles?|peppers?)|(?<!pickled\s)jalapenos?)\b(?!\s+(?:en\s+vinagre|curtid|en\s+escabeche|pickled|rellen))/g, ` ${COURTESY_CEBOLLA_ASADA_TOKEN} `],
+  [/(?<!\b(?:sin|no|without)\s+)\b(?:(?:chiles?|chilitos?)\s+(?:jalapenos?(?:\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|on\s+(?:the\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?))?|toreados?|asados?|dorados?|fritos?|tatemados?|(?:en\s+(?:el\s+)?|al\s+)?grill)(?:\s+asados?)?|jalapenos?\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|on\s+(?:the\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?|grilled|roasted|charred|fried|toasted)|(?:grilled|roasted|charred|fried|toasted)\s+(?:jalapenos?|chiles?|peppers?)|(?:chiles?|peppers?)\s+(?:grilled|roasted|charred|fried|toasted)|(?<!pickled\s)jalapenos?)\b(?!\s+(?:en\s+vinagre|curtid|en\s+escabeche|pickled|rellen))/g, ` ${COURTESY_CEBOLLA_ASADA_TOKEN} `],
   [/\b(?:chiles?\s+verdes?|picante\s+verde)\b/g, 'salsa verde'],
   [/\b(?:chiles?\s+roj[oa]s?|picante\s+roj[oa])\b/g, 'salsa roja'],
   [
@@ -1751,7 +1751,7 @@ export function detectCebollaJalapenoSplitNote(
     return null
   }
   const mentionsGrilledJalapeno =
-    /\b(?:jalapenos?\s+(?:(?:en\s+(?:el\s+)?|al\s+)?(?:grill|asados?|dorados?|toreados?|fritos?|tatemados?)|on\s+(?:the\s+)?grill)|(?:grilled|roasted|charred|fried|toasted)\s+(?:jalapenos?|chiles?|peppers?)|(?:chiles?|chilitos?)\s+(?:(?:en\s+(?:el\s+)?|al\s+)?(?:grill|asados?|dorados?|toreados?|fritos?|tatemados?)|jalapenos?\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?)))\b/.test(n)
+    /\b(?:jalapenos?\s+(?:(?:en\s+(?:el\s+)?|al\s+)?(?:grill|asados?|dorados?|toreados?|fritos?|tatemados?)|on\s+(?:the\s+)?grill|grilled|roasted|charred|fried|toasted)|(?:grilled|roasted|charred|fried|toasted)\s+(?:jalapenos?|chiles?|peppers?)|(?:chiles?|chilitos?)\s+(?:(?:en\s+(?:el\s+)?|al\s+)?(?:grill|asados?|dorados?|toreados?|fritos?|tatemados?)|grilled|roasted|charred|fried|toasted|jalapenos?\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?|grilled|roasted|charred|fried|toasted))|peppers?\s+(?:grilled|roasted|charred|fried|toasted))\b/.test(n)
   const mentionsGrilledOnion =
     /\b(?:ceboll(?:a|as|ita|itas)\s+(?:asad(?:a|as)|dorad(?:a|as)|toread(?:a|as)|guisad(?:a|as)|(?:en\s+(?:el\s+)?|al\s+)?grill)|(?:grilled|roasted|charred)\s+onions?|cebollitas?)\b/.test(n)
   const hasAnyJalapenoWord =
@@ -1762,9 +1762,9 @@ export function detectCebollaJalapenoSplitNote(
   if (!hasMixedCue) return null
 
   const noOnion =
-    /\b(?:sin|no|without|hold|nada\s+de)\s+(?:(?:la|las)\s+)?(?:ceboll(?:a|as|ita|itas)|onions?)(?:\s+(?:asad(?:a|as)|dorad(?:a|as)|guisad(?:a|as)|grilled))?\b/.test(n)
+    /\b(?:sin|no|without|hold|nada\s+de|no\s+quiero|don'?t\s+want|do\s+not\s+want|remove|take\s+off|skip|quit[ae](?:le|me|r)?)\s+(?:(?:la|las|the|any|some)\s+)?(?:ceboll(?:a|as|ita|itas)|onions?)(?:\s+(?:asad(?:a|as)|dorad(?:a|as)|guisad(?:a|as)|grilled))?\b/.test(n)
   const noJalapeno =
-    /\b(?:sin|no|without|hold|nada\s+de)\s+(?:(?:los|las|el|la)\s+)?(?:jalapenos?|chiles?(?:\s+(?:asados?|dorados?|toreados?|en\s+(?:el\s+)?grill|al\s+grill))?|peppers?)\b/.test(n)
+    /\b(?:sin|no|without|hold|nada\s+de|no\s+quiero|don'?t\s+want|do\s+not\s+want|remove|take\s+off|skip|quit[ae](?:le|me|r)?)\s+(?:(?:los|las|el|la|the|any|some)\s+)?(?:jalapenos?|chiles?(?:\s+(?:asados?|dorados?|toreados?|en\s+(?:el\s+)?grill|al\s+grill))?|peppers?)\b/.test(n)
   const soloJalapeno =
     /\b(?:solo|solamente|pur[oa]s?|nada\s+mas|nomas|only|just)\s+(?:(?:los|las|el|la|the)\s+)?(?:(?:grilled|roasted|charred|fried|toasted)\s+)?(?:jalapenos?|chiles?|chilitos?|peppers?)\b/.test(n) ||
     /\b(?:jalapenos?|chiles?|chilitos?|peppers?)(?:\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|on\s+(?:the\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?))?\s+(?:solo|solos|solamente|only)\b/.test(n)

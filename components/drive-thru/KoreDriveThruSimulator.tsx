@@ -210,6 +210,7 @@ import {
     type KoreLatencyStats,
 } from './kore-audio'
 import KoreLiveTicket, { formatUsdCents } from './KoreLiveTicket'
+import KoreNativeSimulatorPanel from './KoreNativeSimulatorPanel'
 import KoreLearningPanel from './KoreLearningPanel'
 import KoreCashierFullscreenBoard from './KoreCashierFullscreenBoard'
 import KoreNativeControlCard from './KoreNativeControlCard'
@@ -3520,6 +3521,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const [latencyStats, setLatencyStats] = useState<KoreLatencyStats>(() => computeKoreLatencyStats([]))
     const [bargeInCount, setBargeInCount] = useState(0)
     const [learningRefreshKey, setLearningRefreshKey] = useState(0)
+    const [simEngine, setSimEngine] = useState<'native' | 'legacy'>('native')
     const [order, setOrder] = useState<KoreOrderState>(() => createKoreOrderState())
     const [sessionStore, setSessionStore] = useState<KoreSessionStore | null>(null)
     const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
@@ -8549,6 +8551,45 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 onLocalReleaseCashierTakeover={releaseCashierTakeoverToKore}
                 localStartDisabled={!selectedStore}
             />
+            {/* Selector de motor en simulador web (kiosco de tienda siempre mantiene el tablero de caja) */}
+            {!kioskMode && (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-1.5 inline-flex items-center gap-1 shadow-2xs">
+                    <button
+                        type="button"
+                        onClick={() => setSimEngine('native')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                            simEngine === 'native'
+                                ? 'bg-red-600 text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                    >
+                        {t('drive_thru.kore_native_sim_tab_real')}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setSimEngine('legacy')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                            simEngine === 'legacy'
+                                ? 'bg-slate-700 text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                    >
+                        {t('drive_thru.kore_native_sim_tab_legacy')}
+                    </button>
+                </div>
+            )}
+            {!kioskMode && simEngine === 'native' ? (
+                <KoreNativeSimulatorPanel
+                    stores={stores}
+                    selectedStoreId={storeId}
+                    onSelectStoreId={(id) => {
+                        storeTouchedByUserRef.current = true
+                        setStoreId(id)
+                    }}
+                    onSessionSaved={() => setLearningRefreshKey((k) => k + 1)}
+                />
+            ) : (
+            <>
             {/* Barra compacta Kiosco (?kiosk=1): deja el Ticket en Vivo arriba sin scroll */}
             {kioskMode && (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap shadow-2xs">
@@ -9748,6 +9789,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     isGlobalScope={viewerScope.isGlobal}
                     refreshKey={learningRefreshKey}
                 />
+            )}
+            </>
             )}
         </div>
     )

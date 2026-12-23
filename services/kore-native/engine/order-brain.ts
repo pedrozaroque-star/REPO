@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/order-brain
- * @description Cerebro determinista blindado v1.6.6 (fix real `514af61e` tortilla `harina`/`maíz` según `modifierGroups` reales + fast-path `0 ms` de tortilla sobre Burrito/Taco/Sope/Plato + sub-órdenes deterministas `expectedSubOrders`/`activeSubOrder` 1..4 + modo ágil `<=3` líneas / `<=6` piezas + strip Spanglish `#1160` + `autoDefaultRegular` env flag) de órdenes Drive-Thru para `TEG-KoreNative`.
+ * @description Cerebro determinista blindado v1.6.7 (fix real `514af61e` tortilla `harina`/`maíz` según `modifierGroups` reales + fast-path `0 ms` de tortilla sobre Burrito/Taco/Sope/Plato + sub-órdenes deterministas `expectedSubOrders`/`activeSubOrder` 1..4 + modo ágil `<=3` líneas / `<=6` piezas + strip Spanglish `#1160` + `autoDefaultRegular` env flag) de órdenes Drive-Thru para `TEG-KoreNative`.
  *   Combina **Fast-Path Determinista (`0–2 ms`)** con **LLM estructurado (`gemini-3.5-flash-lite` + `responseSchema`
  *   estricto + `AbortSignal.timeout(10s)`)** ejecutando exclusivamente las herramientas reales de `lib/drive-thru-kore-order.ts`,
  *   hidratado con `recipeMeta` real de Supabase, reglas aprendidas (`dt_kore_learning_items`) y `phone_knowledge_base`.
@@ -53,6 +53,7 @@ import {
   computeKoreTotals,
   createKoreOrderState,
   customerAskedOrderTotal,
+  detectCebollaJalapenoSplitNote,
   detectKoreSpokenLanguage,
   findSuperCounterpartInMenu,
   findUnavailableMeatsInText,
@@ -153,7 +154,16 @@ import {
   type SubOrderNum,
   syncSplitOrderFromReply,
 } from './sub-order-state'
-import type { BrainTurnResult, KoreLang, OutOfStockItem, PendingClarification, TranscriptEntry } from './types'
+import {
+  KORE_NATIVE_ENGINE_VERSION,
+  type BrainTurnResult,
+  type KoreLang,
+  type KoreOrderBrainSnapshot,
+  type OutOfStockItem,
+  type PendingClarification,
+  type TranscriptEntry,
+} from './types'
+export { KORE_NATIVE_ENGINE_VERSION, type KoreOrderBrainSnapshot }
 
 // Re-exportaciones 100 % retrocompatibles de la API pública histórica de order-brain.ts
 export { normalizeAsrOrderPhrases } from './asr-normalizer'
@@ -360,7 +370,7 @@ export class KoreOrderBrain {
     await this.refreshOutOfStockIfNeeded(true)
     await this.refreshKnowledgeAndRulesIfNeeded(true)
     this.params.onLog?.(
-      `[Brain v1.6.6] Loaded store='${this.store?.name || this.params.storeId}' (${custStoreName}) menuItems=${this.menu.length} tax=${this.taxRatePct}% oos=${this.outOfStock.length} learned=${this.learnedRules.length} kb=${this.knowledgeEntries.length} autoDefaultRegular=${this.autoDefaultRegular}`
+      `[Brain v${KORE_NATIVE_ENGINE_VERSION}] Loaded store='${this.store?.name || this.params.storeId}' (${custStoreName}) menuItems=${this.menu.length} tax=${this.taxRatePct}% oos=${this.outOfStock.length} learned=${this.learnedRules.length} kb=${this.knowledgeEntries.length} autoDefaultRegular=${this.autoDefaultRegular}`
     )
   }
 
@@ -426,6 +436,65 @@ export class KoreOrderBrain {
     if (Date.now() - this.lastKnowledgeRefreshMs >= KNOWLEDGE_REFRESH_TTL_MS) {
       void this.refreshKnowledgeAndRulesIfNeeded(false)
     }
+  }
+
+  /** Serializa todo el estado mutable del auto actual para ejecución stateless (Simulador Web en Vercel). */
+  public exportSnapshot(): KoreOrderBrainSnapshot {
+    return {
+      order: this.order,
+      lang: this.lang,
+      langLocked: this.langLocked,
+      pending: this.pending,
+      history: this.history.slice(-80),
+      ackCounter: this.ackCounter,
+      sessionMeatTierByFamily: Array.from(this.sessionMeatTierByFamily.entries()),
+      askedDrinkPrompt: this.askedDrinkPrompt,
+      consecutiveFailureTurns: this.consecutiveFailureTurns,
+      lastAddedLineId: this.lastAddedLineId,
+      lastAddedAtMs: this.lastAddedAtMs,
+      lastTurnAddedLineIds: Array.from(this.lastTurnAddedLineIds),
+      lastTurnAddedAtMs: this.lastTurnAddedAtMs,
+      turnStartLineIds: Array.from(this.turnStartLineIds),
+      expectedSubOrders: this.expectedSubOrders,
+      activeSubOrder: this.activeSubOrder,
+      activeSplitOrderIndex: this.activeSplitOrderIndex,
+      splitOrdersRequested: this.splitOrdersRequested,
+      hadCorrectionOrEditInSession: this.hadCorrectionOrEditInSession,
+      hadConfusionOrRepeatInSession: this.hadConfusionOrRepeatInSession,
+      sessionStartedAt: this.sessionStartedAt ? this.sessionStartedAt.toISOString() : null,
+    }
+  }
+
+  /** Hidrata el cerebro con un snapshot previo (garantizando 100 % paridad con Mini PC). */
+  public hydrateSnapshot(snap: KoreOrderBrainSnapshot): void {
+    this.sessionStartedAt = snap.sessionStartedAt ? new Date(snap.sessionStartedAt) : new Date()
+    if (!Number.isFinite(this.sessionStartedAt.getTime())) this.sessionStartedAt = new Date()
+    this.order = snap.order || createKoreOrderState()
+    this.lang = snap.lang === 'en' ? 'en' : 'es'
+    this.langLocked = Boolean(snap.langLocked)
+    this.pending = snap.pending || null
+    this.history = Array.isArray(snap.history) ? snap.history.slice(-80) : []
+    this.ackCounter = Number.isFinite(snap.ackCounter) ? snap.ackCounter : 0
+    this.sessionMeatTierByFamily = new Map(Array.isArray(snap.sessionMeatTierByFamily) ? snap.sessionMeatTierByFamily : [])
+    this.askedDrinkPrompt = Boolean(snap.askedDrinkPrompt)
+    this.consecutiveFailureTurns = Number.isFinite(snap.consecutiveFailureTurns) ? snap.consecutiveFailureTurns : 0
+    this.lastAddedLineId = snap.lastAddedLineId || null
+    this.lastAddedAtMs = Number.isFinite(snap.lastAddedAtMs) ? snap.lastAddedAtMs : 0
+    this.lastTurnAddedLineIds = new Set(Array.isArray(snap.lastTurnAddedLineIds) ? snap.lastTurnAddedLineIds : [])
+    this.lastTurnAddedAtMs = Number.isFinite(snap.lastTurnAddedAtMs) ? snap.lastTurnAddedAtMs : 0
+    this.turnStartLineIds = new Set(Array.isArray(snap.turnStartLineIds) ? snap.turnStartLineIds : [])
+    this.expectedSubOrders = snap.expectedSubOrders >= 1 && snap.expectedSubOrders <= 4 ? snap.expectedSubOrders : 1
+    this.activeSubOrder = snap.activeSubOrder >= 1 && snap.activeSubOrder <= 4 ? snap.activeSubOrder : 1
+    this.activeSplitOrderIndex =
+      snap.activeSplitOrderIndex === 1 ||
+      snap.activeSplitOrderIndex === 2 ||
+      snap.activeSplitOrderIndex === 3 ||
+      snap.activeSplitOrderIndex === 4
+        ? snap.activeSplitOrderIndex
+        : null
+    this.splitOrdersRequested = Boolean(snap.splitOrdersRequested)
+    this.hadCorrectionOrEditInSession = Boolean(snap.hadCorrectionOrEditInSession)
+    this.hadConfusionOrRepeatInSession = Boolean(snap.hadConfusionOrRepeatInSession)
   }
 
   private findMenuItem(itemName: string): KoreMenuItem | null {
@@ -1788,6 +1857,39 @@ export class KoreOrderBrain {
             return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
           }
           this.order = prevOrder
+        }
+      }
+    }
+
+    // ─── FAST-PATH #2e3c (v1.6.7, Fix simulación 9776acb4): si ya hay Cebolla Asada (Cortesía) en carrito y el cliente aclara "I don't want the onion, I just want the jalapeños" / "sin jalapeños" / "separen el jalapeño" -> actualizar nota en 0 ms! ───
+    if (!this.pending && this.order.lines.length > 0 && !CUSTOMER_QUESTION_RE.test(customerText)) {
+      const targetCebolla = [...this.order.lines]
+        .reverse()
+        .find((l) => l.itemGuid === 'courtesy:item:cebolla_asada' || /^cebolla\s+asada\s*\(cortes[ií]a\)$/i.test(l.name.trim()))
+      const hasOtherDishInTurn =
+        /\b(?:tacos?|burritos?|tortas?|sopes?|quesadillas?|mulitas?|nachos?|platos?|horchatas?|jamaicas?|cocas?|cokes?|sprites?|fantas?|caf[eé]s?|coffees?|champurrados?|flan|cheesecake)\b/i.test(
+          norm
+        )
+      if (targetCebolla && !hasOtherDishInTurn) {
+        const splitNote = detectCebollaJalapenoSplitNote(customerText, { standalone: true })
+        if (splitNote) {
+          const updatedLines = this.order.lines.map((l) =>
+            l.lineId === targetCebolla.lineId ? { ...l, notes: splitNote } : l
+          )
+          this.order = { ...this.order, lines: updatedLines, version: (this.order.version || 0) + 1 }
+          this.hadCorrectionOrEditInSession = true
+          this.lastAddedAtMs = Date.now()
+          toolsExecuted.push(`update_item:cebolla_split(${targetCebolla.lineId}:${splitNote})`)
+          const ack = this.nextAck(this.lang)
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...this.order, lines: [{ ...targetCebolla, notes: splitNote }] },
+            { lang: this.lang, includeTotal: false }
+          ).itemsReadback
+          const reply =
+            this.lang === 'en'
+              ? `${ack}, updated that to ${spoken}. ${this.nextTailPrompt()}`
+              : `${ack}, lo actualicé a ${spoken}. ${this.nextTailPrompt()}`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
         }
       }
     }

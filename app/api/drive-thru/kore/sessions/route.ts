@@ -109,7 +109,7 @@ function normalizeKoreLane(raw: unknown): 1 | 2 | null {
 function sanitizeKoreModelName(raw: unknown): string {
   if (typeof raw === 'string') {
     const clean = raw.trim().replace(/^models\//i, '')
-    if (/^gemini-[a-z0-9._-]{2,48}$/i.test(clean)) return clean
+    if (/^(?:gemini|kore-native)-[a-z0-9._-]{2,48}$/i.test(clean)) return clean
   }
   return KORE_LIVE_MODEL
 }

@@ -50,13 +50,14 @@ import { KoreOrderBrain } from './order-brain'
 import { NEXT_SUBORDER_RE } from './sub-order-state'
 import { createTimeoutSupabaseClient, KoreTabletSync } from './tablet-sync'
 import { KoreNativeTranscriber } from './transcriber'
-import type {
-  KoreLaneNum,
-  KoreNativeConfig,
-  KoreNativeMode,
-  PlaybackAbortedEvent,
-  PlaybackDoneEvent,
-  SerialSignalEvent,
+import {
+  KORE_NATIVE_ENGINE_VERSION,
+  type KoreLaneNum,
+  type KoreNativeConfig,
+  type KoreNativeMode,
+  type PlaybackAbortedEvent,
+  type PlaybackDoneEvent,
+  type SerialSignalEvent,
 } from './types'
 import { buildTacosGavilanCustomVocabulary } from './vocab'
 import {
@@ -2049,7 +2050,7 @@ async function main(): Promise<void> {
   }
 
   log(
-    `Starting TEG-KoreNative v1.6.0 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}] | ignoreStoreHours=${ignoreStoreHours}`
+    `Starting TEG-KoreNative v${KORE_NATIVE_ENGINE_VERSION} | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}] | ignoreStoreHours=${ignoreStoreHours}`
   )
 
   // 1 solo cliente Supabase compartido con timeout de 15 s (protección ci_small)
@@ -2242,7 +2243,7 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
     clearInterval(modeSyncTimer)
     clearInterval(storeHoursTimer)
     for (const v of voiceSynths) v.stopVaultSyncLoop()
-    log('Shutting down TEG-KoreNative v1.6.0 cleanly...')
+    log(`Shutting down TEG-KoreNative v${KORE_NATIVE_ENGINE_VERSION} cleanly...`)
     const forceExit = setTimeout(() => {
       log('Shutdown timeout (5s) -> forcing exit')
       process.exit(0)

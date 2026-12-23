@@ -41,7 +41,7 @@ import {
   type KoreCashierInterventionMeta,
   type KoreOrderState,
 } from '../../../lib/drive-thru-kore-order'
-import type { KoreLaneNum, KoreLang, TranscriptEntry } from './types'
+import { KORE_NATIVE_ENGINE_VERSION, type KoreLaneNum, type KoreLang, type TranscriptEntry } from './types'
 
 const INTERIM_THROTTLE_MS = 140
 const HEARTBEAT_TICK_MS = 5_000
@@ -190,7 +190,7 @@ export function buildSanitizedCompletedSessionPayload(params: SaveCompletedSessi
       ...(sanitizedCashier ? { cashierIntervention: sanitizedCashier } : {}),
       ...(params.autoConfirmedOnDeparture ? { autoConfirmedOnDeparture: true } : {}),
       nativeEngine: true,
-      engineVersion: '1.6.0',
+      engineVersion: KORE_NATIVE_ENGINE_VERSION,
       ...(totals.discountCents ? { discountCents: totals.discountCents, promoApplied: 'Taco Tuesday' } : {}),
       shadowMode: params.shadowOnly,
     },
