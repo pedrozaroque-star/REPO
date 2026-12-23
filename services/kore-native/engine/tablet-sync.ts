@@ -190,7 +190,7 @@ export function buildSanitizedCompletedSessionPayload(params: SaveCompletedSessi
       ...(sanitizedCashier ? { cashierIntervention: sanitizedCashier } : {}),
       ...(params.autoConfirmedOnDeparture ? { autoConfirmedOnDeparture: true } : {}),
       nativeEngine: true,
-      engineVersion: '1.5.9',
+      engineVersion: '1.6.0',
       ...(totals.discountCents ? { discountCents: totals.discountCents, promoApplied: 'Taco Tuesday' } : {}),
       shadowMode: params.shadowOnly,
     },
@@ -420,7 +420,7 @@ export class KoreTabletSync {
     this.lastSnapshot = snapshot
     if (!this.channel || !this.channelSubscribed) return
 
-    const stateSig = `${params.phase}|${params.order.version ?? 0}|${params.order.status}|${params.order.lines.length}|${params.transcript.length}|${params.vehiclePresent}|${params.koreSpeaking}|${params.cashierTakeoverActive}|${params.nativeMode ?? ''}|${this.resetKey}`
+    const stateSig = `${params.phase}|${params.order.version ?? 0}|${params.order.status}|${params.order.expectedSubOrders ?? 1}|${params.order.activeSubOrder ?? 1}|${params.order.lines.length}|${params.transcript.length}|${params.vehiclePresent}|${params.koreSpeaking}|${params.cashierTakeoverActive}|${params.nativeMode ?? ''}|${this.resetKey}`
     const isInterimOnlyUpdate = stateSig === this.lastStateSignature
     this.lastStateSignature = stateSig
 

@@ -14,7 +14,7 @@
  *   `fast-paths.ts` y `order-brain.ts`.
  *
  * @notes
- * - Cero ciclos de importación; refactor 100 % retrocompatible (sin cambios de lógica ni de texto).
+ * - Cero ciclos de importación; refactor 100 % retrocompatible (`v1.6.0`, sin cambios de lógica ni de texto).
  */
 
 import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'

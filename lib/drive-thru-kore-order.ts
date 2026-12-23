@@ -273,6 +273,8 @@ export interface KoreOrderLine {
   notes?: string
   /** `true` cuando el cliente pidió "con todo" o "con chile/salsa" sin elegir aún Salsa Verde, Salsa Roja o Sin Salsa. */
   needsSalsaChoice?: boolean
+  /** Sub-orden dentro del mismo vehículo (`1..4`; `undefined` equivale a `1`, sin contaminar `notes`). */
+  subOrder?: number
   /** unitPrice × quantity, dólares. */
   lineTotal: number
   lineTotalCents: number
@@ -512,6 +514,10 @@ export interface KoreOrderState {
   lane?: 1 | 2 | null
   /** Mapa categoría -> conteo de turnos del cliente al momento de eliminar o reemplazar esa categoría del ticket. */
   dismissedCategoryAtTurn?: Record<string, number>
+  /** Total esperado de sub-órdenes separadas en el mismo vehículo (`1..4`, default `1`). */
+  expectedSubOrders?: number
+  /** Sub-orden activa donde se agregarán las siguientes líneas (`1..4`, default `1`). */
+  activeSubOrder?: number
 }
 
 export interface KoreOrderTotals {
@@ -623,6 +629,8 @@ export interface KoreToolOptions {
   unfulfilledSessionCategories?: string[]
   /** Historial opcional de turnos del cliente en la sesión para calcular automáticamente ítems pendientes. */
   sessionCustomerTurns?: string[]
+  /** Sub-orden explícita opcional (`1..4`) para preservar la sub-orden original en splits/reemplazos de línea. */
+  subOrder?: number
   /** Base de conocimiento en RAM opcional para resolver dudas de horarios/catering/políticas/empleo en <1 ms dentro de search_menu. */
   knowledge?: ReadonlyArray<{
     category?: string
@@ -875,7 +883,9 @@ export function createKoreOrderState(): KoreOrderState {
     driverPickup: null,
     nextLineNumber: 1,
     version: 0,
-    confirmedAtVersion: null
+    confirmedAtVersion: null,
+    expectedSubOrders: 1,
+    activeSubOrder: 1
   }
 }
 
@@ -895,7 +905,11 @@ function recomputeLine(line: KoreOrderLine): KoreOrderLine {
   const unitPriceCents = Math.max(0, basePriceCents + modsCents)
   const qty = Number.isInteger(line.quantity) && line.quantity > 0 ? line.quantity : 0
   const lineTotalCents = unitPriceCents * qty
-  return {
+  const normalizedSubOrder =
+    Number.isInteger(line.subOrder) && (line.subOrder as number) >= 1 && (line.subOrder as number) <= 4
+      ? (line.subOrder as number)
+      : undefined
+  const outLine: KoreOrderLine = {
     ...line,
     basePriceCents,
     basePrice: centsToDollars(basePriceCents),
@@ -904,6 +918,12 @@ function recomputeLine(line: KoreOrderLine): KoreOrderLine {
     lineTotalCents,
     lineTotal: centsToDollars(lineTotalCents)
   }
+  if (normalizedSubOrder !== undefined) {
+    outLine.subOrder = normalizedSubOrder
+  } else {
+    delete outLine.subOrder
+  }
+  return outLine
 }
 
 const SEPARATE_PACKAGING_OR_ORDER_NOTE_RE =
@@ -939,7 +959,7 @@ export function consolidateIdenticalOrderLines(order: KoreOrderState): KoreOrder
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([mk, mq]) => `${mk}x${mq}`)
         .join('|')
-      key = `${String(line.itemGuid || '').toLowerCase()}::${normalizeKoreText(line.name)}::${line.basePriceCents}::${modSig}::${normNote}::${line.needsSalsaChoice ? '1' : '0'}`
+      key = `${line.subOrder ?? 1}::${String(line.itemGuid || '').toLowerCase()}::${normalizeKoreText(line.name)}::${line.basePriceCents}::${modSig}::${normNote}::${line.needsSalsaChoice ? '1' : '0'}`
     }
     const existing = byKey.get(key)
     if (existing) {
@@ -5327,6 +5347,14 @@ function normalizeState(state: KoreOrderState | null | undefined): KoreOrderStat
       ? (state!.confirmedAtVersion as number)
       : null
   const lane = state?.lane === 1 || state?.lane === 2 ? state.lane : state?.lane === null ? null : undefined
+  const clampSubOrder = (v: unknown): number => {
+    const n = Number(v)
+    if (!Number.isFinite(n)) return 1
+    return Math.min(4, Math.max(1, Math.trunc(n)))
+  }
+  const maxLineSubOrder = lines.reduce((acc, l) => Math.max(acc, clampSubOrder(l.subOrder)), 1)
+  const activeSubOrder = clampSubOrder(state?.activeSubOrder)
+  const expectedSubOrders = Math.min(4, Math.max(clampSubOrder(state?.expectedSubOrders), activeSubOrder, maxLineSubOrder))
   let dismissedCategoryAtTurn: Record<string, number> | undefined
   if (status !== 'cancelled' && state?.dismissedCategoryAtTurn && typeof state.dismissedCategoryAtTurn === 'object') {
     const cleanMap: Record<string, number> = {}
@@ -5348,6 +5376,8 @@ function normalizeState(state: KoreOrderState | null | undefined): KoreOrderStat
     nextLineNumber: next,
     version: currentVersion,
     confirmedAtVersion,
+    expectedSubOrders,
+    activeSubOrder,
     ...(lane !== undefined ? { lane } : {}),
     ...(cancelReason ? { cancelReason } : {}),
     ...(cashierIntervention ? { cashierIntervention } : {}),
@@ -7441,6 +7471,9 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
     }
     const lineNumCups = baseSt.nextLineNumber || 1
     const cupCourtesyItem = KORE_COURTESY_STANDALONE_ITEMS['courtesy:item:water_cup']
+    const cupSubOrderRaw = opts?.subOrder ?? baseSt.activeSubOrder
+    const cupSubOrder = Number.isInteger(cupSubOrderRaw) && (cupSubOrderRaw as number) >= 1 && (cupSubOrderRaw as number) <= 4 ? (cupSubOrderRaw as number) : 1
+    const stampCupSubOrder = (baseSt.expectedSubOrders ?? 1) >= 2 || cupSubOrder >= 2 || opts?.subOrder !== undefined
     const freeCupLine = recomputeLine({
       lineId: `L${lineNumCups}`,
       itemGuid: 'courtesy:item:empty_cups',
@@ -7453,6 +7486,7 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
       unitPriceCents: 0,
       modifiers: [],
       notes: undefined,
+      ...(stampCupSubOrder ? { subOrder: cupSubOrder } : {}),
       lineTotal: 0,
       lineTotalCents: 0
     })
@@ -8740,6 +8774,12 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
       notesExtract.needsSalsaChoice
   )
   const lineNeedsSalsa = requestedSalsaDecision && !lineHasResolvedSalsaChoice(promotedAdd.modifiers)
+  const resolvedSubOrderRaw = opts?.subOrder ?? base.activeSubOrder
+  const resolvedSubOrder =
+    Number.isInteger(resolvedSubOrderRaw) && (resolvedSubOrderRaw as number) >= 1 && (resolvedSubOrderRaw as number) <= 4
+      ? (resolvedSubOrderRaw as number)
+      : 1
+  const stampLineSubOrder = (base.expectedSubOrders ?? 1) >= 2 || resolvedSubOrder >= 2 || opts?.subOrder !== undefined
   const lineNumber = base.nextLineNumber || 1
   const line = recomputeLine({
     lineId: `L${lineNumber}`,
@@ -8754,6 +8794,7 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
     modifiers: promotedAdd.modifiers,
     notes: promotedAdd.notes,
     ...(lineNeedsSalsa ? { needsSalsaChoice: true } : {}),
+    ...(stampLineSubOrder ? { subOrder: resolvedSubOrder } : {}),
     lineTotal: 0,
     lineTotalCents: 0
   })
@@ -8776,6 +8817,7 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
         unitPriceCents: 0,
         modifiers: [],
         notes: undefined,
+        ...(stampLineSubOrder ? { subOrder: resolvedSubOrder } : {}),
         lineTotal: 0,
         lineTotalCents: 0
       })
@@ -8804,6 +8846,7 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
         targetCorrQty &&
         targetCorrQty >= 1 &&
         tailLine.itemGuid === finalItem.guid &&
+        (tailLine.subOrder ?? 1) === resolvedSubOrder &&
         tailLine.quantity !== targetCorrQty
       ) {
         correctedExistingLineInPlace = recomputeLine({
@@ -9691,6 +9734,7 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
         unitPriceCents: 0,
         modifiers: [],
         notes: undefined,
+        ...(line.subOrder !== undefined ? { subOrder: line.subOrder } : {}),
         lineTotal: 0,
         lineTotalCents: 0
       })
@@ -10261,23 +10305,37 @@ const END_SESSION_CANCEL_OR_LEAVE_REASON_RE =
 const END_SESSION_EXPLICIT_CANCEL_ONLY_RE =
   /\b(?:cancel(?:led|ed|ar|o|acion)?|customer_cancelled|ebt|dining_room|comedor)\b/i
 
-function hasPendingSecondSeparateOrder(lines: KoreOrderLine[], sessionCustomerTurns?: string[]): boolean {
-  if (!sessionCustomerTurns || sessionCustomerTurns.length === 0 || lines.length === 0) return false
+function hasPendingSecondSeparateOrder(
+  lines: KoreOrderLine[],
+  sessionCustomerTurns?: string[],
+  state?: Pick<KoreOrderState, 'expectedSubOrders' | 'activeSubOrder'>
+): boolean {
+  if (lines.length === 0) return false
+  const expectedSub = Number.isInteger(state?.expectedSubOrders) ? (state!.expectedSubOrders as number) : 1
+  const activeSub = Number.isInteger(state?.activeSubOrder) ? (state!.activeSubOrder as number) : 1
+  if (expectedSub >= 2) {
+    return activeSub < expectedSub
+  }
+  if (!sessionCustomerTurns || sessionCustomerTurns.length === 0) return false
   const normTurns = sessionCustomerTurns.map((t) =>
     normalizeKoreText(normalizeKoreCustomerSpeech(String(t || ''), { mode: 'drive_thru' }))
   )
   const askTwoRe =
-    /\b(?:(?:dos|2|two)\s+(?:ordenes|orders|pedidos)(?:\s+(?:separad[oa]s?|por\s+separado|separate))?|(?:ordenes|orders|pedidos)\s+(?:separad[oa]s?|por\s+separado|separate)|separate\s+orders?)\b/
+    /\b(?:(?:dos|2|two|tres|3|three|cuatro|4|four)\s+(?:ordenes|orders|pedidos)(?:\s+(?:separad[oa]s?|por\s+separado|separate))?|(?:ordenes|orders|pedidos)\s+(?:separad[oa]s?|por\s+separado|separate)|separate\s+orders?)\b/
   const askIdx = normTurns.findIndex((t) => askTwoRe.test(t))
   if (askIdx < 0) return false
-  const hasOrder2Line = lines.some((l) => /\b(?:orden|order)\s*#?\s*2\b/i.test(String(l.notes || '')))
+  const hasOrder2Line = lines.some(
+    (l) => (l.subOrder ?? 1) >= 2 || /\b(?:orden|order)\s*#?\s*[234]\b/i.test(String(l.notes || ''))
+  )
   if (hasOrder2Line) return false
   const secondOrderMentionRe =
     /\b(?:segunda\s+orden|second\s+order|(?:orden|order)\s*(?:numero\s+|number\s+)?(?:2|dos|two)|la\s+segunda|la\s+otra\s+orden|next\s+order|para\s+la\s+otra|solo\s+una\s+orden|ya\s+no\s+quiero\s+la\s+segunda|just\s+one\s+order|never\s+mind\s+(?:the\s+)?second)\b/
   const mentionedAfter = normTurns.slice(askIdx).some((t) => secondOrderMentionRe.test(t))
   if (mentionedAfter) return false
   const latestNorm = normTurns[normTurns.length - 1] || ''
-  const hasOrder1Line = lines.some((l) => /\b(?:orden|order)\s*#?\s*1\b/i.test(String(l.notes || '')))
+  const hasOrder1Line = lines.some(
+    (l) => l.subOrder === 1 || /\b(?:orden|order)\s*#?\s*1\b/i.test(String(l.notes || ''))
+  )
   const explicitFirstDone = /\b(?:primera\s+orden|first\s+order|orden\s*(?:1|uno)|order\s*(?:1|one)|de\s+la\s+primera|for\s+the\s+first)\b/.test(latestNorm)
   return hasOrder1Line || explicitFirstDone || normTurns.length - askIdx <= 3
 }
@@ -10372,7 +10430,7 @@ function toolEndSession(state: KoreOrderState, args: Record<string, any>, opts?:
       )
     }
     // P0-O3: proteger cierre prematuro en Modo Ágil (categorías pendientes, pregunta de menú, mutación en turno actual sin "es todo", o 2da orden separada pendiente)
-    if (hasPendingSecondSeparateOrder(state.lines, opts?.sessionCustomerTurns)) {
+    if (hasPendingSecondSeparateOrder(state.lines, opts?.sessionCustomerTurns, state)) {
       return fail(
         state,
         'pending_second_separate_order',
@@ -10980,6 +11038,15 @@ export function rebuildKoreOrderFromMenu(
       modifiers: mods,
       notes: sanitizeNotes(rl?.notes),
       ...(rl?.needsSalsaChoice === true && !lineHasResolvedSalsaChoice(mods) ? { needsSalsaChoice: true } : {}),
+      ...(() => {
+        if (rl?.subOrder === undefined || rl?.subOrder === null) return {}
+        const so = Number(rl.subOrder)
+        if (!Number.isInteger(so) || so < 1 || so > 4) {
+          errors.push(`${lineId}: invalid subOrder.`)
+          return {}
+        }
+        return { subOrder: so }
+      })(),
       lineTotal: 0,
       lineTotalCents: 0
     })
@@ -11066,6 +11133,17 @@ export function rebuildKoreOrderFromMenu(
   const rebuiltCancelReason = status === 'cancelled' ? sanitizeNotes(obj.cancelReason) : undefined
   const rebuiltCashierIntervention = sanitizeKoreCashierIntervention(obj.cashierIntervention ?? obj.cashier_intervention)
   const rebuiltLane: 1 | 2 | null = obj.lane === 1 || obj.lane === '1' ? 1 : obj.lane === 2 || obj.lane === '2' ? 2 : null
+  const clampRebuiltSub = (v: unknown): number => {
+    const n = Number(v)
+    if (!Number.isFinite(n)) return 1
+    return Math.min(4, Math.max(1, Math.trunc(n)))
+  }
+  const maxRebuiltLineSub = lines.reduce((acc, l) => Math.max(acc, clampRebuiltSub(l.subOrder)), 1)
+  const rebuiltActiveSubOrder = clampRebuiltSub(obj.activeSubOrder ?? obj.active_sub_order)
+  const rebuiltExpectedSubOrders = Math.min(
+    4,
+    Math.max(clampRebuiltSub(obj.expectedSubOrders ?? obj.expected_sub_orders), rebuiltActiveSubOrder, maxRebuiltLineSub)
+  )
   return {
     state: {
       lines,
@@ -11075,6 +11153,8 @@ export function rebuildKoreOrderFromMenu(
       nextLineNumber: maxLine + 1,
       version: normalizedVersion,
       confirmedAtVersion: rebuiltConfirmedAtVersion,
+      expectedSubOrders: rebuiltExpectedSubOrders,
+      activeSubOrder: rebuiltActiveSubOrder,
       ...(rebuiltCancelReason ? { cancelReason: rebuiltCancelReason } : {}),
       ...(rebuiltCashierIntervention ? { cashierIntervention: rebuiltCashierIntervention } : {}),
       ...(rebuiltLane !== null ? { lane: rebuiltLane } : {})

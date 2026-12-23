@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/index
- * @description Orquestador principal 24/7 de **TEG-KoreNative v1.5.9** (Servicio Nativo de Windows sin navegador Edge).
+ * @description Orquestador principal 24/7 de **TEG-KoreNative v1.6.0** (Servicio Nativo de Windows sin navegador Edge).
  *   Integra:
  *   - `TegKoreAudioIO.exe` (C# `.NET 8` WASAPI `WaveFormatExtensible` + `NAudio.Dsp.WdlResampler` FeedMode + COM3 HME J1)
  *   - `KoreNativeTranscriber` (`gemini-transcribe-live-1` + vocabulario cerrado `100/100` + VAD piso adaptativo + `isSpeechActiveRecently`)
@@ -11,6 +11,11 @@
  * @businessRules
  * - Enclavamiento `carTakeoverLatchedUntilDeparture`: al primer `CTS=true` (con `sessionActive=true`), `takeover` remoto o `shouldHandoffToCashier`, silencia a Kore **por todo el resto del carro** hasta `onCarDeparted()`/`onCarArrived()` o `release_takeover` explícito (soltar `A1 Talk` para escuchar al cliente JAMÁS deja hablar encima a Kore).
  * - Anti-colisión 2 TTS (#727) + guardia VAD `isSpeechActiveRecently(2_500)` en nudge de silencio `28 s` (#728) + watchdog dinámico de habla `18–35 s`.
+ * - Blindaje defensa-con-defensa en `orderConfirmedAwaitingDeparture` (`v1.6.0`): `NEXT_SUBORDER_RE` `<= 35 s` reabre para avanzar sub-orden;
+ *   intención explícita de agregar/editar `<= 20 s` reabre Auto 1; `> 18 s` + saludo de Auto 2 sin conector de edición sella Auto 1
+ *   (`confirmed`), limpia sesión y abre Auto 2 con ese turno; cortesías/plática de pasajeros se ignoran en silencio.
+ * - Nota de despliegue Windows: el rótulo heredado `"Starting TEG-KoreNative v1.2"` del launcher vive en
+ *   `services/kore-native/install-windows-service.ps1:187` (fuera del bundle JS).
  * - `StoreHoursHolidayGate`: consulta `stores` y `phone_special_hours` (más festivos perpetuos `lib/holidays.ts`)
  *   cada 30 min y bloquea saludo/toma de órdenes si la sucursal está cerrada (salvo `--ignore-store-hours` o `KORE_IGNORE_STORE_HOURS=1`).
  * - Tope `MAX_CART_IDLE_DEFERRALS = 3` en `armCartIdleNudge` (evita bucle infinito por ruido de fondo).
@@ -42,6 +47,7 @@ import {
 import { AudioIoClient } from './audio-io-client'
 import { ensureKoreNativeEnvLoaded } from './env'
 import { KoreOrderBrain } from './order-brain'
+import { NEXT_SUBORDER_RE } from './sub-order-state'
 import { createTimeoutSupabaseClient, KoreTabletSync } from './tablet-sync'
 import { KoreNativeTranscriber } from './transcriber'
 import type {
@@ -57,9 +63,12 @@ import { KoreVoiceSynth } from './voice-synth'
 
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
-const SILENCE_NUDGE_MS = 28_000
-const SILENCE_NUDGE_FINAL_MS = 22_000
+const SILENCE_NUDGE_MS = 18_000
+const SILENCE_NUDGE_FINAL_MS = 16_000
 const CART_IDLE_NUDGE_MS = 25_000
+const POST_CONFIRM_SUBORDER_WINDOW_MS = 35_000
+const POST_CONFIRM_EDIT_WINDOW_MS = 20_000
+const POST_CONFIRM_CAR2_ROLLOVER_MS = 18_000
 const MAX_CART_IDLE_DEFERRALS = 3
 const STORE_HOURS_REFRESH_MS = 30 * 60_000
 
@@ -169,6 +178,18 @@ function computeSpeakingWatchdogMs(replyText?: string): number {
 /** Frases cortas de cortesía/despedida o ruido que JAMÁS deben reabrir la sesión tras confirmar si el auto quedó en cola. */
 const POST_CONFIRM_COURTESY_RE =
   /^(?:(?:ok|okay|okey|si|sí|yes|yeah|yep|alright|all\s+right|perfect|perfecto|gracias|muchas\s+gracias|thank\s+you|thanks|have\s+a\s+(?:good|great|nice)\s+(?:one|day|night)|you\s+too|igualmente|bye|adi[oó]s|hasta\s+luego|bueno|sale|órale|orale|cool|awesome|great|mami|miss|ma'?am|bro|amigo|señorita|se[ñn]or)\s*[,!.?]*\s*)+$/i
+
+/** Plática corta de pasajeros/salida tras confirmar (sin edición ni sub-orden). */
+const PASSENGER_CHITCHAT_IGNORE_RE =
+  /^(?:(?:ya\s+)?(?:v[aá]monos|vamos|avanza|maneja|p[aá]sele|listo|todo\s+bien|ya\s+es\s+todo|es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|ya\s+no|pull\s+forward|drive\s+up|let'?s\s+go|go\s+ahead|all\s+set|you'?re\s+good|that'?s\s+(?:it|all)|nothing\s+else)\s*[,!.?]*\s*)+$/i
+
+/** Intención explícita de agregar o editar el ticket recién confirmado (Auto 1). */
+const POST_CONFIRM_EDIT_INTENT_RE =
+  /\b(?:agreg(?:a|ar|ue|uen|ame|arme)|a[ñn]ad(?:e|ir|eme)|tambi[eé]n|otra\s+cosa|algo\s+m[aá]s|se\s+me\s+olvid[oó]|me\s+falt[oó]|cambi(?:a|ar|ame|e)|quit(?:a|ar|ame|e)|sin\s+\w+|con\s+(?:extra|queso|salsa|crema|guac|cebolla)|add|also|forgot|actually|wait|change|remove|make\s+it|make\s+that|can\s+i\s+(?:also|get\s+another|add)|one\s+more|plus|and\s+(?:a|an|one|two|three|\d+)|y\s+(?:un|una|dos|tres|\d+))\b/i
+
+/** Saludo o arranque de un nuevo cliente (Auto 2) tras >18 s de silencio en orden confirmada. */
+const CAR2_GREETING_START_RE =
+  /\b(?:hola|hello|hi\b|buen(?:os|as)?\s+(?:d[ií]as|tardes|noches)|good\s+(?:morning|afternoon|evening)|hey\b|excuse\s+me|disculpe|perd[oó]n|hi\s+there|can\s+i\s+(?:get|have|order)|could\s+i\s+(?:get|have|order)|i'?d\s+like\s+to\s+order|me\s+(?:da|das|puede\s+dar|regala)|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|quiero\s+ordenar)\b/i
 
 function resolveLaneGeminiKey(cfg: KoreNativeConfig, lane: KoreLaneNum): string {
   const pool = (cfg.geminiApiKeys || []).filter((k) => Boolean(k && k.trim()))
@@ -343,8 +364,9 @@ export class KoreLaneRunner {
   private speakingDrainResolvers: Array<() => void> = []
   private pendingClose: { epoch: number; utteranceId: string | null; outcome: 'confirmed' | 'cancelled' } | null = null
   private postConfirmGraceTimer: ReturnType<typeof setTimeout> | null = null
-  /** v1.5.6: tras confirmar y mandar a ventanilla, si el auto sigue en el loop (DSR=true), mantener sesión/mic abierto para reabrir si pide agregar algo más. */
+  /** v1.5.6/v1.6.0: tras confirmar y mandar a ventanilla, si el auto sigue en el loop (DSR=true), aplica defensa-con-defensa antes de reabrir o rodar a Auto 2. */
   private orderConfirmedAwaitingDeparture = false
+  private orderConfirmedAtMs = 0
   private silenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
   private silenceNudgeCount = 0
   private silenceNudgeSkipRetries = 0
@@ -430,15 +452,55 @@ export class KoreLaneRunner {
         this.emitSnapshot('live')
         return
       }
-      // Si el auto ya confirmó su orden y sigue en la línea (DSR=true o ventana de gracia), ignorar cortesías/despedidas en silencio
-      if ((this.orderConfirmedAwaitingDeparture || this.postConfirmGraceTimer) && POST_CONFIRM_COURTESY_RE.test(text.trim())) {
-        log(`[Lane ${this.lane}] Post-confirm courtesy ignored while awaiting departure: "${text}" (keeping mic silently open)`)
-        return
-      }
-      if (this.orderConfirmedAwaitingDeparture && this.brain.order.status === 'confirmed') {
-        log(`[Lane ${this.lane}] REOPENING confirmed order while car still on loop -> customer said: "${text}"`)
-        this.orderConfirmedAwaitingDeparture = false
-        this.brain.order = { ...this.brain.order, status: 'building' }
+      // Blindaje defensa-con-defensa (v1.6.0) cuando la orden ya fue confirmada y el auto sigue en el loop (DSR=true o gracia)
+      if (this.orderConfirmedAwaitingDeparture || this.postConfirmGraceTimer) {
+        const cleanText = text.trim()
+        const elapsedMs = this.orderConfirmedAtMs > 0 ? Math.max(0, Date.now() - this.orderConfirmedAtMs) : 0
+        const isNextSubOrder = NEXT_SUBORDER_RE.test(cleanText)
+        const isEditIntent = POST_CONFIRM_EDIT_INTENT_RE.test(cleanText)
+        const isCourtesyOrChatter =
+          POST_CONFIRM_COURTESY_RE.test(cleanText) || PASSENGER_CHITCHAT_IGNORE_RE.test(cleanText)
+
+        if (!isNextSubOrder && !isEditIntent && isCourtesyOrChatter) {
+          log(`[Lane ${this.lane}] Post-confirm courtesy/chatter ignored while awaiting departure: "${text}" (${Math.round(elapsedMs / 1000)}s)`)
+          return
+        }
+
+        if (this.orderConfirmedAwaitingDeparture && this.brain.order.status === 'confirmed') {
+          if (isNextSubOrder && elapsedMs <= POST_CONFIRM_SUBORDER_WINDOW_MS) {
+            log(`[Lane ${this.lane}] [DefenseInDepth] NEXT_SUBORDER within ${Math.round(elapsedMs / 1000)}s <= 35s -> reopening Car 1 for sub-order: "${text}"`)
+            this.orderConfirmedAwaitingDeparture = false
+            this.orderConfirmedAtMs = 0
+            this.brain.order = { ...this.brain.order, status: 'building' }
+          } else if (isEditIntent && elapsedMs <= POST_CONFIRM_EDIT_WINDOW_MS) {
+            log(`[Lane ${this.lane}] [DefenseInDepth] Add/edit intent within ${Math.round(elapsedMs / 1000)}s <= 20s -> reopening Car 1: "${text}"`)
+            this.orderConfirmedAwaitingDeparture = false
+            this.orderConfirmedAtMs = 0
+            this.brain.order = { ...this.brain.order, status: 'building' }
+          } else if (elapsedMs > POST_CONFIRM_CAR2_ROLLOVER_MS && CAR2_GREETING_START_RE.test(cleanText) && !isEditIntent) {
+            log(`[Lane ${this.lane}] [DefenseInDepth] Car 1 confirmed ${Math.round(elapsedMs / 1000)}s ago + Car 2 greeting -> sealing Car 1 & starting Car 2: "${text}"`)
+            const car1Epoch = this.sessionEpoch
+            this.orderConfirmedAwaitingDeparture = false
+            this.orderConfirmedAtMs = 0
+            this.cancelPendingClose()
+            this.processingQueue = this.processingQueue
+              .then(() => this.rolloverConfirmedCarToNextCar(text, lang, receivedAtMs, car1Epoch))
+              .catch((err: unknown) => {
+                const msg = err instanceof Error ? err.message : String(err)
+                log(`[Lane ${this.lane}] rolloverConfirmedCarToNextCar failed (recovered): ${msg}`)
+                this.clearSpeakingAndUnmute('rollover_error')
+              })
+            return
+          } else if (elapsedMs <= POST_CONFIRM_CAR2_ROLLOVER_MS) {
+            log(`[Lane ${this.lane}] REOPENING confirmed order while car still on loop (${Math.round(elapsedMs / 1000)}s) -> customer said: "${text}"`)
+            this.orderConfirmedAwaitingDeparture = false
+            this.orderConfirmedAtMs = 0
+            this.brain.order = { ...this.brain.order, status: 'building' }
+          } else {
+            log(`[Lane ${this.lane}] [DefenseInDepth] Post-confirm non-edit utterance ignored after ${Math.round(elapsedMs / 1000)}s: "${text}"`)
+            return
+          }
+        }
       }
       this.cancelPendingClose()
       const turnEpoch = this.sessionEpoch
@@ -957,12 +1019,14 @@ export class KoreLaneRunner {
       // La orden ya está confirmada (verde en tableta); si el cliente agrega algo más se reabre en el mismo ticket.
       // Se sella y guarda definitivamente en BD al detectar CAR DEPARTED (DSR=false).
       this.orderConfirmedAwaitingDeparture = true
+      this.orderConfirmedAtMs = Date.now()
       this.clearSilenceNudge()
       log(`[Lane ${this.lane}] Order confirmed -> staying silently open for add-ons until CAR DEPARTED (DSR=false)`)
       return
     }
     const graceMs = pc.outcome === 'cancelled' ? 400 : POST_CONFIRM_GRACE_MS
     log(`[Lane ${this.lane}] Playback finished -> closing session in ${graceMs}ms unless customer speaks (${pc.outcome})`)
+    this.orderConfirmedAtMs = Date.now()
     this.postConfirmGraceTimer = setTimeout(() => {
       this.postConfirmGraceTimer = null
       if (this.sessionActive && this.sessionEpoch === epoch && !this.isCashierTakeoverActive()) {
@@ -1146,6 +1210,7 @@ export class KoreLaneRunner {
     this.brain.resetForNewCar(sessionNow)
     this.tabletSync.bumpResetKey()
     this.orderConfirmedAwaitingDeparture = false
+    this.orderConfirmedAtMs = 0
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
@@ -1360,6 +1425,7 @@ export class KoreLaneRunner {
         log(`[Lane ${this.lane}] Deferred session close until PLAYBACK_DONE (${spokenUtteranceId})`)
       } else if (closeOutcome === 'confirmed' && this.carPresent) {
         this.orderConfirmedAwaitingDeparture = true
+        this.orderConfirmedAtMs = Date.now()
         this.clearSilenceNudge()
         log(`[Lane ${this.lane}] Order confirmed (no TTS wait) -> staying silently open until CAR DEPARTED`)
       } else {
@@ -1378,10 +1444,76 @@ export class KoreLaneRunner {
     }
   }
 
+  /**
+   * Defensa-con-defensa (v1.6.0): si el sensor DSR sigue en `true` >18 s después de confirmar Auto 1
+   * y entra un saludo claro de Auto 2 sin conector de edición, sella Auto 1 como `confirmed`,
+   * reinicia el estado en limpio para Auto 2 y procesa ese texto como Turno 1 de Auto 2.
+   */
+  private async rolloverConfirmedCarToNextCar(
+    text: string,
+    lang: 'es' | 'en' | null,
+    receivedAtMs: number,
+    car1Epoch: number
+  ): Promise<void> {
+    if (!this.sessionActive || this.sessionEpoch !== car1Epoch) return
+    await this.finalizeSession('confirmed', car1Epoch)
+    if (this.sessionActive) return
+
+    const car2Epoch = ++this.sessionEpoch
+    const car2NowMs = Date.now()
+    const car2Now = new Date(car2NowMs)
+    const hoursEval = this.holidayGate?.evaluate(car2Now) ?? null
+    if (hoursEval && !hoursEval.isOpenNow && !this.manualSessionActive) {
+      log(
+        `[Lane ${this.lane}] [HolidayGate] Store CLOSED on Car 2 rollover (${hoursEval.holidayNameEs || 'horario regular'}) -> staying idle`
+      )
+      this.emitSnapshot('idle')
+      return
+    }
+
+    this.clearSilenceNudge()
+    this.silenceNudgeCount = 0
+    this.silenceNudgeSkipRetries = 0
+    this.cartIdleNudgeSent = false
+    this.cartIdleDeferrals = 0
+    this.lastPendingNudgedAskedAtMs = 0
+    this.orderConfirmedAwaitingDeparture = false
+    this.orderConfirmedAtMs = 0
+    this.carTakeoverLatchedUntilDeparture = false
+    this.remoteTakeover = false
+    this.autoFallbackTakeover = false
+    this.transcriber.setLastAssistantPrompt('')
+    this.consecutiveUnheardCount = 0
+    this.lastUnheardReplyAtMs = 0
+    this.lastKoreSpeakEndedMs = 0
+    this.latenciesMs = []
+    this.interimText = ''
+    this.cashierIntervention = null
+    this.brain.resetForNewCar(car2Now)
+    this.tabletSync.bumpResetKey()
+    this.sessionActive = true
+    this.sessionStartedMs = car2NowMs
+    this.sessionStartedAtIso = car2Now.toISOString()
+    try {
+      await this.transcriber.openForCar()
+    } catch (e: unknown) {
+      log(`[Lane ${this.lane}] Failed opening transcriber for Car 2 rollover: ${e instanceof Error ? e.message : String(e)}`)
+      if (this.sessionEpoch === car2Epoch) {
+        this.sessionActive = false
+        this.emitSnapshot('error')
+      }
+      return
+    }
+    if (this.sessionEpoch !== car2Epoch || !this.sessionActive) return
+    this.emitSnapshot('live')
+    await this.handleCustomerUtterance(text, lang, receivedAtMs, car2Epoch)
+  }
+
   public async onCarDeparted(): Promise<void> {
     log(`[Lane ${this.lane}] === CAR DEPARTED ===`)
     this.manualSessionActive = false
     this.orderConfirmedAwaitingDeparture = false
+    this.orderConfirmedAtMs = 0
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
@@ -1598,7 +1730,7 @@ async function main(): Promise<void> {
   }
 
   log(
-    `Starting TEG-KoreNative v1.5.9 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}] | ignoreStoreHours=${ignoreStoreHours}`
+    `Starting TEG-KoreNative v1.6.0 | mode=${cfg.mode} | store=#${cfg.storeId} (${cfg.storeCode}) | lanes=[${cfg.lanes.join(',')}] | ctsLanes=[${cfg.ctsLanes.join(',')}] | ignoreStoreHours=${ignoreStoreHours}`
   )
 
   // 1 solo cliente Supabase compartido con timeout de 15 s (protección ci_small)
@@ -1766,7 +1898,7 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
     clearInterval(modeSyncTimer)
     clearInterval(storeHoursTimer)
     for (const v of voiceSynths) v.stopVaultSyncLoop()
-    log('Shutting down TEG-KoreNative v1.5.9 cleanly...')
+    log('Shutting down TEG-KoreNative v1.6.0 cleanly...')
     const forceExit = setTimeout(() => {
       log('Shutdown timeout (5s) -> forcing exit')
       process.exit(0)

@@ -31,9 +31,12 @@
  *   `checkedLineIds`), archivado de carro anterior (`90s` Bumper-to-Bumper), pulso de llegada (`6s`),
  *   detección de override de condimentos de café (`>7` Toast POS) / empaque separado y chips detallados
  *   de líneas eliminadas.
+ * - [2026-12-23] TEG-KoreNative v1.6.0: añade `#so=${subOrder}` a `buildCashierOrderLineSignature`, exporta
+ *   `groupOrderLinesBySubOrder(order, taxRatePct, opts?)` con soporte `applyTacoTuesday: true`, y suprime el
+ *   falso badge `Empaque separado` cuando `line.notes` es únicamente `"Orden N"` y `subOrder` ya existe.
  */
 
-import type { KoreOrderLine, KoreOrderState, KoreOrderTotals } from '@/lib/drive-thru-kore-order'
+import { computeKoreTotals, type KoreOrderLine, type KoreOrderState, type KoreOrderTotals } from '@/lib/drive-thru-kore-order'
 
 export type KoreLiveLaneNumber = 1 | 2
 
@@ -112,7 +115,81 @@ export function buildCashierOrderLineSignature(line: KoreOrderLine): string {
               .join('|')
         : ''
     const notes = String(line.notes || '').trim().toLowerCase()
-    return `${line.quantity}#${String(line.name || '').trim().toLowerCase()}#${line.lineTotalCents}#${mods}#${notes}`
+    const rawSub = (line as { subOrder?: unknown }).subOrder
+    const subOrder = typeof rawSub === 'number' && Number.isFinite(rawSub) && rawSub >= 1 ? Math.floor(rawSub) : 1
+    return `${line.quantity}#${String(line.name || '').trim().toLowerCase()}#${line.lineTotalCents}#${mods}#${notes}#so=${subOrder}`
+}
+
+export interface KoreSubOrderGroup {
+    subOrder: number
+    lines: KoreOrderLine[]
+    totals: KoreOrderTotals
+    isActive: boolean
+}
+
+export interface GroupOrderLinesBySubOrderOptions {
+    applyTacoTuesday?: boolean
+    now?: Date
+}
+
+function normalizePositiveSubOrderInt(value: unknown): number {
+    const n = typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : 0
+    return n >= 1 ? Math.min(4, n) : 1
+}
+
+/**
+ * Agrupa las líneas de una orden por `subOrder` (`1..4`) con subtotal/impuesto/total independientes.
+ * Si solo existe 1 orden normal (`expectedSubOrders <= 1`, `activeSubOrder <= 1` y líneas sin `subOrder >= 2`),
+ * devuelve un único grupo plano (`subOrder: 1`) sin alterar la vista clásica.
+ */
+export function groupOrderLinesBySubOrder(
+    order: KoreOrderState,
+    taxRatePct: number | null | undefined,
+    opts?: GroupOrderLinesBySubOrderOptions
+): KoreSubOrderGroup[] {
+    const lines = Array.isArray(order?.lines) ? order.lines : []
+    const orderMeta = order as { expectedSubOrders?: unknown; activeSubOrder?: unknown }
+    const expected = normalizePositiveSubOrderInt(orderMeta?.expectedSubOrders)
+    const active = normalizePositiveSubOrderInt(orderMeta?.activeSubOrder)
+
+    const bySubOrder = new Map<number, KoreOrderLine[]>()
+    let maxSubOrder = Math.max(1, expected, active)
+
+    for (const line of lines) {
+        const rawSub = (line as { subOrder?: unknown }).subOrder
+        const sub = normalizePositiveSubOrderInt(rawSub)
+        if (sub > maxSubOrder) maxSubOrder = sub
+        const bucket = bySubOrder.get(sub)
+        if (bucket) bucket.push(line)
+        else bySubOrder.set(sub, [line])
+    }
+
+    const totalOpts = opts?.applyTacoTuesday
+        ? { applyTacoTuesday: true, ...(opts.now ? { now: opts.now } : {}) }
+        : undefined
+
+    const groups: KoreSubOrderGroup[] = []
+    for (let sub = 1; sub <= maxSubOrder; sub++) {
+        const subLines = bySubOrder.get(sub) || []
+        if (subLines.length === 0 && sub > expected && sub !== active) continue
+        groups.push({
+            subOrder: sub,
+            lines: subLines,
+            totals: computeKoreTotals({ ...order, lines: subLines }, taxRatePct, totalOpts),
+            isActive: order.status === 'building' && sub === active && maxSubOrder >= 2,
+        })
+    }
+
+    if (groups.length === 0) {
+        groups.push({
+            subOrder: 1,
+            lines: [],
+            totals: computeKoreTotals({ ...order, lines: [] }, taxRatePct, totalOpts),
+            isActive: false,
+        })
+    }
+
+    return groups
 }
 
 /**
@@ -390,6 +467,8 @@ export const COFFEE_CONDIMENT_OVERFLOW_NOTE_RE =
 export const SEPARATE_PACKAGING_NOTE_RE =
     /(?:separad|\bbolsas?\b|\bsplit\b|plato\s+aparte|charola\s+aparte|empacar\s+aparte|\borden\s*#?\s*\d+\b)/i
 
+export const PURE_SUBORDER_NOTE_RE = /^\[?\s*orden\s*#?\s*\d+\s*\]?$/i
+
 export interface CashierLineNoteAlerts {
     hasCondimentExactQtyOverride: boolean
     hasSeparatePackaging: boolean
@@ -399,17 +478,23 @@ export interface CashierLineNoteAlerts {
  * Analiza `line.notes` para detectar:
  * 1) Cantidades reales de azúcar/crema que superaron el tope `maxSelections = 7` de Toast POS.
  * 2) Instrucciones de empaque separado (`Separados 3 y 5`, `En otra bolsa`, `Split`, `Plato aparte`),
- *    evitando falsos positivos con `"crema aparte"` o `"salsa aparte"`.
+ *    evitando falsos positivos con `"crema aparte"`, `"salsa aparte"` o una etiqueta pura `"Orden N"`
+ *    cuando la línea ya trae `subOrder`.
  */
-export function analyzeCashierLineNotes(notes: string | null | undefined): CashierLineNoteAlerts {
+export function analyzeCashierLineNotes(
+    notes: string | null | undefined,
+    subOrder?: number | null
+): CashierLineNoteAlerts {
     const raw = String(notes ?? '').trim()
     if (!raw) {
         return { hasCondimentExactQtyOverride: false, hasSeparatePackaging: false }
     }
     const accentFree = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    const hasSubOrder = typeof subOrder === 'number' && Number.isInteger(subOrder) && subOrder >= 1
+    const isPureSubOrderLabel = hasSubOrder && PURE_SUBORDER_NOTE_RE.test(accentFree.trim())
     return {
         hasCondimentExactQtyOverride: COFFEE_CONDIMENT_OVERFLOW_NOTE_RE.test(raw),
-        hasSeparatePackaging: SEPARATE_PACKAGING_NOTE_RE.test(accentFree),
+        hasSeparatePackaging: isPureSubOrderLabel ? false : SEPARATE_PACKAGING_NOTE_RE.test(accentFree),
     }
 }
 

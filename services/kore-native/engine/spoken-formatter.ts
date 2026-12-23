@@ -12,7 +12,7 @@
  * - Extraído de `order-brain.ts` (`v1.5.9` Parte B); re-exportado desde `order-brain.ts`.
  *
  * @notes
- * - Cero ciclos de importación; comportamiento idéntico bit a bit.
+ * - `v1.6.0`: `canUseFastSendoff` ampliado a `<= 3` líneas / `<= 6` piezas limpias (`< $50`, cero splits via `expectedSubOrders` / `line.subOrder`).
  */
 
 import { sanitizeCustomerStoreReferencesInText } from '../../../lib/customer-store-names'
@@ -228,7 +228,7 @@ export function buildConsolidatedConfirmScriptPure(params: {
   turnStartLineIds: Set<string>
   hadCorrectionOrEditInSession: boolean
   hadConfusionOrRepeatInSession: boolean
-  activeSplitOrderIndex: 1 | 2 | null
+  activeSplitOrderIndex: 1 | 2 | 3 | 4 | null
 }): { order: KoreOrderState; script: string } {
   const order = consolidateIdenticalOrderLines(params.order)
   const addedInThisTurn = order.lines.some((l) => !params.turnStartLineIds.has(l.lineId))
@@ -241,17 +241,22 @@ export function buildConsolidatedConfirmScriptPure(params: {
     now: params.sessionNow,
   })
   const shouldSpeakTotal = KORE_SPEAK_TOTAL_AT_SPEAKER_POST || params.askedTotal
+  const hasMultiSubOrders =
+    params.activeSplitOrderIndex !== null ||
+    (order.expectedSubOrders ?? 1) >= 2 ||
+    order.lines.some((l) => (l.subOrder ?? 1) >= 2)
+  // v1.6.0 Modo ágil: ampliado a <= 3 líneas / <= 6 piezas limpias (< $50, sin mods/notas/correcciones/splits)
   const canUseFastSendoff =
     order.sessionKind !== 'driver_pickup' &&
     !addedInThisTurn &&
     order.lines.length >= 1 &&
-    order.lines.length <= 2 &&
-    totalPieces <= 5 &&
-    totalsNow.subtotalCents < 4000 &&
+    order.lines.length <= 3 &&
+    totalPieces <= 6 &&
+    totalsNow.subtotalCents < 5000 &&
     !hasModsOrNotes &&
     !params.hadCorrectionOrEditInSession &&
     !params.hadConfusionOrRepeatInSession &&
-    params.activeSplitOrderIndex === null
+    !hasMultiSubOrders
 
   if (canUseFastSendoff) {
     if (shouldSpeakTotal) {

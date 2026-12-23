@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/order-brain
- * @description Cerebro determinista blindado v1.5.9 (Taco Tuesday unificado + reloj de sesión fijo + Café de olla bulk qty + #1191 1..999 + Split Orders askedTotal + langLocked estricto + Holiday/businessDate PT) de órdenes Drive-Thru para `TEG-KoreNative`.
+ * @description Cerebro determinista blindado v1.6.0 (sub-órdenes deterministas `expectedSubOrders`/`activeSubOrder` 1..4 sin contaminar `notes` + `cancelSplitOrder2` borra Orden 2+ + modo ágil `<=3` líneas / `<=6` piezas + strip Spanglish `#1160` + `autoDefaultRegular` env flag) de órdenes Drive-Thru para `TEG-KoreNative`.
  *   Combina **Fast-Path Determinista (`0–2 ms`)** con **LLM estructurado (`gemini-3.5-flash-lite` + `responseSchema`
  *   estricto + `AbortSignal.timeout(10s)`)** ejecutando exclusivamente las herramientas reales de `lib/drive-thru-kore-order.ts`,
  *   hidratado con `recipeMeta` real de Supabase, reglas aprendidas (`dt_kore_learning_items`) y `phone_knowledge_base`.
@@ -29,7 +29,7 @@
  * - Fachada modular (7 archivos, DAG acíclico): `order-brain.ts` -> `{pending-resolver, fast-paths, sub-order-state, spoken-formatter, modifier-extractor, asr-normalizer}`.
  *
  * @notes
- * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L` en el coordinador, `0` ciclos, re-exports 100 % retrocompatibles).
+ * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
  */
 
 import './env'
@@ -142,8 +142,15 @@ import {
 } from './spoken-formatter'
 import {
   applySplitOrderCue,
-  buildSplitOrder1TransitionReply,
+  buildNextSubOrderPromptReply,
+  buildSubOrderTransitionReply,
   CANCEL_SPLIT_ORDER_2_RE,
+  clampSubOrderNum,
+  getEffectiveLineSubOrder,
+  makeSubOrderState,
+  stampExistingLinesSubOrder1,
+  type SubOrderIndex,
+  type SubOrderNum,
   syncSplitOrderFromReply,
 } from './sub-order-state'
 import type { BrainTurnResult, KoreLang, OutOfStockItem, PendingClarification, TranscriptEntry } from './types'
@@ -305,8 +312,11 @@ export class KoreOrderBrain {
   private lastTurnAddedLineIds: Set<string> = new Set()
   private lastTurnAddedAtMs = 0
   private turnStartLineIds: Set<string> = new Set()
-  private activeSplitOrderIndex: 1 | 2 | null = null
+  private expectedSubOrders: SubOrderNum = 1
+  private activeSubOrder: SubOrderNum = 1
+  private activeSplitOrderIndex: SubOrderIndex = null
   private splitOrdersRequested = false
+  public readonly autoDefaultRegular = process.env.KORE_AUTO_DEFAULT_REGULAR === '1'
   private hadCorrectionOrEditInSession = false
   private hadConfusionOrRepeatInSession = false
   private sessionStartedAt: Date | null = null
@@ -350,7 +360,7 @@ export class KoreOrderBrain {
     await this.refreshOutOfStockIfNeeded(true)
     await this.refreshKnowledgeAndRulesIfNeeded(true)
     this.params.onLog?.(
-      `[Brain v1.5.0] Loaded store='${this.store?.name || this.params.storeId}' (${custStoreName}) menuItems=${this.menu.length} tax=${this.taxRatePct}% oos=${this.outOfStock.length} learned=${this.learnedRules.length} kb=${this.knowledgeEntries.length}`
+      `[Brain v1.6.0] Loaded store='${this.store?.name || this.params.storeId}' (${custStoreName}) menuItems=${this.menu.length} tax=${this.taxRatePct}% oos=${this.outOfStock.length} learned=${this.learnedRules.length} kb=${this.knowledgeEntries.length} autoDefaultRegular=${this.autoDefaultRegular}`
     )
   }
 
@@ -407,6 +417,8 @@ export class KoreOrderBrain {
     this.lastAddedAtMs = 0
     this.lastTurnAddedLineIds = new Set()
     this.lastTurnAddedAtMs = 0
+    this.expectedSubOrders = 1
+    this.activeSubOrder = 1
     this.activeSplitOrderIndex = null
     this.splitOrdersRequested = false
     this.hadCorrectionOrEditInSession = false
@@ -673,7 +685,7 @@ export class KoreOrderBrain {
     if (!force && Date.now() - this.lastOutOfStockLoadMs < 60_000) return
     this.lastOutOfStockLoadMs = Date.now()
     try {
-      const today = getPacificBusinessDate()
+      const today = getPacificBusinessDate(this.getSessionNow())
       const { data, error } = await this.supabase
         .from('store_out_of_stock_items')
         .select('item_key, label_es, label_en')
@@ -784,6 +796,75 @@ export class KoreOrderBrain {
     }
   }
 
+  private syncOrderSubOrderState(opts?: { reopen?: boolean; resetTurnTrackers?: boolean }): void {
+    const derived = makeSubOrderState(this.expectedSubOrders, this.activeSubOrder)
+    this.expectedSubOrders = derived.expectedSubOrders
+    this.activeSubOrder = derived.activeSubOrder
+    this.splitOrdersRequested = derived.splitOrdersRequested
+    this.activeSplitOrderIndex = derived.activeSplitOrderIndex
+    const nextLines =
+      this.expectedSubOrders >= 2 ? stampExistingLinesSubOrder1(this.order.lines) : this.order.lines
+    this.order = {
+      ...this.order,
+      ...(opts?.reopen ? { status: 'building' as const } : {}),
+      lines: nextLines,
+      expectedSubOrders: this.expectedSubOrders,
+      activeSubOrder: this.activeSubOrder,
+    }
+    if (opts?.resetTurnTrackers) {
+      this.lastAddedLineId = null
+      this.lastAddedAtMs = 0
+      this.lastTurnAddedLineIds = new Set()
+      this.lastTurnAddedAtMs = 0
+    }
+  }
+
+  private canAdvanceSubOrder(): boolean {
+    return this.splitOrdersRequested && this.activeSubOrder < this.expectedSubOrders
+  }
+
+  private advanceSubOrderAndReply(askedTotal: boolean, toolsExecuted: string[]): { reply: string } {
+    const completedSubOrder = this.activeSubOrder
+    const nextSubOrder = clampSubOrderNum(completedSubOrder + 1, 2)
+    this.activeSubOrder = nextSubOrder
+    this.syncOrderSubOrderState({ reopen: true, resetTurnTrackers: true })
+    toolsExecuted.push(`split_order:order_${completedSubOrder}_done_prompt_${nextSubOrder}`)
+    const reply = buildSubOrderTransitionReply({
+      order: this.order,
+      completedSubOrder,
+      nextSubOrder,
+      taxRatePct: this.taxRatePct,
+      lang: this.lang,
+      askedTotal,
+      sessionNow: this.getSessionNow(),
+    })
+    return { reply }
+  }
+
+  /**
+   * Permite que `services/kore-native/engine/index.ts` (defensa-con-defensa) abra una nueva sub-orden
+   * desde fuera sin re-enviar a ventanilla cuando el cliente dice `"otra orden"` / `"give me another order"`.
+   */
+  public startNextSubOrderFromOutside(text: string): boolean {
+    const norm = normalizeKoreText(normalizeAsrOrderPhrases(text))
+    const splitEval = applySplitOrderCue(
+      {
+        expectedSubOrders: this.expectedSubOrders,
+        activeSubOrder: this.activeSubOrder,
+        splitOrdersRequested: this.splitOrdersRequested,
+        activeSplitOrderIndex: this.activeSplitOrderIndex,
+      },
+      norm,
+      this.order.status,
+      this.order.lines.length > 0
+    )
+    if (!splitEval.justOpenedSecondSplitOrder && !splitEval.reopenOrder) return false
+    this.expectedSubOrders = splitEval.next.expectedSubOrders
+    this.activeSubOrder = splitEval.next.activeSubOrder
+    this.syncOrderSubOrderState({ reopen: splitEval.reopenOrder, resetTurnTrackers: splitEval.justOpenedSecondSplitOrder })
+    return true
+  }
+
   private buildToolOpts(latestCustomerText: string): KoreToolOptions {
     const turns = this.history.filter((h) => h.role === 'customer').map((h) => h.text)
     if (latestCustomerText && turns[turns.length - 1] !== latestCustomerText) {
@@ -889,31 +970,41 @@ export class KoreOrderBrain {
     const customerAskedOunces = /\b(?:oz|onzas?|ounces?|cu[aá]ntas?\s+onzas|how\s+many\s+ounces)\b/i.test(customerText)
     const askedTotal = customerAskedOrderTotal(customerText)
 
-    // Seguimiento de órdenes separadas ("dos órdenes separadas", "segunda orden", "otra orden" / "another order", #1162/#1165)
+    // Seguimiento determinista de órdenes separadas (1..4, #1162/#1165, sin contaminar line.notes)
     const splitEval = applySplitOrderCue(
-      { splitOrdersRequested: this.splitOrdersRequested, activeSplitOrderIndex: this.activeSplitOrderIndex },
+      {
+        expectedSubOrders: this.expectedSubOrders,
+        activeSubOrder: this.activeSubOrder,
+        splitOrdersRequested: this.splitOrdersRequested,
+        activeSplitOrderIndex: this.activeSplitOrderIndex,
+      },
       norm,
-      this.order.status
+      this.order.status,
+      this.order.lines.length > 0
     )
     const justOpenedSecondSplitOrder = splitEval.justOpenedSecondSplitOrder
-    this.splitOrdersRequested = splitEval.next.splitOrdersRequested
-    this.activeSplitOrderIndex = splitEval.next.activeSplitOrderIndex
-    if (splitEval.reopenOrder) {
-      this.order = { ...this.order, status: 'building' }
+    const splitChanged =
+      splitEval.next.expectedSubOrders !== this.expectedSubOrders ||
+      splitEval.next.activeSubOrder !== this.activeSubOrder ||
+      splitEval.reopenOrder
+    this.expectedSubOrders = splitEval.next.expectedSubOrders
+    this.activeSubOrder = splitEval.next.activeSubOrder
+    if (splitChanged) {
+      this.syncOrderSubOrderState({
+        reopen: splitEval.reopenOrder,
+        resetTurnTrackers: justOpenedSecondSplitOrder,
+      })
     }
 
-    // ─── FAST-PATH #0a (v1.5.7, #1162/#1165): transición inmediata a Orden 2 ("Give me another order, please." / "Sí, otra orden") ───
+    // ─── FAST-PATH #0a (v1.6.0, #1162/#1165): transición inmediata a siguiente orden ("Give me another order, please." / "Sí, otra orden") ───
     if (
       justOpenedSecondSplitOrder &&
       !EXTRA_DISH_ONLY_RE.test(customerText) &&
       !ANY_DRINK_LINE_RE.test(norm) &&
       customerText.trim().length <= 65
     ) {
-      toolsExecuted.push('split_order:open_2')
-      const reply =
-        this.lang === 'en'
-          ? 'Sure! What would you like for your second order?'
-          : 'Claro, ¿qué le gustaría para la segunda orden?'
+      toolsExecuted.push(`split_order:open_${this.activeSubOrder}`)
+      const reply = buildNextSubOrderPromptReply(this.activeSubOrder, this.lang)
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
@@ -1111,7 +1202,7 @@ export class KoreOrderBrain {
                 this.menu,
                 'add_item',
                 { item_name: anchorLine.name, quantity: subQty, modifiers: validMods, notes: anchorLine.notes || '' },
-                this.buildToolOpts(`${anchorLine.name} ${modClause}`)
+                { ...this.buildToolOpts(`${anchorLine.name} ${modClause}`), ...(anchorLine.subOrder ? { subOrder: anchorLine.subOrder } : {}) }
               )
               if ((addOut.result as Record<string, unknown>).ok === true) {
                 this.order = addOut.state
@@ -1714,7 +1805,7 @@ export class KoreOrderBrain {
               this.menu,
               'add_item',
               { item_name: regName, quantity: 1, modifiers: superFood.modifiers, notes: superFood.notes || '' },
-              this.buildToolOpts(customerText)
+              { ...this.buildToolOpts(customerText), ...(superFood.subOrder ? { subOrder: superFood.subOrder } : {}) }
             )
           : null
         if (updOut.result.ok && addOut?.result.ok) {
@@ -2046,31 +2137,39 @@ export class KoreOrderBrain {
         customerText.trim()
       )
 
-    if (this.splitOrdersRequested && this.activeSplitOrderIndex === 2 && hasConfirmableOrder && !this.pending && CANCEL_SPLIT_ORDER_2_RE.test(norm)) {
-      this.splitOrdersRequested = false
-      this.activeSplitOrderIndex = null
-      toolsExecuted.push('split_order:cancelled_order_2')
-      const opts = this.buildToolOpts(customerText)
-      const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, opts)
-      if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
-        this.order = conf.state
-        return this.finishTurn(this.buildConsolidatedConfirmScript(askedTotal), toolsExecuted, true, 'order_confirmed', true, t0, customerAskedOunces, askedTotal)
+    if (this.splitOrdersRequested && hasConfirmableOrder && !this.pending && CANCEL_SPLIT_ORDER_2_RE.test(norm)) {
+      const dropFrom = /tercera|third|orden\s*#?\s*3|order\s*#?\s*3/i.test(norm)
+        ? 3
+        : /cuarta|fourth|orden\s*#?\s*4|order\s*#?\s*4/i.test(norm)
+          ? 4
+          : 2
+      const keptLines = this.order.lines.filter((l) => getEffectiveLineSubOrder(l) < dropFrom)
+      const droppedCount = this.order.lines.length - keptLines.length
+      const remainingExpected = dropFrom >= 3 ? clampSubOrderNum(dropFrom - 1, 1) : 1
+      this.expectedSubOrders = remainingExpected
+      this.activeSubOrder = remainingExpected
+      this.order = {
+        ...this.order,
+        lines: keptLines,
+        version: (this.order.version || 0) + 1,
+      }
+      this.syncOrderSubOrderState({ resetTurnTrackers: true })
+      toolsExecuted.push(`split_order:cancelled_from_${dropFrom}(dropped=${droppedCount})`)
+      if (this.order.lines.length > 0 || (this.order.sessionKind === 'driver_pickup' && (this.order.driverPickup?.orders.length || 0) > 0)) {
+        const opts = this.buildToolOpts(customerText)
+        const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, opts)
+        if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
+          this.order = conf.state
+          return this.finishTurn(this.buildConsolidatedConfirmScript(askedTotal), toolsExecuted, true, 'order_confirmed', true, t0, customerAskedOunces, askedTotal)
+        }
       }
     }
 
     if ((DONE_PHRASE_RE.test(customerText) || isClosingThanks || isTotalConfirmClose || isClippedEsTodo) && hasConfirmableOrder && !this.pending) {
-      // Fix v1.5.9 (S3): jamás cerrar toda la sesión antes de Orden 2 aunque el cliente pregunte el total de Orden 1!
-      if (this.splitOrdersRequested && this.activeSplitOrderIndex === 1) {
-        this.activeSplitOrderIndex = 2
-        toolsExecuted.push('split_order:order_1_done_prompt_2')
-        const reply = buildSplitOrder1TransitionReply({
-          order: this.order,
-          taxRatePct: this.taxRatePct,
-          lang: this.lang,
-          askedTotal,
-          sessionNow: this.getSessionNow(),
-        })
-        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      // Fix v1.5.9/v1.6.0 (S3): jamás cerrar la sesión mientras falten sub-órdenes (activeSubOrder < expectedSubOrders)!
+      if (this.canAdvanceSubOrder()) {
+        const advanced = this.advanceSubOrderAndReply(askedTotal, toolsExecuted)
+        return this.finishTurn(advanced.reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
       const opts = this.buildToolOpts(customerText)
       const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, opts)
@@ -2328,8 +2427,8 @@ export class KoreOrderBrain {
 
       case 'clarify_regular_or_super':
       case 'clarify_tier': {
-        // Candado Opción 2: JAMÁS preguntar Regular o Super en platillos sin carne o sin contraparte Super
-        if (this.isMeatlessMenuItem(rawItem) || !this.itemHasSuperCounterpart(rawItem)) {
+        // Candado Opción 2: JAMÁS preguntar Regular o Super en platillos sin carne o sin contraparte Super (o si autoDefaultRegular=true)
+        if (this.autoDefaultRegular || this.isMeatlessMenuItem(rawItem) || !this.itemHasSuperCounterpart(rawItem)) {
           this.pending = null
           return this.lang === 'en'
             ? 'Could you confirm which exact item you would like?'
@@ -2540,7 +2639,7 @@ export class KoreOrderBrain {
       return this.lang === 'en' ? 'Green or red salsa?' : '¿Salsa verde o salsa roja?'
     }
     if (lowMsg.includes('regular') && lowMsg.includes('super')) {
-      if (!this.isMeatlessMenuItem(rawItem) && this.itemHasSuperCounterpart(rawItem)) {
+      if (!this.autoDefaultRegular && !this.isMeatlessMenuItem(rawItem) && this.itemHasSuperCounterpart(rawItem)) {
         this.pending = {
           kind: 'tier',
           rawDishName: rawItem,
@@ -2608,12 +2707,13 @@ export class KoreOrderBrain {
     shouldHandoffToCashier?: boolean
     handoffReason?: string
   }> {
+    const showSubOrderTags = this.expectedSubOrders >= 2 || this.order.lines.some((l) => (l.subOrder ?? 1) >= 2)
     const cartSummary =
       this.order.lines.length > 0
         ? this.order.lines
             .map(
               (l) =>
-                `[${l.lineId}] ${l.quantity}x ${l.name}${l.modifiers.length ? ` (${l.modifiers.map((m) => m.name).join(', ')})` : ''}${l.notes ? ` [${l.notes}]` : ''}`
+                `[${l.lineId}]${showSubOrderTags ? `[ORDEN ${getEffectiveLineSubOrder(l)}]` : ''} ${l.quantity}x ${l.name}${l.modifiers.length ? ` (${l.modifiers.map((m) => m.name).join(', ')})` : ''}${l.notes ? ` [${l.notes}]` : ''}`
             )
             .join('; ')
         : '(vacío)'
@@ -2682,6 +2782,7 @@ export class KoreOrderBrain {
         return kbSnippet ? `BASE DE CONOCIMIENTO RELEVANTE A ESTA PREGUNTA:\n${kbSnippet}` : ''
       })(),
       '',
+      showSubOrderTags ? `SUB-ÓRDENES ACTIVAS: tomando ORDEN ${this.activeSubOrder} de ${this.expectedSubOrders} (el sistema etiqueta line.subOrder automáticamente — NO pongas [Orden 1]/[Orden 2] en notes!).` : '',
       `CARRITO ACTUAL: ${cartSummary}`,
       pendingNote,
       `REGLAS DE MODIFICADORES:\n${this.modifierRulesText}`,
@@ -3118,9 +3219,7 @@ export class KoreOrderBrain {
           ) {
             args.notes = appendNoteUnique(args.notes, 'Solo carne (plain)')
           }
-          if (this.activeSplitOrderIndex) {
-            args.notes = appendNoteUnique(args.notes, `[Orden ${this.activeSplitOrderIndex}]`)
-          }
+          // v1.6.0: line.subOrder se estampa automáticamente dentro de toolAddItem desde state.activeSubOrder (cero [Orden N] en notes).
         }
         // Guardia Orden #672: "cinco tacos de cabeza en un plato" / "en otro plato tres tacos más" = empacado de tacos sueltos, JAMÁS combo Taco Plate ($9.69)!
         const rawPreTp = String(args.item_name || args.name || '').trim()
@@ -3648,7 +3747,7 @@ export class KoreOrderBrain {
         (errCode === 'clarify_regular_or_super' || errCode === 'clarify_tier')
       ) {
         const rawAttemptItem = String(args.item_name || args.name || '')
-        if (this.isMeatlessMenuItem(rawAttemptItem) || !this.itemHasSuperCounterpart(rawAttemptItem)) {
+        if (this.autoDefaultRegular || this.isMeatlessMenuItem(rawAttemptItem) || !this.itemHasSuperCounterpart(rawAttemptItem)) {
           outcome = applyKoreTool(this.order, this.menu, toolName, args, this.buildToolOpts(`${customerText} regular`))
           resObj = outcome.result as Record<string, unknown>
           errCode = String(resObj.error_code || resObj.error || '')
@@ -3672,18 +3771,11 @@ export class KoreOrderBrain {
           }
         }
       } else if (toolName === 'confirm_order') {
-        if (this.splitOrdersRequested && this.activeSplitOrderIndex === 1) {
-          this.activeSplitOrderIndex = 2
-          this.order = { ...this.order, status: 'building' }
+        if (this.canAdvanceSubOrder()) {
+          const advanced = this.advanceSubOrderAndReply(askedTotal, toolsExecuted)
           hadNonRemoveSuccess = true
           hadSuccessfulMutation = true
-          confirmedReadbackReply = buildSplitOrder1TransitionReply({
-            order: this.order,
-            taxRatePct: this.taxRatePct,
-            lang: this.lang,
-            askedTotal,
-            sessionNow: this.getSessionNow(),
-          })
+          confirmedReadbackReply = advanced.reply
         } else {
           shouldClose = true
           closeReason = 'order_confirmed'
@@ -4154,13 +4246,22 @@ export class KoreOrderBrain {
       ackIndex: this.ackCounter++,
     })
 
-    // Fix v1.5.7 (#1162/#1165): si la propia respuesta de Kora (Fast-Path o LLM sin herramienta) abre la segunda orden,
-    // sincronizar `activeSplitOrderIndex = 2` al instante para que los siguientes platillos se etiqueten [Orden 2]!
+    // Fix v1.6.0 (#1162/#1165): si la propia respuesta de Kora (LLM sin herramienta) avanza a la siguiente sub-orden,
+    // sincronizar expectedSubOrders/activeSubOrder al instante (sin contaminar notes).
     const syncedSplit = syncSplitOrderFromReply(
-      { splitOrdersRequested: this.splitOrdersRequested, activeSplitOrderIndex: this.activeSplitOrderIndex },
+      {
+        expectedSubOrders: this.expectedSubOrders,
+        activeSubOrder: this.activeSubOrder,
+        splitOrdersRequested: this.splitOrdersRequested,
+        activeSplitOrderIndex: this.activeSplitOrderIndex,
+      },
       cleanReply
     )
-    this.activeSplitOrderIndex = syncedSplit.activeSplitOrderIndex
+    if (syncedSplit.activeSubOrder !== this.activeSubOrder || syncedSplit.expectedSubOrders !== this.expectedSubOrders) {
+      this.expectedSubOrders = syncedSplit.expectedSubOrders
+      this.activeSubOrder = syncedSplit.activeSubOrder
+      this.syncOrderSubOrderState({ resetTurnTrackers: true })
+    }
 
     this.history.push({
       id: `k-${Date.now()}-${this.history.length}`,
@@ -4206,6 +4307,9 @@ export class KoreOrderBrain {
       get lastAddedAtMs() { return self.lastAddedAtMs },
       set lastAddedAtMs(v) { self.lastAddedAtMs = v },
       get activeSplitOrderIndex() { return self.activeSplitOrderIndex },
+      get autoDefaultRegular() { return self.autoDefaultRegular },
+      canAdvanceSubOrder: () => self.canAdvanceSubOrder(),
+      advanceSubOrderAndReply: (a, te) => self.advanceSubOrderAndReply(a, te),
       getSessionNow: () => self.getSessionNow(),
       buildToolOpts: (t) => self.buildToolOpts(t),
       guardItemArgs: (rawItem, qty, modifiers, lineId) => self.guardItemArgs(rawItem, qty, modifiers, lineId),
@@ -4238,6 +4342,8 @@ export class KoreOrderBrain {
       get lastTurnAddedAtMs() { return self.lastTurnAddedAtMs },
       set lastTurnAddedAtMs(v) { self.lastTurnAddedAtMs = v },
       get activeSplitOrderIndex() { return self.activeSplitOrderIndex },
+      get activeSubOrder() { return self.activeSubOrder },
+      get autoDefaultRegular() { return self.autoDefaultRegular },
       get hadCorrectionOrEditInSession() { return self.hadCorrectionOrEditInSession },
       set hadCorrectionOrEditInSession(v) { self.hadCorrectionOrEditInSession = v },
       getSessionNow: () => self.getSessionNow(),

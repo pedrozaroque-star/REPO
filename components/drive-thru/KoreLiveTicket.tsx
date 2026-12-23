@@ -38,6 +38,9 @@
  * - TEG-KoreNative v1.5.9 (2026-12-23): muestra renglón de descuento automático (`totals.discountCents` / `promoApplied`,
  *   ej. `Taco Tuesday −$0.60`) y subtotal bruto antes del descuento cuando `discountCents > 0`, para que el desglose
  *   visual cuadre aritméticamente sin recalcular impuestos.
+ * - TEG-KoreNative v1.6.0 (2026-12-23): incluye `subOrder` en `lineSignature`, suprime falso badge `Empaque separado`
+ *   para notas puras `"Orden N"` cuando existe `subOrder`, y muestra encabezados compactos `ORDEN 1` / `ORDEN 2` con
+ *   subtotal/tax/total independiente por sub-orden.
  */
 'use client'
 
@@ -58,6 +61,8 @@ import { useLanguage } from '@/lib/i18n'
 import {
     analyzeCashierLineNotes,
     classifyCashierModifierTone,
+    groupOrderLinesBySubOrder,
+    PURE_SUBORDER_NOTE_RE,
     SEPARATE_PACKAGING_NOTE_RE,
     type CashierLineNoteAlerts,
 } from '@/lib/kore-live-broadcast'
@@ -90,21 +95,27 @@ const CONDIMENT_SIDE_SEPARATE_FALSE_POSITIVE_RE =
  * 2) `hasSeparatePackaging`: instrucciones reales de empaque separado (`Separados 3 y 5`, `En otra bolsa`,
  *    `Split`, `Plato aparte`), sin falsos positivos con `"crema aparte"`, `"salsa aparte"` o `"azúcar separada"`.
  */
-export function analyzeLiveTicketLineNotes(notes: string | null | undefined): CashierLineNoteAlerts {
+export function analyzeLiveTicketLineNotes(
+    notes: string | null | undefined,
+    subOrder?: number | null
+): CashierLineNoteAlerts {
     const raw = String(notes ?? '').trim()
     if (!raw) {
         return { hasCondimentExactQtyOverride: false, hasSeparatePackaging: false }
     }
-    const base = analyzeCashierLineNotes(raw)
+    const base = analyzeCashierLineNotes(raw, subOrder)
     const hasCondimentExactQtyOverride =
         base.hasCondimentExactQtyOverride || COFFEE_CONDIMENT_MULTIPLY_SIGN_RE.test(raw)
 
     const accentFree = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    const hasSubOrder = typeof subOrder === 'number' && Number.isInteger(subOrder) && subOrder >= 1
+    const isPureSubOrderLabel = hasSubOrder && PURE_SUBORDER_NOTE_RE.test(accentFree.trim())
     const withoutCondimentSidePhrases = accentFree
         .replace(CONDIMENT_SIDE_SEPARATE_FALSE_POSITIVE_RE, ' ')
         .trim()
-    const hasSeparatePackaging =
-        withoutCondimentSidePhrases.length > 0 && SEPARATE_PACKAGING_NOTE_RE.test(withoutCondimentSidePhrases)
+    const hasSeparatePackaging = isPureSubOrderLabel
+        ? false
+        : withoutCondimentSidePhrases.length > 0 && SEPARATE_PACKAGING_NOTE_RE.test(withoutCondimentSidePhrases)
 
     return {
         hasCondimentExactQtyOverride,
@@ -132,10 +143,12 @@ export interface KoreLiveTicketProps {
     loading?: boolean
 }
 
-/** Firma de una línea para detectar cambios (cantidad, modificadores, notas, total). */
+/** Firma de una línea para detectar cambios (cantidad, modificadores, notas, total, sub-orden). */
 function lineSignature(line: KoreOrderLine): string {
     const mods = (line.modifiers || []).map(m => `${m.quantity ?? 1}x${m.guid || m.name}`).join('|')
-    return `${line.quantity}#${line.lineTotalCents}#${mods}#${line.notes || ''}`
+    const rawSub = (line as { subOrder?: unknown }).subOrder
+    const subOrder = typeof rawSub === 'number' && Number.isFinite(rawSub) && rawSub >= 1 ? Math.floor(rawSub) : 1
+    return `${line.quantity}#${line.lineTotalCents}#${mods}#${line.notes || ''}#${subOrder}`
 }
 
 function platformBadgeClasses(platform: string): string {
@@ -275,6 +288,122 @@ export default function KoreLiveTicket({
             : t('drive_thru.kore_taco_tuesday_badge')
     const grossSubtotalCents =
         (Number.isFinite(totals.subtotalCents) ? Math.round(totals.subtotalCents) : 0) + discountCents
+    const subOrderGroups = groupOrderLinesBySubOrder(order, ratePct ?? 0, { applyTacoTuesday: true })
+    const hasMultiSubOrders = subOrderGroups.length >= 2
+
+    const subOrderBadgeClass = (subOrder: number): string => {
+        switch (subOrder) {
+            case 2:
+                return 'bg-sky-600 text-white'
+            case 3:
+                return 'bg-violet-600 text-white'
+            case 4:
+                return 'bg-orange-600 text-white'
+            default:
+                return 'bg-red-600 text-white'
+        }
+    }
+
+    const renderTicketLine = (line: KoreOrderLine) => {
+        const flash = flashes[line.lineId]
+        const noteText = typeof line.notes === 'string' ? line.notes.trim() : ''
+        const lineSubOrder = (line as { subOrder?: unknown }).subOrder
+        const noteAlerts = analyzeLiveTicketLineNotes(
+            noteText,
+            typeof lineSubOrder === 'number' ? lineSubOrder : undefined
+        )
+        return (
+                                <div
+                                    key={line.lineId}
+                                    className={`rounded-2xl border px-3.5 py-3 transition-colors duration-700 ${
+                                        flash === 'added'
+                                            ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-400 dark:border-emerald-600 ring-2 ring-emerald-400/50 animate-in slide-in-from-left-4 fade-in duration-300'
+                                            : flash === 'updated'
+                                                ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-400 dark:border-amber-600 ring-2 ring-amber-400/50'
+                                                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/80'
+                                    }`}
+                                >
+                                    <div className="flex items-start gap-3">
+                                        <span className="shrink-0 min-w-[2.5rem] h-10 px-2 rounded-xl bg-red-600 text-white text-xl font-black flex items-center justify-center tabular-nums">
+                                            {line.quantity}
+                                        </span>
+                                        <div className="flex-1 min-w-0">
+                                            <p className="text-lg sm:text-xl font-black text-slate-900 dark:text-white leading-snug break-words">
+                                                {line.name}
+                                            </p>
+                                            {line.modifiers && line.modifiers.length > 0 && (
+                                                <ul className="mt-1 space-y-0.5">
+                                                    {line.modifiers.map((m, idx) => {
+                                                        const modQty = Number.isInteger(m.quantity) && m.quantity > 1 ? m.quantity : 1
+                                                        const modCents = (Number.isFinite(m.priceCents) ? m.priceCents : 0) * modQty
+                                                        const tone = classifyCashierModifierTone(m.name)
+                                                        const toneTextClass =
+                                                            tone === 'exclusion'
+                                                                ? 'text-rose-700 dark:text-rose-300 font-bold'
+                                                                : tone === 'prep'
+                                                                    ? 'text-amber-800 dark:text-amber-300 font-semibold'
+                                                                    : 'text-slate-600 dark:text-slate-300 font-medium'
+                                                        return (
+                                                            <li key={`${m.guid || m.name}-${idx}`} className="text-sm flex justify-between gap-2">
+                                                                <span className={`truncate ${toneTextClass}`}>
+                                                                    • {modQty > 1 ? `${modQty}× ` : ''}{m.name}
+                                                                </span>
+                                                                {modCents !== 0 && (
+                                                                    <span className="shrink-0 tabular-nums font-semibold text-slate-500 dark:text-slate-400">
+                                                                        {modCents > 0 ? '+' : '−'}{formatUsdCents(Math.abs(modCents))}
+                                                                    </span>
+                                                                )}
+                                                            </li>
+                                                        )
+                                                    })}
+                                                </ul>
+                                            )}
+
+                                            {(line.needsSalsaChoice || noteAlerts.hasSeparatePackaging || noteAlerts.hasCondimentExactQtyOverride || noteText) && (
+                                                <div className="mt-2 flex flex-col items-start gap-1.5">
+                                                    {(line.needsSalsaChoice || noteAlerts.hasSeparatePackaging || noteAlerts.hasCondimentExactQtyOverride) && (
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            {line.needsSalsaChoice && (
+                                                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/70 border border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-200 text-xs font-black">
+                                                                    <AlertTriangle size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                                                                    <span>{t('drive_thru.kore_cashier_fs_needs_salsa_badge')}</span>
+                                                                </span>
+                                                            )}
+                                                            {noteAlerts.hasSeparatePackaging && (
+                                                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/70 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100 text-xs font-black">
+                                                                    <span>{t('drive_thru.kore_cashier_fs_separate_pack_badge')}</span>
+                                                                </span>
+                                                            )}
+                                                            {noteAlerts.hasCondimentExactQtyOverride && (
+                                                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-400 dark:bg-amber-500 text-slate-950 border border-amber-600 text-xs font-black shadow-2xs">
+                                                                    <span>{t('drive_thru.kore_cashier_fs_exact_qty_note_alert')}</span>
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
+
+                                                    {noteText && (
+                                                        <div
+                                                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs sm:text-sm font-extrabold ${
+                                                                noteAlerts.hasCondimentExactQtyOverride
+                                                                    ? 'bg-amber-50 dark:bg-amber-950/60 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100'
+                                                                    : 'bg-sky-50 dark:bg-sky-950/50 border-sky-300 dark:border-sky-700 text-sky-900 dark:text-sky-200'
+                                                            }`}
+                                                        >
+                                                            <span>{t('drive_thru.kore_note')}:</span>
+                                                            <span className="break-words">{noteText}</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                        <span className="shrink-0 text-lg sm:text-xl font-black tabular-nums text-slate-900 dark:text-white">
+                                            {formatUsdCents(line.lineTotalCents)}
+                                        </span>
+                                    </div>
+                                </div>
+                            )
+    }
 
     return (
         <div className="relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs flex flex-col min-h-[460px]">
@@ -471,102 +600,48 @@ export default function KoreLiveTicket({
                             </div>
                         )}
 
-                        {order.lines.map(line => {
-                            const flash = flashes[line.lineId]
-                            const noteText = typeof line.notes === 'string' ? line.notes.trim() : ''
-                            const noteAlerts = analyzeLiveTicketLineNotes(noteText)
-                            return (
-                                <div
-                                    key={line.lineId}
-                                    className={`rounded-2xl border px-3.5 py-3 transition-colors duration-700 ${
-                                        flash === 'added'
-                                            ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-400 dark:border-emerald-600 ring-2 ring-emerald-400/50 animate-in slide-in-from-left-4 fade-in duration-300'
-                                            : flash === 'updated'
-                                                ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-400 dark:border-amber-600 ring-2 ring-amber-400/50'
-                                                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/80'
-                                    }`}
-                                >
-                                    <div className="flex items-start gap-3">
-                                        <span className="shrink-0 min-w-[2.5rem] h-10 px-2 rounded-xl bg-red-600 text-white text-xl font-black flex items-center justify-center tabular-nums">
-                                            {line.quantity}
-                                        </span>
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-lg sm:text-xl font-black text-slate-900 dark:text-white leading-snug break-words">
-                                                {line.name}
-                                            </p>
-                                            {line.modifiers && line.modifiers.length > 0 && (
-                                                <ul className="mt-1 space-y-0.5">
-                                                    {line.modifiers.map((m, idx) => {
-                                                        const modQty = Number.isInteger(m.quantity) && m.quantity > 1 ? m.quantity : 1
-                                                        const modCents = (Number.isFinite(m.priceCents) ? m.priceCents : 0) * modQty
-                                                        const tone = classifyCashierModifierTone(m.name)
-                                                        const toneTextClass =
-                                                            tone === 'exclusion'
-                                                                ? 'text-rose-700 dark:text-rose-300 font-bold'
-                                                                : tone === 'prep'
-                                                                    ? 'text-amber-800 dark:text-amber-300 font-semibold'
-                                                                    : 'text-slate-600 dark:text-slate-300 font-medium'
-                                                        return (
-                                                            <li key={`${m.guid || m.name}-${idx}`} className="text-sm flex justify-between gap-2">
-                                                                <span className={`truncate ${toneTextClass}`}>
-                                                                    • {modQty > 1 ? `${modQty}× ` : ''}{m.name}
-                                                                </span>
-                                                                {modCents !== 0 && (
-                                                                    <span className="shrink-0 tabular-nums font-semibold text-slate-500 dark:text-slate-400">
-                                                                        {modCents > 0 ? '+' : '−'}{formatUsdCents(Math.abs(modCents))}
-                                                                    </span>
-                                                                )}
-                                                            </li>
-                                                        )
-                                                    })}
-                                                </ul>
-                                            )}
-
-                                            {(line.needsSalsaChoice || noteAlerts.hasSeparatePackaging || noteAlerts.hasCondimentExactQtyOverride || noteText) && (
-                                                <div className="mt-2 flex flex-col items-start gap-1.5">
-                                                    {(line.needsSalsaChoice || noteAlerts.hasSeparatePackaging || noteAlerts.hasCondimentExactQtyOverride) && (
-                                                        <div className="flex flex-wrap items-center gap-1.5">
-                                                            {line.needsSalsaChoice && (
-                                                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/70 border border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-200 text-xs font-black">
-                                                                    <AlertTriangle size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
-                                                                    <span>{t('drive_thru.kore_cashier_fs_needs_salsa_badge')}</span>
-                                                                </span>
-                                                            )}
-                                                            {noteAlerts.hasSeparatePackaging && (
-                                                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/70 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100 text-xs font-black">
-                                                                    <span>{t('drive_thru.kore_cashier_fs_separate_pack_badge')}</span>
-                                                                </span>
-                                                            )}
-                                                            {noteAlerts.hasCondimentExactQtyOverride && (
-                                                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-400 dark:bg-amber-500 text-slate-950 border border-amber-600 text-xs font-black shadow-2xs">
-                                                                    <span>{t('drive_thru.kore_cashier_fs_exact_qty_note_alert')}</span>
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                    )}
-
-                                                    {noteText && (
-                                                        <div
-                                                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs sm:text-sm font-extrabold ${
-                                                                noteAlerts.hasCondimentExactQtyOverride
-                                                                    ? 'bg-amber-50 dark:bg-amber-950/60 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100'
-                                                                    : 'bg-sky-50 dark:bg-sky-950/50 border-sky-300 dark:border-sky-700 text-sky-900 dark:text-sky-200'
-                                                            }`}
-                                                        >
-                                                            <span>{t('drive_thru.kore_note')}:</span>
-                                                            <span className="break-words">{noteText}</span>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            )}
-                                        </div>
-                                        <span className="shrink-0 text-lg sm:text-xl font-black tabular-nums text-slate-900 dark:text-white">
-                                            {formatUsdCents(line.lineTotalCents)}
-                                        </span>
-                                    </div>
-                                </div>
-                            )
-                        })}
+                        {hasMultiSubOrders
+                            ? subOrderGroups.map(group => {
+                                  const grpDisc =
+                                      typeof group.totals.discountCents === 'number' &&
+                                      Number.isFinite(group.totals.discountCents) &&
+                                      group.totals.discountCents > 0
+                                          ? Math.round(group.totals.discountCents)
+                                          : 0
+                                  return (
+                                      <div
+                                          key={`ticket-sub-${group.subOrder}`}
+                                          className="space-y-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30 p-2.5"
+                                      >
+                                          <div className="flex items-center justify-between gap-2 flex-wrap px-1">
+                                              <div className="flex items-center gap-1.5">
+                                                  <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-black tracking-wide ${subOrderBadgeClass(group.subOrder)}`}>
+                                                      {t('drive_thru.kore_cashier_fs_suborder_header', { num: group.subOrder })}
+                                                  </span>
+                                                  {group.isActive && (
+                                                      <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                                                          · {t('drive_thru.kore_cashier_fs_suborder_active_badge')}
+                                                      </span>
+                                                  )}
+                                              </div>
+                                              <div className="flex items-center gap-2 text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                                                  <span>{t('drive_thru.kore_subtotal')}: {formatUsdCents(group.totals.subtotalCents + grpDisc)}</span>
+                                                  {grpDisc > 0 && <span className="text-emerald-700 dark:text-emerald-400">−{formatUsdCents(grpDisc)}</span>}
+                                                  <span>{t('drive_thru.kore_tax')}: {formatUsdCents(group.totals.taxCents)}</span>
+                                                  <span className="text-slate-900 dark:text-white font-black">{formatUsdCents(group.totals.totalCents)}</span>
+                                              </div>
+                                          </div>
+                                          {group.lines.length === 0 ? (
+                                              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 px-1 py-2">
+                                                  {t('drive_thru.kore_cashier_fs_suborder_waiting')}
+                                              </p>
+                                          ) : (
+                                              <div className="space-y-2">{group.lines.map(renderTicketLine)}</div>
+                                          )}
+                                      </div>
+                                  )
+                              })
+                            : order.lines.map(renderTicketLine)}
 
                         {ghosts.map(g => (
                             <div

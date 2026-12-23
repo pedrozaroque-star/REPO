@@ -50,6 +50,9 @@
  * - Cumple `.agents/rules/mandatory-surprise-loader.md` y `.agents/rules/ui-design-native-teg.md`.
  * - TEG-KoreNative v1.5.9 (2026-12-23): muestra renglón de descuento automático (`activeTotals.discountCents` /
  *   `promoApplied`, ej. `Taco Tuesday −$0.60`) y subtotal bruto antes del descuento cuando `discountCents > 0`.
+ * - TEG-KoreNative v1.6.0 (2026-12-23): agrupa visualmente múltiples sub-órdenes (`ORDEN 1` rojo, `ORDEN 2` sky,
+ *   `ORDEN 3` violet, `ORDEN 4` orange) con totales independientes, `X/Y capturados`, `TOMANDO AHORA` y badge
+ *   `ORDEN N` en `Carro anterior` (`90 s`); una orden normal se mantiene plana idéntica.
  */
 'use client'
 
@@ -110,6 +113,7 @@ import {
     computeCashierLineChanges,
     computeKoreBroadcastReconnectDelayMs,
     formatCashierRemovedLineChip,
+    groupOrderLinesBySubOrder,
     KORE_LIVE_BROADCAST_EVENT_CONTROL,
     KORE_LIVE_BROADCAST_EVENT_REQUEST,
     KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
@@ -166,6 +170,49 @@ export interface KoreCashierFullscreenBoardProps {
     onLocalCashierTakeover?: () => void
     onLocalReleaseCashierTakeover?: () => void
     localStartDisabled?: boolean
+}
+
+function getSubOrderVisualSpec(subOrder: number): {
+    container: string
+    header: string
+    badge: string
+    pill: string
+    totalText: string
+} {
+    switch (subOrder) {
+        case 2:
+            return {
+                container: 'border-sky-300 dark:border-sky-800 bg-sky-50/25 dark:bg-sky-950/15',
+                header: 'bg-sky-50 dark:bg-sky-950/45 border-b border-sky-200 dark:border-sky-800/80',
+                badge: 'bg-sky-600 text-white',
+                pill: 'bg-sky-100 dark:bg-sky-950/70 text-sky-900 dark:text-sky-200 border-sky-300 dark:border-sky-700',
+                totalText: 'text-sky-900 dark:text-sky-200',
+            }
+        case 3:
+            return {
+                container: 'border-violet-300 dark:border-violet-800 bg-violet-50/25 dark:bg-violet-950/15',
+                header: 'bg-violet-50 dark:bg-violet-950/45 border-b border-violet-200 dark:border-violet-800/80',
+                badge: 'bg-violet-600 text-white',
+                pill: 'bg-violet-100 dark:bg-violet-950/70 text-violet-900 dark:text-violet-200 border-violet-300 dark:border-violet-700',
+                totalText: 'text-violet-900 dark:text-violet-200',
+            }
+        case 4:
+            return {
+                container: 'border-orange-300 dark:border-orange-800 bg-orange-50/25 dark:bg-orange-950/15',
+                header: 'bg-orange-50 dark:bg-orange-950/45 border-b border-orange-200 dark:border-orange-800/80',
+                badge: 'bg-orange-600 text-white',
+                pill: 'bg-orange-100 dark:bg-orange-950/70 text-orange-900 dark:text-orange-200 border-orange-300 dark:border-orange-700',
+                totalText: 'text-orange-900 dark:text-orange-200',
+            }
+        default:
+            return {
+                container: 'border-red-300 dark:border-red-800 bg-red-50/20 dark:bg-red-950/15',
+                header: 'bg-red-50 dark:bg-red-950/45 border-b border-red-200 dark:border-red-800/80',
+                badge: 'bg-red-600 text-white',
+                pill: 'bg-red-100 dark:bg-red-950/70 text-red-900 dark:text-red-200 border-red-300 dark:border-red-700',
+                totalText: 'text-red-900 dark:text-red-200',
+            }
+    }
 }
 
 function formatElapsedMmSs(sec: number): string {
@@ -974,9 +1021,25 @@ export default function KoreCashierFullscreenBoard({
         ? previousCar.order.driverPickup.orders
         : []
 
+    const subOrderGroups = groupOrderLinesBySubOrder(activeOrder, activeTaxRatePct, {
+        applyTacoTuesday: true,
+    })
+    const hasMultiSubOrders = subOrderGroups.length >= 2
+    const prevCarSubOrderSet = new Set(
+        (previousCar?.order.lines || []).map(l => {
+            const raw = (l as { subOrder?: unknown }).subOrder
+            return typeof raw === 'number' && Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1
+        })
+    )
+    const prevCarHasMultiSubOrders = prevCarSubOrderSet.size >= 2
+
     const renderLineNotesAndAlerts = (line: KoreOrderLine) => {
         const noteText = typeof line.notes === 'string' ? line.notes.trim() : ''
-        const noteAlerts = analyzeCashierLineNotes(noteText)
+        const lineSubOrder = (line as { subOrder?: unknown }).subOrder
+        const noteAlerts = analyzeCashierLineNotes(
+            noteText,
+            typeof lineSubOrder === 'number' ? lineSubOrder : undefined
+        )
         const isExtraCondimentNote = /\bextra\b/i.test(noteText)
         if (!noteText && !line.needsSalsaChoice) return null
 
@@ -1293,6 +1356,11 @@ export default function KoreCashierFullscreenBoard({
                                     </span>
                                 </span>
                             )}
+                            {hasMultiSubOrders && (
+                                <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 border border-sky-300 dark:border-sky-800 text-xs sm:text-sm font-black tabular-nums">
+                                    {t('drive_thru.kore_cashier_fs_suborder_multi_badge', { count: subOrderGroups.length })}
+                                </span>
+                            )}
                             <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60 text-xs sm:text-sm font-black tabular-nums">
                                 {t('drive_thru.kore_cashier_fs_pieces_count', { count: activeTotals.itemCount })}
                             </span>
@@ -1470,15 +1538,27 @@ export default function KoreCashierFullscreenBoard({
                                                     {pLine.quantity}×
                                                 </span>
                                                 <div className="flex-1 min-w-0">
-                                                    <span
-                                                        className={`text-base sm:text-lg font-black leading-snug break-words ${
-                                                            pChecked
-                                                                ? 'line-through text-slate-500 dark:text-slate-400'
-                                                                : 'text-slate-900 dark:text-white'
-                                                        }`}
-                                                    >
-                                                        {pLine.name}
-                                                    </span>
+                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                        {prevCarHasMultiSubOrders && (() => {
+                                                            const rawPSub = (pLine as { subOrder?: unknown }).subOrder
+                                                            const pSub = typeof rawPSub === 'number' && Number.isFinite(rawPSub) && rawPSub >= 1 ? Math.floor(rawPSub) : 1
+                                                            const spec = getSubOrderVisualSpec(pSub)
+                                                            return (
+                                                                <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-black tracking-wide ${spec.badge}`}>
+                                                                    {t('drive_thru.kore_cashier_fs_suborder_header', { num: pSub })}
+                                                                </span>
+                                                            )
+                                                        })()}
+                                                        <span
+                                                            className={`text-base sm:text-lg font-black leading-snug break-words ${
+                                                                pChecked
+                                                                    ? 'line-through text-slate-500 dark:text-slate-400'
+                                                                    : 'text-slate-900 dark:text-white'
+                                                            }`}
+                                                        >
+                                                            {pLine.name}
+                                                        </span>
+                                                    </div>
                                                     {pLine.modifiers && pLine.modifiers.length > 0 && (
                                                         <div className="mt-1.5 flex flex-wrap gap-1.5">
                                                             {pLine.modifiers.map((m, idx) => {
@@ -1780,8 +1860,8 @@ export default function KoreCashierFullscreenBoard({
                                     )}
                                 </div>
                             )
-                        ) : (
-                            activeOrder.lines.map(line => {
+                        ) : (() => {
+                            const renderOrderLineCard = (line: KoreOrderLine) => {
                                 const isChecked = Boolean(checkedLineIds[line.lineId])
                                 const isModified = Boolean(modifiedAlertIds[line.lineId])
                                 const isNew = Boolean(newLineIds[line.lineId])
@@ -1889,8 +1969,86 @@ export default function KoreCashierFullscreenBoard({
                                         </span>
                                     </button>
                                 )
-                            })
-                        )}
+                            }
+
+                            if (!hasMultiSubOrders) {
+                                return activeOrder.lines.map(renderOrderLineCard)
+                            }
+
+                            return (
+                                <div className="space-y-4">
+                                    {subOrderGroups.map(group => {
+                                        const spec = getSubOrderVisualSpec(group.subOrder)
+                                        const grpDone = group.lines.reduce(
+                                            (acc, l) => acc + (checkedLineIds[l.lineId] ? 1 : 0),
+                                            0
+                                        )
+                                        const grpDisc =
+                                            typeof group.totals.discountCents === 'number' &&
+                                            Number.isFinite(group.totals.discountCents) &&
+                                            group.totals.discountCents > 0
+                                                ? Math.round(group.totals.discountCents)
+                                                : 0
+                                        return (
+                                            <div
+                                                key={`suborder-${group.subOrder}`}
+                                                className={`rounded-2xl border-2 overflow-hidden ${spec.container}`}
+                                            >
+                                                <div className={`px-4 py-2.5 flex items-center justify-between gap-2 flex-wrap ${spec.header}`}>
+                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                        <span className={`inline-flex items-center px-3 py-1 rounded-lg text-xs sm:text-sm font-black tracking-wide ${spec.badge}`}>
+                                                            {t('drive_thru.kore_cashier_fs_suborder_header', { num: group.subOrder })}
+                                                        </span>
+                                                        <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                                                            {t('drive_thru.kore_cashier_fs_suborder_separate_check')}
+                                                        </span>
+                                                        {group.isActive && (
+                                                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-black tracking-wide ${spec.pill}`}>
+                                                                <span className="h-2 w-2 rounded-full bg-current animate-pulse" aria-hidden="true" />
+                                                                <span>{t('drive_thru.kore_cashier_fs_suborder_active_badge')}</span>
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex items-center gap-3 text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-300 flex-wrap tabular-nums">
+                                                        {group.lines.length > 0 && (
+                                                            <span>
+                                                                {t('drive_thru.kore_cashier_fs_suborder_captured', {
+                                                                    done: grpDone,
+                                                                    total: group.lines.length,
+                                                                })}
+                                                            </span>
+                                                        )}
+                                                        <span>
+                                                            {t('drive_thru.kore_subtotal')}: {formatUsdCents(group.totals.subtotalCents + grpDisc)}
+                                                        </span>
+                                                        {grpDisc > 0 && (
+                                                            <span className="text-emerald-700 dark:text-emerald-400">
+                                                                −{formatUsdCents(grpDisc)}
+                                                            </span>
+                                                        )}
+                                                        <span>
+                                                            {t('drive_thru.kore_tax')}: {formatUsdCents(group.totals.taxCents)}
+                                                        </span>
+                                                        <span className={`text-sm sm:text-base font-black ${spec.totalText}`}>
+                                                            {t('drive_thru.kore_total')}: {formatUsdCents(group.totals.totalCents)}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <div className="p-3 space-y-2.5">
+                                                    {group.lines.length === 0 ? (
+                                                        <div className="py-5 text-center text-sm font-semibold text-slate-500 dark:text-slate-400">
+                                                            {t('drive_thru.kore_cashier_fs_suborder_waiting')}
+                                                        </div>
+                                                    ) : (
+                                                        group.lines.map(renderOrderLineCard)
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )
+                                    })}
+                                </div>
+                            )
+                        })()}
                     </div>
 
                     {/* Pie de comanda claro nativo SM TEG (sin barra negra) */}
@@ -1947,7 +2105,9 @@ export default function KoreCashierFullscreenBoard({
                         </div>
                         <div className="flex items-baseline gap-2.5">
                             <span className="text-xs sm:text-sm font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                                {t('drive_thru.kore_cashier_fs_est_total')}
+                                {hasMultiSubOrders
+                                    ? t('drive_thru.kore_cashier_fs_suborder_car_total')
+                                    : t('drive_thru.kore_cashier_fs_est_total')}
                             </span>
                             <span className="text-3xl sm:text-4xl font-black tabular-nums text-slate-900 dark:text-white">
                                 {formatUsdCents(activeTotals.totalCents)}

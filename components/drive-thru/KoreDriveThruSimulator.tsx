@@ -8482,6 +8482,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             order.version,
             order.status,
             order.lines.length,
+            (order as { expectedSubOrders?: number }).expectedSubOrders ?? 1,
+            (order as { activeSubOrder?: number }).activeSubOrder ?? 1,
             transcript.length,
             vehiclePresentAtJ1,
             cashierTakeoverActive,

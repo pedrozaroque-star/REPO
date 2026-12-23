@@ -13,7 +13,7 @@
  * - Invocado por `KoreOrderBrain.tryResolvePendingFast` con un contexto tipado `PendingResolverCtx`.
  *
  * @notes
- * - Extracción verbatim vía AST de TypeScript `5.9.3` (`this.` -> `ctx.`); cero cambios funcionales.
+ * - `v1.6.0`: cero `[Orden N]` en `notes`, soporte `advanceSubOrderAndReply` en `alsoDone` y flag `autoDefaultRegular`.
  */
 
 import {
@@ -60,7 +60,10 @@ export interface PendingResolverCtx {
   sessionMeatTierByFamily: Map<'burrito' | 'quesadilla' | 'mulita', 'regular' | 'super'>
   lastAddedLineId: string | null
   lastAddedAtMs: number
-  activeSplitOrderIndex: 1 | 2 | null
+  activeSplitOrderIndex: 1 | 2 | 3 | 4 | null
+  autoDefaultRegular: boolean
+  canAdvanceSubOrder(): boolean
+  advanceSubOrderAndReply(askedTotal: boolean, toolsExecuted: string[]): { reply: string }
   getSessionNow(): Date
   buildToolOpts(latestCustomerText: string): KoreToolOptions
   guardItemArgs(rawItem: string, qty: number, modifiers: string[], lineId?: string): string | null
@@ -155,6 +158,9 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               customerText
             )
           if (alsoDone) {
+            if (ctx.canAdvanceSubOrder()) {
+              return ctx.advanceSubOrderAndReply(askedTotal, toolsExecuted)
+            }
             const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
             if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
               ctx.order = conf.state
@@ -360,7 +366,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
             const wantsReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm) || p.tier === 'regular'
             const inheritedTier = fam ? ctx.sessionMeatTierByFamily.get(fam) : undefined
             const chosenTier: 'super' | 'regular' | null = wantsSuper ? 'super' : wantsReg ? 'regular' : inheritedTier ?? null
-            if (fam && !chosenTier && ctx.itemHasSuperCounterpart(sampleWithMeat)) {
+            if (fam && !chosenTier && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(sampleWithMeat)) {
               ctx.pending = {
                 kind: 'tier',
                 rawDishName: cleanBase,
@@ -496,7 +502,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
                 ? 'regular'
                 : inheritedTier ?? null
 
-            if (fam && !chosenTier && ctx.itemHasSuperCounterpart(baseWithMeat)) {
+            if (fam && !chosenTier && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(baseWithMeat)) {
               ctx.pending = {
                 kind: 'tier',
                 rawDishName: baseWithMeat,
@@ -551,14 +557,12 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       const bMatches = bMap.filter((b) => b.re.test(norm))
       if (bMatches.length === 1) {
         const targetSku = bMatches[0].sku
-        const notes = ctx.activeSplitOrderIndex
-          ? appendNoteUnique(p.notes, `[Orden ${ctx.activeSplitOrderIndex}]`)
-          : p.notes || ''
+        // v1.6.0: toolAddItem estampa line.subOrder desde state.activeSubOrder (sin [Orden N] en notes).
         const out = applyKoreTool(
           ctx.order,
           ctx.menu,
           'add_item',
-          { item_name: targetSku, quantity: p.quantity || 1, modifiers: p.modifiers || [], notes },
+          { item_name: targetSku, quantity: p.quantity || 1, modifiers: p.modifiers || [], notes: p.notes || '' },
           ctx.buildToolOpts(`${targetSku} regular`)
         )
         if (out.result.ok) {
@@ -599,7 +603,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const baseName = `${d.canonical} ${p.meat}`
         const hasSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm)
         const hasReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm)
-        if (d.family && !hasSuper && !hasReg && ctx.itemHasSuperCounterpart(baseName)) {
+        if (d.family && !hasSuper && !hasReg && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(baseName)) {
           const inherited = ctx.sessionMeatTierByFamily.get(d.family)
           if (!inherited) {
             ctx.pending = {
@@ -619,13 +623,12 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const finalName =
           d.family && hasSuper && ctx.itemHasSuperCounterpart(baseName) ? `Super ${baseName}` : baseName
         const mods = d.canonical === 'Super Nachos' ? ['Queso on the chips'] : []
-        const notes = ctx.activeSplitOrderIndex ? `[Orden ${ctx.activeSplitOrderIndex}]` : ''
         const tierHint = d.family ? (hasSuper ? 'super' : 'regular') : ''
         const out = applyKoreTool(
           ctx.order,
           ctx.menu,
           'add_item',
-          { item_name: finalName, quantity: q, modifiers: mods, notes },
+          { item_name: finalName, quantity: q, modifiers: mods, notes: '' },
           ctx.buildToolOpts(`${finalName} ${tierHint}`.trim())
         )
         if (out.result.ok) {
@@ -764,6 +767,9 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           const shouldAutoConfirm = Boolean(p.confirmAfterResolve)
           ctx.pending = null
           if (shouldAutoConfirm && ctx.order.lines.every((l) => !l.needsSalsaChoice)) {
+            if (ctx.canAdvanceSubOrder()) {
+              return ctx.advanceSubOrderAndReply(askedTotal, toolsExecuted)
+            }
             const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
             ctx.order = conf.state
             const cRes = conf.result as Record<string, unknown>
@@ -862,6 +868,9 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               customerText
             )
           if (alsoDone) {
+            if (ctx.canAdvanceSubOrder()) {
+              return ctx.advanceSubOrderAndReply(askedTotal, toolsExecuted)
+            }
             const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
             if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
               ctx.order = conf.state
@@ -1051,6 +1060,9 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               customerText
             )
           if (alsoDone) {
+            if (ctx.canAdvanceSubOrder()) {
+              return ctx.advanceSubOrderAndReply(askedTotal, toolsExecuted)
+            }
             const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
             if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
               ctx.order = conf.state

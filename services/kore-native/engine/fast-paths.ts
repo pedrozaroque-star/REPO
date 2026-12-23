@@ -12,7 +12,7 @@
  * - Invocado por `KoreOrderBrain` vía adaptador `FastPathsCtx`.
  *
  * @notes
- * - Extracción verbatim vía AST de TypeScript `5.9.3` (`this.` -> `ctx.`); cero cambios funcionales.
+ * - `v1.6.0`: strip Spanglish `puedo (agarrar|ordenar|llevar|tener|tomar|pedir)` (`#1160`), cero `[Orden N]` en `notes`, aislamiento por `activeSubOrder`, flag `autoDefaultRegular`.
  */
 
 import {
@@ -38,7 +38,6 @@ import {
   MODIFIER_IN_REPLY_RE,
 } from './asr-normalizer'
 import {
-  appendNoteUnique,
   CANONICAL_MEAT_LABEL,
   extractExplicitModifiers,
   extractIceNote,
@@ -61,7 +60,9 @@ export interface FastPathsCtx {
   lastAddedAtMs: number
   lastTurnAddedLineIds: Set<string>
   lastTurnAddedAtMs: number
-  activeSplitOrderIndex: 1 | 2 | null
+  activeSplitOrderIndex: 1 | 2 | 3 | 4 | null
+  activeSubOrder: 1 | 2 | 3 | 4
+  autoDefaultRegular: boolean
   hadCorrectionOrEditInSession: boolean
   getSessionNow(): Date
   findMenuItem(itemName: string): KoreMenuItem | null
@@ -243,7 +244,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       .replace(/\b(?:tambien|also)\b/gi, ' ')
       .replace(/\s{2,}/g, ' ')
       .trim()
-      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+pedir|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|i(?:'d|'ll)\s+(?:like|have|take)|i\s+want|let\s+me\s+get|give\s+me)\s+)+/i, '')
+      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|i(?:'d|'ll)\s+(?:like|have|take)|i\s+want|let\s+me\s+get|give\s+me)\s+)+/i, '')
       .replace(/^(?:otros?|otras?)\s+(?=\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)/i, '')
       .replace(/\b(?:por\s+favor|please|gracias|thanks|thank\s+you)\b/gi, '')
       .replace(/\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less|sin|no|without|cero|zero|nada\s+de|extra|mucho|mas|more|aparte|on\s+the\s+side|al\s+lado)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
@@ -294,24 +295,30 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       const menuItem = ctx.findMenuItem(itemName)
       const cleanMods = stripRedundantCheeseModifier(itemName, modifiers, customerText, menuItem)
       if (ctx.guardItemArgs(itemName, qty, cleanMods)) return null
-      // Corrección inmediata (arriba o abajo, #27/#1401/#816) o reafirmación de cantidad sobre línea recién agregada en el turno inmediato anterior sin conector aditivo
+      // Corrección inmediata (arriba o abajo, #27/#1401/#816) o reafirmación de cantidad sobre línea recién agregada en la MISMA sub-orden sin conector aditivo
+      const activeSub = ctx.activeSubOrder ?? 1
       const prevLastLine = ctx.order.lines.length > 0 ? ctx.order.lines[ctx.order.lines.length - 1] : null
       const recentSameNameLine =
         ctx.lastTurnAddedLineIds.size > 0 && Date.now() - ctx.lastTurnAddedAtMs <= 30_000
           ? [...ctx.order.lines]
               .reverse()
-              .find((l) => ctx.lastTurnAddedLineIds.has(l.lineId) && normalizeKoreText(l.name) === normalizeKoreText(itemName))
+              .find(
+                (l) =>
+                  ctx.lastTurnAddedLineIds.has(l.lineId) &&
+                  (l.subOrder ?? 1) === activeSub &&
+                  normalizeKoreText(l.name) === normalizeKoreText(itemName)
+              )
           : null
       const candidatePrevLine =
         recentSameNameLine ||
         (prevLastLine &&
         prevLastLine.lineId === ctx.lastAddedLineId &&
+        (prevLastLine.subOrder ?? 1) === activeSub &&
         Date.now() - ctx.lastAddedAtMs <= 30_000 &&
         normalizeKoreText(prevLastLine.name) === normalizeKoreText(itemName)
           ? prevLastLine
           : null)
       const isAdditiveCue = /^(?:y|and|plus)\s+/i.test(norm) || /\b(?:tambien|also)\b/i.test(norm) || ADDITIVE_QTY_CUE_RE.test(norm)
-      const stripSplitTag = (s: string) => s.replace(/\[Orden\s+[12]\]/gi, '').trim()
       if (
         candidatePrevLine &&
         cleanMods.length === 0 &&
@@ -362,14 +369,12 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         }
       }
 
-      const finalNotes = ctx.activeSplitOrderIndex
-        ? appendNoteUnique(notes, `[Orden ${ctx.activeSplitOrderIndex}]`)
-        : notes
+      // v1.6.0: JAMÁS ensuciar line.notes con [Orden 1/2/N]; toolAddItem estampa line.subOrder desde state.activeSubOrder.
       const out = applyKoreTool(
         ctx.order,
         ctx.menu,
         'add_item',
-        { item_name: itemName, quantity: qty, modifiers: cleanMods, notes: finalNotes },
+        { item_name: itemName, quantity: qty, modifiers: cleanMods, notes },
         ctx.buildToolOpts(optsText)
       )
       if (!out.result.ok) return null
@@ -560,7 +565,11 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
           const hasExplicitNumInBare = /\b(?:\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(norm)
           if (!isAdditiveBareDish && hasExplicitNumInBare && ctx.lastTurnAddedLineIds.size > 0 && Date.now() - ctx.lastTurnAddedAtMs <= 30_000) {
             const matchingRecentDishLines = ctx.order.lines.filter(
-              (l) => ctx.lastTurnAddedLineIds.has(l.lineId) && bareDish.re.test(l.name) && l.quantity > qty
+              (l) =>
+                ctx.lastTurnAddedLineIds.has(l.lineId) &&
+                (l.subOrder ?? 1) === (ctx.activeSubOrder ?? 1) &&
+                bareDish.re.test(l.name) &&
+                l.quantity > qty
             )
             if (matchingRecentDishLines.length === 1) {
               const fixLine = matchingRecentDishLines[0]
@@ -642,7 +651,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
             : hasRegularWord
               ? 'regular'
               : inheritedTier ?? null
-          if (!chosenTier && ctx.itemHasSuperCounterpart(baseName)) {
+          if (!chosenTier && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(baseName)) {
             ctx.pending = {
               kind: 'tier',
               rawDishName: baseName,
