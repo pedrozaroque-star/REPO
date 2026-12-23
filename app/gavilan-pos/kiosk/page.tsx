@@ -24,7 +24,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
     Globe, ShoppingBag, UtensilsCrossed, Plus, Minus, Trash2, CreditCard, Banknote,
-    CheckCircle2, Award, Phone, Settings, X, Clock, Tag, ArrowRight, RefreshCw,
+    CheckCircle2, Award, Phone, Settings, X, Clock, Tag, ArrowRight, RefreshCw, AlertTriangle,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
@@ -49,6 +49,7 @@ import {
     computeTipPresets,
     computeLoyaltyPointsEarned,
     isCaliforniaBusinessTuesday,
+    evaluateBulkPrepTimePolicy,
 } from '@/lib/gavilan-pos/pos-engine'
 import { OfflineModeBanner } from '@/components/gavilan-pos/OfflineModeBanner'
 
@@ -85,6 +86,10 @@ function kioskRequiredGroupTitle(rule: RequiredGroupRule, isEs: boolean): string
         case 'queso_nachos': return isEs ? 'Queso en Nachos (Obligatorio)' : 'Nacho Cheese (Required)'
         case 'meat_pick': return isEs ? (rule.min > 1 ? `Elige ${rule.min} Carnes` : 'Elige tu Carne') : (rule.min > 1 ? `Choose ${rule.min} Meats` : 'Choose Your Meat')
         case 'meat_lbs': return isEs ? `Elige ${rule.min} Libras de Carne` : `Choose ${rule.min} lbs of Meat`
+        case 'meat_tray_15_20': return isEs ? 'Carnes (Elige 6 × 1 lb = 6 lbs)' : 'Meats (Pick 6 × 1 lb = 6 lbs)'
+        case 'meat_tray_20_25': return isEs ? 'Carnes (Elige 6 × 1.25 lb = 7.5 lbs)' : 'Meats (Pick 6 × 1.25 lb = 7.5 lbs)'
+        case 'meat_tray_25_30': return isEs ? 'Carnes (Elige 10 × 1 lb = 10 lbs)' : 'Meats (Pick 10 × 1 lb = 10 lbs)'
+        case 'meat_tray_30_40': return isEs ? 'Carnes (Elige 6 × 2 lb = 12 lbs)' : 'Meats (Pick 6 × 2 lb = 12 lbs)'
         case 'agua_pick': return isEs ? (rule.min > 1 ? `Elige ${rule.min} Aguas Frescas` : 'Elige tu Agua Fresca') : (rule.min > 1 ? `Choose ${rule.min} Aguas Frescas` : 'Choose Your Agua Fresca')
         default: return isEs ? 'Opción Obligatoria' : 'Required Choice'
     }
@@ -112,6 +117,26 @@ function kioskModsSignature(mods: KioskModifierSelection[]): string {
         .map(m => `${m.label}:${m.price.toFixed(2)}`)
         .sort()
         .join('|')
+}
+
+function consolidateKioskModifiers(
+    mods: KioskModifierSelection[]
+): Array<{ label: string; unitPrice: number; totalPrice: number; count: number }> {
+    const out: Array<{ label: string; unitPrice: number; totalPrice: number; count: number }> = []
+    const idxByKey = new Map<string, number>()
+    for (const m of mods || []) {
+        const key = `${m.label}::${m.price.toFixed(2)}`
+        const existingIdx = idxByKey.get(key)
+        if (existingIdx !== undefined) {
+            const entry = out[existingIdx]
+            entry.count += 1
+            entry.totalPrice = Number((entry.unitPrice * entry.count).toFixed(2))
+        } else {
+            idxByKey.set(key, out.length)
+            out.push({ label: m.label, unitPrice: m.price, totalPrice: m.price, count: 1 })
+        }
+    }
+    return out
 }
 
 export default function GavilanPosKioskPage() {
@@ -417,7 +442,9 @@ export default function GavilanPosKioskPage() {
                 )
             }
             const rawChips = famMods.filter(m => m.kind === 'CHIP' && m.groupKey === 'chips')
-            // For hot/bottled drinks hide ice chips; for cold fountain drinks hide coffee creamers/sweeteners
+            const isFiestaPlatter = item.family === 'catering' && /^\d+\s*-\s*\d+\s*people$/i.test(item.name.trim())
+            // For hot/bottled drinks hide ice chips; for cold fountain drinks hide coffee creamers/sweeteners;
+            // for catering hide Extra 2 lb Meat / Extra Gallon chips outside Fiesta Platters.
             const filteredChips = item.family === 'bebidas'
                 ? rawChips.filter(m => {
                     const isIce = /\bice\b/i.test(m.label)
@@ -425,7 +452,9 @@ export default function GavilanPosKioskPage() {
                     if (isHotOrBottledDrink(item)) return /coffee|caf[eé]/i.test(item.name) ? isCoffeeMod : false
                     return isIce
                 })
-                : rawChips
+                : item.family === 'catering' && !isFiestaPlatter
+                    ? rawChips.filter(m => !/^extra\s+(2\s*lb|gallon)\b/i.test(m.label))
+                    : rawChips
             const freeChips = filteredChips.filter(m => Number(m.price || 0) <= 0)
             const paidChips = filteredChips.filter(m => Number(m.price || 0) > 0)
             return { reqRules, reqOptionsByGroup, freeChips, paidChips }
@@ -452,9 +481,36 @@ export default function GavilanPosKioskPage() {
         setModalSelectedChipIds([])
     }
 
+    const isRepeatableKioskPaidChip = (opt: RegisterModifierOption) =>
+        opt.family === 'catering' && Number(opt.price || 0) > 0 && /^extra\s+(2\s*lb|gallon)\b/i.test(opt.label)
+
     const toggleModalChip = (id: string) => {
         bumpActivity()
         setModalSelectedChipIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]))
+    }
+
+    const stepModalPaidChip = (id: string, delta: 1 | -1) => {
+        bumpActivity()
+        setModalSelectedChipIds(prev => {
+            if (delta === 1) {
+                const count = prev.filter(x => x === id).length
+                if (count >= 10) return prev
+                return [...prev, id]
+            }
+            const idx = prev.lastIndexOf(id)
+            if (idx < 0) return prev
+            return [...prev.slice(0, idx), ...prev.slice(idx + 1)]
+        })
+    }
+
+    const removeOneRequiredOptionById = (groupKey: string, optId: string) => {
+        bumpActivity()
+        setModalRequiredPicks(prev => {
+            const curr = prev[groupKey] || []
+            const idx = curr.map(p => p.id).lastIndexOf(optId)
+            if (idx < 0) return prev
+            return { ...prev, [groupKey]: [...curr.slice(0, idx), ...curr.slice(idx + 1)] }
+        })
     }
 
     const pickRequiredOption = (rule: RequiredGroupRule, opt: RegisterModifierOption) => {
@@ -466,14 +522,6 @@ export default function GavilanPosKioskPage() {
             }
             if (curr.length >= rule.max) return prev
             return { ...prev, [rule.groupKey]: [...curr, opt] }
-        })
-    }
-
-    const removeRequiredOption = (groupKey: string, idx: number) => {
-        bumpActivity()
-        setModalRequiredPicks(prev => {
-            const curr = prev[groupKey] || []
-            return { ...prev, [groupKey]: curr.filter((_, i) => i !== idx) }
         })
     }
 
@@ -579,6 +627,15 @@ export default function GavilanPosKioskPage() {
     const grandTotal = useMemo(() => Number((subtotal + taxAmount + tipAmount).toFixed(2)), [subtotal, taxAmount, tipAmount])
     const tipPresets = useMemo(() => computeTipPresets(subtotal), [subtotal])
     const totalUnits = useMemo(() => cart.reduce((s, c) => s + c.qty, 0), [cart])
+    const kioskBulkPolicy = useMemo(
+        () =>
+            evaluateBulkPrepTimePolicy(
+                cart.map(c => ({ name: c.name, qty: c.qty })),
+                diningOption === 'TO_GO' ? 'PICKUP' : 'IN_STORE',
+                { subtotalUsd: subtotal }
+            ),
+        [cart, diningOption, subtotal]
+    )
 
     const handleSubmitKioskOrder = async () => {
         if (cart.length === 0 || submitting) return
@@ -617,7 +674,10 @@ export default function GavilanPosKioskPage() {
                         plate: 1,
                         modifiers: [
                             ...(c.isTacoTuesdayDeal ? ['TACO TUESDAY $1.99'] : []),
-                            ...c.modifiers.map(m => (m.price > 0 ? `${m.label} (+$${m.price.toFixed(2)})` : m.label)),
+                            ...consolidateKioskModifiers(c.modifiers).map(m => {
+                                const base = m.count > 1 ? `${m.count}× ${m.label}` : m.label
+                                return m.totalPrice > 0 ? `${base} (+$${m.totalPrice.toFixed(2)})` : base
+                            }),
                         ],
                         done: false,
                         sentDate: sentIso,
@@ -951,7 +1011,12 @@ export default function GavilanPosKioskPage() {
                                                 <span className="text-xs font-bold text-slate-900 leading-snug block">{c.name}</span>
                                                 {c.modifiers.length > 0 && (
                                                     <div className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
-                                                        {c.modifiers.map(m => (m.price > 0 ? `${m.label} (+$${m.price.toFixed(2)})` : m.label)).join(' · ')}
+                                                        {consolidateKioskModifiers(c.modifiers)
+                                                            .map(m => {
+                                                                const base = m.count > 1 ? `${m.count}× ${m.label}` : m.label
+                                                                return m.totalPrice > 0 ? `${base} (+$${m.totalPrice.toFixed(2)})` : base
+                                                            })
+                                                            .join(' · ')}
                                                     </div>
                                                 )}
                                             </div>
@@ -1141,6 +1206,20 @@ export default function GavilanPosKioskPage() {
                             )}
                         </div>
 
+                        {(kioskBulkPolicy.requiresExtendedPrep || kioskBulkPolicy.requiresBulkSizeAlarm) && (
+                            <div className="p-3.5 rounded-2xl border border-amber-300 bg-amber-50 text-amber-950 text-xs font-bold flex items-start gap-2.5">
+                                <AlertTriangle size={18} className="text-amber-700 shrink-0 mt-0.5" />
+                                <div className="space-y-0.5">
+                                    {kioskBulkPolicy.requiresExtendedPrep && (
+                                        <div className="text-sm font-extrabold">
+                                            {tk('bulk_prep_notice_title', { mins: kioskBulkPolicy.estimatedPrepMinutes })}
+                                        </div>
+                                    )}
+                                    <div>{isEs ? kioskBulkPolicy.warningEs : kioskBulkPolicy.warningEn}</div>
+                                </div>
+                            </div>
+                        )}
+
                         <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1 text-sm">
                             <div className="flex justify-between text-slate-600"><span>Subtotal</span><span className="tabular-nums">{usd(subtotal)}</span></div>
                             <div className="flex justify-between text-slate-600"><span>Tax ({taxRatePct.toFixed(2)}%)</span><span className="tabular-nums">{usd(taxAmount)}</span></div>
@@ -1259,22 +1338,31 @@ export default function GavilanPosKioskPage() {
                                             </div>
                                             {rule.max > 1 && picked.length > 0 && (
                                                 <div className="flex flex-wrap gap-1.5">
-                                                    {picked.map((p, idx) => (
-                                                        <button
-                                                            key={`${p.id}-${idx}`}
-                                                            type="button"
-                                                            onClick={() => removeRequiredOption(rule.groupKey, idx)}
-                                                            className="px-2.5 py-1 rounded-full bg-red-50 border border-red-300 text-red-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                                                        >
-                                                            <span>{p.label}</span>
-                                                            <X size={12} />
-                                                        </button>
-                                                    ))}
+                                                    {(() => {
+                                                        const grouped: Array<{ opt: RegisterModifierOption; count: number }> = []
+                                                        for (const p of picked) {
+                                                            const found = grouped.find(g => g.opt.id === p.id)
+                                                            if (found) found.count += 1
+                                                            else grouped.push({ opt: p, count: 1 })
+                                                        }
+                                                        return grouped.map(g => (
+                                                            <button
+                                                                key={g.opt.id}
+                                                                type="button"
+                                                                onClick={() => removeOneRequiredOptionById(rule.groupKey, g.opt.id)}
+                                                                className="px-2.5 py-1 rounded-full bg-red-50 border border-red-300 text-red-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                                            >
+                                                                <span>{g.count > 1 ? `${g.count}× ${g.opt.label}` : g.opt.label}</span>
+                                                                <X size={12} />
+                                                            </button>
+                                                        ))
+                                                    })()}
                                                 </div>
                                             )}
                                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                                                 {opts.map(opt => {
                                                     const isSelected = rule.max === 1 && picked[0]?.id === opt.id
+                                                    const pickedCount = rule.max > 1 ? picked.filter(p => p.id === opt.id).length : 0
                                                     const disabled = rule.max > 1 && picked.length >= rule.max
                                                     return (
                                                         <button
@@ -1282,13 +1370,18 @@ export default function GavilanPosKioskPage() {
                                                             type="button"
                                                             disabled={disabled}
                                                             onClick={() => pickRequiredOption(rule, opt)}
-                                                            className={`h-12 px-3 rounded-xl border text-xs font-bold cursor-pointer transition disabled:opacity-40 ${
-                                                                isSelected
+                                                            className={`h-12 px-3 rounded-xl border text-xs font-bold cursor-pointer transition disabled:opacity-40 flex items-center justify-center gap-1.5 ${
+                                                                isSelected || pickedCount > 0
                                                                     ? 'bg-red-600 text-white border-red-600'
                                                                     : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
                                                             }`}
                                                         >
-                                                            {opt.label}
+                                                            <span>{opt.label}</span>
+                                                            {pickedCount > 0 && (
+                                                                <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[11px] font-extrabold tabular-nums">
+                                                                    ×{pickedCount}
+                                                                </span>
+                                                            )}
                                                         </button>
                                                     )
                                                 })}
@@ -1331,7 +1424,37 @@ export default function GavilanPosKioskPage() {
                                         </div>
                                         <div className="grid grid-cols-2 gap-2">
                                             {paidChips.map(opt => {
-                                                const active = modalSelectedChipIds.includes(opt.id)
+                                                const repeatable = isRepeatableKioskPaidChip(opt)
+                                                const count = modalSelectedChipIds.filter(x => x === opt.id).length
+                                                const active = count > 0
+                                                if (repeatable) {
+                                                    return (
+                                                        <div key={opt.id} className="flex items-stretch gap-1">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => stepModalPaidChip(opt.id, 1)}
+                                                                className={`flex-1 min-w-0 h-12 px-3 rounded-xl border text-xs font-bold cursor-pointer transition flex items-center justify-between gap-2 ${
+                                                                    active
+                                                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                                                        : 'bg-emerald-50/40 text-emerald-950 border-emerald-200 hover:bg-emerald-50'
+                                                                }`}
+                                                            >
+                                                                <span className="truncate">{opt.label}{count > 1 ? ` ×${count}` : ''}</span>
+                                                                <span className="tabular-nums shrink-0">+${(opt.price * Math.max(1, count)).toFixed(2)}</span>
+                                                            </button>
+                                                            {active && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => stepModalPaidChip(opt.id, -1)}
+                                                                    aria-label={isEs ? 'Quitar uno' : 'Remove one'}
+                                                                    className="h-12 w-10 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 flex items-center justify-center shrink-0 cursor-pointer"
+                                                                >
+                                                                    <Minus size={15} />
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    )
+                                                }
                                                 return (
                                                     <button
                                                         key={opt.id}

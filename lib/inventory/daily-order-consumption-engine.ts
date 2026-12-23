@@ -1236,9 +1236,24 @@ export function calculateDailyOrderConsumption(
         addPartyTrayPkgPieces(PARTY_TRAY_SERVING_SPOON_ITEM_ID, 3 * sQty) // 10SPOON
 
         const meatWeights = new Map<string, number>()
+        const extraMeatLbs = new Map<string, number>()
         const addMeatWeight = (k: string, w: number) => meatWeights.set(k, (meatWeights.get(k) || 0) + w)
+        const addExtraMeatLbs = (k: string, lbs: number) => extraMeatLbs.set(k, (extraMeatLbs.get(k) || 0) + lbs)
         for (const m of mods) {
           const w = Number.isFinite(m.qty) && m.qty > 0 ? m.qty : 1
+          const extraMeatMatch = m.norm.match(/\bextra\s+(\d+(?:\.\d+)?)\s*lbs?\b/)
+          if (extraMeatMatch) {
+            const lbsPerPick = (Number(extraMeatMatch[1]) || 2) * w
+            if (/asada/.test(m.norm)) addExtraMeatLbs('asada', lbsPerPick)
+            else if (/pollo|chicken/.test(m.norm)) addExtraMeatLbs('pollo', lbsPerPick)
+            else if (/pastor/.test(m.norm)) addExtraMeatLbs('pastor', lbsPerPick)
+            else if (/carnitas/.test(m.norm)) addExtraMeatLbs('carnitas', lbsPerPick)
+            else if (/cabeza/.test(m.norm)) addExtraMeatLbs('cabeza', lbsPerPick)
+            else if (/lengua/.test(m.norm)) addExtraMeatLbs('lengua', lbsPerPick)
+            else if (/buche/.test(m.norm)) addExtraMeatLbs('buche', lbsPerPick)
+            else if (/chorizo/.test(m.norm)) addExtraMeatLbs('chorizo', lbsPerPick)
+            continue
+          }
           if (/asada/.test(m.norm)) addMeatWeight('asada', w)
           if (/pollo|chicken/.test(m.norm)) addMeatWeight('pollo', w)
           if (/pastor/.test(m.norm)) addMeatWeight('pastor', w)
@@ -1270,11 +1285,23 @@ export function calculateDailyOrderConsumption(
           prior.qty += sQty
           uncoveredMap.set(key, prior)
         }
+        for (const [p, addLbs] of extraMeatLbs.entries()) {
+          cookedMeatOz[p] = (cookedMeatOz[p] || 0) + addLbs * 16 * sQty
+        }
 
         const aguaWeights = new Map<string, number>()
+        const extraAguaGals = new Map<string, number>()
         const addAguaWeight = (k: string, w: number) => aguaWeights.set(k, (aguaWeights.get(k) || 0) + w)
+        const addExtraAguaGal = (k: string, g: number) => extraAguaGals.set(k, (extraAguaGals.get(k) || 0) + g)
         for (const m of mods) {
           const w = Number.isFinite(m.qty) && m.qty > 0 ? m.qty : 1
+          if (/\bextra\s+gallons?\b/.test(m.norm)) {
+            if (/horchata/.test(m.norm)) addExtraAguaGal('horchata', w)
+            else if (/jamaica/.test(m.norm)) addExtraAguaGal('jamaica', w)
+            else if (/tamarindo/.test(m.norm)) addExtraAguaGal('tamarindo', w)
+            else if (/pina|piña/.test(m.norm)) addExtraAguaGal('pina', w)
+            continue
+          }
           if (/horchata/.test(m.norm)) addAguaWeight('horchata', w)
           if (/jamaica/.test(m.norm)) addAguaWeight('jamaica', w)
           if (/tamarindo/.test(m.norm)) addAguaWeight('tamarindo', w)
@@ -1297,6 +1324,10 @@ export function calculateDailyOrderConsumption(
           const prior = uncoveredMap.get(key) || { guid: sel.guid || 'NO_GUID', name: `${sName} (sabor de agua no registrado)`, qty: 0 }
           prior.qty += sQty
           uncoveredMap.set(key, prior)
+        }
+        for (const [a, addGal] of extraAguaGals.entries()) {
+          aguaGallons[a] = (aguaGallons[a] || 0) + addGal * sQty
+          galonesVaciosCount += addGal * sQty
         }
 
         continue

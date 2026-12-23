@@ -465,9 +465,10 @@ export default function CashierRegister(props: CashierRegisterProps) {
         () =>
             evaluateBulkPrepTimePolicy(
                 cart.map(l => ({ name: l.name, qty: l.qty })),
-                diningOption === 'DRIVE-THRU' ? 'DRIVE_THRU' : diningOption === 'TO GO' ? 'PICKUP' : 'IN_STORE'
+                diningOption === 'DRIVE-THRU' ? 'DRIVE_THRU' : diningOption === 'TO GO' ? 'PICKUP' : 'IN_STORE',
+                { subtotalUsd: totals.rawSubtotal }
             ),
-        [cart, diningOption]
+        [cart, diningOption, totals.rawSubtotal]
     )
 
     const handleConsolidateCart = () => {
@@ -661,6 +662,38 @@ export default function CashierRegister(props: CashierRegisterProps) {
             return { ...l, modifiers: mods }
         })
         if (pre) setActivePreMod(null)
+    }
+
+    const isRepeatablePaidChip = (opt: RegisterModifierOption) =>
+        opt.family === 'catering' && Number(opt.price || 0) > 0 && /^extra\s+(2\s*lb|gallon)\b/i.test(opt.label)
+
+    const stepRepeatableChip = (opt: RegisterModifierOption, delta: 1 | -1) => {
+        if (!selectedLine) return
+        updateLine(selectedLine.id, l => {
+            const current = l.modifiers.find(m => m.kind === opt.kind && m.groupKey === opt.groupKey && m.name === opt.label)
+            const others = l.modifiers.filter(m => !(m.kind === opt.kind && m.groupKey === opt.groupKey && m.name === opt.label))
+            if (delta === 1) {
+                const nextCount = Math.min(10, (current?.count || 0) + 1)
+                if (current && (current.count || 1) >= 10) {
+                    setFlash({ tone: 'error', text: tr('max_reached', { max: 10 }) })
+                    return l
+                }
+                const nextMod: RegisterLineModifier = {
+                    name: opt.label,
+                    price: opt.price,
+                    guid: opt.toastGuid,
+                    kind: opt.kind,
+                    groupKey: opt.groupKey,
+                    isAlert: false,
+                    count: nextCount,
+                }
+                return { ...l, modifiers: [...others, nextMod] }
+            }
+            if (!current) return l
+            if ((current.count || 1) <= 1) return { ...l, modifiers: others }
+            return { ...l, modifiers: [...others, { ...current, count: (current.count || 1) - 1 }] }
+        })
+        if (activePreMod) setActivePreMod(null)
     }
 
     const pickRequired = (ruleGroupKey: string, max: number, allowRepeat: boolean, opt: RegisterModifierOption, delta: 1 | -1) => {
@@ -1392,11 +1425,42 @@ export default function CashierRegister(props: CashierRegisterProps) {
                         <span className="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-950 text-[11px] font-semibold uppercase tracking-wider">
                             {tr('mod_group_extra')}
                         </span>
-                        {extraChips.map(m => (
-                            <button key={m.id} type="button" aria-pressed={isOn(m)} onClick={() => toggleChip(m)} className={bucketChipCls('EXTRA', isOn(m))}>
-                                {m.label} <span className="underline decoration-dotted">+{money(m.price)}</span>
-                            </button>
-                        ))}
+                        {extraChips.map(m => {
+                            const repeatable = isRepeatablePaidChip(m)
+                            const pickedExtra = repeatable
+                                ? selectedLine.modifiers.find(x => x.kind === m.kind && x.groupKey === m.groupKey && x.name === m.label)
+                                : undefined
+                            if (repeatable) {
+                                const cnt = pickedExtra?.count || 0
+                                return (
+                                    <span key={m.id} className="inline-flex items-stretch">
+                                        <button
+                                            type="button"
+                                            aria-pressed={Boolean(pickedExtra)}
+                                            onClick={() => stepRepeatableChip(m, 1)}
+                                            className={bucketChipCls('EXTRA', Boolean(pickedExtra))}
+                                        >
+                                            {m.label}{cnt > 1 ? ` ×${cnt}` : ''} <span className="underline decoration-dotted">+{money(m.price * Math.max(1, cnt))}</span>
+                                        </button>
+                                        {pickedExtra && (
+                                            <button
+                                                type="button"
+                                                aria-label={tr('remove_one')}
+                                                onClick={() => stepRepeatableChip(m, -1)}
+                                                className="ml-1 min-h-[42px] w-10 rounded-xl border border-slate-300 bg-white flex items-center justify-center cursor-pointer"
+                                            >
+                                                <Minus size={15} />
+                                            </button>
+                                        )}
+                                    </span>
+                                )
+                            }
+                            return (
+                                <button key={m.id} type="button" aria-pressed={isOn(m)} onClick={() => toggleChip(m)} className={bucketChipCls('EXTRA', isOn(m))}>
+                                    {m.label} <span className="underline decoration-dotted">+{money(m.price)}</span>
+                                </button>
+                            )
+                        })}
                     </div>
                 )}
 
@@ -2009,7 +2073,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
 
                     {/* CLEAN TOTAL + CALM 3-BUTTON PAYMENT DOCK (Enviar | Efectivo | Cobrar Red — ZERO RAINBOW!) */}
                     <div className="px-3 py-2.5 border-t border-slate-200 bg-slate-50 space-y-2">
-                        {bulkPrepPolicy.requiresBulkSizeAlarm && (
+                        {(bulkPrepPolicy.requiresBulkSizeAlarm || bulkPrepPolicy.requiresExtendedPrep) && (
                             <div className="px-2.5 py-1.5 rounded-lg border border-purple-300 bg-purple-50 text-purple-950 text-[11.5px] font-bold leading-snug flex items-start gap-1.5">
                                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-purple-700" />
                                 <span>{language === 'es' ? bulkPrepPolicy.warningEs : bulkPrepPolicy.warningEn}</span>

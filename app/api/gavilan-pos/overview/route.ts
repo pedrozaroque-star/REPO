@@ -1346,7 +1346,8 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
                             : 'IN_STORE'
         const prepTimePolicy = evaluateBulkPrepTimePolicy(
             normalizedItems.map((it: any) => ({ name: String(it?.name || ''), qty: Number(it?.qty ?? it?.quantity ?? 1) })),
-            bulkPrepChannel
+            bulkPrepChannel,
+            { subtotalUsd: Number(subtotal || 0) }
         )
         const resolvedPrepLeadTimeMins = prepTimePolicy.requiresExtendedPrep
             ? Math.max(Number(prepLeadTimeMins || 0), prepTimePolicy.estimatedPrepMinutes)

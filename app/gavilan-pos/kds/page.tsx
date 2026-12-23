@@ -142,7 +142,12 @@ import {
     type ItemReadinessSummary,
     type KdsTicketSlice,
 } from '@/lib/gavilan-pos/kds-drivethru'
-import { evaluateBulkPrepTimePolicy, isBulkHotBeverage96Oz } from '@/lib/gavilan-pos/pos-engine'
+import {
+    evaluateBulkPrepTimePolicy,
+    evaluateKdsEarlyBumpGuard,
+    isBulkHotBeverage96Oz,
+    type KdsEarlyBumpGuardResult,
+} from '@/lib/gavilan-pos/pos-engine'
 import { resolveToastKdsItemVisual } from '@/lib/gavilan-pos/toast-kds-style'
 import { playPosKeyTap, playPosSuccessChime } from '@/lib/gavilan-pos/pos-audio'
 
@@ -726,6 +731,12 @@ export default function GavilanPosKdsPage() {
     const [driveOffNeedsPin, setDriveOffNeedsPin] = useState(false)
     const [driveOffError, setDriveOffError] = useState<string | null>(null)
     const [driveOffBusy, setDriveOffBusy] = useState(false)
+
+    // Anti-premature-bump confirmation modal for extended-prep orders (Fiesta Platters 60/90m, >=2 Ollas 40m)
+    const [earlyBumpTarget, setEarlyBumpTarget] = useState<{
+        ticket: KdsDisplayTicket
+        guard: KdsEarlyBumpGuardResult
+    } | null>(null)
 
     // Audio chime new-ticket tracking (station-filtered!)
     const seenOrderKeysRef = useRef<Set<string>>(new Set())
@@ -1897,14 +1908,36 @@ export default function GavilanPosKdsPage() {
         [busyOrderKey, rawOrders, postKdsMutation, broadcastKdsSync, tk]
     )
 
-    // ------------------------------------------------------------------ BUMP_ORDER mutation (strict DT_WINDOW isolation!)
+    // ------------------------------------------------------------------ BUMP_ORDER mutation (strict DT_WINDOW isolation + anti-premature-bump guard!)
     const handleBumpTicket = useCallback(
-        async (ticket: KdsDisplayTicket) => {
+        async (ticket: KdsDisplayTicket, opts?: { forceEarlyConfirm?: boolean }) => {
             if (config.station === 'DT_PREP') {
                 await handleMarkDtPrepReady(ticket)
                 return
             }
             if (busyOrderKey === ticket.key) return
+
+            // Anti-premature-bump guard (prevents 5-9 min accidental bumps on Fiesta Platters / >=2 Ollas)
+            const isStationPartialBump = ticket.isDriveThru && config.station !== 'DT_WINDOW'
+            if (!isStationPartialBump && !opts?.forceEarlyConfirm) {
+                const policyChannel =
+                    ticket.channel === 'DOORDASH' || ticket.channel === 'UBER_EATS' || ticket.channel === 'GRUBHUB'
+                        ? 'DELIVERY'
+                        : ticket.isDriveThru
+                            ? 'DRIVE_THRU'
+                            : 'PICKUP'
+                const guard = evaluateKdsEarlyBumpGuard(
+                    ticket.allItems.map(it => ({ name: it.name, qty: it.qty })),
+                    policyChannel,
+                    ticket.elapsedSeconds,
+                    { subtotalUsd: ticket.subtotal }
+                )
+                if (guard.shouldConfirmEarlyBump) {
+                    setEarlyBumpTarget({ ticket, guard })
+                    return
+                }
+            }
+
             setBusyOrderKey(ticket.key)
 
             const prevSnapshot = rawOrders
@@ -2146,8 +2179,8 @@ export default function GavilanPosKdsPage() {
     viewModeRef.current = viewMode
     const stationRef = useRef(config.station)
     stationRef.current = config.station
-    const settingsOpenRef = useRef(settingsOpen || Boolean(driveOffTarget))
-    settingsOpenRef.current = settingsOpen || Boolean(driveOffTarget)
+    const settingsOpenRef = useRef(settingsOpen || Boolean(driveOffTarget) || Boolean(earlyBumpTarget))
+    settingsOpenRef.current = settingsOpen || Boolean(driveOffTarget) || Boolean(earlyBumpTarget)
     const handleBumpRef = useRef(handleBumpTicket)
     handleBumpRef.current = handleBumpTicket
 
@@ -2421,9 +2454,10 @@ export default function GavilanPosKdsPage() {
                         t.visibleItems.map(it => ({ name: it.name, qty: it.qty })),
                         t.channel === 'DOORDASH' || t.channel === 'UBER_EATS' || t.channel === 'GRUBHUB'
                             ? 'DELIVERY'
-                            : 'PICKUP'
+                            : 'PICKUP',
+                        { subtotalUsd: t.subtotal }
                     )
-                    return (hasRow2 ? 22 : 0) + (bulk.bulkOllasQty >= 1 && viewMode === 'active' ? 24 : 0)
+                    return (hasRow2 ? 22 : 0) + ((bulk.bulkOllasQty >= 1 || bulk.requiresExtendedPrep) && viewMode === 'active' ? 24 : 0)
                 },
             }),
         [displayedPrimaryTickets, boardSize.height, boardSize.width, isTv, isEs, isDtWindow, viewMode]
@@ -2980,7 +3014,8 @@ export default function GavilanPosKdsPage() {
                                                     ticket.visibleItems.map(it => ({ name: it.name, qty: it.qty })),
                                                     ticket.channel === 'DOORDASH' || ticket.channel === 'UBER_EATS' || ticket.channel === 'GRUBHUB'
                                                         ? 'DELIVERY'
-                                                        : 'PICKUP'
+                                                        : 'PICKUP',
+                                                    { subtotalUsd: ticket.subtotal }
                                                 )
                                                 : null
 
@@ -3185,12 +3220,32 @@ export default function GavilanPosKdsPage() {
                                                                     {tk('recalled_badge')}
                                                                 </div>
                                                             )}
-                                                            {(ticket.hasPaidExtras || (bulkPolicy && bulkPolicy.bulkOllasQty >= 1) || (isDtWindow && isAtWindow)) && viewMode === 'active' && (
+                                                            {(ticket.hasPaidExtras || (bulkPolicy && (bulkPolicy.bulkOllasQty >= 1 || bulkPolicy.requiresExtendedPrep)) || (isDtWindow && isAtWindow)) && viewMode === 'active' && (
                                                                 <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
                                                                     {ticket.hasPaidExtras && (
                                                                         <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-500 text-amber-950 text-[10px] font-black inline-flex items-center gap-0.5">
                                                                             <DollarSign size={10} strokeWidth={2.8} />
                                                                             <span>{tk('badge_paid_extra')}</span>
+                                                                        </span>
+                                                                    )}
+                                                                    {bulkPolicy && bulkPolicy.partyTrayQty >= 1 && (
+                                                                        <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-black inline-flex items-center gap-1">
+                                                                            <AlertTriangle size={10} strokeWidth={2.8} />
+                                                                            <span>
+                                                                                {tk('badge_fiesta_prep', {
+                                                                                    mins: bulkPolicy.estimatedPrepMinutes,
+                                                                                })}
+                                                                            </span>
+                                                                        </span>
+                                                                    )}
+                                                                    {bulkPolicy && bulkPolicy.partyTrayQty === 0 && bulkPolicy.requiresExtendedPrep && bulkPolicy.bulkOllasQty < 2 && (
+                                                                        <span className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[10px] font-black inline-flex items-center gap-1">
+                                                                            <AlertTriangle size={10} strokeWidth={2.8} />
+                                                                            <span>
+                                                                                {tk('badge_large_order_prep', {
+                                                                                    mins: bulkPolicy.estimatedPrepMinutes,
+                                                                                })}
+                                                                            </span>
                                                                         </span>
                                                                     )}
                                                                     {bulkPolicy && bulkPolicy.bulkOllasQty >= 2 && (
@@ -4361,6 +4416,68 @@ export default function GavilanPosKdsPage() {
                                 className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold cursor-pointer"
                             >
                                 {tk('save_close')}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Anti-Premature-Bump Confirmation Modal (Fiesta Platters 60/90m & >=2 Ollas 40m) */}
+            {earlyBumpTarget && (
+                <div
+                    className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+                    role="dialog"
+                    aria-modal="true"
+                >
+                    <div className="w-full max-w-md bg-white rounded-2xl border-2 border-red-300 shadow-2xl overflow-hidden">
+                        <div className="px-5 py-4 bg-red-50 border-b border-red-200 flex items-start gap-3">
+                            <div className="h-10 w-10 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
+                                <AlertTriangle size={20} />
+                            </div>
+                            <div className="min-w-0">
+                                <h2 className="text-base font-extrabold text-slate-900">{tk('early_bump_title')}</h2>
+                                <p className="text-xs font-bold text-red-700 mt-0.5">
+                                    {tk('early_bump_subtitle', {
+                                        num: earlyBumpTarget.ticket.orderNumber,
+                                        elapsed: earlyBumpTarget.guard.elapsedMinutes,
+                                        mins: earlyBumpTarget.guard.requiredPrepMinutes,
+                                    })}
+                                </p>
+                            </div>
+                        </div>
+                        <div className="p-5 space-y-3 text-sm text-slate-700">
+                            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold leading-relaxed">
+                                {tk('early_bump_warning')}
+                            </div>
+                            <p className="text-xs font-semibold text-slate-700 leading-relaxed">
+                                {tk('early_bump_checklist')}
+                            </p>
+                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 space-y-1 max-h-36 overflow-y-auto">
+                                {earlyBumpTarget.ticket.allItems.map((it, idx) => (
+                                    <div key={idx} className="font-bold">
+                                        {it.qty}× {it.name}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 flex flex-col gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setEarlyBumpTarget(null)}
+                                className="w-full py-3 rounded-xl bg-white hover:bg-slate-100 border-2 border-slate-300 text-slate-900 text-sm font-extrabold cursor-pointer"
+                            >
+                                {tk('early_bump_cancel')}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const targetTicket = earlyBumpTarget.ticket
+                                    setEarlyBumpTarget(null)
+                                    void handleBumpTicket(targetTicket, { forceEarlyConfirm: true })
+                                }}
+                                className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                            >
+                                {tk('early_bump_confirm')}
                             </button>
                         </div>
                     </div>

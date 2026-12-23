@@ -199,9 +199,13 @@ export interface RequiredGroupRule {
 }
 
 /**
- * Counts validated with PMIX (modifier picks per unit sold):
+ * Counts validated with PMIX & Toast Web All Locations (2026-12-22):
  * - Taco Plate ≈ 3 tacos (regla documentada en daily-order-consumption-engine).
- * - Party Trays: 2 carnes (≈1.9–2.0/u), 1 tortilla (≈1.0/u), aguas 15-20 → 3, 20-25 → 4, 25-30 → 5, 30-40 → 6.
+ * - Party Trays / Fiesta Platters: 4 grupos calibrados de carne con porciones exactas por tamaño
+ *   (15-20 → 6×1 lb = 6 lbs, 20-25 → 6×1.25 lb = 7.5 lbs, 25-30 → 10×1 lb = 10 lbs, 30-40 → 6×2 lb = 12 lbs,
+ *   permitiendo duplicados desde 1 sola proteína hasta combinaciones desiguales tipo 4+2 / 7+3),
+ *   1 tortilla (Maiz, Harina o Half Maiz / Half Harina),
+ *   aguas: 15-20 → 3, 20-25 → 4, 25-30 → 5, 30-40 → 6; más extras pagados Extra 2 lb Meat ($25.69) y Extra Gallon ($14.59).
  * - Carne por libra: se elige 1 carne por libra (las cajeras escribían "2 Pastor 2 Pollo 2 Lengua" en 6 lb).
  */
 export const REQUIRED_GROUP_RULES: RequiredGroupRule[] = [
@@ -215,7 +219,10 @@ export const REQUIRED_GROUP_RULES: RequiredGroupRule[] = [
     { groupKey: 'meat_lbs', optionGroup: 'meat_pick', labelKey: 'meat_lbs', family: 'catering', appliesTo: /^2 lb meat$/, min: 2, max: 2, allowRepeat: true },
     { groupKey: 'meat_lbs', optionGroup: 'meat_pick', labelKey: 'meat_lbs', family: 'catering', appliesTo: /^6 lb meat$/, min: 6, max: 6, allowRepeat: true },
     { groupKey: 'meat_lbs', optionGroup: 'meat_pick', labelKey: 'meat_lbs', family: 'catering', appliesTo: /^12 lb meat$/, min: 12, max: 12, allowRepeat: true },
-    { groupKey: 'tray_meat', optionGroup: 'meat_pick', labelKey: 'meat_pick', family: 'catering', appliesTo: /^\d+ - \d+ people$/, min: 1, max: 3, allowRepeat: true },
+    { groupKey: 'tray_meat', optionGroup: 'meat_pick_1lb', labelKey: 'meat_tray_15_20', family: 'catering', appliesTo: /^15 - 20 people$/, min: 6, max: 6, allowRepeat: true },
+    { groupKey: 'tray_meat', optionGroup: 'meat_pick_1_25lb', labelKey: 'meat_tray_20_25', family: 'catering', appliesTo: /^20 - 25 people$/, min: 6, max: 6, allowRepeat: true },
+    { groupKey: 'tray_meat', optionGroup: 'meat_pick_1lb', labelKey: 'meat_tray_25_30', family: 'catering', appliesTo: /^25 - 30 people$/, min: 10, max: 10, allowRepeat: true },
+    { groupKey: 'tray_meat', optionGroup: 'meat_pick_2lb', labelKey: 'meat_tray_30_40', family: 'catering', appliesTo: /^30 - 40 people$/, min: 6, max: 6, allowRepeat: true },
     { groupKey: 'tray_agua', optionGroup: 'agua_pick', labelKey: 'agua_pick', family: 'catering', appliesTo: /^15 - 20 people$/, min: 3, max: 3, allowRepeat: true },
     { groupKey: 'tray_agua', optionGroup: 'agua_pick', labelKey: 'agua_pick', family: 'catering', appliesTo: /^20 - 25 people$/, min: 4, max: 4, allowRepeat: true },
     { groupKey: 'tray_agua', optionGroup: 'agua_pick', labelKey: 'agua_pick', family: 'catering', appliesTo: /^25 - 30 people$/, min: 5, max: 5, allowRepeat: true },
@@ -979,10 +986,13 @@ export function filterModifiersForItem(
         family === 'bebidas' && /\b(champurrado|cafe|coffee|olla)\b/.test(n)
     const isColdDrink =
         family === 'bebidas' && !isHotDrink
+    const isFiestaPlatter =
+        family === 'catering' && /^\d+\s*-\s*\d+\s*people$/.test(n)
 
     return mods.filter(m => {
         if (m.kind === 'REQUIRED') return true
         const ml = normalizeText(m.label)
+        if (family === 'catering' && !isFiestaPlatter && /^extra\s+(2\s*lb|gallon)\b/.test(ml)) return false
         if (meatOnly && /^(no|poco)\s+(arroz|frijol|rice|beans)\b/.test(ml)) return false
         if (family === 'sides' && !isEggSide && /\b(yolk|eggs?)\b/.test(ml)) return false
         if (isHotDrink && /\b(ice|hielo)\b/.test(ml)) return false

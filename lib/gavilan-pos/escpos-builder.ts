@@ -411,7 +411,8 @@ export function buildEscPosPayload(input: EscPosReceiptPayload): { bytes: Uint8A
         }
         const labelBulkPolicy = evaluateBulkPrepTimePolicy(
             input.lines.map(l => ({ name: l.name, qty: l.qty })),
-            input.diningOption === 'DRIVE-THRU' ? 'DRIVE_THRU' : 'DELIVERY'
+            input.diningOption === 'DRIVE-THRU' ? 'DRIVE_THRU' : input.diningOption === 'TO GO' ? 'PICKUP' : 'IN_STORE',
+            { subtotalUsd: input.rawSubtotal || input.subtotal }
         )
         if (labelBulkPolicy.requiresExtendedPrep) {
             pushBytes(out, SIZE_NORMAL)
@@ -492,7 +493,8 @@ export function buildEscPosPayload(input: EscPosReceiptPayload): { bytes: Uint8A
     }
     const receiptBulkPolicy = evaluateBulkPrepTimePolicy(
         input.lines.map(l => ({ name: l.name, qty: l.qty })),
-        input.diningOption === 'DRIVE-THRU' ? 'DRIVE_THRU' : 'DELIVERY'
+        input.diningOption === 'DRIVE-THRU' ? 'DRIVE_THRU' : input.diningOption === 'TO GO' ? 'PICKUP' : 'IN_STORE',
+        { subtotalUsd: input.rawSubtotal || input.subtotal }
     )
     if (receiptBulkPolicy.requiresExtendedPrep) {
         pushBytes(out, INVERT_ON)

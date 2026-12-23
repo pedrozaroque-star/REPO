@@ -301,6 +301,51 @@ export interface VirtualPartyTrayIngredient {
 }
 
 /**
+ * Extrae grupos entre paréntesis balanceados (soporta paréntesis anidados como
+ * `"15 - 20 People (Asada (1 lb), Pollo (1 lb), Half Maiz / Half Harina, Extra 2 lb Asada)"`).
+ */
+function extractBalancedParenGroups(input: string): string[] {
+  const out: string[] = []
+  let depth = 0
+  let start = -1
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]
+    if (ch === '(') {
+      if (depth === 0) start = i + 1
+      depth++
+    } else if (ch === ')') {
+      if (depth > 0) {
+        depth--
+        if (depth === 0 && start >= 0) {
+          const slice = input.slice(start, i).trim()
+          if (slice) out.push(slice)
+          start = -1
+        }
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Extrae multiplicador explícito de modificadores consolidados por Toast (`"4x Asada (1 lb)"`,
+ * `"4× Asada"`, `"Asada (1 lb) (x4)"`, `"Horchata (×3)"`).
+ */
+function extractModifierMultiplier(mod: string): number {
+  const lead = mod.match(/^(\d+)\s*[x×]\s+/i)
+  if (lead) {
+    const n = Number(lead[1])
+    if (Number.isFinite(n) && n > 0 && n <= 24) return n
+  }
+  const trail = mod.match(/\(\s*[x×](\d+)\s*\)\s*$/i)
+  if (trail) {
+    const n = Number(trail[1])
+    if (Number.isFinite(n) && n > 0 && n <= 24) return n
+  }
+  return 1
+}
+
+/**
  * Construye los ingredientes virtuales exactos de un Party Tray / Fiesta Platter
  * conforme a `PARTY_TRAY_GUIDELINES` para Food Cost, Recipe Detail y Catálogo de Costos.
  */
@@ -325,8 +370,9 @@ export function buildPartyTrayVirtualIngredients(params: {
   const guideline = PARTY_TRAY_GUIDELINES[size]
 
   const parentLower = normalized(params.itemName || '')
-  const parenGroups = Array.from(parentLower.matchAll(/\(([^)]+)\)/g), (m) => m[1])
-  // Dividir solo por coma/punto y coma (NO por `/`) para que etiquetas bilingües como "Pollo / Chicken" no cuenten doble
+  const parenGroups = extractBalancedParenGroups(parentLower)
+  // Dividir solo por coma/punto y coma (NO por `/`) para que etiquetas bilingües como "Pollo / Chicken"
+  // o "Half Maiz / Half Harina" se evalúen completas
   const modsFromName = parenGroups
     .flatMap((grp) => grp.split(/[,;]+/))
     .map((s) => s.trim())
@@ -345,10 +391,52 @@ export function buildPartyTrayVirtualIngredients(params: {
   const scanMods = (list: string[]) => {
     const mCounts = new Map<string, number>()
     const aCounts = new Map<string, number>()
+    const extraMeatLbs = new Map<string, number>()
+    const extraAguaGallons = new Map<string, number>()
     let exclMeat: string | null = null
     let exclAgua: string | null = null
 
     for (const mod of list) {
+      const mult = extractModifierMultiplier(mod)
+
+      // Adicional pagado: Extra 2 lb Meat (`Extra 2 lb Asada`, etc.) se SUMA encima del paquete base
+      // y NO diluye las proporciones de la carne incluida.
+      const extraMeatMatch = mod.match(/\bextra\s+(\d+(?:\.\d+)?)\s*lbs?\b/i)
+      if (extraMeatMatch) {
+        const lbsPerPick = Number(extraMeatMatch[1]) || 2
+        const matchedExtraMeatIds = new Set<string>()
+        for (const [meatKey, meatId] of Object.entries(PARTY_TRAY_MEAT_MAP)) {
+          if (hasPositiveKeyword(mod, meatKey)) {
+            matchedExtraMeatIds.add(meatId)
+          }
+        }
+        if (matchedExtraMeatIds.size > 0) {
+          const share = (lbsPerPick * mult) / matchedExtraMeatIds.size
+          for (const meatId of matchedExtraMeatIds) {
+            extraMeatLbs.set(meatId, (extraMeatLbs.get(meatId) || 0) + share)
+          }
+          continue
+        }
+      }
+
+      // Adicional pagado: Extra Gallon Agua Fresca (`Extra Gallon Horchata`, etc.) se SUMA encima
+      // de los galones base (+1 galón de bebida y +1 galón vacío por selección).
+      if (/\bextra\s+gallons?\b/i.test(mod)) {
+        const matchedExtraAguaIds = new Set<string>()
+        for (const [aguaKey, aguaId] of Object.entries(PARTY_TRAY_AGUA_MAP)) {
+          if (hasPositiveKeyword(mod, aguaKey)) {
+            matchedExtraAguaIds.add(aguaId)
+          }
+        }
+        if (matchedExtraAguaIds.size > 0) {
+          const share = mult / matchedExtraAguaIds.size
+          for (const aguaId of matchedExtraAguaIds) {
+            extraAguaGallons.set(aguaId, (extraAguaGallons.get(aguaId) || 0) + share)
+          }
+          continue
+        }
+      }
+
       for (const prefix of exclusivePrefixes) {
         for (const [meatKey, meatId] of Object.entries(PARTY_TRAY_MEAT_MAP)) {
           if (
@@ -374,7 +462,7 @@ export function buildPartyTrayVirtualIngredients(params: {
         }
       }
       for (const meatId of matchedMeatIdsInMod) {
-        mCounts.set(meatId, (mCounts.get(meatId) || 0) + 1)
+        mCounts.set(meatId, (mCounts.get(meatId) || 0) + mult)
       }
 
       const matchedAguaIdsInMod = new Set<string>()
@@ -384,11 +472,11 @@ export function buildPartyTrayVirtualIngredients(params: {
         }
       }
       for (const aguaId of matchedAguaIdsInMod) {
-        aCounts.set(aguaId, (aCounts.get(aguaId) || 0) + 1)
+        aCounts.set(aguaId, (aCounts.get(aguaId) || 0) + mult)
       }
     }
 
-    return { mCounts, aCounts, exclMeat, exclAgua }
+    return { mCounts, aCounts, extraMeatLbs, extraAguaGallons, exclMeat, exclAgua }
   }
 
   // Evaluar `modsFromName` (1× por orden) y `extraMods` (potencialmente escalado por `soldQty`)
@@ -416,65 +504,66 @@ export function buildPartyTrayVirtualIngredients(params: {
         ? nameScan.aCounts
         : extraScan.aCounts
 
+  // Para adicionales pagados por unidad (`Extra 2 lb Meat`, `Extra Gallon`), priorizar `nameScan` (siempre 1× por unidad)
+  // y solo usar `extraScan` cuando el nombre no trae paréntesis.
+  const extraMeatLbsMap = modsFromName.length > 0 ? nameScan.extraMeatLbs : extraScan.extraMeatLbs
+  const extraAguaGallonsMap = modsFromName.length > 0 ? nameScan.extraAguaGallons : extraScan.extraAguaGallons
+
   const exclusiveMeatId = nameScan.exclMeat || extraScan.exclMeat
   const exclusiveAguaId = nameScan.exclAgua || extraScan.exclAgua
 
   const ingredients: VirtualPartyTrayIngredient[] = []
+  const meatTotalById = new Map<string, number>()
 
   if (exclusiveMeatId) {
-    ingredients.push({
-      inventory_item_id: exclusiveMeatId,
-      quantity: guideline.meatLbs,
-      unit: 'lb',
-      type: 'cooked',
-    })
+    meatTotalById.set(exclusiveMeatId, guideline.meatLbs)
   } else if (meatsCounts.size > 0) {
     const totalMeatWeight = Array.from(meatsCounts.values()).reduce((a, b) => a + b, 0)
     for (const [mId, w] of meatsCounts.entries()) {
-      ingredients.push({
-        inventory_item_id: mId,
-        quantity: (guideline.meatLbs * w) / totalMeatWeight,
-        unit: 'lb',
-        type: 'cooked',
-      })
+      meatTotalById.set(mId, (guideline.meatLbs * w) / totalMeatWeight)
     }
   } else {
     for (const mId of DEFAULT_PARTY_TRAY_MEAT_IDS) {
-      ingredients.push({
-        inventory_item_id: mId,
-        quantity: guideline.meatLbs / DEFAULT_PARTY_TRAY_MEAT_IDS.length,
-        unit: 'lb',
-        type: 'cooked',
-      })
+      meatTotalById.set(mId, guideline.meatLbs / DEFAULT_PARTY_TRAY_MEAT_IDS.length)
     }
   }
-
-  if (exclusiveAguaId) {
+  for (const [mId, addLbs] of extraMeatLbsMap.entries()) {
+    meatTotalById.set(mId, (meatTotalById.get(mId) || 0) + addLbs)
+  }
+  for (const [mId, qtyLbs] of meatTotalById.entries()) {
     ingredients.push({
-      inventory_item_id: exclusiveAguaId,
-      quantity: guideline.aguaGallons,
-      unit: 'gal',
-      type: 'raw',
+      inventory_item_id: mId,
+      quantity: qtyLbs,
+      unit: 'lb',
+      type: 'cooked',
     })
+  }
+
+  const aguaTotalById = new Map<string, number>()
+  let totalExtraAguaGallons = 0
+  if (exclusiveAguaId) {
+    aguaTotalById.set(exclusiveAguaId, guideline.aguaGallons)
   } else if (aguasCounts.size > 0) {
     const totalAguaWeight = Array.from(aguasCounts.values()).reduce((a, b) => a + b, 0)
     for (const [aId, w] of aguasCounts.entries()) {
-      ingredients.push({
-        inventory_item_id: aId,
-        quantity: (guideline.aguaGallons * w) / totalAguaWeight,
-        unit: 'gal',
-        type: 'raw',
-      })
+      aguaTotalById.set(aId, (guideline.aguaGallons * w) / totalAguaWeight)
     }
   } else {
     for (const aId of DEFAULT_PARTY_TRAY_AGUA_IDS) {
-      ingredients.push({
-        inventory_item_id: aId,
-        quantity: guideline.aguaGallons / DEFAULT_PARTY_TRAY_AGUA_IDS.length,
-        unit: 'gal',
-        type: 'raw',
-      })
+      aguaTotalById.set(aId, guideline.aguaGallons / DEFAULT_PARTY_TRAY_AGUA_IDS.length)
     }
+  }
+  for (const [aId, addGal] of extraAguaGallonsMap.entries()) {
+    aguaTotalById.set(aId, (aguaTotalById.get(aId) || 0) + addGal)
+    totalExtraAguaGallons += addGal
+  }
+  for (const [aId, qtyGal] of aguaTotalById.entries()) {
+    ingredients.push({
+      inventory_item_id: aId,
+      quantity: qtyGal,
+      unit: 'gal',
+      type: 'raw',
+    })
   }
 
   const gallonEmptyItem =
@@ -482,7 +571,7 @@ export function buildPartyTrayVirtualIngredients(params: {
     (params.inventoryItems || []).find((inv) => normalized(String(inv?.name || '')).includes('galones vacios'))
   ingredients.push({
     inventory_item_id: gallonEmptyItem?.id || PARTY_TRAY_EMPTY_GALLON_ITEM_ID,
-    quantity: guideline.aguaGallons,
+    quantity: guideline.aguaGallons + totalExtraAguaGallons,
     unit: 'pza',
     type: 'cogs_takeout',
   })

@@ -1372,10 +1372,11 @@ export function classifyItemSalesCategory(itemName: string): string {
     if (/\bplato\b|\bcombo\b/.test(n)) return 'Platos'
     if (/\bnacho\b/.test(n)) return 'Nachos'
     if (/\bdesayuno\b|\bbreakfast\b|\bhuevo\b|\bchilaquil\b/.test(n)) return 'Desayunos'
+    if (/\bparty\s*tray\b|\bfiesta\b|\bcatering\b|\b\d+\s*-\s*\d+\s*people\b|\bfull\s*tray\b|\bhalf\s*tray\b|\b\d+\s*lb\s*meat\b|\bgallon\s*agua\b/.test(n)) return 'Catering'
     if (/\bhorchata\b|\bjamaica\b|\bpina\b|\bcoke\b|\bsprite\b|\bfanta\b|\blimonada\b|\bwater\b|\bagua\b|\btea\b/.test(n)) return 'Cold Drinks'
     if (/\bchampurrado\b|\bcafe\b|\bcoffee\b/.test(n)) return 'Hot Drinks'
     if (/\bflan\b|\bcheesecake\b|\bchurro\b/.test(n)) return 'Desserts'
-    if (/\bparty\s*tray\b|\bfiesta\b|\bcatering\b|\bolla\b/.test(n)) return 'Catering'
+    if (/\bolla\b/.test(n)) return 'Catering'
     if (/\bgift\s*card\b/.test(n)) return 'Gift Cards'
     if (/\bside\b|\brice\b|\bbeans\b|\barroz\b|\bfrijol\b|\bchips\b|\bguacamole\b|\bsalsa\b|\btortilla\b/.test(n)) return 'Sides'
     return 'Food'
@@ -1964,6 +1965,11 @@ export const TOAST_EXIT_SUMMARY = {
 export const BULK_OLLAS_96OZ_THRESHOLD_QTY = 2
 export const BULK_OLLAS_96OZ_PREP_MINUTES = 40
 export const CATERING_PARTY_TRAY_PREP_MINUTES = 60
+export const CATERING_LARGE_ORDER_PREP_MINUTES = 90
+export const ONLINE_LARGE_ORDER_60M_THRESHOLD_USD = 140
+export const ONLINE_XL_ORDER_90M_THRESHOLD_USD = 500
+export const KDS_EARLY_BUMP_GUARD_CATERING_SEC = 1800 // 30 min guard for 60/90 min Fiesta Platters
+export const KDS_EARLY_BUMP_GUARD_OLLAS_SEC = 900     // 15 min guard for 40 min >=2 Ollas 96 oz
 export const BULK_DRIVER_DISPATCH_BUFFER_MINUTES = 10
 export const STANDARD_DELIVERY_PREP_MINUTES = 15
 export const STANDARD_PICKUP_PREP_MINUTES = 10
@@ -2010,16 +2016,29 @@ export function getBulkHotBeverageOllaMultiplier(itemName: string | null | undef
     return 1
 }
 
+/**
+ * Detecta cualquier variante real de Fiesta Platter / Party Tray de Tacos Gavilan,
+ * incluyendo los 4 tamaños reales del menú Toast/DoorDash ("15 - 20 People",
+ * "20 - 25 People", "25 - 30 People", "30 - 40 People") y el ítem genérico
+ * "Fiesta Platters" (3rd Party Menu > Catering).
+ */
 export function isCateringPartyTrayItem(itemName: string | null | undefined): boolean {
     const n = normalizeBulkText(itemName)
     if (!n) return false
-    return /\b(party\s*tray|fiesta\s*platter|fiesta\s*tray|charola\s*fiesta)\b/.test(n)
+    if (/\b(party\s*trays?|fiesta\s*platters?|fiesta\s*trays?|charolas?\s*fiesta)\b/.test(n)) return true
+    if (/\b(15\s*-\s*20|20\s*-\s*25|25\s*-\s*30|30\s*-\s*40)\s*people\b/.test(n)) return true
+    if (/^\d+\s*-\s*\d+\s*people\b/.test(n)) return true
+    return false
 }
 
 export interface BulkPrepPolicyItemInput {
     name?: string | null
     qty?: number | null
     quantity?: number | null
+}
+
+export interface BulkPrepPolicyOptions {
+    subtotalUsd?: number | null
 }
 
 export interface BulkPrepTimePolicyResult {
@@ -2030,7 +2049,12 @@ export interface BulkPrepTimePolicyResult {
     bulkOllasQty: number
     bulkOllasTotalOz: number
     partyTrayQty: number
-    reasonCode: 'STANDARD' | 'SINGLE_OLLA_96OZ' | 'BULK_OLLAS_96OZ_40MIN' | 'CATERING_PARTY_TRAY_60MIN'
+    reasonCode:
+        | 'STANDARD'
+        | 'SINGLE_OLLA_96OZ'
+        | 'BULK_OLLAS_96OZ_40MIN'
+        | 'CATERING_PARTY_TRAY_60MIN'
+        | 'CATERING_LARGE_ORDER_90MIN'
     warningEs: string | null
     warningEn: string | null
     bulkItemNames: string[]
@@ -2038,7 +2062,8 @@ export interface BulkPrepTimePolicyResult {
 
 export function evaluateBulkPrepTimePolicy(
     items: BulkPrepPolicyItemInput[],
-    channel: 'DELIVERY' | 'PICKUP' | 'IN_STORE' | 'DRIVE_THRU' | 'KIOSK' = 'DELIVERY'
+    channel: 'DELIVERY' | 'PICKUP' | 'IN_STORE' | 'DRIVE_THRU' | 'KIOSK' = 'DELIVERY',
+    options?: BulkPrepPolicyOptions
 ): BulkPrepTimePolicyResult {
     let bulkOllasQty = 0
     let partyTrayQty = 0
@@ -2058,14 +2083,39 @@ export function evaluateBulkPrepTimePolicy(
         }
     }
 
+    const subtotalUsd = Math.max(0, Number(options?.subtotalUsd ?? 0) || 0)
+    const isRemoteChannel = channel === 'DELIVERY' || channel === 'PICKUP'
     const bulkOllasTotalOz = bulkOllasQty * 96
     const baseMinutes = channel === 'DELIVERY' ? STANDARD_DELIVERY_PREP_MINUTES : STANDARD_PICKUP_PREP_MINUTES
 
-    // Si incluye Fiesta Platter / Party Tray, requiere 60 min (y conserva alarma si ademas trae Ollas 96 oz)
-    if (partyTrayQty >= 1) {
+    // Paridad Toast 15/15 tiendas: >= $500 o >= 2 Fiesta Platters => 90 min (1.5 hr)
+    if (partyTrayQty >= 2 || (isRemoteChannel && subtotalUsd >= ONLINE_XL_ORDER_90M_THRESHOLD_USD)) {
+        const mins = CATERING_LARGE_ORDER_PREP_MINUTES
         return {
-            estimatedPrepMinutes: CATERING_PARTY_TRAY_PREP_MINUTES,
-            driverDispatchHoldMinutes: Math.max(0, CATERING_PARTY_TRAY_PREP_MINUTES - BULK_DRIVER_DISPATCH_BUFFER_MINUTES),
+            estimatedPrepMinutes: mins,
+            driverDispatchHoldMinutes: Math.max(0, mins - BULK_DRIVER_DISPATCH_BUFFER_MINUTES),
+            requiresExtendedPrep: true,
+            requiresBulkSizeAlarm: bulkOllasQty > 0,
+            bulkOllasQty,
+            bulkOllasTotalOz,
+            partyTrayQty,
+            reasonCode: 'CATERING_LARGE_ORDER_90MIN',
+            warningEs: bulkOllasQty > 0
+                ? `Orden grande (${partyTrayQty > 0 ? `${partyTrayQty} Fiesta Platters` : `$${subtotalUsd.toFixed(0)} USD`}) + ${bulkOllasQty} Olla(s) 96 oz: requiere mínimo ${mins} min (1.5 h). NO dar bump prematuro ni servir vaso chico.`
+                : `Orden grande (${partyTrayQty > 0 ? `${partyTrayQty} Fiesta Platters` : `$${subtotalUsd.toFixed(0)} USD`}): requiere mínimo ${mins} min (1.5 horas) de preparación.`,
+            warningEn: bulkOllasQty > 0
+                ? `Large order (${partyTrayQty > 0 ? `${partyTrayQty} Fiesta Platters` : `$${subtotalUsd.toFixed(0)} USD`}) + ${bulkOllasQty} × 96 oz Box/Pot: requires ${mins}-min (1.5 hr) prep. DO NOT bump early or pour small cups.`
+                : `Large order (${partyTrayQty > 0 ? `${partyTrayQty} Fiesta Platters` : `$${subtotalUsd.toFixed(0)} USD`}): requires a minimum ${mins}-minute (1.5 hours) prep time.`,
+            bulkItemNames,
+        }
+    }
+
+    // Paridad Toast 15/15 tiendas: Fiesta Platter o orden online/delivery >= $140 => 60 min (1 hora)
+    if (partyTrayQty >= 1 || (isRemoteChannel && subtotalUsd >= ONLINE_LARGE_ORDER_60M_THRESHOLD_USD)) {
+        const mins = CATERING_PARTY_TRAY_PREP_MINUTES
+        return {
+            estimatedPrepMinutes: mins,
+            driverDispatchHoldMinutes: Math.max(0, mins - BULK_DRIVER_DISPATCH_BUFFER_MINUTES),
             requiresExtendedPrep: true,
             requiresBulkSizeAlarm: bulkOllasQty > 0,
             bulkOllasQty,
@@ -2073,11 +2123,15 @@ export function evaluateBulkPrepTimePolicy(
             partyTrayQty,
             reasonCode: 'CATERING_PARTY_TRAY_60MIN',
             warningEs: bulkOllasQty > 0
-                ? `Pedido con Fiesta Platter (${partyTrayQty}) + ${bulkOllasQty} Olla(s) de 96 oz (${bulkOllasTotalOz} oz): requiere mínimo ${CATERING_PARTY_TRAY_PREP_MINUTES} min. NO servir vaso chico.`
-                : `Pedido incluye Fiesta Platter / Party Tray (${partyTrayQty}): requiere mínimo ${CATERING_PARTY_TRAY_PREP_MINUTES} min (1 hora) de preparación.`,
+                ? `Pedido con Fiesta Platter (${partyTrayQty}) + ${bulkOllasQty} Olla(s) de 96 oz (${bulkOllasTotalOz} oz): requiere mínimo ${mins} min. NO servir vaso chico.`
+                : partyTrayQty >= 1
+                    ? `Pedido incluye Fiesta Platter / Party Tray (${partyTrayQty}): requiere mínimo ${mins} min (1 hora) de preparación.`
+                    : `Pedido grande ($${subtotalUsd.toFixed(2)} USD >= $${ONLINE_LARGE_ORDER_60M_THRESHOLD_USD}): requiere mínimo ${mins} min (1 hora) de preparación.`,
             warningEn: bulkOllasQty > 0
-                ? `Order includes Fiesta Platter (${partyTrayQty}) + ${bulkOllasQty} × 96 oz Box/Pot (${bulkOllasTotalOz} oz): requires ${CATERING_PARTY_TRAY_PREP_MINUTES}-minute prep. DO NOT pour small cups.`
-                : `Order includes Fiesta Platter / Party Tray (${partyTrayQty}): requires a minimum ${CATERING_PARTY_TRAY_PREP_MINUTES}-minute (1 hour) prep time.`,
+                ? `Order includes Fiesta Platter (${partyTrayQty}) + ${bulkOllasQty} × 96 oz Box/Pot (${bulkOllasTotalOz} oz): requires ${mins}-minute prep. DO NOT pour small cups.`
+                : partyTrayQty >= 1
+                    ? `Order includes Fiesta Platter / Party Tray (${partyTrayQty}): requires a minimum ${mins}-minute (1 hour) prep time.`
+                    : `Large order ($${subtotalUsd.toFixed(2)} USD >= $${ONLINE_LARGE_ORDER_60M_THRESHOLD_USD}): requires a minimum ${mins}-minute (1 hour) prep time.`,
             bulkItemNames,
         }
     }
@@ -2126,5 +2180,54 @@ export function evaluateBulkPrepTimePolicy(
         warningEs: null,
         warningEn: null,
         bulkItemNames: [],
+    }
+}
+
+export interface KdsEarlyBumpGuardResult {
+    shouldConfirmEarlyBump: boolean
+    elapsedSeconds: number
+    elapsedMinutes: number
+    minGuardSeconds: number
+    minGuardMinutes: number
+    requiredPrepMinutes: number
+    policy: BulkPrepTimePolicyResult
+}
+
+/**
+ * Protección anti-bump prematuro para Gavilan POS KDS (lección real Lynwood Dec 18-19, 2026):
+ * Evita que el personal de KDS dé bump en 5-9 min a Fiesta Platters (60-90 min) u Ollas 96 oz
+ * (40 min), lo cual disparaba prematuramente SMS "Tu orden ya está lista" y despachaba repartidores.
+ */
+export function evaluateKdsEarlyBumpGuard(
+    items: BulkPrepPolicyItemInput[],
+    channel: 'DELIVERY' | 'PICKUP' | 'IN_STORE' | 'DRIVE_THRU' | 'KIOSK',
+    elapsedSeconds: number,
+    options?: BulkPrepPolicyOptions
+): KdsEarlyBumpGuardResult {
+    const safeElapsed = Math.max(0, Math.floor(Number(elapsedSeconds) || 0))
+    const policy = evaluateBulkPrepTimePolicy(items, channel, options)
+    if (!policy.requiresExtendedPrep) {
+        return {
+            shouldConfirmEarlyBump: false,
+            elapsedSeconds: safeElapsed,
+            elapsedMinutes: Math.floor(safeElapsed / 60),
+            minGuardSeconds: 0,
+            minGuardMinutes: 0,
+            requiredPrepMinutes: policy.estimatedPrepMinutes,
+            policy,
+        }
+    }
+    const minGuardSeconds =
+        policy.partyTrayQty >= 1 || policy.estimatedPrepMinutes >= CATERING_PARTY_TRAY_PREP_MINUTES
+            ? KDS_EARLY_BUMP_GUARD_CATERING_SEC
+            : KDS_EARLY_BUMP_GUARD_OLLAS_SEC
+    return {
+        shouldConfirmEarlyBump: safeElapsed < minGuardSeconds,
+        elapsedSeconds: safeElapsed,
+        elapsedMinutes: Math.floor(safeElapsed / 60),
+        minGuardSeconds,
+        minGuardMinutes: Math.round(minGuardSeconds / 60),
+        requiredPrepMinutes: policy.estimatedPrepMinutes,
+        policy,
     }
 }

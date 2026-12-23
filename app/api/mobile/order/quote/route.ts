@@ -683,7 +683,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     const prepTimePolicy = evaluateBulkPrepTimePolicy(
       validatedItems.map((it) => ({ name: it.name, qty: it.qty })),
-      channel === 'DELIVERY' ? 'DELIVERY' : 'PICKUP'
+      channel === 'DELIVERY' ? 'DELIVERY' : 'PICKUP',
+      { subtotalUsd: authResult.subtotal }
     )
 
     return jsonOk({

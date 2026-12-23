@@ -1222,6 +1222,66 @@ export async function clearActiveStorePinSession(storeId: number, sessionToken?:
 /**
  * Detecta si un ítem corresponde a una bebida o producto refrigerado/líquido que requiere atención de la cajera
  */
+/**
+ * Consolida y formatea modificadores de un artículo Toast para Entrega Blindada.
+ * - Ignora modificadores anulados (`voided: true`).
+ * - Consolida repetidos (ej. 4× `Asada (1 lb)` -> `4× Asada (1 lb) → 4 lb`).
+ * - En Fiesta Platters ordena: carnes base → extra carne → aguas base → extra agua → tortillas → notas.
+ * - Normaliza acentos (NFD) para que `Piña` y `Maíz` clasifiquen exactamente igual que `Pina` y `Maiz`.
+ */
+export function formatDeliveryOrderModifiers(selName: string, rawModifiers: any[] | null | undefined): string[] {
+  if (!Array.isArray(rawModifiers) || rawModifiers.length === 0) return []
+  const isFiestaPlatterItem = /\b(15\s*-\s*20|20\s*-\s*25|25\s*-\s*30|30\s*-\s*40)\s*people\b|\bfiesta\s+platter/i.test(selName)
+  const grouped = new Map<string, { name: string; count: number }>()
+  for (const m of rawModifiers) {
+    if (!m || m.voided) continue
+    const modName = String(m.displayName || m.name || '').trim()
+    if (!modName) continue
+    const addQty = Number.isFinite(Number(m.quantity)) && Number(m.quantity) > 0 ? Number(m.quantity) : 1
+    const key = modName.toLowerCase()
+    const prev = grouped.get(key)
+    if (prev) {
+      prev.count += addQty
+    } else {
+      grouped.set(key, { name: modName, count: addQty })
+    }
+  }
+
+  const entries = Array.from(grouped.values())
+  if (isFiestaPlatterItem) {
+    const modPriority = (label: string): number => {
+      const l = label.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      if (/\bextra\s+\d+(?:\.\d+)?\s*lbs?\b/.test(l)) return 2
+      if (/\b(asada|pollo|chicken|pastor|cabeza|lengua|buche|chorizo|carnitas)\b/.test(l)) return 1
+      if (/\bextra\s+gallons?\b/.test(l)) return 4
+      if (/\b(horchata|jamaica|tamarindo|pina)\b/.test(l)) return 3
+      if (/\b(maiz|harina|corn|flour)\b/.test(l)) return 5
+      return 6
+    }
+    entries.sort((a, b) => modPriority(a.name) - modPriority(b.name))
+  }
+
+  const modifiersList: string[] = []
+  for (const { name: modName, count } of entries) {
+    const portionLbMatch = isFiestaPlatterItem ? modName.match(/\((\d+(?:\.\d+)?)\s*lbs?\)/i) : null
+    const extraLbMatch = isFiestaPlatterItem ? modName.match(/\bextra\s+(\d+(?:\.\d+)?)\s*lbs?\b/i) : null
+    const unitLbs = portionLbMatch
+      ? Number(portionLbMatch[1])
+      : extraLbMatch
+        ? Number(extraLbMatch[1])
+        : 0
+    if (unitLbs > 0) {
+      const totalLbs = Math.round(unitLbs * count * 100) / 100
+      const prefix = count > 1 ? `${count}× ` : ''
+      modifiersList.push(`${prefix}${modName} → ${totalLbs} lb`)
+    } else {
+      const qtyStr = count > 1 ? ` (x${count})` : ''
+      modifiersList.push(`${modName}${qtyStr}`)
+    }
+  }
+  return modifiersList
+}
+
 export function isHighRiskBeverage(name: string): boolean {
   const n = String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   return (
@@ -1874,17 +1934,7 @@ async function fetchOffPremiseOrdersInternal(storeId: number, targetBusinessDate
       const selections = chk.selections || []
       selections.forEach((sel: any, idx: number) => {
         const selName = sel.displayName || sel.itemGroup?.name || 'Artículo'
-        const modifiersList: string[] = []
-
-        if (Array.isArray(sel.modifiers)) {
-          sel.modifiers.forEach((m: any) => {
-            const modName = m.displayName || m.name || ''
-            if (modName) {
-              const qtyStr = m.quantity > 1 ? ` (x${m.quantity})` : ''
-              modifiersList.push(`${modName}${qtyStr}`)
-            }
-          })
-        }
+        const modifiersList = formatDeliveryOrderModifiers(selName, sel.modifiers)
 
         items.push({
           id: sel.guid || `${o.guid}:check_${checkIndex}:item_${idx}`,
