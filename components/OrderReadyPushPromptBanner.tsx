@@ -8,10 +8,14 @@
  * - **Aislamiento de Modo TV / Comedor**: En `/order-ready-board` se monta exclusivamente fuera de `isFullscreen`,
  *   `isKioskTvQuery` e `isWindowKioskFullscreen` para que las pantallas públicas de clientes jamás muestren avisos internos.
  * - **Aislamiento de Rol Externo en Planificador**: En `/planificador` se oculta únicamente para cuentas externas con rol
- *   exclusivo `planificador` (sin acceso a `/basecamp`), mostrándose al 100% de Managers, Asistentes, Supervisores y Admins.
- * - **Comunicado Operativo Visible en PC de Tienda y Celular**: Permanece visible por defecto en cada sesión hasta que el
- *   usuario presione explícitamente ocultar (`sessionStorage`), incluso si la PC de la sucursal ya tiene Push activo, para
- *   garantizar que cada Manager o Asistente que tome turno lea las instrucciones para su propio celular y acceda a Basecamp.
+ *   exclusivo `planificador` (sin acceso a `/basecamp`), y para Managers, Asistentes, Supervisores, Admins y cualquier
+ *   otro usuario se **oculta automáticamente sin parpadeo** en cuanto se verifica que ya activaron Push (`state.subscribed`
+ *   en este dispositivo o `state.hasAnyActiveAccountSubscription` en `user_push_subscriptions` en cualquiera de sus
+ *   dispositivos activos — iPhone PWA, Android o PC).
+ * - **Comunicado Operativo Visible en `/order-ready-board` (`variant="board"`)**: En PCs compartidas de tienda permanece
+ *   visible por defecto en cada sesión hasta que el usuario presione explícitamente ocultar (`sessionStorage`), incluso si
+ *   la PC de la sucursal ya tiene Push activo, para que cada Manager o Asistente que tome turno lea las instrucciones para
+ *   su propio celular y acceda a Basecamp.
  * - **Guía Clara Sin Tecnicismos (iPhone + Android)**: Incluye tarjetas paso a paso legibles para iPhone/iPad (Safari ->
  *   Compartir -> Agregar a pantalla de inicio -> Basecamp) y Android (Chrome -> Menú ⋮ -> Instalar aplicación -> Basecamp),
  *   botón principal rojo corporativo `Ir a Basecamp y Activar Push` (`/basecamp`) y botón secundario `Activar Push en este equipo`.
@@ -46,6 +50,7 @@ export interface OrderReadyPushController {
   state: BrowserPushCapabilities | null
   loaded: boolean
   dismissed: boolean
+  justActivated: boolean
   showIosSteps: boolean
   working: boolean
   testingPush: boolean
@@ -62,6 +67,7 @@ export function useOrderReadyPushController(ready = true): OrderReadyPushControl
   const [state, setState] = useState<BrowserPushCapabilities | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [dismissed, setDismissed] = useState(false)
+  const [justActivated, setJustActivated] = useState(false)
   const [showIosSteps, setShowIosSteps] = useState(false)
   const [working, setWorking] = useState(false)
   const [testingPush, setTestingPush] = useState(false)
@@ -69,6 +75,7 @@ export function useOrderReadyPushController(ready = true): OrderReadyPushControl
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const mountedRef = useRef(true)
   const testTimerRef = useRef<number | null>(null)
+  const activateHideTimerRef = useRef<number | null>(null)
 
   const refreshPushState = useCallback(async (respectDismiss = true) => {
     if (respectDismiss && typeof window !== 'undefined') {
@@ -92,6 +99,7 @@ export function useOrderReadyPushController(ready = true): OrderReadyPushControl
     return () => {
       mountedRef.current = false
       if (testTimerRef.current) window.clearTimeout(testTimerRef.current)
+      if (activateHideTimerRef.current) window.clearTimeout(activateHideTimerRef.current)
     }
   }, [])
 
@@ -146,12 +154,19 @@ export function useOrderReadyPushController(ready = true): OrderReadyPushControl
       await sendTestBrowserWebPush('order_ready_board').catch(() => null)
       if (!mountedRef.current) return
       setFeedback({ ok: true, text: t('orderReadyBoard.push_banner_enabled_ok') })
+      setJustActivated(true)
+      if (activateHideTimerRef.current) window.clearTimeout(activateHideTimerRef.current)
+      activateHideTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setJustActivated(false)
+      }, 2500)
       setState((prev) =>
         prev
           ? {
               ...prev,
               subscribed: true,
               serverLinked: true,
+              hasAnyActiveAccountSubscription: true,
+              activeAccountDeviceCount: Math.max(1, (prev.activeAccountDeviceCount || 0) + 1),
               permission: 'granted',
               endpoint: res.endpoint || prev.endpoint,
             }
@@ -215,6 +230,7 @@ export function useOrderReadyPushController(ready = true): OrderReadyPushControl
     state,
     loaded,
     dismissed,
+    justActivated,
     showIosSteps,
     working,
     testingPush,
@@ -318,7 +334,17 @@ export default function OrderReadyPushPromptBanner({
   const { t } = useLanguage()
   const internalController = useOrderReadyPushController(!controller)
   const activeController = controller || internalController
-  const { state, dismissed, working, feedback, handleActivate, handleDismiss } = activeController
+  const { state, loaded, dismissed, justActivated, working, feedback, handleActivate, handleDismiss } = activeController
+
+  // En /planificador: esperar verificación silenciosa (cero parpadeo) y ocultar automáticamente
+  // si el Manager, Supervisor, Admin o cualquier usuario ya activó Push en este o cualquier otro dispositivo.
+  if (variant === 'planner') {
+    if (!loaded) return null
+    const userHasActivePush = Boolean(state?.subscribed || state?.hasAnyActiveAccountSubscription)
+    if (userHasActivePush && !justActivated) {
+      return null
+    }
+  }
 
   if (dismissed) {
     return null

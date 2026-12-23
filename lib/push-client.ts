@@ -25,6 +25,10 @@ export interface BrowserPushCapabilities {
   subscribed: boolean
   endpoint: string | null
   serverLinked?: boolean
+  /** True si el usuario autenticado ya tiene >= 1 suscripción activa en `user_push_subscriptions` (en cualquier dispositivo) */
+  hasAnyActiveAccountSubscription?: boolean
+  /** Número total de dispositivos activos del usuario en `user_push_subscriptions` */
+  activeAccountDeviceCount?: number
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -37,6 +41,40 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
     outputArray[i] = rawData.charCodeAt(i)
   }
   return outputArray
+}
+
+async function fetchAccountPushSubscriptions(): Promise<{
+  checked: boolean
+  activeEndpoints: string[]
+  activeCount: number
+}> {
+  try {
+    await ensureFreshTabletAuth(false).catch(() => null)
+    const checkRes = await fetch('/api/push/subscribe', {
+      headers: getTabletNoCacheHeaders(),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (!checkRes.ok) {
+      return { checked: false, activeEndpoints: [], activeCount: 0 }
+    }
+    const checkJson = await checkRes.json().catch(() => null)
+    const subs = Array.isArray(checkJson?.subscriptions) ? checkJson.subscriptions : []
+    const activeEndpoints: string[] = []
+    for (const s of subs as Array<{ endpoint?: string; is_active?: boolean }>) {
+      if (s?.is_active === false) continue
+      const ep = String(s?.endpoint || '').trim()
+      if (ep) activeEndpoints.push(ep)
+    }
+    return {
+      checked: true,
+      activeEndpoints,
+      activeCount: activeEndpoints.length,
+    }
+  } catch {
+    // Ante micro-corte transitorio de red, conservar estado local del navegador sin bloquear UI
+    return { checked: false, activeEndpoints: [], activeCount: 0 }
+  }
 }
 
 export async function getBrowserPushState(options?: {
@@ -67,6 +105,10 @@ export async function getBrowserPushState(options?: {
     'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
 
   if (!hasApi) {
+    const accountSync = options?.verifyServerSync
+      ? await fetchAccountPushSubscriptions()
+      : { checked: false, activeEndpoints: [], activeCount: 0 }
+
     return {
       supported: false,
       isIos,
@@ -75,12 +117,21 @@ export async function getBrowserPushState(options?: {
       permission: 'unsupported',
       subscribed: false,
       endpoint: null,
+      ...(accountSync.checked
+        ? {
+            serverLinked: false,
+            hasAnyActiveAccountSubscription: accountSync.activeCount > 0,
+            activeAccountDeviceCount: accountSync.activeCount,
+          }
+        : {}),
     }
   }
 
   let endpoint: string | null = null
   try {
-    const reg = await navigator.serviceWorker.getRegistration('/sw-push.js')
+    const reg =
+      (await navigator.serviceWorker.getRegistration('/sw-push.js')) ||
+      (await navigator.serviceWorker.getRegistration('/'))
     const sub = reg ? await reg.pushManager.getSubscription() : null
     endpoint = sub?.endpoint || null
   } catch {
@@ -88,24 +139,15 @@ export async function getBrowserPushState(options?: {
   }
 
   let serverLinked: boolean | undefined = undefined
-  if (endpoint && options?.verifyServerSync) {
-    try {
-      await ensureFreshTabletAuth(false).catch(() => null)
-      const checkRes = await fetch('/api/push/subscribe', {
-        headers: getTabletNoCacheHeaders(),
-        cache: 'no-store',
-        signal: AbortSignal.timeout(8_000),
-      })
-      if (checkRes.ok) {
-        const checkJson = await checkRes.json().catch(() => null)
-        const subs = Array.isArray(checkJson?.subscriptions) ? checkJson.subscriptions : []
-        serverLinked = subs.some(
-          (s: { endpoint?: string; is_active?: boolean }) =>
-            String(s?.endpoint || '').trim() === endpoint && s?.is_active !== false
-        )
-      }
-    } catch {
-      // Ante micro-corte transitorio de red, conservar estado local del navegador sin bloquear UI
+  let hasAnyActiveAccountSubscription: boolean | undefined = undefined
+  let activeAccountDeviceCount: number | undefined = undefined
+
+  if (options?.verifyServerSync) {
+    const accountSync = await fetchAccountPushSubscriptions()
+    if (accountSync.checked) {
+      hasAnyActiveAccountSubscription = accountSync.activeCount > 0
+      activeAccountDeviceCount = accountSync.activeCount
+      serverLinked = Boolean(endpoint) && accountSync.activeEndpoints.includes(endpoint!)
     }
   }
 
@@ -118,6 +160,8 @@ export async function getBrowserPushState(options?: {
     subscribed: Boolean(endpoint) && (serverLinked === undefined ? true : serverLinked),
     endpoint,
     serverLinked,
+    hasAnyActiveAccountSubscription,
+    activeAccountDeviceCount,
   }
 }
 
