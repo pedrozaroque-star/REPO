@@ -1186,15 +1186,15 @@ function SalesPageContent() {
                         }
                     />
 
-                    {/* Warm Heritage Unified Filter Bar */}
+                    {/* Warm Heritage Unified Filter Bar (Ruler-aligned 3-row layout on mobile, 1 row on desktop) */}
                     <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 p-3 shadow-xs relative z-30">
                         <div className="flex flex-wrap items-center gap-2">
-                            {/* Date Nav + DateRangeFilter (Heritage Variant) */}
-                            <div className="flex items-center gap-1 min-w-0 max-w-full">
+                            {/* Row 1 on mobile: Symmetrical edge-to-edge Date Stepper + DateRangeFilter */}
+                            <div className="flex items-center gap-1.5 w-full md:w-auto min-w-0 max-w-full">
                                 <button
                                     type="button"
                                     onClick={() => shiftDate(-1)}
-                                    className="p-2 text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors cursor-pointer shrink-0"
+                                    className="h-[44px] w-10 md:h-9 md:w-9 flex items-center justify-center text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors cursor-pointer shrink-0"
                                     title={t('sales.prev_day')}
                                 >
                                     <ChevronLeft className="w-4 h-4" />
@@ -1204,6 +1204,8 @@ function SalesPageContent() {
                                     startDate={startDate}
                                     endDate={endDate}
                                     variant="heritage"
+                                    fullWidthMobile
+                                    className="flex-1 min-w-0 md:flex-none"
                                     onChange={(p, s, e) => {
                                         setPeriod(p as any)
                                         setStartDate(s)
@@ -1217,20 +1219,20 @@ function SalesPageContent() {
                                     type="button"
                                     onClick={() => shiftDate(1)}
                                     disabled={isTodayOrFuture}
-                                    className="p-2 text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                                    className="h-[44px] w-10 md:h-9 md:w-9 flex items-center justify-center text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
                                     title={t('sales.next_day')}
                                 >
                                     <ChevronRight className="w-4 h-4" />
                                 </button>
                             </div>
 
-                            {/* Store Filter (Clean alphabetical A–Z; full width on narrow mobile to prevent truncation) */}
+                            {/* Row 2 on mobile: Full-width Store Filter (A–Z, zero truncation) */}
                             {storeList.length > 0 && (
                                 <div className="relative min-w-0 w-full sm:w-auto sm:flex-none">
                                     <select
                                         value={selectedStore}
                                         onChange={(e) => setSelectedStore(e.target.value)}
-                                        className={`appearance-none pl-8 pr-8 py-2 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:min-w-[180px] sm:w-auto ${
+                                        className={`appearance-none h-10 md:h-9 pl-8 pr-8 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:min-w-[180px] sm:w-auto ${
                                             selectedStore !== 'all'
                                                 ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
                                                 : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
@@ -1277,12 +1279,12 @@ function SalesPageContent() {
                                     { value: '0', label: t('sales.day_filter.sunday') },
                                 ]
                                 return (
-                                    <div className="relative min-w-0 w-full sm:w-auto sm:flex-none">
+                                    <div className={`relative min-w-0 ${isMultiDay ? 'flex-1 sm:flex-none' : 'hidden sm:block sm:flex-none'}`}>
                                         <select
                                             value={dayOfWeekFilter === null ? 'all' : String(dayOfWeekFilter)}
                                             onChange={(e) => setDayOfWeekFilter(e.target.value === 'all' ? null : Number(e.target.value))}
                                             disabled={!isMultiDay}
-                                            className={`appearance-none pl-8 pr-8 py-2 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:w-auto ${
+                                            className={`appearance-none h-10 md:h-9 pl-7 sm:pl-8 pr-6 sm:pr-8 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:w-auto ${
                                                 !isMultiDay
                                                     ? 'bg-[#FAF8F4] dark:bg-stone-950 text-stone-400 dark:text-stone-600 border-[#E7E2D8] dark:border-stone-800 opacity-55 cursor-not-allowed'
                                                     : dayOfWeekFilter !== null
@@ -1295,19 +1297,19 @@ function SalesPageContent() {
                                                 <option key={d.value} value={d.value} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{d.label}</option>
                                             ))}
                                         </select>
-                                        <CalendarDays size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${dayOfWeekFilter !== null && isMultiDay ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
-                                        <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
+                                        <CalendarDays size={14} className={`absolute left-2 sm:left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${dayOfWeekFilter !== null && isMultiDay ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                        <ChevronDown size={14} className="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
                                     </div>
                                 )
                             })()}
 
-                            {/* Time Comparison Filter (Brand Crimson when active — zero fuchsia!) */}
-                            <div className="flex flex-wrap items-center gap-1.5 min-w-0 w-full sm:w-auto">
+                            {/* Time Comparison Filter (shares Row 3 cleanly with Intelligence v3.1 on single day, or with Day-of-Week on multi-day) */}
+                            <div className={`flex flex-wrap items-center gap-1.5 min-w-0 ${timeFilter === 'custom' ? 'w-full sm:w-auto' : 'flex-1 sm:flex-none'}`}>
                                 <div className="relative flex-1 sm:flex-none min-w-0">
                                     <select
                                         value={timeFilter}
                                         onChange={(e) => setTimeFilter(e.target.value)}
-                                        className={`appearance-none pl-8 pr-8 py-2 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:w-auto ${
+                                        className={`appearance-none h-10 md:h-9 pl-7 sm:pl-8 pr-6 sm:pr-8 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:w-auto ${
                                             timeFilter !== 'all'
                                                 ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
                                                 : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
@@ -1320,8 +1322,8 @@ function SalesPageContent() {
                                         <option value="23-6" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.late_night')}</option>
                                         <option value="custom" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.custom')}</option>
                                     </select>
-                                    <Clock size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${timeFilter !== 'all' ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
-                                    <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
+                                    <Clock size={14} className={`absolute left-2 sm:left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${timeFilter !== 'all' ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                    <ChevronDown size={14} className="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
                                 </div>
                                 {timeFilter === 'custom' && (
                                     <div className="flex items-center gap-1">
@@ -1365,7 +1367,7 @@ function SalesPageContent() {
                                 <button
                                     type="button"
                                     onClick={() => setShowMobileFormula(prev => !prev)}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                                    className={`inline-flex items-center justify-center gap-1.5 h-10 md:h-9 px-2.5 sm:px-3 rounded-xl border text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${(startDate !== endDate || timeFilter === 'custom') ? 'w-full sm:w-auto' : ''} ${
                                         showMobileFormula
                                             ? 'bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border-[#EAD9B0] dark:border-amber-800/60'
                                             : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300 border-[#D6CFC2] dark:border-stone-700'
@@ -1373,7 +1375,7 @@ function SalesPageContent() {
                                 >
                                     <TrendingUp size={13} className="text-[#C98A1A] shrink-0" />
                                     <span>{t('sales.suite.ai_formula_btn')}</span>
-                                    <ChevronDown size={13} className={`transition-transform ${showMobileFormula ? 'rotate-180' : ''}`} />
+                                    <ChevronDown size={12} className={`transition-transform shrink-0 ${showMobileFormula ? 'rotate-180' : ''}`} />
                                 </button>
                             )}
                         </div>

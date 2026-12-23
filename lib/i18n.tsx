@@ -1417,7 +1417,7 @@ export const dictionaries: Record<Language, Dictionary> = {
                 goal_label: 'Meta',
                 pace_bar_label: 'Avance del periodo',
                 live_short: 'En Vivo',
-                ai_formula_btn: 'Proyección Intelligence v3.1',
+                ai_formula_btn: 'Intelligence v3.1',
                 active_badge: 'Activa'
             },
             sort_by: 'Ordenar:',
@@ -15499,7 +15499,7 @@ export const dictionaries: Record<Language, Dictionary> = {
                 goal_label: 'Goal',
                 pace_bar_label: 'Period progress',
                 live_short: 'Live',
-                ai_formula_btn: 'Intelligence v3.1 Forecast',
+                ai_formula_btn: 'Intelligence v3.1',
                 active_badge: 'Active'
             },
             sort_by: 'Sort:',
