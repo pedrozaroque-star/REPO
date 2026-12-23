@@ -55,6 +55,8 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   ask_meat_and_tier_en: 'Sure, which meat would you like, and Regular or Super?',
   silence_nudge_es: 'Tómese su tiempo, cuando guste aquí le escucho.',
   silence_nudge_en: "Take your time, I'm right here whenever you're ready.",
+  silence_nudge_final_es: '¿Todavía está ahí? Cuando esté listo, dígame su orden por favor.',
+  silence_nudge_final_en: "Are you still there? Whenever you're ready, just go ahead with your order.",
   handoff_es: 'Permítame un segundito, enseguida le atiende mi compañera.',
   handoff_en: 'One quick second, a team member will be right with you.',
   repeat_es: 'Disculpe, no le escuché bien por el ruido, ¿me lo repite por favor?',
@@ -111,6 +113,8 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   ask_meat_and_tier_en: 'en',
   silence_nudge_es: 'es',
   silence_nudge_en: 'en',
+  silence_nudge_final_es: 'es',
+  silence_nudge_final_en: 'en',
   handoff_es: 'es',
   handoff_en: 'en',
   repeat_es: 'es',
@@ -169,7 +173,7 @@ const MIN_VALID_CLIP_BYTES = 4_800 // >= 100 ms @ 24 kHz PCM16 mono
 const PRE_VERIFY_FLASH_BYTES = 15_360 // 0.32 s @ 24 kHz PCM16 mono (~75 ms wall-clock en SSE)
 const PRE_VERIFY_LITE_BYTES = 38_400 // 0.80 s estrictos en lite-tts
 const MAX_PRE_VERIFY_BYTES = 48_000 // 1.00 s techo anti-silencio inicial
-const MIN_FEMALE_PITCH_HZ = 148
+const MIN_FEMALE_PITCH_HZ = 134 // v1.5.6: evita rechazos falsos en 137–141 Hz de Kore (lowMaleRatio < 0.36 sigue frenando voz masculina < 135 Hz)
 const MAX_DYNAMIC_RAM_CLIPS = 1_000
 const MAX_DYNAMIC_DISK_CLIPS = 180
 const MAX_VAULT_DISK_CLIPS = 5_000

@@ -77,6 +77,7 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'Lemonade',
   'Iced Tea',
   'flan',
+  'flanes',
   'cheesecake',
   // Modificadores, hielo (#1 nota real), salsas y acompañamientos
   'frijoles de la olla',

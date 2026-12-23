@@ -4562,7 +4562,8 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
       continue
     }
     if (/^queso on the chips$/.test(mNorm)) {
-      pushUnique(withParts, lang === 'en' ? 'cheese on the chips' : 'el queso arriba')
+      // Regla dueño (2026-12-22): el queso arriba en Super Nachos es el default requerido de Toast;
+      // se conserva en el ticket pero NO se lee en voz alta (solo se anuncia "con el queso aparte").
       continue
     }
     if (/^corn tortillas?$/.test(mNorm)) {

@@ -50,6 +50,7 @@ import { KoreVoiceSynth } from './voice-synth'
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
 const SILENCE_NUDGE_MS = 28_000
+const SILENCE_NUDGE_FINAL_MS = 22_000
 
 function computeSpeakingWatchdogMs(replyText?: string): number {
   const len = typeof replyText === 'string' ? replyText.length : 0
@@ -58,7 +59,7 @@ function computeSpeakingWatchdogMs(replyText?: string): number {
 
 /** Frases cortas de cortesía/despedida o ruido que JAMÁS deben reabrir la sesión tras confirmar si el auto quedó en cola. */
 const POST_CONFIRM_COURTESY_RE =
-  /^(?:(?:ok|okay|okey|si|sí|yes|yeah|yep|alright|all\s+right|perfect|perfecto|gracias|muchas\s+gracias|thank\s+you|thanks|bye|adi[oó]s|bueno|sale|órale|orale|cool|awesome|great|mami|miss|ma'?am|bro|amigo|señorita|se[ñn]or)\s*[,!.?]*\s*)+$/i
+  /^(?:(?:ok|okay|okey|si|sí|yes|yeah|yep|alright|all\s+right|perfect|perfecto|gracias|muchas\s+gracias|thank\s+you|thanks|have\s+a\s+(?:good|great|nice)\s+(?:one|day|night)|you\s+too|igualmente|bye|adi[oó]s|hasta\s+luego|bueno|sale|órale|orale|cool|awesome|great|mami|miss|ma'?am|bro|amigo|señorita|se[ñn]or)\s*[,!.?]*\s*)+$/i
 
 function resolveLaneGeminiKey(cfg: KoreNativeConfig, lane: KoreLaneNum): string {
   const pool = (cfg.geminiApiKeys || []).filter((k) => Boolean(k && k.trim()))
@@ -233,8 +234,10 @@ export class KoreLaneRunner {
   private speakingDrainResolvers: Array<() => void> = []
   private pendingClose: { epoch: number; utteranceId: string | null; outcome: 'confirmed' | 'cancelled' } | null = null
   private postConfirmGraceTimer: ReturnType<typeof setTimeout> | null = null
+  /** v1.5.6: tras confirmar y mandar a ventanilla, si el auto sigue en el loop (DSR=true), mantener sesión/mic abierto para reabrir si pide agregar algo más. */
+  private orderConfirmedAwaitingDeparture = false
   private silenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
-  private silenceNudgeSent = false
+  private silenceNudgeCount = 0
   private pendingSilenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
   private lastPendingNudgedAskedAtMs = 0
   private hardwareTakeover = false
@@ -313,10 +316,15 @@ export class KoreLaneRunner {
         this.emitSnapshot('live')
         return
       }
-      // Si el auto ya confirmó su orden y quedó en fila, ignorar cortesías/ruidos breves durante la ventana de gracia
-      if (this.postConfirmGraceTimer && POST_CONFIRM_COURTESY_RE.test(text.trim())) {
-        log(`[Lane ${this.lane}] Post-confirm courtesy ignored in queue: "${text}" (keeping mic closed)`)
+      // Si el auto ya confirmó su orden y sigue en la línea (DSR=true o ventana de gracia), ignorar cortesías/despedidas en silencio
+      if ((this.orderConfirmedAwaitingDeparture || this.postConfirmGraceTimer) && POST_CONFIRM_COURTESY_RE.test(text.trim())) {
+        log(`[Lane ${this.lane}] Post-confirm courtesy ignored while awaiting departure: "${text}" (keeping mic silently open)`)
         return
+      }
+      if (this.orderConfirmedAwaitingDeparture && this.brain.order.status === 'confirmed') {
+        log(`[Lane ${this.lane}] REOPENING confirmed order while car still on loop -> customer said: "${text}"`)
+        this.orderConfirmedAwaitingDeparture = false
+        this.brain.order = { ...this.brain.order, status: 'building' }
       }
       this.cancelPendingClose()
       const turnEpoch = this.sessionEpoch
@@ -338,6 +346,7 @@ export class KoreLaneRunner {
         !this.voice ||
         this.koreSpeaking ||
         this.isCashierTakeoverActive() ||
+        this.orderConfirmedAwaitingDeparture ||
         this.postConfirmGraceTimer ||
         Date.now() - this.lastUnheardReplyAtMs < 9_000
       ) {
@@ -352,6 +361,7 @@ export class KoreLaneRunner {
             this.sessionEpoch !== turnEpoch ||
             this.koreSpeaking ||
             this.isCashierTakeoverActive() ||
+            this.orderConfirmedAwaitingDeparture ||
             this.postConfirmGraceTimer ||
             this.transcriber.isSpeechActiveRecently(1_200) ||
             Date.now() - this.lastUnheardReplyAtMs < 9_000 ||
@@ -566,7 +576,9 @@ export class KoreLaneRunner {
 
   private armSilenceNudge(expectedEpoch: number): void {
     this.clearSilenceNudge()
-    if (this.silenceNudgeSent || this.cfg.mode !== 'live' || !this.voice) return
+    if (this.silenceNudgeCount >= 2 || this.cfg.mode !== 'live' || !this.voice) return
+    const isFinalNudge = this.silenceNudgeCount === 1
+    const delayMs = isFinalNudge ? SILENCE_NUDGE_FINAL_MS : SILENCE_NUDGE_MS
     this.silenceNudgeTimer = setTimeout(() => {
       this.silenceNudgeTimer = null
       if (
@@ -574,7 +586,7 @@ export class KoreLaneRunner {
         this.sessionEpoch !== expectedEpoch ||
         this.isCashierTakeoverActive() ||
         this.koreSpeaking ||
-        this.silenceNudgeSent
+        this.silenceNudgeCount >= 2
       ) {
         return
       }
@@ -582,11 +594,16 @@ export class KoreLaneRunner {
       if (hasHumanTurn || this.brain.order.lines.length > 0) return
       // Guardia anti-mutilación de Turno 1 (#728): jamás disparar ni mutear si el cliente acaba de empezar a hablar
       if (this.transcriber.isSpeechActiveRecently(2_500)) {
-        log(`[Lane ${this.lane}] Silence nudge skipped — active/recent customer speech detected`)
+        log(`[Lane ${this.lane}] Silence nudge #${this.silenceNudgeCount + 1} skipped — active/recent customer speech detected`)
         return
       }
-      this.silenceNudgeSent = true
-      const nudgeText = 'Tómese su tiempo, cuando guste aquí le escucho.'
+      const nudgeNumber = ++this.silenceNudgeCount
+      const isSecondPrompt = nudgeNumber === 1
+      const nudgeText = isSecondPrompt
+        ? 'Tómese su tiempo, cuando guste aquí le escucho.'
+        : '¿Todavía está ahí? Cuando esté listo, dígame su orden por favor.'
+      const nudgeClipKey = isSecondPrompt ? 'silence_nudge_es' : 'silence_nudge_final_es'
+      log(`[Lane ${this.lane}] Silence nudge #${nudgeNumber} (${nudgeNumber === 1 ? '2nd' : '3rd'} overall, after ${delayMs}ms) -> "${nudgeText}"`)
       this.processingQueue = this.processingQueue
         .then(async () => {
           if (
@@ -598,7 +615,7 @@ export class KoreLaneRunner {
           ) {
             return
           }
-          const uttId = this.nextUtteranceId('nudge')
+          const uttId = this.nextUtteranceId(isSecondPrompt ? 'nudge' : 'nudge-final')
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(nudgeText))
           this.brain.history.push({
             id: `k-nudge-${Date.now()}`,
@@ -610,7 +627,7 @@ export class KoreLaneRunner {
           })
           this.emitSnapshot('live')
           const sp = await this.voice.speak(this.lane, nudgeText, {
-            clipKey: 'silence_nudge_es',
+            clipKey: nudgeClipKey,
             utteranceId: uttId,
             lang: 'es',
           })
@@ -618,10 +635,23 @@ export class KoreLaneRunner {
           if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
             this.clearSpeakingAndUnmute('nudge_done')
             this.emitSnapshot('live')
+          } else if (isSecondPrompt) {
+            await this.waitForCurrentPlaybackDrain(8_000)
+          }
+          // #1088: Tras la 2ª llamada (nudge #1), programar una 3ª ocasión (+22 s) si el cliente sigue en silencio.
+          if (
+            isSecondPrompt &&
+            this.sessionActive &&
+            this.sessionEpoch === expectedEpoch &&
+            !this.isCashierTakeoverActive() &&
+            !this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') &&
+            this.brain.order.lines.length === 0
+          ) {
+            this.armSilenceNudge(expectedEpoch)
           }
         })
         .catch(() => this.clearSpeakingAndUnmute('nudge_err'))
-    }, SILENCE_NUDGE_MS)
+    }, delayMs)
   }
 
   private cancelPendingClose(): void {
@@ -712,6 +742,15 @@ export class KoreLaneRunner {
     if (pc.utteranceId && completedUtteranceId && pc.utteranceId !== completedUtteranceId) return
 
     this.cancelPendingClose()
+    if (pc.outcome === 'confirmed' && this.carPresent) {
+      // v1.5.6: Línea sigue abierta (DSR=true) -> NO cerrar micrófono ni bloquear la orden.
+      // La orden ya está confirmada (verde en tableta); si el cliente agrega algo más se reabre en el mismo ticket.
+      // Se sella y guarda definitivamente en BD al detectar CAR DEPARTED (DSR=false).
+      this.orderConfirmedAwaitingDeparture = true
+      this.clearSilenceNudge()
+      log(`[Lane ${this.lane}] Order confirmed -> staying silently open for add-ons until CAR DEPARTED (DSR=false)`)
+      return
+    }
     const graceMs = pc.outcome === 'cancelled' ? 400 : POST_CONFIRM_GRACE_MS
     log(`[Lane ${this.lane}] Playback finished -> closing session in ${graceMs}ms unless customer speaks (${pc.outcome})`)
     this.postConfirmGraceTimer = setTimeout(() => {
@@ -879,7 +918,7 @@ export class KoreLaneRunner {
 
   public async onCarArrived(): Promise<void> {
     this.clearSilenceNudge()
-    this.silenceNudgeSent = false
+    this.silenceNudgeCount = 0
     this.lastPendingNudgedAskedAtMs = 0
     this.cancelPendingClose()
     const myEpoch = ++this.sessionEpoch
@@ -891,6 +930,7 @@ export class KoreLaneRunner {
 
     this.brain.resetForNewCar()
     this.tabletSync.bumpResetKey()
+    this.orderConfirmedAwaitingDeparture = false
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
@@ -1088,6 +1128,10 @@ export class KoreLaneRunner {
           outcome: closeOutcome,
         }
         log(`[Lane ${this.lane}] Deferred session close until PLAYBACK_DONE (${spokenUtteranceId})`)
+      } else if (closeOutcome === 'confirmed' && this.carPresent) {
+        this.orderConfirmedAwaitingDeparture = true
+        this.clearSilenceNudge()
+        log(`[Lane ${this.lane}] Order confirmed (no TTS wait) -> staying silently open until CAR DEPARTED`)
       } else {
         log(`[Lane ${this.lane}] Session closing (${res.closeReason})`)
         await this.finalizeSession(closeOutcome, turnEpoch)
@@ -1098,6 +1142,7 @@ export class KoreLaneRunner {
   public async onCarDeparted(): Promise<void> {
     log(`[Lane ${this.lane}] === CAR DEPARTED ===`)
     this.manualSessionActive = false
+    this.orderConfirmedAwaitingDeparture = false
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
