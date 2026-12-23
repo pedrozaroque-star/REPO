@@ -49,6 +49,15 @@
  *   * Cero `SELECT *` en `dt_orders`, `dt_halfhour_stats` y `sales_daily_cache`; paginación con `.order('id')` + `MAX_PAGES`.
  *   * `AbortSignal.timeout(20_000..25_000)` + tope `MAX_429_RETRIES = 4` en Toast API y presupuesto de tiempo (`deadlineMs`).
  *   * `UPSERT` atómico primero seguido de poda selectiva de huérfanos (cero `DELETE` + `INSERT` destructivo ante fallos de red).
+ * - **Blindaje Backfill / Descuentos / Reembolsos (2026-12-23)**:
+ *   * `orders.length === 0` NUNCA borra filas ya existentes en `dt_orders` o `dt_halfhour_stats` (log warning + fail-closed).
+ *   * `appliedDiscounts` lee `d.discountAmount ?? d.amount`, omite `processingState === 'VOID'`, y **SOLO** resta si
+ *     `checkItemNetSum - check.amount > 0.01` (jamás doble-resta descuentos prorrateados por Toast como Employee 50%,
+ *     ej. `-$133.63/día` detectado en canary `#6 LA Central` `2026-12-21`).
+ *   * Replica ajuste de `unlinkedRefunds` (`payments.refundAmount` > `checkItemRefunds + 0.01`, igual a `lib/toast-api.ts`)
+ *     y alinea `if (check.voided || check.deleted) continue` en el cálculo de duración KDS.
+ *   * `syncDriveThruData` soporta `storeIdFilter`, `dryRun` y retorna `summaryByStore` para backfill seguro 1 tienda-día/vez.
+ *   * *(Nota pendiente: `lib/toast-api.ts:919` también lee `d.amount` sin guardia `discountAmount`; no modificado aquí).*
  */
 
 import { getAuthToken } from '@/lib/toast-api'
@@ -424,7 +433,8 @@ export function computeDriveThruOrderNetSales(order: any): number {
         const sels = Array.isArray(check.selections) ? check.selections : []
         const hasPricedSelections = sels.some((s: any) => !s?.voided && typeof s?.price === 'number')
         if (hasPricedSelections) {
-            let checkNet = 0
+            let checkItemNetSum = 0
+            let checkItemRefunds = 0
             for (const sel of sels) {
                 if (sel?.voided) continue
                 const isGiftCard = Boolean(sel?.toastGiftCard) || String(sel?.displayName || '').toLowerCase().includes('gift card')
@@ -436,16 +446,40 @@ export function computeDriveThruOrderNetSales(order: any): number {
                     const selTax = Number(sel?.tax ?? 0)
                     if (Number.isFinite(selTax)) itemPrice -= selTax
                 }
+                checkItemNetSum += itemPrice
                 const itemRefund = Number(sel?.refundDetails?.refundAmount ?? 0)
-                if (Number.isFinite(itemRefund) && itemRefund > 0) itemPrice -= itemRefund
-                checkNet += itemPrice
+                if (Number.isFinite(itemRefund) && itemRefund > 0) checkItemRefunds += itemRefund
             }
-            if (Array.isArray(check.appliedDiscounts)) {
+            let checkNet = checkItemNetSum - checkItemRefunds
+
+            // Candado 2 (2026-12-23): Toast CA ya prorratea `appliedDiscounts` dentro de `sel.price`.
+            // Leer `discountAmount ?? amount`, ignorar VOID, y SOLO restar si `checkItemNetSum - check.amount > 0.01`.
+            const checkAmountNum = Number(check?.amount)
+            if (Number.isFinite(checkAmountNum) && checkItemNetSum - checkAmountNum > 0.01 && Array.isArray(check.appliedDiscounts)) {
+                let checkLevelDisc = 0
                 for (const d of check.appliedDiscounts) {
-                    const dAmt = Number(d?.amount ?? 0)
-                    if (Number.isFinite(dAmt)) checkNet -= dAmt
+                    if (String(d?.processingState || '').toUpperCase() === 'VOID') continue
+                    const dAmt = Number(d?.discountAmount ?? d?.amount ?? 0)
+                    if (Number.isFinite(dAmt) && dAmt > 0) checkLevelDisc += dAmt
+                }
+                if (checkLevelDisc > 0) {
+                    checkNet -= Math.min(checkLevelDisc, checkItemNetSum - checkAmountNum)
                 }
             }
+
+            // Candado 3 (2026-12-23): Reembolsos de pago no ligados a ítems (unlinkedRefunds, igual que lib/toast-api.ts).
+            let paymentRefunds = 0
+            if (Array.isArray(check.payments)) {
+                for (const p of check.payments) {
+                    if (p?.voided || String(p?.paymentStatus || '').toUpperCase() === 'VOIDED') continue
+                    const pr = Number(p?.refundAmount ?? 0)
+                    if (Number.isFinite(pr) && pr > 0) paymentRefunds += pr
+                }
+            }
+            if (paymentRefunds > checkItemRefunds + 0.01) {
+                checkNet -= paymentRefunds - checkItemRefunds
+            }
+
             netSales += checkNet
         } else {
             const amount = Number(check?.amount ?? 0)
@@ -511,6 +545,11 @@ async function fetchDriveThruOrdersInternal(
         'checks.amount',
         'checks.taxAmount',
         'checks.appliedDiscounts.amount',
+        'checks.appliedDiscounts.discountAmount',
+        'checks.appliedDiscounts.processingState',
+        'checks.payments.refundAmount',
+        'checks.payments.voided',
+        'checks.payments.paymentStatus',
         'checks.selections.createdDate',
         'checks.selections.modifiedDate',
         'checks.selections.voided',
@@ -583,7 +622,7 @@ async function fetchDriveThruOrdersInternal(
                 const selections: any[] = []
                 if (order.checks && Array.isArray(order.checks)) {
                     for (const check of order.checks) {
-                        if (check.voided) continue
+                        if (check.voided || check.deleted) continue
                         if (check.selections && Array.isArray(check.selections)) {
                             for (const sel of check.selections) {
                                 if (sel.voided) continue
@@ -846,19 +885,51 @@ export async function getDTStores(): Promise<{ store_id: string; store_name: str
  * @param businessDate - Date in YYYY-MM-DD format
  * @returns Summary: { stored: orders upserted, stats: stats rows upserted, errors: error messages }
  */
+export interface SyncDriveThruStoreSummary {
+    store_id: string
+    store_name: string
+    orderCount: number
+    statsCount: number
+    ordersNetSales: number
+    statsTotalSales: number
+    skippedEmptyDelete?: boolean
+    dryRun?: boolean
+}
+
 export async function syncDriveThruData(
     businessDate: string,
-    options?: { deadlineMs?: number }
-): Promise<{ stored: number; stats: number; errors: string[] }> {
+    options?: {
+        deadlineMs?: number
+        /** Filtro opcional por GUID externo de Toast para sincronizar 1 sola tienda (ej. backfill secuencial). */
+        storeIdFilter?: string
+        /** Si `true`, consulta Toast y calcula totales/franjas sin escribir ni borrar nada en Supabase. */
+        dryRun?: boolean
+        /** Pausa opcional entre tiendas en ms (default 1000). */
+        delayBetweenStoresMs?: number
+    }
+): Promise<{ stored: number; stats: number; errors: string[]; summaryByStore: SyncDriveThruStoreSummary[] }> {
     const supabase = getServerSupabase()
-    const dtStores = await getDTStores()
+    const allDtStores = await getDTStores()
+    const dtStores = options?.storeIdFilter
+        ? allDtStores.filter(s => s.store_id === options.storeIdFilter)
+        : allDtStores
     const deadlineMs = options?.deadlineMs ?? (Date.now() + 250_000)
+    const dryRun = Boolean(options?.dryRun)
+    const delayMs = options?.delayBetweenStoresMs ?? 1000
 
     let totalStored = 0
     let totalStats = 0
     const errors: string[] = []
+    const summaryByStore: SyncDriveThruStoreSummary[] = []
 
-    console.log(`[DT-SYNC] Starting sync for ${businessDate} across ${dtStores.length} stores`)
+    if (options?.storeIdFilter && dtStores.length === 0) {
+        const msg = `storeIdFilter=${options.storeIdFilter} did not match any active DT store`
+        console.warn(`[DT-SYNC] ${msg}`)
+        errors.push(msg)
+        return { stored: 0, stats: 0, errors, summaryByStore }
+    }
+
+    console.log(`[DT-SYNC] Starting ${dryRun ? 'DRY-RUN ' : ''}sync for ${businessDate} across ${dtStores.length} stores`)
 
     for (let i = 0; i < dtStores.length; i++) {
         if (Date.now() >= deadlineMs) {
@@ -880,25 +951,87 @@ export async function syncDriveThruData(
                 console.warn(`[DT-SYNC] ${msg}`)
                 errors.push(msg)
                 if (i < dtStores.length - 1) {
-                    await new Promise(r => setTimeout(r, 1000))
+                    await new Promise(r => setTimeout(r, delayMs))
                 }
                 continue
             }
 
             if (orders.length === 0) {
-                await supabase.from('dt_orders').delete().eq('store_id', store_id).eq('business_date', businessDate)
-                await supabase.from('dt_halfhour_stats').delete().eq('store_id', store_id).eq('business_date', businessDate)
-                console.log(`[DT-SYNC] ${store_name}: 0 valid DT orders on clean fetch, cleaned up stale entries`)
+                // Candado 1 (2026-12-23): JAMÁS borrar filas ya existentes ante un `200 []` sospechoso de Toast.
+                const { data: hasOrders, error: ordChkErr } = await supabase
+                    .from('dt_orders')
+                    .select('id')
+                    .eq('store_id', store_id)
+                    .eq('business_date', businessDate)
+                    .limit(1)
+                const { data: hasStats, error: stChkErr } = await supabase
+                    .from('dt_halfhour_stats')
+                    .select('id')
+                    .eq('store_id', store_id)
+                    .eq('business_date', businessDate)
+                    .limit(1)
+                const existingFound = Boolean(ordChkErr || stChkErr || (hasOrders && hasOrders.length > 0) || (hasStats && hasStats.length > 0))
+                if (existingFound) {
+                    const msg = `${store_name}: Toast returned 0 DT orders for ${businessDate}, preserving existing DB rows (skipEmptyDelete guard)`
+                    console.warn(`[DT-SYNC] ${msg}`)
+                    errors.push(msg)
+                    summaryByStore.push({
+                        store_id,
+                        store_name,
+                        orderCount: 0,
+                        statsCount: 0,
+                        ordersNetSales: 0,
+                        statsTotalSales: 0,
+                        skippedEmptyDelete: true,
+                        dryRun
+                    })
+                } else {
+                    console.log(`[DT-SYNC] ${store_name}: 0 valid DT orders on clean fetch (no existing DB rows)`)
+                    summaryByStore.push({
+                        store_id,
+                        store_name,
+                        orderCount: 0,
+                        statsCount: 0,
+                        ordersNetSales: 0,
+                        statsTotalSales: 0,
+                        dryRun
+                    })
+                }
                 if (i < dtStores.length - 1) {
-                    await new Promise(r => setTimeout(r, 1000))
+                    await new Promise(r => setTimeout(r, delayMs))
                 }
                 continue
             }
 
-            // --- 2. Atomic UPSERT FIRST into dt_orders (deduplicated by order_guid, chunked <= 250) ---
+            // --- 2. Deduplicate & compute summary ---
             const dedupMap = new Map<string, DTOrder>()
             for (const o of orders) dedupMap.set(o.order_guid, o)
-            const orderRows = Array.from(dedupMap.values()).map(o => ({
+            const dedupOrders = Array.from(dedupMap.values())
+            const halfHourStats = aggregateHalfHourStats(dedupOrders, store_id, store_name, businessDate)
+            const ordersNetSales = Math.round(dedupOrders.reduce((s, o) => s + Number(o.net_sales || 0), 0) * 100) / 100
+            const statsTotalSales = Math.round(halfHourStats.reduce((s, st) => s + Number(st.total_sales || 0), 0) * 100) / 100
+
+            if (dryRun) {
+                totalStored += dedupOrders.length
+                totalStats += halfHourStats.length
+                summaryByStore.push({
+                    store_id,
+                    store_name,
+                    orderCount: dedupOrders.length,
+                    statsCount: halfHourStats.length,
+                    ordersNetSales,
+                    statsTotalSales,
+                    dryRun: true
+                })
+                console.log(`[DT-SYNC] [DRY-RUN] ${store_name}: ${dedupOrders.length} orders ($${ordersNetSales.toFixed(2)}), ${halfHourStats.length} stats ($${statsTotalSales.toFixed(2)})`)
+                if (i < dtStores.length - 1) {
+                    await new Promise(r => setTimeout(r, delayMs))
+                }
+                continue
+            }
+
+            // --- 3. Atomic UPSERT FIRST into dt_orders (chunked <= 250) ---
+            const orderRows = dedupOrders.map(o => ({
                 store_id: o.store_id,
                 store_name: o.store_name,
                 business_date: o.business_date,
@@ -948,9 +1081,7 @@ export async function syncDriveThruData(
                 }
             }
 
-            // --- 3. Aggregate and atomic UPSERT FIRST into dt_halfhour_stats ---
-            const halfHourStats = aggregateHalfHourStats(Array.from(dedupMap.values()), store_id, store_name, businessDate)
-
+            // --- 4. Atomic UPSERT FIRST into dt_halfhour_stats ---
             if (halfHourStats.length > 0) {
                 const statsRows = halfHourStats.map(s => ({
                     store_id: s.store_id,
@@ -997,20 +1128,30 @@ export async function syncDriveThruData(
                     }
                 }
             }
+
+            summaryByStore.push({
+                store_id,
+                store_name,
+                orderCount: dedupOrders.length,
+                statsCount: halfHourStats.length,
+                ordersNetSales,
+                statsTotalSales,
+                dryRun: false
+            })
         } catch (err: any) {
             const msg = `${store_name}: unexpected error — ${err.message}`
             console.error(`[DT-SYNC] ${msg}`)
             errors.push(msg)
         }
 
-        // Wait 1s between stores to avoid rate limiting
+        // Wait between stores to avoid rate limiting
         if (i < dtStores.length - 1) {
-            await new Promise(r => setTimeout(r, 1000))
+            await new Promise(r => setTimeout(r, delayMs))
         }
     }
 
-    console.log(`[DT-SYNC] Sync complete for ${businessDate}: ${totalStored} orders, ${totalStats} stats, ${errors.length} errors`)
-    return { stored: totalStored, stats: totalStats, errors }
+    console.log(`[DT-SYNC] ${dryRun ? 'DRY-RUN ' : ''}Sync complete for ${businessDate}: ${totalStored} orders, ${totalStats} stats, ${errors.length} errors`)
+    return { stored: totalStored, stats: totalStats, errors, summaryByStore }
 }
 
 // ============================================================================
