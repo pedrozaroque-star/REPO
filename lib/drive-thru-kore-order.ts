@@ -518,11 +518,74 @@ export interface KoreOrderTotals {
   subtotalCents: number
   taxCents: number
   totalCents: number
+  /** Descuento automático aplicado en centavos (ej. Taco Tuesday -$0.30/taco regular). */
+  discountCents?: number
   /** Suma de cantidades de todas las líneas. */
   itemCount: number
   lineCount: number
   /** Tasa efectivamente aplicada tras sanear la entrada (0 si fue inválida). */
   taxRatePct: number
+}
+
+export interface ComputeKoreTotalsOptions {
+  /** Aplica descuento automático de Taco Tuesday ($2.29 -> $1.99 en los 9 tacos regulares) si `now` cae en día laboral de martes PT. */
+  applyTacoTuesday?: boolean
+  /** Fecha de referencia para evaluar el día laboral de Taco Tuesday (por defecto `new Date()`). */
+  now?: Date
+}
+
+/** Los 9 tacos regulares exactos elegibles para Taco Tuesday ($2.29 -> $1.99, 13.1% ITEM) en ToastWeb. */
+export const KORE_TACO_TUESDAY_ITEM_NAMES: ReadonlySet<string> = new Set([
+  'taco asada',
+  'taco pastor',
+  'taco chorizo',
+  'taco pollo',
+  'taco cabeza',
+  'taco lengua',
+  'taco carnitas',
+  'taco buche',
+  'taco vegetariano',
+])
+
+/** Determina si `now` cae dentro del día laboral de Taco Tuesday (martes 06:00 AM a miércoles 05:59 AM PT). */
+export function isTacoTuesdayBusinessDayPt(now: Date = new Date()): boolean {
+  const weekdayShort = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    weekday: 'short',
+  }).format(now)
+  const hour24 = Number(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      hourCycle: 'h23',
+    }).format(now)
+  )
+  return (weekdayShort === 'Tue' && hour24 >= 6) || (weekdayShort === 'Wed' && hour24 < 6)
+}
+
+/** Calcula el descuento total de Taco Tuesday en centavos enteros (solo base del taco; modificadores pagados quedan intactos). */
+export function computeTacoTuesdayDiscountCents(
+  state: KoreOrderState | null | undefined,
+  now: Date = new Date()
+): number {
+  if (!isTacoTuesdayBusinessDayPt(now)) return 0
+  const lines = Array.isArray(state?.lines) ? state!.lines : []
+  let discountCents = 0
+  for (const raw of lines) {
+    if (!raw) continue
+    const line = recomputeLine(raw)
+    if (!Number.isInteger(line.quantity) || line.quantity <= 0) continue
+    const normName = normalizeKoreText(line.name)
+    if (!KORE_TACO_TUESDAY_ITEM_NAMES.has(normName)) continue
+    const baseCents =
+      Number.isInteger(line.basePriceCents) && line.basePriceCents > 0
+        ? line.basePriceCents
+        : toKoreCents(line.basePrice)
+    if (baseCents < 200) continue
+    const perUnitDiscount = baseCents === 229 ? 30 : Math.round(baseCents * 0.131)
+    discountCents += perUnitDiscount * line.quantity
+  }
+  return discountCents
 }
 
 export interface KoreToolOptions {
@@ -897,7 +960,11 @@ export function consolidateIdenticalOrderLines(order: KoreOrderState): KoreOrder
  * Totales de la orden en centavos enteros. Recalcula cada línea desde sus centavos (no confía en `lineTotal`).
  * Impuesto = round_half_up(subtotal × tasa); tasa inválida (NaN, negativa, > 20%) => 0.
  */
-export function computeKoreTotals(state: KoreOrderState | null | undefined, taxRatePct: number | null | undefined): KoreOrderTotals {
+export function computeKoreTotals(
+  state: KoreOrderState | null | undefined,
+  taxRatePct: number | null | undefined,
+  opts?: ComputeKoreTotalsOptions
+): KoreOrderTotals {
   const rate = sanitizeTaxRatePct(taxRatePct)
   const lines = Array.isArray(state?.lines) ? state!.lines : []
   let subtotalCents = 0
@@ -908,13 +975,16 @@ export function computeKoreTotals(state: KoreOrderState | null | undefined, taxR
     subtotalCents += line.lineTotalCents
     itemCount += Number.isInteger(line.quantity) && line.quantity > 0 ? line.quantity : 0
   }
+  const discountCents = opts?.applyTacoTuesday ? computeTacoTuesdayDiscountCents(state, opts.now) : 0
+  const netSubtotalCents = Math.max(0, subtotalCents - discountCents)
   // Tasa en milésimas de punto porcentual (11.25% => 11250) para operar solo con enteros.
   const rateMilli = Math.round(rate * 1000)
-  const taxCents = subtotalCents > 0 ? Math.floor((subtotalCents * rateMilli + 50000) / 100000) : 0
+  const taxCents = netSubtotalCents > 0 ? Math.floor((netSubtotalCents * rateMilli + 50000) / 100000) : 0
   return {
-    subtotalCents,
+    subtotalCents: netSubtotalCents,
     taxCents,
-    totalCents: subtotalCents + taxCents,
+    totalCents: netSubtotalCents + taxCents,
+    ...(discountCents > 0 ? { discountCents } : {}),
     itemCount,
     lineCount: lines.filter(Boolean).length,
     taxRatePct: rate
@@ -5060,7 +5130,14 @@ function resolveCustomerAskedTotal(opts?: KoreToolOptions): boolean {
  */
 export function formatKoreSpokenOrderReadback(
   state: KoreOrderState,
-  opts?: { lang?: 'es' | 'en'; taxRatePct?: number | null; includeTotal?: boolean; fastSendoff?: boolean }
+  opts?: {
+    lang?: 'es' | 'en'
+    taxRatePct?: number | null
+    includeTotal?: boolean
+    fastSendoff?: boolean
+    applyTacoTuesday?: boolean
+    now?: Date
+  }
 ): { lineReadbacks: string[]; itemsReadback: string; fullConfirmScript: string } {
   const lang: 'es' | 'en' = opts?.lang === 'en' ? 'en' : 'es'
   const includeTotal =
@@ -5077,7 +5154,11 @@ export function formatKoreSpokenOrderReadback(
           ? `${lineReadbacks.slice(0, -1).join('; ')}; and ${lineReadbacks[lineReadbacks.length - 1]}`
           : `${lineReadbacks.slice(0, -1).join('; ')}; ${/^(?:i|hi(?![aeo]))/i.test(lineReadbacks[lineReadbacks.length - 1]) ? 'e' : 'y'} ${lineReadbacks[lineReadbacks.length - 1]}`
   const hasTax = opts?.taxRatePct !== undefined && opts?.taxRatePct !== null
-  const totals = computeKoreTotals(state, hasTax ? Number(opts!.taxRatePct) : 0)
+  const totals = computeKoreTotals(
+    state,
+    hasTax ? Number(opts!.taxRatePct) : 0,
+    opts?.applyTacoTuesday ? { applyTacoTuesday: true, now: opts.now } : undefined
+  )
   const targetCents = hasTax ? totals.totalCents : totals.subtotalCents
   const amountLabelEn = formatKoreUsd(targetCents)
   const amountLabelEs = formatKoreSpokenUsdEs(targetCents)

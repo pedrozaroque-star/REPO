@@ -119,11 +119,14 @@ export function buildSanitizedCompletedSessionPayload(params: SaveCompletedSessi
   const safeTaxRatePct = Number.isFinite(params.taxRatePct)
     ? Math.max(0, Math.min(MAX_TAX_RATE_PCT, params.taxRatePct))
     : 0
-  const totals = computeKoreTotals(params.order, safeTaxRatePct)
   const rawStartMs = Date.parse(params.startedAtIso)
   const rawEndMs = Date.parse(params.endedAtIso)
   const safeStartMs = Number.isFinite(rawStartMs) ? rawStartMs : Date.now()
   const safeEndMs = Number.isFinite(rawEndMs) ? Math.max(safeStartMs, rawEndMs) : safeStartMs
+  const totals = computeKoreTotals(params.order, safeTaxRatePct, {
+    applyTacoTuesday: true,
+    now: new Date(safeStartMs),
+  })
 
   const rawDurationSec = Math.round((safeEndMs - safeStartMs) / 1000)
   const durationSec = Math.max(1, Math.min(MAX_DURATION_SEC, rawDurationSec))
@@ -187,7 +190,8 @@ export function buildSanitizedCompletedSessionPayload(params: SaveCompletedSessi
       ...(sanitizedCashier ? { cashierIntervention: sanitizedCashier } : {}),
       ...(params.autoConfirmedOnDeparture ? { autoConfirmedOnDeparture: true } : {}),
       nativeEngine: true,
-      engineVersion: '1.5.7',
+      engineVersion: '1.5.8',
+      ...(totals.discountCents ? { discountCents: totals.discountCents, promoApplied: 'Taco Tuesday' } : {}),
       shadowMode: params.shadowOnly,
     },
     transcript: sanitizedTranscript,
@@ -383,7 +387,7 @@ export class KoreTabletSync {
     // Retorno temprano ANTES de computeKoreTotals cuando Broadcast está deshabilitado
     if (!this.opts.enabled) return
 
-    const totals = computeKoreTotals(params.order, this.opts.taxRatePct)
+    const totals = computeKoreTotals(params.order, this.opts.taxRatePct, { applyTacoTuesday: true })
     const snapshot: KoreLiveBroadcastSnapshot = {
       ...buildKoreLiveBroadcastSnapshot({
         storeId: this.opts.storeId,
