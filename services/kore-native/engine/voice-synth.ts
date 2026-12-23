@@ -168,6 +168,9 @@ const TTS_STREAM_MODELS = [TTS_PRIMARY_MODEL, TTS_FALLBACK_MODEL] as const
 export const TTS_SESSION_MAX_AGE_MS = 7 * 60 * 1000
 export const TTS_SESSION_MAX_TURNS = 8
 export const TTS_SESSION_MAX_IDLE_MS = 95_000
+export const DEFAULT_KORE_SPEECH_RATE = 1.16 // v1.6.2: +16% más ágil/natural preservando tono F0 exacto (elegido por Carlos; ajustable vía desired_config.koreSpeechRate 0.75..1.25)
+export const MIN_KORE_SPEECH_RATE = 0.75
+export const MAX_KORE_SPEECH_RATE = 1.25
 
 const TTS_SPEAK_TOTAL_BUDGET_MS = 14_000 // Siempre menor al watchdog de 18 s en index.ts
 const TTS_TTFA_WATCHDOG_MS = 4_500
@@ -204,6 +207,7 @@ export interface KoreVoiceSynthOptions {
   cacheDir: string
   lane?: KoreLaneNum
   voiceName?: string
+  speechRate?: number
   officialGreetingWavPath?: string
   supabaseUrl?: string
   supabaseServiceKey?: string
@@ -405,6 +409,211 @@ export function trimTrailingSilencePcm24k(pcm24k: Buffer): Buffer {
 }
 
 /**
+ * Estirador temporal WSOLA (*Waveform Similarity Overlap-Add*) en streaming para PCM16 mono 24 kHz.
+ * Desacelera o acelera la velocidad de habla (`0.75..1.25`, por defecto `1.16` = 16% más ágil)
+ * preservando el tono vocal (`F0`) exacto de `Kore` sin artefactos robóticos ni alterar la bóveda `phone_v6`.
+ * Ventana Hann de `32 ms` (768 muestras), solapamiento `50%` (384), búsqueda NCC `±12 ms` (±288).
+ */
+export class StreamingWsolaPcm24k {
+  private readonly tempo: number
+  private readonly passthrough: boolean
+  private readonly winLen: number
+  private readonly synHop: number
+  private readonly maxShift: number
+  private readonly hann: Float32Array
+  private readonly overlap: Float32Array
+  private readonly overlapNorm: Float32Array
+  private inBuf = new Float32Array(0)
+  private inPosExact = 0
+  private prevEndRef = 0
+  private firstFrame = true
+
+  constructor(tempo = DEFAULT_KORE_SPEECH_RATE, sampleRate = 24000) {
+    const clamped = Number.isFinite(tempo)
+      ? Math.max(MIN_KORE_SPEECH_RATE, Math.min(MAX_KORE_SPEECH_RATE, tempo))
+      : 1.0
+    this.tempo = clamped
+    this.passthrough = Math.abs(clamped - 1.0) <= 0.015
+    this.winLen = Math.round(sampleRate * 0.032) & ~1
+    this.synHop = this.winLen >> 1
+    this.maxShift = Math.round(sampleRate * 0.012)
+    this.hann = new Float32Array(this.winLen)
+    for (let i = 0; i < this.winLen; i++) {
+      this.hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / this.winLen))
+    }
+    this.overlap = new Float32Array(this.synHop)
+    this.overlapNorm = new Float32Array(this.synHop)
+  }
+
+  public push(pcm: Buffer): Buffer {
+    if (!pcm || pcm.length < 2) return Buffer.alloc(0)
+    if (this.passthrough) return pcm
+    const addCount = Math.floor(pcm.length / 2)
+    const next = new Float32Array(this.inBuf.length + addCount)
+    if (this.inBuf.length > 0) next.set(this.inBuf, 0)
+    for (let i = 0; i < addCount; i++) {
+      next[this.inBuf.length + i] = pcm.readInt16LE(i * 2) / 32768
+    }
+    this.inBuf = next
+    return this.drain(false)
+  }
+
+  public flush(): Buffer {
+    if (this.passthrough) return Buffer.alloc(0)
+    return this.drain(true)
+  }
+
+  private drain(isFinal: boolean): Buffer {
+    const outChunks: Float32Array[] = []
+    const { winLen, synHop, maxShift, hann, overlap, overlapNorm } = this
+
+    if (this.firstFrame) {
+      if (this.inBuf.length < winLen && !isFinal) return Buffer.alloc(0)
+      if (this.inBuf.length === 0) return Buffer.alloc(0)
+      if (this.inBuf.length < winLen) {
+        const direct = Buffer.allocUnsafe(this.inBuf.length * 2)
+        for (let i = 0; i < this.inBuf.length; i++) {
+          direct.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(this.inBuf[i] * 32767))), i * 2)
+        }
+        this.inBuf = new Float32Array(0)
+        return direct
+      }
+      const first = new Float32Array(synHop)
+      for (let i = 0; i < synHop; i++) {
+        first[i] = this.inBuf[i]
+        overlap[i] = this.inBuf[synHop + i] * hann[synHop + i]
+        overlapNorm[i] = hann[synHop + i]
+      }
+      outChunks.push(first)
+      this.prevEndRef = synHop
+      this.inPosExact = synHop * this.tempo
+      this.firstFrame = false
+    }
+
+    const minLookahead = winLen + maxShift
+    while (true) {
+      const nominal = Math.round(this.inPosExact)
+      const needed = isFinal ? nominal + winLen : Math.max(nominal + minLookahead, this.prevEndRef + synHop)
+      if (needed > this.inBuf.length) break
+
+      const searchStart = Math.max(0, nominal - maxShift)
+      const searchEnd = Math.min(this.inBuf.length - winLen, nominal + maxShift)
+      let bestPos = Math.max(0, Math.min(this.inBuf.length - winLen, nominal))
+      let bestScore = -1
+
+      if (this.prevEndRef >= 0 && this.prevEndRef + synHop <= this.inBuf.length && searchEnd > searchStart) {
+        for (let cand = searchStart; cand <= searchEnd; cand += 2) {
+          let dot = 0
+          let eRef = 0
+          let eCand = 0
+          for (let k = 0; k < synHop; k += 2) {
+            const r = this.inBuf[this.prevEndRef + k]
+            const c = this.inBuf[cand + k]
+            dot += r * c
+            eRef += r * r
+            eCand += c * c
+          }
+          const score = dot / (Math.sqrt(eRef * eCand) + 1e-8)
+          if (score > bestScore) {
+            bestScore = score
+            bestPos = cand
+          }
+        }
+        const refStart = Math.max(searchStart, bestPos - 1)
+        const refEnd = Math.min(searchEnd, bestPos + 1)
+        for (let cand = refStart; cand <= refEnd; cand++) {
+          let dot = 0
+          let eRef = 0
+          let eCand = 0
+          for (let k = 0; k < synHop; k += 2) {
+            const r = this.inBuf[this.prevEndRef + k]
+            const c = this.inBuf[cand + k]
+            dot += r * c
+            eRef += r * r
+            eCand += c * c
+          }
+          const score = dot / (Math.sqrt(eRef * eCand) + 1e-8)
+          if (score > bestScore) {
+            bestScore = score
+            bestPos = cand
+          }
+        }
+      }
+
+      const hopOut = new Float32Array(synHop)
+      for (let i = 0; i < synHop; i++) {
+        const denom = overlapNorm[i] + hann[i]
+        hopOut[i] = denom > 1e-4 ? (overlap[i] + this.inBuf[bestPos + i] * hann[i]) / denom : overlap[i]
+        overlap[i] = this.inBuf[bestPos + synHop + i] * hann[synHop + i]
+        overlapNorm[i] = hann[synHop + i]
+      }
+      outChunks.push(hopOut)
+      this.prevEndRef = bestPos + synHop
+      this.inPosExact += synHop * this.tempo
+    }
+
+    if (isFinal) {
+      const remStart = Math.max(0, Math.min(this.inBuf.length, this.prevEndRef))
+      const tailAvail = this.inBuf.length - remStart
+      const tailOut = new Float32Array(Math.max(synHop, tailAvail))
+      for (let i = 0; i < tailOut.length; i++) {
+        const hasOvl = i < synHop
+        const hasTail = i < tailAvail
+        if (hasOvl && hasTail) {
+          const denom = overlapNorm[i] + hann[i]
+          tailOut[i] = denom > 1e-4 ? (overlap[i] + this.inBuf[remStart + i] * hann[i]) / denom : overlap[i]
+        } else if (hasOvl) {
+          tailOut[i] = overlap[i]
+        } else {
+          tailOut[i] = this.inBuf[remStart + i]
+        }
+      }
+      outChunks.push(tailOut)
+      this.inBuf = new Float32Array(0)
+      this.inPosExact = 0
+      this.prevEndRef = 0
+      this.firstFrame = true
+      overlap.fill(0)
+      overlapNorm.fill(0)
+    } else {
+      const safeKeepFrom = Math.max(
+        0,
+        Math.min(Math.floor(this.inPosExact) - maxShift - 4, this.prevEndRef - 4)
+      )
+      if (safeKeepFrom >= 2048) {
+        this.inBuf = this.inBuf.subarray(safeKeepFrom)
+        this.inPosExact -= safeKeepFrom
+        this.prevEndRef -= safeKeepFrom
+      }
+    }
+
+    let totalSamples = 0
+    for (const c of outChunks) totalSamples += c.length
+    if (totalSamples === 0) return Buffer.alloc(0)
+    const outBuf = Buffer.allocUnsafe(totalSamples * 2)
+    let off = 0
+    for (const c of outChunks) {
+      for (let i = 0; i < c.length; i++) {
+        const s = Math.max(-1, Math.min(1, c[i]))
+        outBuf.writeInt16LE(Math.round(s * 32767), off)
+        off += 2
+      }
+    }
+    return outBuf
+  }
+}
+
+export function timeStretchWsolaPcm24k(pcm: Buffer, tempo = DEFAULT_KORE_SPEECH_RATE, sampleRate = 24000): Buffer {
+  if (!pcm || pcm.length < 4800 || Math.abs(tempo - 1.0) <= 0.015) return pcm
+  const w = new StreamingWsolaPcm24k(tempo, sampleRate)
+  const a = w.push(pcm)
+  const b = w.flush()
+  if (a.length === 0) return b
+  if (b.length === 0) return a
+  return Buffer.concat([a, b])
+}
+
+/**
  * Valida estrictamente un archivo WAV PCM lineal 16-bit (`RIFF`/`WAVE`, `audioFormat === 1`, `bps === 16`,
  * `8000 <= rate <= 192000`) y devuelve PCM16 mono 24 kHz crudo (o Buffer vacío si es inválido/corrupto).
  */
@@ -562,11 +771,25 @@ export class KoreVoiceSynth {
   private activeAbortCtrl: AbortController | null = null
   private totalTurnsSpoken = 0
   private lastModelUsed = TTS_PRIMARY_MODEL
+  private speechRate: number
 
   constructor(private readonly opts: KoreVoiceSynthOptions) {
     this.keyPool = normalizeKeyPool(opts.apiKey, opts.apiKeys)
     this.voiceName = opts.voiceName || 'Kore'
     this.laneTag = opts.lane ? `[VoiceSynth L${opts.lane}]` : '[VoiceSynth]'
+    this.speechRate =
+      typeof opts.speechRate === 'number' && Number.isFinite(opts.speechRate)
+        ? Math.max(MIN_KORE_SPEECH_RATE, Math.min(MAX_KORE_SPEECH_RATE, opts.speechRate))
+        : DEFAULT_KORE_SPEECH_RATE
+  }
+
+  public getSpeechRate(): number {
+    return this.speechRate
+  }
+
+  public setSpeechRate(rate: number): void {
+    if (!Number.isFinite(rate)) return
+    this.speechRate = Math.max(MIN_KORE_SPEECH_RATE, Math.min(MAX_KORE_SPEECH_RATE, rate))
   }
 
   public getSessionStats(): {
@@ -1130,7 +1353,8 @@ export class KoreVoiceSynth {
     t0: number,
     modelUsed: 'ram_cache' | 'ssd_vault' = 'ram_cache'
   ): SpeakResult {
-    const buf = trimTrailingSilencePcm24k(rawBuf)
+    const trimmed = trimTrailingSilencePcm24k(rawBuf)
+    const buf = timeStretchWsolaPcm24k(trimmed, this.speechRate, 24000)
     const CHUNK = 4800 // 100 ms @ 24 kHz PCM16 mono
     let emitted = false
     for (let off = 0; off < buf.length; off += CHUNK) {
@@ -1410,12 +1634,18 @@ export class KoreVoiceSynth {
       let pendingChunks: Buffer[] = []
       let pendingBytes = 0
       const requiredPreVerify = isLite ? PRE_VERIFY_LITE_BYTES : PRE_VERIFY_FLASH_BYTES
+      const streamWsola = new StreamingWsolaPcm24k(this.speechRate, 24000)
 
       const emitChunk = (buf: Buffer) => {
         if (buf.length === 0 || this.activeCancelToken !== myToken) return
         if (ttfaMs < 0) ttfaMs = Date.now() - t0
         emittedAudio = true
         this.opts.onAudioChunk(lane, buf)
+      }
+      const emitStretched = (rawPcm: Buffer) => {
+        if (rawPcm.length === 0 || this.activeCancelToken !== myToken) return
+        const out = streamWsola.push(rawPcm)
+        if (out.length > 0) emitChunk(out)
       }
 
       const parseSseLine = (line: string): Buffer | null => {
@@ -1495,12 +1725,12 @@ export class KoreVoiceSynth {
             hasVerifiedFemale = true
             pendingChunks = []
             pendingBytes = 0
-            emitChunk(candidate)
+            emitStretched(candidate)
           }
           return true
         }
 
-        emitChunk(raw)
+        emitStretched(raw)
         return true
       }
 
@@ -1536,10 +1766,14 @@ export class KoreVoiceSynth {
           const gate = isVerifiedFemalePitch(candidate, 24000, isLite)
           if (gate.ok) {
             hasVerifiedFemale = true
-            emitChunk(candidate)
+            emitStretched(candidate)
           } else {
             rejectedPitch = true
           }
+        }
+        if (!rejectedPitch && hasVerifiedFemale && this.activeCancelToken === myToken) {
+          const tail = streamWsola.flush()
+          if (tail.length > 0) emitChunk(tail)
         }
       }
 

@@ -59,7 +59,12 @@ import type {
   SerialSignalEvent,
 } from './types'
 import { buildTacosGavilanCustomVocabulary } from './vocab'
-import { KoreVoiceSynth } from './voice-synth'
+import {
+  DEFAULT_KORE_SPEECH_RATE,
+  KoreVoiceSynth,
+  MAX_KORE_SPEECH_RATE,
+  MIN_KORE_SPEECH_RATE,
+} from './voice-synth'
 
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
@@ -1769,8 +1774,12 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
   return out
 }
 
-  // Consultar modo y volumen persistidos en Supabase (`remote_fleet_devices.desired_config.{koreNativeMode,koreOutputGain}`)
-  const readPersistedNativeConfig = async (): Promise<{ mode: 'live' | 'shadow-only' | null; outputGain: number | null }> => {
+  // Consultar modo, volumen y velocidad de habla persistidos en Supabase (`remote_fleet_devices.desired_config.{koreNativeMode,koreOutputGain,koreSpeechRate}`)
+  const readPersistedNativeConfig = async (): Promise<{
+    mode: 'live' | 'shadow-only' | null
+    outputGain: number | null
+    speechRate: number | null
+  }> => {
     try {
       const { data } = await sharedSupabase
         .from('remote_fleet_devices')
@@ -1787,15 +1796,24 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
         dc?.koreNativeMode === 'live' ? 'live' : dc?.koreNativeMode === 'shadow-only' ? 'shadow-only' : null
       const rawGain = Number(dc?.koreOutputGain)
       const outputGain = Number.isFinite(rawGain) && rawGain >= 0.15 && rawGain <= 1.0 ? rawGain : null
-      return { mode, outputGain }
+      const rawRate = Number(dc?.koreSpeechRate)
+      const speechRate =
+        Number.isFinite(rawRate) && rawRate >= MIN_KORE_SPEECH_RATE && rawRate <= MAX_KORE_SPEECH_RATE ? rawRate : null
+      return { mode, outputGain, speechRate }
     } catch {
-      return { mode: null, outputGain: null }
+      return { mode: null, outputGain: null, speechRate: null }
     }
   }
 
   let currentOutputGain = (() => {
     const envG = Number(process.env.KORE_OUTPUT_GAIN)
     return Number.isFinite(envG) && envG >= 0.15 && envG <= 1.0 ? envG : 1.0
+  })()
+  let currentSpeechRate = (() => {
+    const envR = Number(process.env.KORE_SPEECH_RATE)
+    return Number.isFinite(envR) && envR >= MIN_KORE_SPEECH_RATE && envR <= MAX_KORE_SPEECH_RATE
+      ? envR
+      : DEFAULT_KORE_SPEECH_RATE
   })()
 
   const persistedCfg = await readPersistedNativeConfig()
@@ -1806,6 +1824,12 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
   if (persistedCfg.outputGain !== null) {
     currentOutputGain = persistedCfg.outputGain
     log(`[KoreNative] Synced initial outputGain from remote_fleet_devices: ${currentOutputGain.toFixed(2)}`)
+  }
+  if (persistedCfg.speechRate !== null) {
+    currentSpeechRate = persistedCfg.speechRate
+    log(`[KoreNative] Synced initial speechRate from remote_fleet_devices: ${currentSpeechRate.toFixed(2)}`)
+  } else {
+    log(`[KoreNative] Using default speechRate: ${currentSpeechRate.toFixed(2)} (override via desired_config.koreSpeechRate)`)
   }
 
   const audioIo = new AudioIoClient({
@@ -1835,6 +1859,7 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
       cacheDir: cfg.clipsCacheDir,
       lane: ln,
       voiceName: 'Kore',
+      speechRate: currentSpeechRate,
       officialGreetingWavPath: cfg.officialGreetingWavPath,
       supabaseUrl: cfg.supabaseUrl,
       supabaseServiceKey: cfg.supabaseServiceKey,
@@ -1862,6 +1887,11 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
       if (dbCfg.outputGain !== null && Math.abs(dbCfg.outputGain - currentOutputGain) >= 0.01) {
         log(`[KoreNative] Synced live outputGain from remote_fleet_devices: ${currentOutputGain.toFixed(2)} -> ${dbCfg.outputGain.toFixed(2)}`)
         currentOutputGain = dbCfg.outputGain
+      }
+      if (dbCfg.speechRate !== null && Math.abs(dbCfg.speechRate - currentSpeechRate) >= 0.01) {
+        log(`[KoreNative] Synced live speechRate from remote_fleet_devices: ${currentSpeechRate.toFixed(2)} -> ${dbCfg.speechRate.toFixed(2)}`)
+        currentSpeechRate = dbCfg.speechRate
+        for (const vs of voiceSynths) vs.setSpeechRate(currentSpeechRate)
       }
       if (!dbCfg.mode || dbCfg.mode === cfg.mode) return
       for (const r of runners.values()) {
