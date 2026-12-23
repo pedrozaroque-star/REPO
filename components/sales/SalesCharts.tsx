@@ -89,14 +89,14 @@ const CombinedTooltip = ({ active, payload, label, language, t }: any) => {
             const isPositive = Math.round(diff * 100) >= 0
 
             varianceElement = (
-                <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4">
-                    <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                <div className="mt-3 pt-2.5 border-t border-[#E7E2D8] dark:border-stone-800 flex items-center justify-between gap-4">
+                    <span className="text-[11px] font-bold text-stone-500 dark:text-stone-400 uppercase tracking-wider">
                         {t('sales.variance_short')}
                     </span>
-                    <div className={`flex items-center gap-1 font-mono font-bold text-xs ${isPositive ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                    <div className={`flex items-center gap-1 font-mono font-bold text-xs ${isPositive ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
                         {isPositive ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
                         <span>{formatSignedUSD(diff, { decimals: 2, showPlus: true })}</span>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-semibold ${isPositive ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'}`}>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-semibold ${isPositive ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'bg-red-50 dark:bg-red-950/60 text-[#B91C1C] dark:text-red-300'}`}>
                             {isPositive ? '+' : ''}{percentDiff.toFixed(1)}%
                         </span>
                     </div>
@@ -108,19 +108,19 @@ const CombinedTooltip = ({ active, payload, label, language, t }: any) => {
         const hasValidLaborPct = rawLaborPct !== null && rawLaborPct !== undefined && Number.isFinite(Number(rawLaborPct))
 
         return (
-            <div className="bg-white/95 dark:bg-slate-900/95 border border-slate-200/90 dark:border-slate-800 p-3 sm:p-4 rounded-2xl shadow-xl backdrop-blur-2xl min-w-[200px] sm:min-w-[240px] max-w-[88vw]">
-                <p className="text-slate-500 dark:text-slate-400 text-[11px] font-bold uppercase tracking-wider mb-3 border-b border-slate-100 dark:border-slate-800 pb-2">
+            <div className="bg-white/98 dark:bg-stone-900/98 border border-[#E7E2D8] dark:border-stone-700 p-3 sm:p-4 rounded-2xl shadow-xl min-w-[200px] sm:min-w-[240px] max-w-[88vw]">
+                <p className="text-stone-500 dark:text-stone-400 text-[11px] font-bold uppercase tracking-wider mb-3 border-b border-[#F2EDE4] dark:border-stone-800 pb-2">
                     {formattedLabel}
                 </p>
 
                 <div className="space-y-2.5">
                     {actual && (
                         <div className="flex items-center justify-between gap-4">
-                            <span className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                <span className="w-2.5 h-2.5 bg-emerald-500 rounded-sm shadow-sm"></span>
+                            <span className="flex items-center gap-2 text-xs font-semibold text-stone-700 dark:text-stone-200">
+                                <span className="w-2.5 h-2.5 bg-[#292524] dark:bg-stone-300 rounded-xs"></span>
                                 {t('sales.charts.actual')}
                             </span>
-                            <span className="font-mono font-bold text-sm text-emerald-600 dark:text-emerald-400">
+                            <span className="font-mono font-bold text-sm text-[#1C1917] dark:text-stone-100">
                                 {formatSignedUSD(Number(actual.value || 0), { decimals: 2 })}
                             </span>
                         </div>
@@ -128,11 +128,11 @@ const CombinedTooltip = ({ active, payload, label, language, t }: any) => {
 
                     {projected && Number(projected.value) > 0 && (
                         <div className="flex items-center justify-between gap-4">
-                            <span className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                <span className="w-2.5 h-2.5 bg-indigo-500 rounded-full border border-indigo-300 shadow-sm"></span>
+                            <span className="flex items-center gap-2 text-xs font-semibold text-stone-700 dark:text-stone-200">
+                                <span className="w-3 border-t-2 border-dashed border-[#C98A1A]"></span>
                                 {t('sales.charts.projected')}
                             </span>
-                            <span className="font-mono font-bold text-sm text-indigo-600 dark:text-indigo-400">
+                            <span className="font-mono font-bold text-sm text-[#9A6708] dark:text-amber-400">
                                 {formatSignedUSD(Number(projected.value || 0), { decimals: 2 })}
                             </span>
                         </div>
@@ -140,13 +140,13 @@ const CombinedTooltip = ({ active, payload, label, language, t }: any) => {
 
                     {labor && (
                         <div className="flex items-center justify-between gap-4">
-                            <span className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                <span className="w-2.5 h-2.5 bg-amber-500 rounded-full border border-amber-300 shadow-sm"></span>
+                            <span className="flex items-center gap-2 text-xs font-semibold text-stone-700 dark:text-stone-200">
+                                <span className="w-2.5 h-2.5 bg-[#B91C1C] rounded-full"></span>
                                 {t('sales.labor_label')}
                             </span>
-                            <span className="font-mono font-bold text-sm text-amber-600 dark:text-amber-400 flex items-center">
+                            <span className="font-mono font-bold text-sm text-[#B91C1C] dark:text-red-400 flex items-center">
                                 {formatSignedUSD(Number(labor.value || 0), { decimals: 0 })}
-                                <span className="text-[10px] ml-1.5 opacity-90 font-medium px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/60 dark:border-amber-800/40">
+                                <span className="text-[10px] ml-1.5 font-semibold px-1.5 py-0.5 rounded bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-red-200/70 dark:border-red-900/50">
                                     {hasValidLaborPct ? `${Number(rawLaborPct).toFixed(1)}%` : '—'}
                                 </span>
                             </span>
@@ -246,51 +246,51 @@ export default function SalesCharts({
             : t('sales.charts.peak_day')
 
     return (
-        <div className="w-full mb-8 short:mb-4">
-            {/* MAIN CARD CONTAINER */}
-            <div className="bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 rounded-2xl sm:rounded-3xl p-3 sm:p-6 md:p-8 short:p-3 backdrop-blur-xl shadow-sm">
+        <div className="w-full mb-5 sm:mb-6 short:mb-4">
+            {/* MAIN CARD CONTAINER — Gavilán Heritage 1992 */}
+            <div className="bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 rounded-2xl p-3.5 sm:p-5 md:p-6 short:p-3 shadow-xs">
 
-                {/* HEADER SECTION: CLEAN TITLE & ELEGANT LEGEND */}
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4 mb-4 sm:mb-6 short:mb-3">
+                {/* HEADER SECTION: CLEAN TITLE & HERITAGE LEGEND */}
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 sm:mb-5 short:mb-3">
                     <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center shadow-sm shrink-0">
-                            <TrendingUp size={20} />
+                        <div className="w-9 h-9 rounded-xl bg-[#FAF8F4] dark:bg-stone-800 text-[#B91C1C] dark:text-red-400 border border-[#E7E2D8] dark:border-stone-700 flex items-center justify-center shrink-0">
+                            <TrendingUp size={18} />
                         </div>
                         <div>
                             <div className="flex items-center flex-wrap gap-2">
-                                <h3 className="text-lg md:text-xl text-slate-900 dark:text-white font-bold tracking-tight">
+                                <h3 className="text-base md:text-lg text-[#1C1917] dark:text-stone-100 font-bold tracking-tight">
                                     {t('sales.charts.sales_trend')}
                                 </h3>
                                 {peakHour && peakHour.amount > 0 && (
-                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/40">
-                                        <Flame size={12} className="text-amber-500 fill-amber-500" />
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#FAF8F4] dark:bg-stone-800 text-[#1C1917] dark:text-stone-200 border border-[#E7E2D8] dark:border-stone-700">
+                                        <Flame size={12} className="text-[#C98A1A] fill-[#C98A1A]" />
                                         <span>{peakTitle}: <strong>{peakLabel}</strong> ({peakAmountFormatted})</span>
                                     </span>
                                 )}
                             </div>
-                            <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mt-0.5">
+                            <p className="text-xs text-stone-500 dark:text-stone-400 font-medium mt-0.5">
                                 {peakIsHourly ? t('sales.charts.subtitle_today') : t('sales.charts.subtitle_range')}
                             </p>
                         </div>
                     </div>
 
-                    {/* MINIMALIST LEGEND */}
-                    <div className="flex items-center flex-wrap gap-2 text-xs font-medium">
-                        <div className="flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-full bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-300">
-                            <span className="w-2.5 h-2.5 bg-emerald-500 rounded-sm shadow-sm"></span>
-                            <span className="font-semibold">{t('sales.charts.actual')}</span>
-                        </div>
+                    {/* QUIET EDITORIAL LEGEND (No rainbow pills!) */}
+                    <div className="flex items-center flex-wrap gap-x-4 gap-y-1.5 text-xs font-medium text-stone-600 dark:text-stone-300">
+                        <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 bg-[#292524] dark:bg-stone-300 rounded-xs"></span>
+                            <span>{t('sales.charts.actual')}</span>
+                        </span>
                         {hasProjections && (
-                            <div className="flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-full bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/40 text-indigo-800 dark:text-indigo-300">
-                                <span className="w-2.5 h-2.5 bg-indigo-500 rounded-full border border-indigo-300 shadow-sm"></span>
-                                <span className="font-semibold">{t('sales.charts.projected')}</span>
-                            </div>
+                            <span className="inline-flex items-center gap-1.5">
+                                <span className="w-3.5 border-t-2 border-dashed border-[#C98A1A]"></span>
+                                <span>{t('sales.charts.projected')}</span>
+                            </span>
                         )}
                         {hasLabor && (
-                            <div className="flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-full bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/40 text-amber-800 dark:text-amber-300">
-                                <span className="w-2.5 h-2.5 bg-amber-500 rounded-full border border-amber-300 shadow-sm"></span>
-                                <span className="font-semibold">{t('sales.labor_cost_legend')}</span>
-                            </div>
+                            <span className="inline-flex items-center gap-1.5">
+                                <span className="w-2.5 h-2.5 bg-[#B91C1C] rounded-full"></span>
+                                <span>{t('sales.labor_cost_legend')}</span>
+                            </span>
                         )}
                     </div>
                 </div>
@@ -305,16 +305,16 @@ export default function SalesCharts({
                         >
                             <defs>
                                 <linearGradient id="salesBarGradient" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="0%" stopColor="#10b981" stopOpacity={0.95} />
-                                    <stop offset="100%" stopColor="#059669" stopOpacity={0.75} />
+                                    <stop offset="0%" stopColor="#292524" stopOpacity={0.94} />
+                                    <stop offset="100%" stopColor="#57534E" stopOpacity={0.78} />
                                 </linearGradient>
                                 <linearGradient id="salesAreaGlow" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="0%" stopColor="#10b981" stopOpacity={0.15} />
-                                    <stop offset="100%" stopColor="#10b981" stopOpacity={0.00} />
+                                    <stop offset="0%" stopColor="#C98A1A" stopOpacity={0.09} />
+                                    <stop offset="100%" stopColor="#C98A1A" stopOpacity={0.00} />
                                 </linearGradient>
                             </defs>
 
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-slate-200/70 dark:text-slate-800/70" />
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-[#ECE6DC] dark:text-stone-800" />
 
                             <XAxis
                                 dataKey="time"
@@ -368,13 +368,13 @@ export default function SalesCharts({
                                 <ReferenceLine
                                     x={currentHourKey}
                                     yAxisId="left"
-                                    stroke="#10b981"
+                                    stroke="#B91C1C"
                                     strokeDasharray="3 3"
-                                    strokeWidth={2}
+                                    strokeWidth={1.8}
                                     label={{
                                         value: `● ${t('sales.charts.now_marker')}`,
                                         position: 'insideTop',
-                                        fill: '#10b981',
+                                        fill: '#B91C1C',
                                         fontSize: 10,
                                         fontWeight: 700,
                                         className: 'font-mono',
@@ -407,11 +407,11 @@ export default function SalesCharts({
                                     yAxisId="left"
                                     type="monotone"
                                     dataKey="projected"
-                                    stroke="#6366f1"
-                                    strokeWidth={isCompact ? 2 : 2.5}
-                                    strokeDasharray="4 4"
-                                    dot={isCompact ? false : { fill: '#6366f1', strokeWidth: 1.5, r: 3 }}
-                                    activeDot={{ r: 5.5, stroke: '#6366f1', strokeWidth: 2, fill: '#fff' }}
+                                    stroke="#C98A1A"
+                                    strokeWidth={isCompact ? 2 : 2.4}
+                                    strokeDasharray="5 4"
+                                    dot={isCompact ? false : { fill: '#C98A1A', strokeWidth: 1.5, r: 3 }}
+                                    activeDot={{ r: 5.5, stroke: '#C98A1A', strokeWidth: 2, fill: '#fff' }}
                                 />
                             )}
 
@@ -421,10 +421,10 @@ export default function SalesCharts({
                                     yAxisId="left"
                                     type="monotone"
                                     dataKey="laborCost"
-                                    stroke="#f59e0b"
+                                    stroke="#B91C1C"
                                     strokeWidth={2}
-                                    dot={isCompact ? false : { fill: '#f59e0b', strokeWidth: 1.5, r: 2.5 }}
-                                    activeDot={{ r: 5, stroke: '#f59e0b', strokeWidth: 2, fill: '#fff' }}
+                                    dot={isCompact ? false : { fill: '#B91C1C', strokeWidth: 1.5, r: 2.5 }}
+                                    activeDot={{ r: 5, stroke: '#B91C1C', strokeWidth: 2, fill: '#fff' }}
                                 />
                             )}
                         </ComposedChart>
@@ -494,62 +494,62 @@ export default function SalesCharts({
                                 : 'grid-cols-2 sm:landscape:grid-cols-4 md:grid-cols-4'
 
                     return (
-                        <div className={`mt-4 sm:mt-6 short:mt-3 pt-4 sm:pt-5 short:pt-3 border-t border-slate-200/80 dark:border-slate-800 grid ${footerGridCols} gap-2.5 sm:gap-3.5 md:gap-4`}>
+                        <div className={`mt-4 sm:mt-5 short:mt-3 pt-4 short:pt-3 border-t border-[#E7E2D8] dark:border-stone-800 grid ${footerGridCols} gap-2.5 sm:gap-3`}>
                             {hasProjections && isCurrentPeriod && (
-                                <div className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/60 rounded-xl sm:rounded-2xl p-3 sm:p-4 short:p-2 text-center min-w-0">
-                                    <div className="flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold mb-1 leading-tight">
-                                        <Target size={13} className="text-indigo-500 shrink-0" />
+                                <div className="bg-[#FAF8F4] dark:bg-stone-800/60 border border-[#E7E2D8] dark:border-stone-700/70 rounded-xl p-3 short:p-2 text-center min-w-0">
+                                    <div className="flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px] uppercase tracking-wider text-stone-500 dark:text-stone-400 font-bold mb-1 leading-tight">
+                                        <Target size={13} className="text-[#C98A1A] shrink-0" />
                                         <span>{t('sales.proj_to_date_label')}</span>
                                     </div>
                                     <FitValue
                                         text={formatSignedUSD(projectedToDate, { decimals: 2 })}
                                         maxPx={20}
                                         minPx={12}
-                                        className="md:[--fit-max:24px] font-bold text-slate-900 dark:text-white font-mono tracking-tight"
+                                        className="md:[--fit-max:22px] font-bold text-[#1C1917] dark:text-stone-100 font-mono tracking-tight"
                                     />
                                 </div>
                             )}
 
-                            <div className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/60 rounded-xl sm:rounded-2xl p-3 sm:p-4 short:p-2 text-center min-w-0">
-                                <div className="flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold mb-1 leading-tight">
-                                    <DollarSign size={13} className="text-emerald-500 shrink-0" />
+                            <div className="bg-[#FAF8F4] dark:bg-stone-800/60 border border-[#E7E2D8] dark:border-stone-700/70 rounded-xl p-3 short:p-2 text-center min-w-0">
+                                <div className="flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px] uppercase tracking-wider text-stone-500 dark:text-stone-400 font-bold mb-1 leading-tight">
+                                    <DollarSign size={13} className="text-[#1C1917] dark:text-stone-300 shrink-0" />
                                     <span>{t('sales.charts.actual')}</span>
                                 </div>
                                 <FitValue
                                     text={formatSignedUSD(totalActual, { decimals: 2 })}
                                     maxPx={20}
                                     minPx={12}
-                                    className="md:[--fit-max:24px] font-bold text-emerald-600 dark:text-emerald-400 font-mono tracking-tight"
+                                    className="md:[--fit-max:22px] font-bold text-[#1C1917] dark:text-stone-100 font-mono tracking-tight"
                                 />
                             </div>
 
                             {hasProjections && (
-                                <div className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/60 rounded-xl sm:rounded-2xl p-3 sm:p-4 short:p-2 text-center min-w-0">
-                                    <div className="flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold mb-1 leading-tight">
-                                        <Zap size={13} className="text-slate-400 shrink-0" />
+                                <div className="bg-[#FAF8F4] dark:bg-stone-800/60 border border-[#E7E2D8] dark:border-stone-700/70 rounded-xl p-3 short:p-2 text-center min-w-0">
+                                    <div className="flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px] uppercase tracking-wider text-stone-500 dark:text-stone-400 font-bold mb-1 leading-tight">
+                                        <Zap size={13} className="text-[#9A6708] shrink-0" />
                                         <span>{t('sales.charts.projected')}</span>
                                     </div>
                                     <FitValue
                                         text={formatSignedUSD(totalProjected, { decimals: 2 })}
                                         maxPx={20}
                                         minPx={12}
-                                        className="md:[--fit-max:24px] font-bold text-slate-800 dark:text-slate-200 font-mono tracking-tight"
+                                        className="md:[--fit-max:22px] font-bold text-[#9A6708] dark:text-amber-400 font-mono tracking-tight"
                                     />
                                 </div>
                             )}
 
                             {hasProjections && (
-                                <div className={`rounded-xl sm:rounded-2xl p-3 sm:p-4 short:p-2 text-center border min-w-0 ${isPositive ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-800/40' : 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-200/80 dark:border-rose-800/40'}`}>
-                                    <p className={`text-[10px] sm:text-[11px] uppercase tracking-wider font-bold mb-1 leading-tight ${isPositive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                                <div className={`rounded-xl p-3 short:p-2 text-center border min-w-0 ${isPositive ? 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/50' : 'bg-red-50/70 dark:bg-red-950/25 border-red-200 dark:border-red-900/50'}`}>
+                                    <p className={`text-[10px] sm:text-[11px] uppercase tracking-wider font-bold mb-1 leading-tight ${isPositive ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
                                         {t('sales.variance_label')}
                                     </p>
                                     <FitValue
                                         text={formatSignedUSD(diff, { decimals: 2, showPlus: true })}
                                         maxPx={20}
                                         minPx={12}
-                                        className={`md:[--fit-max:24px] font-bold font-mono ${isPositive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}
+                                        className={`md:[--fit-max:22px] font-bold font-mono ${isPositive ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}
                                     />
-                                    <span className={`inline-block mt-1 text-[10px] sm:text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${isPositive ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200' : 'bg-rose-100 dark:bg-rose-900/50 text-rose-800 dark:text-rose-200'}`}>
+                                    <span className={`inline-block mt-1 text-[10px] sm:text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${isPositive ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200' : 'bg-red-100 dark:bg-red-900/50 text-[#B91C1C] dark:text-red-200'}`}>
                                         {hasBaseProjected ? `${isPositive ? '+' : ''}${percentDiff.toFixed(1)}%` : '—'}
                                     </span>
                                 </div>

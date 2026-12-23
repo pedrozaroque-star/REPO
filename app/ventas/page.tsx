@@ -8,17 +8,18 @@
  * - Dynamic dining options mapping and delivery channel segregation (Uber, DoorDash, Grubhub).
  * @dataFlow
  * - Client -> /api/ventas (Toast + Supabase Cache) -> Live Projections -> Food Cost Sync -> Recharts Dashboard.
- * @notes Self-heals historical discrepancies silently via /api/integrity/verify-day. Validates food cost cache store completeness (>= 14 stores, FC% > 0, and 0 broken stores with cost > 0 & sales <= 0) before accepting cache. [2026-11-23] Guarded against fake green 0.0% FC badges and fixed double $$ typo in mobile store cards. [2026-12-02] Eliminado el bucle secuencial de hasta 14 recálculos multi-día contra `/api/inventory/food-cost?storeId=all` (protección Supabase `ci_small` / `server-db-protection.md`): rangos multi-día leen exclusivamente caché precalculada.
+ * @notes [2026-12-23] Rediseño Gavilán Heritage 1992 (Propuesta 3): paleta cálida oficial (#FAF8F4 / #FFFFFF / #E7E2D8 / #B91C1C / #C98A1A), cabecera unificada VentasSuiteHeader (En Vivo · Reportes · Historial), fórmula IA v3.1 plegable bajo barra de filtros, y eliminación de exportación CSV manteniendo el 100% de las demás funcionalidades intactas. Self-heals historical discrepancies silently via /api/integrity/verify-day. Validates food cost cache store completeness (>= 14 stores, FC% > 0, and 0 broken stores with cost > 0 & sales <= 0) before accepting cache. [2026-11-23] Guarded against fake green 0.0% FC badges and fixed double $$ typo in mobile store cards. [2026-12-02] Eliminado el bucle secuencial de hasta 14 recálculos multi-día contra `/api/inventory/food-cost?storeId=all` (protección Supabase `ci_small` / `server-db-protection.md`): rangos multi-día leen exclusivamente caché precalculada.
  */
 'use client'
 
 import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react'
-import { useRouter, useSearchParams } from 'next/navigation'
-import { Calendar, CalendarDays, ChevronDown, ChevronUp, DollarSign, Store, Users, Clock, RefreshCw, Filter, TrendingUp, TrendingDown, Eye, Download, WifiOff, ClipboardList, ShieldCheck, CheckCircle, ArrowUpDown, ChevronLeft, ChevronRight, Info, X, Zap, Lock } from 'lucide-react'
+import { useSearchParams } from 'next/navigation'
+import { CalendarDays, ChevronDown, ChevronUp, Store, Clock, RefreshCw, TrendingUp, WifiOff, ShieldCheck, CheckCircle, ArrowUpDown, ChevronLeft, ChevronRight, Info, X, Zap, Lock } from 'lucide-react'
 import SalesSummary from '@/components/sales/SalesSummary'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import SalesCharts from '@/components/sales/SalesCharts'
 import FitValue from '@/components/sales/FitValue'
+import VentasSuiteHeader from '@/components/sales/VentasSuiteHeader'
 import { formatStoreName } from '@/lib/supabase'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
 import DateRangeFilter from '@/components/sales/DateRangeFilter'
@@ -29,7 +30,6 @@ import {
     FOOD_COST_WARNING_MAX,
     addDaysIso,
     diffCalendarDays,
-    escapeCsvCell,
     formatSignedUSD,
     getBusinessDateLA,
     getLANowParts,
@@ -134,7 +134,6 @@ const MoneyCell = ({ value, prefix = '' }: { value: number; prefix?: string }) =
 }
 
 function SalesPageContent() {
-    const router = useRouter()
     const urlParams = useSearchParams()
     const [loading, setLoading] = useState(false)
     const [period, setPeriod] = useState<'today' | 'yesterday' | 'week' | 'month' | 'quarter' | 'custom' | 'last_week' | 'last_7' | 'last_month'>(() => {
@@ -242,7 +241,7 @@ function SalesPageContent() {
 
     const todayStr = getBusinessDateLA()
     const isTodayOrFuture = endDate >= todayStr
-    // Unified active-period flag across Table, Mobile Cards, CSV, and SalesCharts
+    // Unified active-period flag across Summary, Table, Mobile Cards, and SalesCharts
     const isActivePeriod = isValidIsoDate(startDate) && isValidIsoDate(endDate) && startDate <= todayStr && endDate >= todayStr
 
     // Auto-clear dayOfWeekFilter if range becomes single-day or no longer contains that weekday
@@ -1061,54 +1060,6 @@ function SalesPageContent() {
         }
     }, [foodCostData, foodCostLoading, selectedStore, data?.storeData, dayOfWeekFilter, timeFilter])
 
-    // CSV Export Handler (sanitized anti-formula-injection, UTF-8 BOM, i18n headers, aligned Difference + Food Cost %)
-    const handleExportCSV = () => {
-        if (!sortedStoreData || sortedStoreData.length === 0) return
-        const headers = [
-            escapeCsvCell(t('sales.store')),
-            escapeCsvCell(t('sales.table.proj_to_date')),
-            escapeCsvCell(t('sales.table.actual')),
-            escapeCsvCell(t('sales.table.projected_col')),
-            escapeCsvCell(t('sales.table.variance')),
-            escapeCsvCell(t('sales.orders')),
-            escapeCsvCell(t('sales.avg_ticket')),
-            escapeCsvCell(t('sales.labor_pct')),
-            escapeCsvCell(t('sales.labor_cost_legend')),
-            escapeCsvCell(t('sales.food_label')),
-        ]
-        const rows = sortedStoreData.map((s: any) => {
-            const amt = Number(s.amount || s.netSales || 0)
-            const orders = Number(s.orderCount || 0)
-            const avgTicket = orders > 0 ? amt / orders : 0
-            const projToDate = Number(s.projectedToDate || 0)
-            const projFull = Number(s.projectedSales || 0)
-            const diffBase = isActivePeriod ? projToDate : projFull
-            const storeFC = getValidStoreFC(s.storeId, s.storeName || s.name)
-            return [
-                escapeCsvCell(formatStoreName(s.name || s.storeName)),
-                projToDate.toFixed(2),
-                amt.toFixed(2),
-                projFull.toFixed(2),
-                (amt - diffBase).toFixed(2),
-                orders,
-                avgTicket.toFixed(2),
-                Number(s.laborPercentage || 0).toFixed(2),
-                Number(s.laborCost || 0).toFixed(2),
-                storeFC ? storeFC.costPercentage.toFixed(1) : '',
-            ]
-        })
-        const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
-        const url = URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.setAttribute('href', url)
-        link.setAttribute('download', `ventas_${startDate}_${endDate}.csv`)
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-        setTimeout(() => URL.revokeObjectURL(url), 1000)
-    }
-
     // Early return for loading state
     if (!data) return (
         <SurpriseLoader fullScreen message={loadingMessage || undefined} />
@@ -1116,43 +1067,47 @@ function SalesPageContent() {
 
     // Use filtered data for KPIs
     const summary = filteredSummary
-
     const timelineData = filteredTrendData || []
+    const totalProjectedForSummary = timelineData.reduce((acc: number, pt: any) => acc + Number(pt?.projected || 0), 0)
+    const hasProjectionMeta = Boolean(data?.rawRows?.some((r: any) => r.projectionMeta))
 
     return (
-        <div className="min-h-screen bg-transparent text-slate-900 dark:text-white font-sans pb-24">
-            <div className="w-full mx-auto px-0 md:px-6 py-4 md:py-8 relative z-10">
+        <div className="min-h-screen bg-[#FAF8F4] dark:bg-[#141210] text-[#1C1917] dark:text-stone-100 font-sans pb-24">
+            <div className="max-w-[1600px] mx-auto px-3 sm:px-5 md:px-6 py-4 md:py-6 relative z-10">
 
                 {/* Header Content */}
-                <div className="relative z-10 space-y-6">
+                <div className="relative z-20 space-y-4">
 
                     {/* Welcome Modal */}
                     {showWelcomeModal && (
                         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-                            <div className="bg-white dark:bg-slate-900 w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 relative">
-                                <button 
+                            <div className="bg-white dark:bg-stone-900 w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl shadow-2xl border border-[#E7E2D8] dark:border-stone-800 relative overflow-hidden">
+                                <div className="h-1 w-full bg-gradient-to-r from-[#B91C1C] via-[#C98A1A] to-[#B91C1C]" />
+                                <button
+                                    type="button"
                                     onClick={() => setShowWelcomeModal(false)}
-                                    className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-600 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-full transition-colors cursor-pointer"
+                                    className="absolute top-4 right-4 p-2 text-stone-400 hover:text-stone-700 dark:hover:text-white bg-[#FAF8F4] dark:bg-stone-800 hover:bg-[#F2EDE4] dark:hover:bg-stone-700 rounded-full transition-colors cursor-pointer"
                                 >
-                                    <X size={20} />
+                                    <X size={18} />
                                 </button>
-                                <div className="p-8">
-                                    <div className="w-16 h-16 bg-blue-100 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 rounded-2xl flex items-center justify-center mb-6 shadow-inner">
-                                        <Zap size={32} />
+                                <div className="p-7">
+                                    <div className="w-14 h-14 bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-2xl flex items-center justify-center mb-5">
+                                        <Zap size={28} />
                                     </div>
-                                    <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-3">
+                                    <h2 className="text-xl font-bold text-[#1C1917] dark:text-stone-100 mb-3">
                                         {t('sales.welcome_modal.title')}
                                     </h2>
-                                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
-                                        {t('sales.welcome_modal.part1')} <strong className="text-slate-900 dark:text-white font-semibold">{t('sales.welcome_modal.today_highlight')}</strong>
-                                        {t('sales.welcome_modal.part2')} <strong className="text-emerald-600 dark:text-emerald-400 font-semibold">{t('sales.welcome_modal.instant_highlight')}</strong>
+                                    <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed mb-6">
+                                        {t('sales.welcome_modal.part1')} <strong className="text-[#1C1917] dark:text-white font-semibold">{t('sales.welcome_modal.today_highlight')}</strong>
+                                        {t('sales.welcome_modal.part2')} <strong className="text-emerald-700 dark:text-emerald-400 font-semibold">{t('sales.welcome_modal.instant_highlight')}</strong>
                                         {t('sales.welcome_modal.part3')} <br/><br/>
-                                        {t('sales.welcome_modal.part4')} <strong className="text-blue-600 dark:text-blue-400 font-semibold">{t('sales.welcome_modal.live_highlight')}</strong>
+                                        {t('sales.welcome_modal.part4')} <strong className="text-[#B91C1C] dark:text-red-400 font-semibold">{t('sales.welcome_modal.live_highlight')}</strong>
                                         {t('sales.welcome_modal.part5')}
                                     </p>
-                                    <button 
+                                    <button
+                                        type="button"
                                         onClick={() => setShowWelcomeModal(false)}
-                                        className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl transition-all shadow-lg shadow-blue-500/30 hover:shadow-blue-500/50 cursor-pointer"
+                                        className="w-full py-3 bg-[#B91C1C] hover:bg-[#991B1B] text-white font-bold text-sm rounded-xl transition-colors shadow-xs cursor-pointer"
                                     >
                                         {t('sales.welcome_modal.button')}
                                     </button>
@@ -1163,7 +1118,7 @@ function SalesPageContent() {
 
                     {/* Connection Error Banner */}
                     {connError && (
-                        <div className="bg-rose-500 text-white px-4 py-3 rounded-xl flex items-center gap-3 shadow-lg animate-in slide-in-from-top-2">
+                        <div className="bg-[#B91C1C] text-white px-4 py-3 rounded-xl flex items-center gap-3 shadow-sm animate-in slide-in-from-top-2">
                             <WifiOff size={20} className="stroke-2" />
                             <div>
                                 <p className="font-bold text-sm">{t('sales.connection_interrupted')}</p>
@@ -1172,312 +1127,136 @@ function SalesPageContent() {
                         </div>
                     )}
 
-                    <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
-                        <div>
-                            <div className="flex items-center gap-3 mb-2 flex-wrap">
-                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border shadow-sm ${connError
-                                    ? 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-500/30'
-                                    : 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/30'
+                    <VentasSuiteHeader
+                        activeTab="live"
+                        title={t('sales.suite.center_title')}
+                        subtitle={t('sales.subtitle')}
+                        statusSlot={
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                                <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-semibold border ${
+                                    connError
+                                        ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-red-200 dark:border-red-900/60'
+                                        : 'bg-[#FAF8F4] dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-[#E7E2D8] dark:border-stone-700'
                                 }`}>
-                                    {connError ? t('sales.connection_interrupted') : t('sales.live_connected')}
+                                    <span className={`w-1.5 h-1.5 rounded-full ${connError ? 'bg-[#B91C1C]' : 'bg-emerald-500 animate-pulse'}`} />
+                                    {connError ? t('sales.connection_interrupted') : t('sales.suite.live_short')}
                                 </span>
-                                <span className="text-xs text-slate-600 dark:text-slate-500 flex items-center gap-1 font-medium italic opacity-80">
-                                    <RefreshCw size={10} className={loading ? 'animate-spin' : ''} />
+                                <span className="text-stone-500 dark:text-stone-400 inline-flex items-center gap-1 font-medium">
                                     {verifying ? (
-                                        <span className="text-indigo-600 dark:text-indigo-400 animate-pulse flex items-center gap-1">
-                                            <ShieldCheck size={10} /> {t('sales.validating')}
+                                        <span className="text-[#9A6708] dark:text-amber-400 animate-pulse inline-flex items-center gap-1">
+                                            <ShieldCheck size={12} /> {t('sales.validating')}
                                         </span>
                                     ) : integrityStatus === 'fixed' ? (
-                                        <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                                            <CheckCircle size={10} /> {t('sales.corrected')}
+                                        <span className="text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                                            <CheckCircle size={12} /> {t('sales.corrected')}
                                         </span>
                                     ) : (
                                         <span>{t('sales.updated')}: {lastUpdated.toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit', hour12: true })}</span>
                                     )}
                                 </span>
-                                {data?.rawRows?.some((r: any) => r.projectionMeta) && (
-                                    <div className="w-full md:w-auto flex flex-col md:flex-row md:items-center gap-1.5 px-3 py-2 md:py-1.5 rounded-xl md:rounded-lg bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 text-indigo-700 dark:text-indigo-400 text-xs font-medium shadow-sm md:ml-1 mt-1 md:mt-0 max-w-full">
-                                        <div className="flex items-start gap-1.5 min-w-0 flex-1">
-                                            <TrendingUp size={14} className="shrink-0 mt-0.5 md:mt-0" />
-                                            <span className={`min-w-0 break-words ${showMobileFormula ? '' : 'line-clamp-2 md:line-clamp-none'}`}>
-                                            {(() => {
-                                                let targetRows = data.rawRows;
-                                                if (selectedStore !== 'all') {
-                                                    const normSel = formatStoreName(selectedStore).toLowerCase().trim()
-                                                    targetRows = targetRows.filter((r: any) =>
-                                                        r.storeName === selectedStore ||
-                                                        r.name === selectedStore ||
-                                                        r.storeId === selectedStore ||
-                                                        formatStoreName(r.storeName || r.name || '').toLowerCase().trim() === normSel
-                                                    );
-                                                }
-                                                const projectionFingerprint = (r: any) => {
-                                                    // In hourly mode, midnight–5:59 AM belongs to the selected
-                                                    // business day, even though periodStart has next calendar date.
-                                                    const date = data.groupByMode === 'hour'
-                                                        ? startDate
-                                                        : String(r.periodStart || startDate).slice(0, 10);
-                                                    const meta = r.projectionMeta || {};
-                                                    // Toast can expose the same store through two identifiers. V3.1
-                                                    // metadata is identical for both rows, so it is the stable identity.
-                                                    if (meta.model === 'Intelligence v3.1') {
-                                                        return `${date}|${Number(r.projectedSales || 0).toFixed(4)}|${Number(meta.base_tickets || 0).toFixed(4)}|${Number(meta.avg_check_used || 0).toFixed(4)}`;
-                                                    }
-                                                    return `${date}|${r.storeId || r.storeName || r.name}`;
-                                                };
-                                                const uniqueProjectionRows = new Map<string, any>();
-                                                targetRows.filter((r: any) => r.projectionMeta).forEach((r: any) => {
-                                                    const key = projectionFingerprint(r);
-                                                    if (!uniqueProjectionRows.has(key)) uniqueProjectionRows.set(key, r);
-                                                });
-                                                const rowsWithMeta = Array.from(uniqueProjectionRows.values());
-                                                if (rowsWithMeta.length === 0) {
-                                                    return (
-                                                        <>
-                                                            <strong>{t('sales.projection.title')}:</strong> {t('sales.projection.calculated_using')}{t('sales.projection.last_year_sales_fallback')}
-                                                        </>
-                                                    );
-                                                }
-                                                
-                                                let totalBase = 0;
-                                                let sumGrowth = 0;
-                                                let countGrowth = 0;
-                                                let hasWeather = false;
-                                                let weatherPenalty = 0;
-                                                let totalTickets = 0;
-                                                let sumAvgCheck = 0;
-                                                let countAvgCheck = 0;
-                                                let sumTicketGrowth = 0;
-                                                let countTicketGrowth = 0;
-                                                let maxEventMult = 1.0;
-                                                let isV3 = false;
-                                                let confidenceLow = 0;
-                                                let confidenceHigh = 0;
-                                                let totalEventBoostDollars = 0;
-                                                const storesWithEvents: string[] = [];
-                                                const detectedEvents: string[] = [];
-                                                
-                                                rowsWithMeta.forEach((r: any) => {
-                                                    const m = r.projectionMeta;
-                                                    if (m.model === 'Intelligence v3.1' && m.base_tickets && Number(m.base_tickets) > 0) {
-                                                        totalTickets += Number(m.base_tickets);
-                                                        isV3 = true;
-                                                    }
-                                                    if (m.avg_check_used && Number(m.avg_check_used) > 0) {
-                                                        const wTickets = Number(m.base_tickets || 0)
-                                                        sumAvgCheck += wTickets > 0 ? Number(m.avg_check_used) * wTickets : Number(m.avg_check_used)
-                                                        countAvgCheck += wTickets > 0 ? wTickets : 1
-                                                    }
-                                                    if (m.ticket_growth_factor) {
-                                                        sumTicketGrowth += (Number(m.ticket_growth_factor) - 1) * 100;
-                                                        countTicketGrowth++;
-                                                    }
-                                                    if (m.holiday_multiplier && Number(m.holiday_multiplier) > 1.0) {
-                                                        const storeMult = Number(m.holiday_multiplier);
-                                                        if (storeMult > maxEventMult) {
-                                                            maxEventMult = storeMult;
-                                                        }
-                                                        const storeBase = Number(m.base_sales) || (Number(r.projectedSales) / storeMult);
-                                                        totalEventBoostDollars += storeBase * (storeMult - 1);
-                                                        const storeName = r.storeName || '';
-                                                        if (storeName && !storesWithEvents.includes(storeName)) {
-                                                            storesWithEvents.push(storeName);
-                                                        }
-                                                    }
-                                                    if (m.methodology) {
-                                                        const match = String(m.methodology).match(/event\(s\):\s*(.+)$/i);
-                                                        if (match && match[1]) {
-                                                            match[1].split(',').forEach((name: string) => {
-                                                                const trimmed = name.trim();
-                                                                if (trimmed && !detectedEvents.includes(trimmed)) {
-                                                                    detectedEvents.push(trimmed);
-                                                                }
-                                                            });
-                                                        }
-                                                    }
-                                                    if (m.base_sales) totalBase += m.base_sales;
-                                                    if (m.growth_factor) {
-                                                        sumGrowth += (m.growth_factor - 1) * 100;
-                                                        countGrowth++;
-                                                    }
-                                                    if (m.weather_adjusted || (m.weather_factor && Number(m.weather_factor) < 1.0)) {
-                                                        hasWeather = true;
-                                                        if (m.weather_factor) {
-                                                            weatherPenalty = Math.round((1 - Number(m.weather_factor)) * 100);
-                                                        }
-                                                    }
-                                                    if (Number.isFinite(Number(m.confidence_low))) confidenceLow += Number(m.confidence_low);
-                                                    if (Number.isFinite(Number(m.confidence_high))) confidenceHigh += Number(m.confidence_high);
-                                                });
-                                                
-                                                let explanation = "";
-                                                if (isV3 && totalTickets > 0 && countAvgCheck > 0) {
-                                                    const avgCheck = sumAvgCheck / countAvgCheck;
-                                                    // Explain the business formula in the same order it is calculated.
-                                                    explanation = ` ~${Math.round(totalTickets).toLocaleString()} ${t('sales.projection.expected_guests')} × $${avgCheck.toFixed(2)} ${t('sales.projection.avg_check_label')}`;
-                                                    if (countTicketGrowth > 0 && Math.abs(sumTicketGrowth / countTicketGrowth) >= 0.1) {
-                                                        const avgTrafficGrowth = sumTicketGrowth / countTicketGrowth;
-                                                        explanation += ` (${t('sales.projection.traffic_growth_label')}: ${avgTrafficGrowth >= 0 ? '+' : ''}${avgTrafficGrowth.toFixed(1)}%)`;
-                                                    }
-                                                    const effectiveEventBoostPct = selectedStore === 'all'
-                                                        ? (totalBase > 0 ? (totalEventBoostDollars / totalBase) * 100 : 0)
-                                                        : (maxEventMult > 1.0 ? (maxEventMult - 1) * 100 : 0);
-
-                                                    if (effectiveEventBoostPct >= 0.5) {
-                                                        const eventNamesLabel = detectedEvents.length > 0
-                                                            ? ` (${detectedEvents.slice(0, 2).join(', ')}${detectedEvents.length > 2 ? ` +${detectedEvents.length - 2}` : ''})`
-                                                            : '';
-                                                        explanation += ` 🌟 +${effectiveEventBoostPct.toFixed(1)}% ${t('sales.projection.event_boost')}${eventNamesLabel}`;
-                                                    } else if (effectiveEventBoostPct >= 0.1 && selectedStore === 'all' && storesWithEvents.length > 0) {
-                                                        const localStoreLabel = storesWithEvents.length <= 2 ? storesWithEvents.join(', ') : `${storesWithEvents.length} ${t('sales.stores_count')}`;
-                                                        const eventNamesLabel = detectedEvents.length > 0 ? ` (${detectedEvents[0]})` : '';
-                                                        explanation += ` 🌟 ${t('sales.local_event_in')} ${localStoreLabel}: +${((maxEventMult - 1) * 100).toFixed(1)}%${eventNamesLabel}`;
-                                                    }
-                                                    if (hasWeather) {
-                                                        explanation += ` 🌧️ -${weatherPenalty || 5}% ${t('sales.projection.weather_adjusted_label')}`;
-                                                    }
-                                                } else {
-                                                    if (totalBase > 0) {
-                                                        explanation += ` ${t('sales.projection.base_of')} $${totalBase.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0})}`;
-                                                    } else {
-                                                        explanation += ` ${t('sales.projection.the_sales')}`;
-                                                    }
-                                                    
-                                                    const d = new Date(startDate + 'T12:00:00');
-                                                    d.setDate(d.getDate() - 364);
-                                                    const lastYearStr = d.toLocaleDateString(language === 'es' ? 'es-ES' : 'en-US', { 
-                                                        weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' 
-                                                    });
-                                                    
-                                                    explanation += ` ${t('sales.projection.last_year_same_day')} (${lastYearStr})`;
-                                                    
-                                                    if (countGrowth > 0) {
-                                                        const avgGrowth = sumGrowth / countGrowth;
-                                                        explanation += `${t('sales.projection.adjusted_trend')}${avgGrowth > 0 ? '+' : ''}${avgGrowth.toFixed(1)}%)`;
-                                                    }
-                                                    if (hasWeather) {
-                                                        explanation += `${t('sales.projection.weather_penalty')}`;
-                                                    }
-                                                }
-                                                
-                                                const uniqueStoreProjs = new Map<string, number>()
-                                                targetRows.forEach((r: any) => {
-                                                    const key = projectionFingerprint(r);
-                                                    if (!uniqueStoreProjs.has(key)) {
-                                                        uniqueStoreProjs.set(key, r.projectedSales || 0)
-                                                    }
-                                                })
-                                                const totalProj = Array.from(uniqueStoreProjs.values()).reduce((sum, v) => sum + v, 0);
-                                                if (totalProj > 0) {
-                                                    explanation += ` ${t('sales.projection.total_projected')}: $${totalProj.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0})}.`;
-                                                    if (confidenceLow > 0 && confidenceHigh >= confidenceLow) {
-                                                        explanation += ` ${t('sales.projection.operating_range')}: $${confidenceLow.toLocaleString('en-US', {maximumFractionDigits: 0})}–$${confidenceHigh.toLocaleString('en-US', {maximumFractionDigits: 0})}.`;
-                                                    }
-                                                } else {
-                                                    explanation += ".";
-                                                }
-                                                
-                                                return (
-                                                    <>
-                                                        <strong>{isV3 ? t('sales.projection.guest_centric_title') : t('sales.projection.title')}:</strong>{isV3 ? explanation : ` ${t('sales.projection.calculated_using')}${explanation}`}
-                                                    </>
-                                                );
-                                            })()}
-                                            </span>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowMobileFormula(prev => !prev)}
-                                            className="md:hidden self-start text-[11px] font-bold text-indigo-600 dark:text-indigo-300 underline decoration-indigo-300 underline-offset-2 pl-5"
-                                        >
-                                            {showMobileFormula ? t('sales.hide_formula') : t('sales.show_formula')}
-                                        </button>
-                                    </div>
+                                {isLiveSyncing && (
+                                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border border-[#EAD9B0] dark:border-amber-800/50 font-semibold animate-pulse">
+                                        {t('sales.syncing_live')}
+                                    </span>
                                 )}
                             </div>
-                            <div className="flex items-center gap-3">
-                                <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-slate-900 dark:text-white">
-                                    {t('sales.title')}
-                                </h1>
-                                <button 
-                                    onClick={() => setShowWelcomeModal(true)}
-                                    className="p-1.5 text-blue-500 bg-blue-50 dark:bg-blue-500/10 hover:bg-blue-100 dark:hover:bg-blue-500/20 rounded-full transition-colors cursor-pointer"
-                                    title={t('sales.lightning_mode_help')}
-                                >
-                                    <Info size={18} />
-                                </button>
-                            </div>
-                            <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mt-1">
-                                {t('sales.subtitle')}
-                            </p>
-                        </div>
+                        }
+                        titleAddon={
+                            <button
+                                type="button"
+                                onClick={() => setShowWelcomeModal(true)}
+                                className="p-1.5 text-stone-500 hover:text-[#B91C1C] dark:text-stone-400 dark:hover:text-red-400 bg-[#FAF8F4] dark:bg-stone-800 border border-[#E7E2D8] dark:border-stone-700 rounded-full transition-colors cursor-pointer shrink-0"
+                                title={t('sales.lightning_mode_help')}
+                                aria-label={t('sales.lightning_mode_help')}
+                            >
+                                <Info size={15} />
+                            </button>
+                        }
+                        actions={
+                            <button
+                                type="button"
+                                onClick={() => refreshData(true)}
+                                disabled={loading || isLiveSyncing}
+                                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-60 ${isLiveSyncing ? 'cursor-wait' : ''}`}
+                                title={isLiveSyncing ? t('sales.syncing_latest') : t('sales.refresh')}
+                            >
+                                <RefreshCw size={14} className={(loading || isLiveSyncing) ? 'animate-spin' : ''} />
+                                <span>{t('sales.refresh')}</span>
+                            </button>
+                        }
+                    />
 
-                        {/* Dynamic Date Label & Filter */}
-                        <div className="flex flex-wrap items-center justify-center gap-2 bg-white/70 dark:bg-slate-900/80 p-2 md:p-1.5 rounded-2xl border border-black/5 dark:border-slate-800 backdrop-blur-xl shadow-lg shadow-black/5 w-full md:w-auto z-30">
-
-                            <div className="flex items-center justify-center gap-1 mx-1 w-full sm:w-auto">
-                                <button 
+                    {/* Warm Heritage Unified Filter Bar */}
+                    <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 p-3 shadow-xs relative z-30">
+                        <div className="flex flex-wrap items-center gap-2">
+                            {/* Date Nav + DateRangeFilter (Heritage Variant) */}
+                            <div className="flex items-center gap-1 min-w-0 max-w-full">
+                                <button
+                                    type="button"
                                     onClick={() => shiftDate(-1)}
-                                    className="p-2 md:p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200 dark:hover:text-white dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
+                                    className="p-2 text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors cursor-pointer shrink-0"
                                     title={t('sales.prev_day')}
                                 >
-                                    <ChevronLeft className="w-5 h-5" />
+                                    <ChevronLeft className="w-4 h-4" />
                                 </button>
                                 <DateRangeFilter
                                     period={period}
                                     startDate={startDate}
                                     endDate={endDate}
+                                    variant="heritage"
                                     onChange={(p, s, e) => {
                                         setPeriod(p as any)
                                         setStartDate(s)
                                         setEndDate(e)
-                                        // Reset day-of-week filter whenever switching to any single-day view
                                         if (['today', 'yesterday'].includes(p) || s === e) {
                                             setDayOfWeekFilter(null)
                                         }
                                     }}
                                 />
-                                <button 
+                                <button
+                                    type="button"
                                     onClick={() => shiftDate(1)}
                                     disabled={isTodayOrFuture}
-                                    className="p-2 md:p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200 dark:hover:text-white dark:hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                    className="p-2 text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
                                     title={t('sales.next_day')}
                                 >
-                                    <ChevronRight className="w-5 h-5" />
+                                    <ChevronRight className="w-4 h-4" />
                                 </button>
                             </div>
 
-                            {/* Store Filter */}
+                            {/* Store Filter (Clean alphabetical A–Z) */}
                             {storeList.length > 0 && (
-                                <div className="relative min-w-0 flex-1 sm:flex-none basis-[160px] sm:basis-auto">
+                                <div className="relative min-w-0 flex-1 sm:flex-none basis-[165px] sm:basis-auto">
                                     <select
                                         value={selectedStore}
                                         onChange={(e) => setSelectedStore(e.target.value)}
-                                        className="appearance-none pl-8 pr-8 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-slate-700 dark:text-slate-300 text-base md:text-xs font-medium transition-colors border border-black/5 dark:border-slate-700 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500/50 w-full sm:min-w-[180px] sm:w-auto"
+                                        className={`appearance-none pl-8 pr-8 py-2 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:min-w-[180px] sm:w-auto ${
+                                            selectedStore !== 'all'
+                                                ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
+                                                : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
+                                        }`}
                                     >
-                                        <option value="all">{t('sales.all_stores')}</option>
+                                        <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.all_stores')}</option>
                                         {storeList.map((store) => (
-                                            <option key={store} value={store}>
+                                            <option key={store} value={store} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
                                                 {formatStoreName(store)}
                                             </option>
                                         ))}
                                     </select>
-                                    <Store size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                                    <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                                    <Store size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${selectedStore !== 'all' ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                    <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
                                 </div>
                             )}
 
-                            {/* Day-of-Week Comparison Filter — always visible, disabled for single-day */}
+                            {/* Day-of-Week Comparison Filter */}
                             {(() => {
                                 const isMultiDay = startDate !== endDate
-                                // Calculate which days of the week exist in the date range
                                 const daysInRange = new Set<number>()
                                 if (isMultiDay) {
                                     const [sY, sM, sD] = startDate.split('-').map(Number)
                                     const [eY, eM, eD] = endDate.split('-').map(Number)
                                     const cur = new Date(sY, sM - 1, sD)
                                     const end = new Date(eY, eM - 1, eD)
-                                    // If range covers 7+ days, all days exist
                                     const diffDays = Math.round((end.getTime() - cur.getTime()) / 86400000)
                                     if (diffDays >= 6) {
                                         for (let i = 0; i < 7; i++) daysInRange.add(i)
@@ -1503,83 +1282,74 @@ function SalesPageContent() {
                                             value={dayOfWeekFilter === null ? 'all' : String(dayOfWeekFilter)}
                                             onChange={(e) => setDayOfWeekFilter(e.target.value === 'all' ? null : Number(e.target.value))}
                                             disabled={!isMultiDay}
-                                            className={`appearance-none pl-8 pr-8 py-2 rounded-xl text-base md:text-xs font-medium transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500/50 w-full sm:w-auto ${
+                                            className={`appearance-none pl-8 pr-8 py-2 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:w-auto ${
                                                 !isMultiDay
-                                                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-600 border-black/5 dark:border-slate-700 opacity-50 cursor-not-allowed'
+                                                    ? 'bg-[#FAF8F4] dark:bg-stone-950 text-stone-400 dark:text-stone-600 border-[#E7E2D8] dark:border-stone-800 opacity-55 cursor-not-allowed'
                                                     : dayOfWeekFilter !== null
-                                                        ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30'
-                                                        : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border-black/5 dark:border-slate-700'
+                                                        ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
+                                                        : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
                                             }`}
                                         >
-                                            <option value="all">{t('sales.day_filter.all_days')}</option>
+                                            <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.day_filter.all_days')}</option>
                                             {dayOptions.filter(d => daysInRange.has(Number(d.value))).map(d => (
-                                                <option key={d.value} value={d.value}>{d.label}</option>
+                                                <option key={d.value} value={d.value} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{d.label}</option>
                                             ))}
                                         </select>
-                                        <CalendarDays size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${dayOfWeekFilter !== null && isMultiDay ? 'text-indigo-500' : 'text-slate-400'}`} />
-                                        <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                                        <CalendarDays size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${dayOfWeekFilter !== null && isMultiDay ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                        <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
                                     </div>
                                 )
                             })()}
 
-                            {/* Time Comparison Filter */}
+                            {/* Time Comparison Filter (Brand Crimson when active — zero fuchsia!) */}
                             <div className="flex flex-wrap items-center gap-1.5 min-w-0 w-full sm:w-auto">
                                 <div className="relative flex-1 sm:flex-none min-w-0">
                                     <select
                                         value={timeFilter}
-                                        onChange={(e) => {
-                                            const val = e.target.value
-                                            if (val === 'custom') {
-                                                setTimeFilter('custom')
-                                            } else {
-                                                setTimeFilter(val)
-                                            }
-                                        }}
-                                        className={`appearance-none pl-8 pr-8 py-2 rounded-xl text-base md:text-xs font-medium transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-fuchsia-500/50 w-full sm:w-auto ${
+                                        onChange={(e) => setTimeFilter(e.target.value)}
+                                        className={`appearance-none pl-8 pr-8 py-2 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:w-auto ${
                                             timeFilter !== 'all'
-                                                ? 'bg-fuchsia-50 dark:bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-200 dark:border-fuchsia-500/30'
-                                                : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border-black/5 dark:border-slate-700'
+                                                ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
+                                                : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
                                         }`}
                                     >
-                                        <option value="all">{t('sales.time_filter.all_hours')}</option>
-                                        <option value="6-11">{t('sales.time_filter.breakfast')}</option>
-                                        <option value="11-16">{t('sales.time_filter.lunch')}</option>
-                                        <option value="16-23">{t('sales.time_filter.dinner')}</option>
-                                        <option value="23-6">{t('sales.time_filter.late_night')}</option>
-                                        <option value="custom">{t('sales.time_filter.custom')}</option>
+                                        <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.all_hours')}</option>
+                                        <option value="6-11" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.breakfast')}</option>
+                                        <option value="11-16" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.lunch')}</option>
+                                        <option value="16-23" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.dinner')}</option>
+                                        <option value="23-6" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.late_night')}</option>
+                                        <option value="custom" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.custom')}</option>
                                     </select>
-                                    <Clock size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${timeFilter !== 'all' ? 'text-fuchsia-500' : 'text-slate-400'}`} />
-                                    <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                                    <Clock size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${timeFilter !== 'all' ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                    <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
                                 </div>
                                 {timeFilter === 'custom' && (
                                     <div className="flex items-center gap-1">
                                         <select
                                             value={customHourStart}
                                             onChange={(e) => {
-                                                const newStart = Number(e.target.value)
-                                                setCustomHourStart(newStart)
+                                                setCustomHourStart(Number(e.target.value))
                                                 setTimeFilter('custom')
                                             }}
-                                            className="appearance-none px-2 py-2 rounded-lg text-base md:text-xs font-medium bg-fuchsia-50 dark:bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border border-fuchsia-200 dark:border-fuchsia-500/30 cursor-pointer focus:outline-none focus:ring-2 focus:ring-fuchsia-500/50"
+                                            className="appearance-none px-2 py-2 rounded-lg text-base md:text-xs font-semibold bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30"
                                         >
                                             {Array.from({ length: 24 }, (_, i) => (
-                                                <option key={i} value={i}>
+                                                <option key={i} value={i} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
                                                     {i === 0 ? '12am' : i < 12 ? `${i}am` : i === 12 ? '12pm' : `${i - 12}pm`}
                                                 </option>
                                             ))}
                                         </select>
-                                        <span className="text-slate-400 text-xs">→</span>
+                                        <span className="text-stone-400 text-xs">→</span>
                                         <select
                                             value={customHourEnd}
                                             onChange={(e) => {
-                                                const newEnd = Number(e.target.value)
-                                                setCustomHourEnd(newEnd)
+                                                setCustomHourEnd(Number(e.target.value))
                                                 setTimeFilter('custom')
                                             }}
-                                            className="appearance-none px-2 py-2 rounded-lg text-base md:text-xs font-medium bg-fuchsia-50 dark:bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border border-fuchsia-200 dark:border-fuchsia-500/30 cursor-pointer focus:outline-none focus:ring-2 focus:ring-fuchsia-500/50"
+                                            className="appearance-none px-2 py-2 rounded-lg text-base md:text-xs font-semibold bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30"
                                         >
                                             {Array.from({ length: 24 }, (_, i) => (
-                                                <option key={i} value={i}>
+                                                <option key={i} value={i} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
                                                     {i === 0 ? '12am' : i < 12 ? `${i}am` : i === 12 ? '12pm' : `${i - 12}pm`}
                                                 </option>
                                             ))}
@@ -1588,50 +1358,208 @@ function SalesPageContent() {
                                 )}
                             </div>
 
-                            <div className="hidden lg:block w-[1px] h-6 bg-slate-300 dark:bg-slate-700 mx-1"></div>
+                            <div className="flex-1 hidden lg:block" />
 
-                            {isLiveSyncing && (
-                                <div className="hidden sm:flex items-center gap-2 px-2 py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-lg text-xs font-medium animate-pulse">
-                                    <span className="relative flex h-2 w-2">
-                                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                                    </span>
-                                    {t('sales.syncing_live')}
-                                </div>
+                            {/* Collapsible AI Forecast v3.1 Pill Toggle (zero clutter above title!) */}
+                            {hasProjectionMeta && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowMobileFormula(prev => !prev)}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                                        showMobileFormula
+                                            ? 'bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border-[#EAD9B0] dark:border-amber-800/60'
+                                            : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300 border-[#D6CFC2] dark:border-stone-700'
+                                    }`}
+                                >
+                                    <TrendingUp size={13} className="text-[#C98A1A] shrink-0" />
+                                    <span>{t('sales.suite.ai_formula_btn')}</span>
+                                    <ChevronDown size={13} className={`transition-transform ${showMobileFormula ? 'rotate-180' : ''}`} />
+                                </button>
                             )}
-
-                            <div className="flex flex-wrap items-center justify-center gap-2 w-full sm:w-auto">
-                                <button
-                                    type="button"
-                                    onClick={() => router.push('/ventas/historial')}
-                                    className="flex items-center gap-1.5 sm:gap-2 px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-slate-700 dark:text-slate-300 transition-colors border border-black/5 dark:border-slate-700 shrink-0 min-h-[38px]"
-                                    title={t('sales.history')}
-                                >
-                                    <Clock size={16} className="sm:w-[18px] sm:h-[18px]" />
-                                    <span className="text-[11px] sm:text-xs font-medium">{t('sales.history')}</span>
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={() => router.push('/ventas/reportes')}
-                                    className="flex items-center gap-1.5 sm:gap-2 px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-slate-700 dark:text-slate-300 transition-colors border border-black/5 dark:border-slate-700 shrink-0 min-h-[38px]"
-                                    title={t('sales.reports')}
-                                >
-                                    <ClipboardList size={16} className="sm:w-[18px] sm:h-[18px]" />
-                                    <span className="text-[11px] sm:text-xs font-medium">{t('sales.reports')}</span>
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={() => refreshData(true)}
-                                    disabled={loading || isLiveSyncing}
-                                    className={`p-2 min-h-[38px] min-w-[38px] flex items-center justify-center bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors border border-black/5 dark:border-slate-700 shrink-0 ${isLiveSyncing ? 'opacity-70 cursor-wait' : ''}`}
-                                    title={isLiveSyncing ? t('sales.syncing_latest') : t('sales.refresh')}
-                                >
-                                    <RefreshCw size={18} className={(loading || isLiveSyncing) ? 'animate-spin text-emerald-500' : ''} />
-                                </button>
-                            </div>
                         </div>
+
+                        {/* Expandable Intelligence v3.1 Formula Drawer */}
+                        {hasProjectionMeta && showMobileFormula && (
+                            <div className="mt-3 pt-3 border-t border-[#EFE9DE] dark:border-stone-800">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FFFBF2] dark:bg-stone-800/70 border border-[#E7DCC8] dark:border-amber-900/40 text-xs text-stone-700 dark:text-stone-200 leading-relaxed">
+                                    <div className="flex items-start gap-2 min-w-0">
+                                        <TrendingUp size={14} className="text-[#C98A1A] shrink-0 mt-0.5" />
+                                        <span className="min-w-0 break-words">
+                                            {(() => {
+                                                let targetRows = data.rawRows;
+                                                if (selectedStore !== 'all') {
+                                                    const normSel = formatStoreName(selectedStore).toLowerCase().trim()
+                                                    targetRows = targetRows.filter((r: any) =>
+                                                        r.storeName === selectedStore ||
+                                                        r.name === selectedStore ||
+                                                        r.storeId === selectedStore ||
+                                                        formatStoreName(r.storeName || r.name || '').toLowerCase().trim() === normSel
+                                                    );
+                                                }
+                                                const projectionFingerprint = (r: any) => {
+                                                    const date = data.groupByMode === 'hour'
+                                                        ? startDate
+                                                        : String(r.periodStart || startDate).slice(0, 10);
+                                                    const meta = r.projectionMeta || {};
+                                                    if (meta.model === 'Intelligence v3.1') {
+                                                        return `${date}|${Number(r.projectedSales || 0).toFixed(4)}|${Number(meta.base_tickets || 0).toFixed(4)}|${Number(meta.avg_check_used || 0).toFixed(4)}`;
+                                                    }
+                                                    return `${date}|${r.storeId || r.storeName || r.name}`;
+                                                };
+                                                const uniqueProjectionRows = new Map<string, any>();
+                                                targetRows.filter((r: any) => r.projectionMeta).forEach((r: any) => {
+                                                    const key = projectionFingerprint(r);
+                                                    if (!uniqueProjectionRows.has(key)) uniqueProjectionRows.set(key, r);
+                                                });
+                                                const rowsWithMeta = Array.from(uniqueProjectionRows.values());
+                                                if (rowsWithMeta.length === 0) {
+                                                    return (
+                                                        <>
+                                                            <strong>{t('sales.projection.title')}:</strong> {t('sales.projection.calculated_using')}{t('sales.projection.last_year_sales_fallback')}
+                                                        </>
+                                                    );
+                                                }
+
+                                                let totalBase = 0;
+                                                let sumGrowth = 0;
+                                                let countGrowth = 0;
+                                                let hasWeather = false;
+                                                let weatherPenalty = 0;
+                                                let totalTickets = 0;
+                                                let sumAvgCheck = 0;
+                                                let countAvgCheck = 0;
+                                                let sumTicketGrowth = 0;
+                                                let countTicketGrowth = 0;
+                                                let maxEventMult = 1.0;
+                                                let isV3 = false;
+                                                let confidenceLow = 0;
+                                                let confidenceHigh = 0;
+                                                let totalEventBoostDollars = 0;
+                                                const storesWithEvents: string[] = [];
+                                                const detectedEvents: string[] = [];
+
+                                                rowsWithMeta.forEach((r: any) => {
+                                                    const m = r.projectionMeta;
+                                                    if (m.model === 'Intelligence v3.1' && m.base_tickets && Number(m.base_tickets) > 0) {
+                                                        totalTickets += Number(m.base_tickets);
+                                                        isV3 = true;
+                                                    }
+                                                    if (m.avg_check_used && Number(m.avg_check_used) > 0) {
+                                                        const wTickets = Number(m.base_tickets || 0)
+                                                        sumAvgCheck += wTickets > 0 ? Number(m.avg_check_used) * wTickets : Number(m.avg_check_used)
+                                                        countAvgCheck += wTickets > 0 ? wTickets : 1
+                                                    }
+                                                    if (m.ticket_growth_factor) {
+                                                        sumTicketGrowth += (Number(m.ticket_growth_factor) - 1) * 100;
+                                                        countTicketGrowth++;
+                                                    }
+                                                    if (m.holiday_multiplier && Number(m.holiday_multiplier) > 1.0) {
+                                                        const storeMult = Number(m.holiday_multiplier);
+                                                        if (storeMult > maxEventMult) maxEventMult = storeMult;
+                                                        const storeBase = Number(m.base_sales) || (Number(r.projectedSales) / storeMult);
+                                                        totalEventBoostDollars += storeBase * (storeMult - 1);
+                                                        const storeName = r.storeName || '';
+                                                        if (storeName && !storesWithEvents.includes(storeName)) storesWithEvents.push(storeName);
+                                                    }
+                                                    if (m.methodology) {
+                                                        const match = String(m.methodology).match(/event\(s\):\s*(.+)$/i);
+                                                        if (match && match[1]) {
+                                                            match[1].split(',').forEach((name: string) => {
+                                                                const trimmed = name.trim();
+                                                                if (trimmed && !detectedEvents.includes(trimmed)) detectedEvents.push(trimmed);
+                                                            });
+                                                        }
+                                                    }
+                                                    if (m.base_sales) totalBase += m.base_sales;
+                                                    if (m.growth_factor) {
+                                                        sumGrowth += (m.growth_factor - 1) * 100;
+                                                        countGrowth++;
+                                                    }
+                                                    if (m.weather_adjusted || (m.weather_factor && Number(m.weather_factor) < 1.0)) {
+                                                        hasWeather = true;
+                                                        if (m.weather_factor) weatherPenalty = Math.round((1 - Number(m.weather_factor)) * 100);
+                                                    }
+                                                    if (Number.isFinite(Number(m.confidence_low))) confidenceLow += Number(m.confidence_low);
+                                                    if (Number.isFinite(Number(m.confidence_high))) confidenceHigh += Number(m.confidence_high);
+                                                });
+
+                                                let explanation = "";
+                                                if (isV3 && totalTickets > 0 && countAvgCheck > 0) {
+                                                    const avgCheck = sumAvgCheck / countAvgCheck;
+                                                    explanation = ` ~${Math.round(totalTickets).toLocaleString()} ${t('sales.projection.expected_guests')} × $${avgCheck.toFixed(2)} ${t('sales.projection.avg_check_label')}`;
+                                                    if (countTicketGrowth > 0 && Math.abs(sumTicketGrowth / countTicketGrowth) >= 0.1) {
+                                                        const avgTrafficGrowth = sumTicketGrowth / countTicketGrowth;
+                                                        explanation += ` (${t('sales.projection.traffic_growth_label')}: ${avgTrafficGrowth >= 0 ? '+' : ''}${avgTrafficGrowth.toFixed(1)}%)`;
+                                                    }
+                                                    const effectiveEventBoostPct = selectedStore === 'all'
+                                                        ? (totalBase > 0 ? (totalEventBoostDollars / totalBase) * 100 : 0)
+                                                        : (maxEventMult > 1.0 ? (maxEventMult - 1) * 100 : 0);
+
+                                                    if (effectiveEventBoostPct >= 0.5) {
+                                                        const eventNamesLabel = detectedEvents.length > 0
+                                                            ? ` (${detectedEvents.slice(0, 2).join(', ')}${detectedEvents.length > 2 ? ` +${detectedEvents.length - 2}` : ''})`
+                                                            : '';
+                                                        explanation += ` · +${effectiveEventBoostPct.toFixed(1)}% ${t('sales.projection.event_boost')}${eventNamesLabel}`;
+                                                    } else if (effectiveEventBoostPct >= 0.1 && selectedStore === 'all' && storesWithEvents.length > 0) {
+                                                        const localStoreLabel = storesWithEvents.length <= 2 ? storesWithEvents.join(', ') : `${storesWithEvents.length} ${t('sales.stores_count')}`;
+                                                        const eventNamesLabel = detectedEvents.length > 0 ? ` (${detectedEvents[0]})` : '';
+                                                        explanation += ` · ${t('sales.local_event_in')} ${localStoreLabel}: +${((maxEventMult - 1) * 100).toFixed(1)}%${eventNamesLabel}`;
+                                                    }
+                                                    if (hasWeather) {
+                                                        explanation += ` · -${weatherPenalty || 5}% ${t('sales.projection.weather_adjusted_label')}`;
+                                                    }
+                                                } else {
+                                                    if (totalBase > 0) {
+                                                        explanation += ` ${t('sales.projection.base_of')} $${totalBase.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+                                                    } else {
+                                                        explanation += ` ${t('sales.projection.the_sales')}`;
+                                                    }
+                                                    const d = new Date(startDate + 'T12:00:00');
+                                                    d.setDate(d.getDate() - 364);
+                                                    const lastYearStr = d.toLocaleDateString(language === 'es' ? 'es-ES' : 'en-US', {
+                                                        weekday: 'long', year: 'numeric', month: 'short', day: 'numeric'
+                                                    });
+                                                    explanation += ` ${t('sales.projection.last_year_same_day')} (${lastYearStr})`;
+                                                    if (countGrowth > 0) {
+                                                        const avgGrowth = sumGrowth / countGrowth;
+                                                        explanation += `${t('sales.projection.adjusted_trend')}${avgGrowth > 0 ? '+' : ''}${avgGrowth.toFixed(1)}%)`;
+                                                    }
+                                                    if (hasWeather) explanation += `${t('sales.projection.weather_penalty')}`;
+                                                }
+
+                                                const uniqueStoreProjs = new Map<string, number>()
+                                                targetRows.forEach((r: any) => {
+                                                    const key = projectionFingerprint(r);
+                                                    if (!uniqueStoreProjs.has(key)) uniqueStoreProjs.set(key, r.projectedSales || 0)
+                                                })
+                                                const totalProj = Array.from(uniqueStoreProjs.values()).reduce((sum, v) => sum + v, 0);
+                                                if (totalProj > 0) {
+                                                    explanation += ` · ${t('sales.projection.total_projected')}: $${totalProj.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}.`;
+                                                    if (confidenceLow > 0 && confidenceHigh >= confidenceLow) {
+                                                        explanation += ` ${t('sales.projection.operating_range')}: $${confidenceLow.toLocaleString('en-US', { maximumFractionDigits: 0 })}–$${confidenceHigh.toLocaleString('en-US', { maximumFractionDigits: 0 })}.`;
+                                                    }
+                                                } else {
+                                                    explanation += ".";
+                                                }
+
+                                                return (
+                                                    <>
+                                                        <strong>{isV3 ? t('sales.projection.guest_centric_title') : t('sales.projection.title')}:</strong>{isV3 ? explanation : ` ${t('sales.projection.calculated_using')}${explanation}`}
+                                                    </>
+                                                );
+                                            })()}
+                                        </span>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowMobileFormula(false)}
+                                        className="self-start sm:self-center text-xs font-bold text-[#9A6708] dark:text-amber-400 underline underline-offset-2 shrink-0 cursor-pointer"
+                                    >
+                                        {t('sales.hide_formula')}
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </div>
 
@@ -1640,8 +1568,14 @@ function SalesPageContent() {
                         <SurpriseLoader size="lg" message={loadingMessage || undefined} />
                     </div>
                 ) : (
-                    <div className="mt-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
-                        <SalesSummary data={summary} foodCost={filteredFoodCost} />
+                    <div className="mt-5 animate-in fade-in slide-in-from-bottom-4 duration-500">
+                        <SalesSummary
+                            data={summary}
+                            foodCost={filteredFoodCost}
+                            projectedToDate={filteredProjectedToDate}
+                            totalProjected={totalProjectedForSummary}
+                            isActivePeriod={isActivePeriod}
+                        />
                         <SalesCharts
                             trendData={timelineData}
                             period={period}
@@ -1650,376 +1584,396 @@ function SalesPageContent() {
                             isCurrentPeriodOverride={isActivePeriod}
                         />
 
-                        {/* Table Container (wraps header + mobile cards + desktop table cleanly) */}
-                        <div className="bg-white/60 dark:bg-slate-900/50 border border-black/5 dark:border-slate-800 rounded-3xl overflow-hidden backdrop-blur-xl shadow-xl shadow-black/5">
-                            <div className="px-6 py-4 border-b border-black/5 dark:border-slate-800 flex justify-between items-center">
-                                <h3 className="font-semibold text-slate-900 dark:text-white flex items-center gap-2 text-lg">
-                                    <Store size={18} className="text-emerald-500" />
+                        {/* Table Container — Gavilán Heritage 1992 (No CSV Export) */}
+                        <div className="bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 rounded-2xl overflow-hidden shadow-xs">
+                            <div className="px-4 sm:px-5 py-3.5 border-b border-[#E7E2D8] dark:border-stone-800 flex items-center justify-between gap-2">
+                                <h3 className="font-bold text-[#1C1917] dark:text-stone-100 flex items-center gap-2 text-sm sm:text-base">
+                                    <Store size={17} className="text-[#B91C1C] dark:text-red-400" />
                                     {t('sales.detail_by_store')}
                                 </h3>
-                                <button
-                                    type="button"
-                                    onClick={handleExportCSV}
-                                    className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:opacity-80 flex items-center gap-1 uppercase tracking-wider transition-opacity cursor-pointer"
-                                >
-                                    <Download size={14} /> {t('sales.export_csv')}
-                                </button>
+                                <span className="text-xs font-mono font-semibold text-stone-500 dark:text-stone-400 tabular-nums">
+                                    {sortedStoreData.length} {t('sales.stores_count')}
+                                </span>
                             </div>
 
-                        {/* Mobile Card View (Visible ONLY on small screens) */}
-                        <div className="md:hidden flex flex-col gap-3 p-3 sm:p-4 bg-slate-50/50 dark:bg-slate-900/20">
-                            {sortedStoreData.length > 0 && (
-                                <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-800 px-3 py-2 rounded-2xl border border-slate-100 dark:border-slate-700 shadow-xs">
-                                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400 shrink-0 flex items-center gap-1">
-                                        <ArrowUpDown size={13} /> {t('sales.sort_by')}
-                                    </span>
-                                    <div className="flex items-center gap-1.5 flex-1 min-w-0 justify-end">
-                                        <select
-                                            value={sortConfig?.key || 'amount'}
-                                            onChange={(e) => setSortConfig({ key: e.target.value, direction: sortConfig?.direction || 'desc' })}
-                                            className="bg-slate-100 dark:bg-slate-700/60 text-slate-800 dark:text-slate-200 rounded-xl px-2.5 py-1.5 text-base sm:text-xs font-bold border border-slate-200 dark:border-slate-600 focus:outline-none min-w-0 max-w-[180px]"
-                                        >
-                                            <option value="amount">{t('sales.sales_label')}</option>
-                                            {isActivePeriod && <option value="projectedToDate">{t('sales.table.proj_to_date')}</option>}
-                                            <option value="projectedSales">{t('sales.table.projected_col')}</option>
-                                            <option value="diff">{t('sales.variance_short')}</option>
-                                            <option value="orderCount">{t('sales.orders_label')}</option>
-                                            <option value="avgTicket">{t('sales.ticket_label')}</option>
-                                            <option value="laborPercentage">{t('sales.labor_label')}</option>
-                                            {!isSubDayOrDowFiltered && foodCostData?.byStore && Object.keys(foodCostData.byStore).length > 0 && (
-                                                <option value="foodCostPct">{t('sales.food_label')}</option>
-                                            )}
-                                            <option value="name">{t('sales.store')} (A–Z)</option>
-                                        </select>
-                                        <button
-                                            type="button"
-                                            onClick={() => setSortConfig(prev => ({ key: prev?.key || 'amount', direction: prev?.direction === 'asc' ? 'desc' : 'asc' }))}
-                                            className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 active:scale-95 transition-transform"
-                                            aria-label={t('sales.table.toggle_sort')}
-                                        >
-                                            {sortConfig?.direction === 'asc' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-
-                            {sortedStoreData.length === 0 && (
-                                <div className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">
-                                    {t('sales.table.no_store_data')}
-                                </div>
-                            )}
-
-                            {sortedStoreData.map((store: any, idx: number) => {
-                                const actualOrders = Number(store.orderCount || 0)
-                                const storeAmount = Number(store.amount || 0)
-                                const avgTicket = actualOrders > 0 ? storeAmount / actualOrders : 0
-                                const laborPct = Number(store.laborPercentage || 0).toFixed(2)
-                                const storeFC = getValidStoreFC(store.storeId, store.storeName || store.name)
-                                const fcPct = storeFC ? storeFC.costPercentage : null
-                                const projToDateVal = Number(store.projectedToDate || 0)
-                                const projectedTotal = Number(store.projectedSales || 0)
-                                const baselineProj = isActivePeriod ? projToDateVal : projectedTotal
-                                const varianceVal = storeAmount - baselineProj
-
-                                return (
-                                    <div
-                                        key={store.storeId || store.name || idx}
-                                        onClick={() => handleStoreClick(store.storeId)}
-                                        className="bg-white dark:bg-slate-800 p-4 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 flex flex-col gap-3 cursor-pointer hover:ring-2 hover:ring-emerald-500/30 transition-all active:scale-[0.98]"
-                                    >
-                                        <div className="flex flex-wrap justify-between items-start gap-x-2 gap-y-1.5 border-b border-slate-100 dark:border-slate-700 pb-2">
-                                            <div className="flex items-center gap-2 min-w-0">
-                                                <span className="text-slate-400 font-mono text-xs font-bold shrink-0">#{idx + 1}</span>
-                                                <h4 className="font-bold text-slate-900 dark:text-white text-base sm:text-lg leading-tight break-words min-w-0">
-                                                    {formatStoreName(store.name || store.storeName)}
-                                                </h4>
-                                            </div>
-                                            <div className="flex flex-col items-end gap-1">
-                                                <span className={`px-2 py-0.5 rounded-md text-xs font-bold ${Number(laborPct) < 21.5
-                                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400'
-                                                    : Number(laborPct) > 23
-                                                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-400'
-                                                        : 'bg-yellow-100 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400'
-                                                    }`}>
-                                                    {t('sales.labor_label')}: {laborPct}%
-                                                </span>
-                                                {fcPct !== null && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation()
-                                                            window.open(`/admin/food-cost?store=${encodeURIComponent(store.storeId)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`, '_blank', 'noopener,noreferrer')
-                                                        }}
-                                                        className={`px-2 py-0.5 rounded-md text-xs font-bold underline decoration-dotted underline-offset-2 ${fcPct <= FOOD_COST_HEALTHY_MAX
-                                                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400'
-                                                            : fcPct > FOOD_COST_WARNING_MAX
-                                                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-400'
-                                                                : 'bg-yellow-100 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400'
-                                                            }`}
-                                                    >
-                                                        {t('sales.food_label')}: {fcPct.toFixed(1)}%{storeFC && (storeFC.packagingPercentage ?? 0) > 0 ? ` (+${storeFC.packagingPercentage!.toFixed(1)}% ${t('sales.summary.packaging_sub')})` : ''}
-                                                    </button>
+                            {/* Mobile Card View */}
+                            <div className="md:hidden flex flex-col gap-3 p-3 sm:p-4 bg-[#FAF8F4]/70 dark:bg-stone-950/30">
+                                {sortedStoreData.length > 0 && (
+                                    <div className="flex items-center justify-between gap-2 bg-white dark:bg-stone-900 px-3 py-2 rounded-xl border border-[#E7E2D8] dark:border-stone-800">
+                                        <span className="text-xs font-bold text-stone-500 dark:text-stone-400 shrink-0 flex items-center gap-1">
+                                            <ArrowUpDown size={13} /> {t('sales.sort_by')}
+                                        </span>
+                                        <div className="flex items-center gap-1.5 flex-1 min-w-0 justify-end">
+                                            <select
+                                                value={sortConfig?.key || 'amount'}
+                                                onChange={(e) => setSortConfig({ key: e.target.value, direction: sortConfig?.direction || 'desc' })}
+                                                className="bg-[#FAF8F4] dark:bg-stone-800 text-[#1C1917] dark:text-stone-100 rounded-lg px-2.5 py-1.5 text-base sm:text-xs font-bold border border-[#D6CFC2] dark:border-stone-700 focus:outline-none min-w-0 max-w-[180px]"
+                                            >
+                                                <option value="amount">{t('sales.sales_label')}</option>
+                                                {isActivePeriod && <option value="projectedToDate">{t('sales.table.proj_to_date')}</option>}
+                                                <option value="projectedSales">{t('sales.table.projected_col')}</option>
+                                                <option value="diff">{t('sales.variance_short')}</option>
+                                                <option value="orderCount">{t('sales.orders_label')}</option>
+                                                <option value="avgTicket">{t('sales.ticket_label')}</option>
+                                                <option value="laborPercentage">{t('sales.labor_label')}</option>
+                                                {!isSubDayOrDowFiltered && foodCostData?.byStore && Object.keys(foodCostData.byStore).length > 0 && (
+                                                    <option value="foodCostPct">{t('sales.food_label')}</option>
                                                 )}
-                                            </div>
+                                                <option value="name">{t('sales.store')} (A–Z)</option>
+                                            </select>
+                                            <button
+                                                type="button"
+                                                onClick={() => setSortConfig(prev => ({ key: prev?.key || 'amount', direction: prev?.direction === 'asc' ? 'desc' : 'asc' }))}
+                                                className="p-2 rounded-lg bg-[#FAF8F4] dark:bg-stone-800 text-[#1C1917] dark:text-stone-200 border border-[#D6CFC2] dark:border-stone-700 active:scale-95 transition-transform cursor-pointer"
+                                                aria-label={t('sales.table.toggle_sort')}
+                                            >
+                                                {sortConfig?.direction === 'asc' ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                                            </button>
                                         </div>
+                                    </div>
+                                )}
 
-                                        {/* FitValue: cada cifra se autoajusta a su columna (nunca se sale del cuadro) */}
-                                        <div className="grid grid-cols-3 gap-2">
-                                            <div className="flex flex-col min-w-0">
-                                                <span className="text-[10px] uppercase text-slate-400 font-bold tracking-wider truncate">{t('sales.sales_label')}</span>
-                                                <FitValue
-                                                    text={formatSignedUSD(storeAmount, { decimals: 0 })}
-                                                    maxPx={18}
-                                                    minPx={12}
-                                                    className="text-emerald-600 dark:text-emerald-400 font-bold"
-                                                />
-                                            </div>
-                                            <div className="flex flex-col min-w-0 border-l border-slate-100 dark:border-slate-700 pl-2">
-                                                <span className="text-[10px] uppercase text-slate-400 font-bold tracking-wider text-center truncate">{t('sales.orders_label')}</span>
-                                                <FitValue
-                                                    text={actualOrders.toLocaleString('en-US')}
-                                                    maxPx={16}
-                                                    minPx={12}
-                                                    className="text-slate-700 dark:text-slate-300 font-semibold text-center"
-                                                />
-                                            </div>
-                                            <div className="flex flex-col min-w-0 border-l border-slate-100 dark:border-slate-700 pl-2">
-                                                <span className="text-[10px] uppercase text-slate-400 font-bold tracking-wider text-right truncate">{t('sales.ticket_label')}</span>
-                                                <FitValue
-                                                    text={formatSignedUSD(avgTicket, { decimals: 2 })}
-                                                    maxPx={16}
-                                                    minPx={12}
-                                                    className="text-slate-500 dark:text-slate-400 font-medium text-right"
-                                                />
-                                            </div>
-                                        </div>
+                                {sortedStoreData.length === 0 && (
+                                    <div className="p-6 text-center text-sm text-stone-500 dark:text-stone-400">
+                                        {t('sales.table.no_store_data')}
+                                    </div>
+                                )}
 
-                                        {/* Projected & Variance Strip (Matching Desktop Table including Proj. to Date) */}
-                                        {(projectedTotal > 0 || baselineProj > 0) && (
-                                            <div className={`grid ${isActivePeriod ? 'grid-cols-3' : 'grid-cols-2'} gap-2 pt-2 border-t border-slate-100 dark:border-slate-700/70 text-xs`}>
-                                                {isActivePeriod && (
-                                                    <div className="flex flex-col min-w-0">
-                                                        <span className="text-[9px] uppercase font-bold text-cyan-600/80 dark:text-cyan-400/80 truncate">{t('sales.table.proj_to_date')}</span>
-                                                        <span className="font-mono font-bold truncate text-cyan-600 dark:text-cyan-400">
-                                                            {formatSignedUSD(projToDateVal, { decimals: 0 })}
+                                {sortedStoreData.map((store: any, idx: number) => {
+                                    const actualOrders = Number(store.orderCount || 0)
+                                    const storeAmount = Number(store.amount || 0)
+                                    const avgTicket = actualOrders > 0 ? storeAmount / actualOrders : 0
+                                    const laborNum = Number(store.laborPercentage || 0)
+                                    const laborPct = laborNum.toFixed(2)
+                                    const storeFC = getValidStoreFC(store.storeId, store.storeName || store.name)
+                                    const fcPct = storeFC ? storeFC.costPercentage : null
+                                    const projToDateVal = Number(store.projectedToDate || 0)
+                                    const projectedTotal = Number(store.projectedSales || 0)
+                                    const baselineProj = isActivePeriod ? projToDateVal : projectedTotal
+                                    const varianceVal = storeAmount - baselineProj
+                                    const isSelectedCard = selectedStore !== 'all' && (
+                                        store.storeId === selectedStore ||
+                                        store.storeName === selectedStore ||
+                                        store.name === selectedStore ||
+                                        formatStoreName(store.storeName || store.name || '').toLowerCase().trim() === formatStoreName(selectedStore).toLowerCase().trim()
+                                    )
+
+                                    return (
+                                        <div
+                                            key={store.storeId || store.name || idx}
+                                            onClick={() => handleStoreClick(store.storeId)}
+                                            className={`bg-white dark:bg-stone-900 p-4 rounded-xl shadow-2xs border flex flex-col gap-3 cursor-pointer transition-all active:scale-[0.99] ${
+                                                isSelectedCard
+                                                    ? 'border-[#B91C1C] ring-2 ring-[#B91C1C]/20'
+                                                    : 'border-[#E7E2D8] dark:border-stone-800 hover:border-[#D6CFC2]'
+                                            }`}
+                                        >
+                                            <div className="flex flex-wrap justify-between items-start gap-x-2 gap-y-1.5 border-b border-[#F2EDE4] dark:border-stone-800 pb-2">
+                                                <div className="flex items-center gap-2 min-w-0">
+                                                    <span className="text-stone-400 font-mono text-xs font-bold shrink-0">#{idx + 1}</span>
+                                                    <h4 className="font-bold text-[#1C1917] dark:text-stone-100 text-base leading-tight break-words min-w-0">
+                                                        {formatStoreName(store.name || store.storeName)}
+                                                    </h4>
+                                                </div>
+                                                <div className="flex flex-col items-end gap-1">
+                                                    <span className={`px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${
+                                                        laborNum > 23
+                                                            ? 'bg-red-50 dark:bg-red-950/50 text-[#B91C1C] dark:text-red-300 border-red-200 dark:border-red-900/60'
+                                                            : laborNum >= 21.5
+                                                                ? 'bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border-[#EAD9B0] dark:border-amber-800/50'
+                                                                : 'bg-[#FAF8F4] dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-[#E7E2D8] dark:border-stone-700'
+                                                    }`}>
+                                                        {t('sales.labor_label')}: {laborPct}%
+                                                    </span>
+                                                    {fcPct !== null && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation()
+                                                                window.open(`/admin/food-cost?store=${encodeURIComponent(store.storeId)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`, '_blank', 'noopener,noreferrer')
+                                                            }}
+                                                            className={`px-2 py-0.5 rounded-md text-xs font-mono font-bold border underline decoration-dotted underline-offset-2 ${
+                                                                fcPct > FOOD_COST_WARNING_MAX
+                                                                    ? 'bg-red-50 dark:bg-red-950/50 text-[#B91C1C] dark:text-red-300 border-red-200 dark:border-red-900/60'
+                                                                    : fcPct > FOOD_COST_HEALTHY_MAX
+                                                                        ? 'bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border-[#EAD9B0] dark:border-amber-800/50'
+                                                                        : 'bg-[#FAF8F4] dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-[#E7E2D8] dark:border-stone-700'
+                                                            }`}
+                                                        >
+                                                            {t('sales.food_label')}: {fcPct.toFixed(1)}%{storeFC && (storeFC.packagingPercentage ?? 0) > 0 ? ` (+${storeFC.packagingPercentage!.toFixed(1)}% ${t('sales.summary.packaging_sub')})` : ''}
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            <div className="grid grid-cols-3 gap-2 tabular-nums">
+                                                <div className="flex flex-col min-w-0">
+                                                    <span className="text-[10px] uppercase text-stone-500 dark:text-stone-400 font-bold tracking-wider truncate">{t('sales.sales_label')}</span>
+                                                    <FitValue
+                                                        text={formatSignedUSD(storeAmount, { decimals: 0 })}
+                                                        maxPx={18}
+                                                        minPx={12}
+                                                        className="text-[#1C1917] dark:text-stone-100 font-bold font-mono"
+                                                    />
+                                                </div>
+                                                <div className="flex flex-col min-w-0 border-l border-[#F2EDE4] dark:border-stone-800 pl-2">
+                                                    <span className="text-[10px] uppercase text-stone-500 dark:text-stone-400 font-bold tracking-wider text-center truncate">{t('sales.orders_label')}</span>
+                                                    <FitValue
+                                                        text={actualOrders.toLocaleString('en-US')}
+                                                        maxPx={16}
+                                                        minPx={12}
+                                                        className="text-stone-700 dark:text-stone-300 font-semibold text-center font-mono"
+                                                    />
+                                                </div>
+                                                <div className="flex flex-col min-w-0 border-l border-[#F2EDE4] dark:border-stone-800 pl-2">
+                                                    <span className="text-[10px] uppercase text-stone-500 dark:text-stone-400 font-bold tracking-wider text-right truncate">{t('sales.ticket_label')}</span>
+                                                    <FitValue
+                                                        text={formatSignedUSD(avgTicket, { decimals: 2 })}
+                                                        maxPx={16}
+                                                        minPx={12}
+                                                        className="text-stone-500 dark:text-stone-400 font-medium text-right font-mono"
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            {(projectedTotal > 0 || baselineProj > 0) && (
+                                                <div className={`grid ${isActivePeriod ? 'grid-cols-3' : 'grid-cols-2'} gap-2 pt-2 border-t border-[#F2EDE4] dark:border-stone-800 text-xs tabular-nums`}>
+                                                    {isActivePeriod && (
+                                                        <div className="flex flex-col min-w-0">
+                                                            <span className="text-[10px] uppercase font-bold text-stone-500 dark:text-stone-400 truncate">{t('sales.table.proj_to_date')}</span>
+                                                            <span className="font-mono font-semibold truncate text-stone-600 dark:text-stone-300">
+                                                                {formatSignedUSD(projToDateVal, { decimals: 0 })}
+                                                            </span>
+                                                        </div>
+                                                    )}
+                                                    <div className={`flex flex-col min-w-0 ${isActivePeriod ? 'border-l border-[#F2EDE4] dark:border-stone-800 pl-2' : ''}`}>
+                                                        <span className="text-[10px] uppercase font-bold text-stone-500 dark:text-stone-400 truncate">{t('sales.table.projected_col')}</span>
+                                                        <span
+                                                            className={`font-mono font-semibold truncate inline-flex items-center gap-1 ${(store.manualOverride || store.manualOverrideDays > 0) ? 'text-[#9A6708] dark:text-amber-400' : 'text-stone-600 dark:text-stone-300'}`}
+                                                            title={(store.manualOverride || store.manualOverrideDays > 0) ? `${t('sales.table.manual_override_tooltip')} (${t('sales.table.ai_original')}: ${formatSignedUSD(Math.round(Number(store.aiBaseSales || 0)), { decimals: 0 })})` : undefined}
+                                                        >
+                                                            {(store.manualOverride || store.manualOverrideDays > 0) && <Lock size={11} className="shrink-0" />}
+                                                            {formatSignedUSD(projectedTotal, { decimals: 0 })}
                                                         </span>
                                                     </div>
-                                                )}
-                                                <div className={`flex flex-col min-w-0 ${isActivePeriod ? 'border-l border-slate-100 dark:border-slate-700 pl-2' : ''}`}>
-                                                    <span className="text-[9px] uppercase font-bold text-slate-400 truncate">{t('sales.table.projected_col')}</span>
-                                                    <span
-                                                        className={`font-mono font-bold truncate inline-flex items-center gap-1 ${(store.manualOverride || store.manualOverrideDays > 0) ? 'text-amber-600 dark:text-amber-400' : 'text-indigo-600 dark:text-indigo-400'}`}
-                                                        title={(store.manualOverride || store.manualOverrideDays > 0) ? `${t('sales.table.manual_override_tooltip')} (${t('sales.table.ai_original')}: ${formatSignedUSD(Math.round(Number(store.aiBaseSales || 0)), { decimals: 0 })})` : undefined}
-                                                    >
-                                                        {(store.manualOverride || store.manualOverrideDays > 0) && <Lock size={11} className="shrink-0" />}
-                                                        {formatSignedUSD(projectedTotal, { decimals: 0 })}
-                                                    </span>
+                                                    <div className="flex flex-col items-end min-w-0 border-l border-[#F2EDE4] dark:border-stone-800 pl-2">
+                                                        <span className="text-[10px] uppercase font-bold text-stone-500 dark:text-stone-400 truncate">{t('sales.variance_short')}</span>
+                                                        <span className={`font-mono font-bold truncate ${Math.round(varianceVal) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
+                                                            {formatSignedUSD(varianceVal, { decimals: 0, showPlus: true })}
+                                                        </span>
+                                                    </div>
                                                 </div>
-                                                <div className="flex flex-col items-end min-w-0 border-l border-slate-100 dark:border-slate-700 pl-2">
-                                                    <span className="text-[9px] uppercase font-bold text-slate-400 truncate">{t('sales.variance_short')}</span>
-                                                    <span className={`font-mono font-bold truncate ${Math.round(varianceVal) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                                                        {formatSignedUSD(varianceVal, { decimals: 0, showPlus: true })}
-                                                    </span>
-                                                </div>
-                                            </div>
-                                        )}
-                                    </div>
-                                )
-                            })}
-                        </div>
+                                            )}
+                                        </div>
+                                    )
+                                })}
+                            </div>
 
-                        {/* Desktop Table View (Hidden on mobile) */}
-                        <div className="hidden md:block overflow-x-auto">
-                            <table className="w-full text-sm lg:text-base text-left">
-                                <thead className="bg-slate-100 dark:bg-slate-950/50 text-slate-700 dark:text-slate-400 text-[10px] lg:text-xs uppercase font-semibold tracking-wider lg:tracking-widest border-b border-black/5 dark:border-slate-800">
-                                    <tr>
-                                        <th className="px-2.5 py-3 lg:px-6 lg:py-4 w-12 text-center">#</th>
-                                        <th className="px-2.5 py-3 lg:px-6 lg:py-4 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('name')}>
-                                            <div className="flex items-center gap-1">
-                                                {t('sales.store')}
-                                                {sortConfig?.key === 'name' ? (
-                                                    sortConfig.direction === 'asc' ? <ChevronUp size={14} className="text-indigo-500" /> : <ChevronDown size={14} className="text-indigo-500" />
-                                                ) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30" />}
-                                            </div>
-                                        </th>
-                                        {isActivePeriod && (
-                                            <th className="px-2.5 py-3 lg:px-6 lg:py-4 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('projectedToDate')}>
-                                                <div className="flex items-center justify-end gap-1 text-cyan-500">
-                                            {t('sales.table.proj_to_date')}
-                                                    {sortConfig?.key === 'projectedToDate' ? (
-                                                        sortConfig.direction === 'asc' ? <ChevronUp size={14} /> : <ChevronDown size={14} />
-                                                    ) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30 text-slate-400" />}
-                                                </div>
-                                            </th>
-                                        )}
-                                        <th className="px-2.5 py-3 lg:px-6 lg:py-4 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('amount')}>
-                                            <div className="flex items-center justify-end gap-1">
-                                                {t('sales.table.actual')}
-                                                {sortConfig?.key === 'amount' ? (
-                                                    sortConfig.direction === 'asc' ? <ChevronUp size={14} className="text-emerald-500" /> : <ChevronDown size={14} className="text-emerald-500" />
-                                                ) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30" />}
-                                            </div>
-                                        </th>
-                                        <th className="px-2.5 py-3 lg:px-6 lg:py-4 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('projectedSales')}>
-                                            <div className="flex items-center justify-end gap-1 text-indigo-500">
-                                                {t('sales.table.projected_col')}
-                                                {sortConfig?.key === 'projectedSales' ? (
-                                                    sortConfig.direction === 'asc' ? <ChevronUp size={14} /> : <ChevronDown size={14} />
-                                                ) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30 text-slate-400" />}
-                                            </div>
-                                        </th>
-                                        <th className="px-2.5 py-3 lg:px-6 lg:py-4 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('diff')}>
-                                            <div className="flex items-center justify-end gap-1 text-emerald-600 dark:text-emerald-400">
-                                                {t('sales.table.variance')}
-                                                {sortConfig?.key === 'diff' ? (
-                                                    sortConfig.direction === 'asc' ? <ChevronUp size={14} /> : <ChevronDown size={14} />
-                                                ) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30 text-slate-400" />}
-                                            </div>
-                                        </th>
-                                        <th className="px-2.5 py-3 lg:px-6 lg:py-4 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('orderCount')}>
-                                            <div className="flex items-center justify-end gap-1">
-                                                {t('sales.orders')}
-                                                {sortConfig?.key === 'orderCount' ? (
-                                                    sortConfig.direction === 'asc' ? <ChevronUp size={14} className="text-indigo-500" /> : <ChevronDown size={14} className="text-indigo-500" />
-                                                ) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30" />}
-                                            </div>
-                                        </th>
-                                        <th className="px-2.5 py-3 lg:px-6 lg:py-4 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('avgTicket')}>
-                                            <div className="flex items-center justify-end gap-1">
-                                                {t('sales.avg_ticket')}
-                                                {sortConfig?.key === 'avgTicket' ? (
-                                                    sortConfig.direction === 'asc' ? <ChevronUp size={14} className="text-indigo-500" /> : <ChevronDown size={14} className="text-indigo-500" />
-                                                ) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30" />}
-                                            </div>
-                                        </th>
-                                        <th className="px-2.5 py-3 lg:px-6 lg:py-4 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('laborPercentage')}>
-                                            <div className="flex items-center justify-end gap-1">
-                                                {t('sales.labor_pct')}
-                                                {sortConfig?.key === 'laborPercentage' ? (
-                                                    sortConfig.direction === 'asc' ? <ChevronUp size={14} className="text-indigo-500" /> : <ChevronDown size={14} className="text-indigo-500" />
-                                                ) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30" />}
-                                            </div>
-                                        </th>
-                                        {!isSubDayOrDowFiltered && foodCostData?.byStore && Object.keys(foodCostData.byStore).length > 0 && (
-                                            <th className="px-2.5 py-3 lg:px-6 lg:py-4 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('foodCostPct')}>
-                                                <div className="flex items-center justify-end gap-1 text-teal-600 dark:text-teal-400">
-                                                    {t('sales.food_label')}
-                                                    {sortConfig?.key === 'foodCostPct' ? (
-                                                        sortConfig.direction === 'asc' ? <ChevronUp size={14} /> : <ChevronDown size={14} />
-                                                    ) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30 text-slate-400" />}
-                                                </div>
-                                            </th>
-                                        )}
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-black/5 dark:divide-slate-800">
-                                    {sortedStoreData.length === 0 && (
+                            {/* Desktop 10-Column Table (Clean Charcoal Ink + Semantic Crimson/Maize Alerts Only) */}
+                            <div className="hidden md:block overflow-x-auto">
+                                <table className="w-full text-sm text-left tabular-nums border-collapse">
+                                    <thead className="bg-[#FAF8F4] dark:bg-stone-950/70 text-stone-500 dark:text-stone-400 text-[11px] uppercase font-bold tracking-wider border-b border-[#E7E2D8] dark:border-stone-800">
                                         <tr>
-                                            <td colSpan={10} className="px-6 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                                                {t('sales.table.no_store_data')}
-                                            </td>
+                                            <th className="px-3 py-3 lg:px-5 w-11 text-center">#</th>
+                                            <th className="px-3 py-3 lg:px-5 cursor-pointer hover:text-[#1C1917] dark:hover:text-white transition-colors group whitespace-nowrap" onClick={() => requestSort('name')}>
+                                                <div className={`flex items-center gap-1 ${sortConfig?.key === 'name' ? 'text-[#B91C1C] dark:text-red-400' : ''}`}>
+                                                    {t('sales.store')}
+                                                    {sortConfig?.key === 'name' ? (
+                                                        sortConfig.direction === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
+                                                    ) : <ArrowUpDown size={13} className="opacity-0 group-hover:opacity-40" />}
+                                                </div>
+                                            </th>
+                                            {isActivePeriod && (
+                                                <th className="px-3 py-3 lg:px-4 text-right cursor-pointer hover:text-[#1C1917] dark:hover:text-white transition-colors group whitespace-nowrap" onClick={() => requestSort('projectedToDate')}>
+                                                    <div className={`flex items-center justify-end gap-1 ${sortConfig?.key === 'projectedToDate' ? 'text-[#B91C1C] dark:text-red-400' : ''}`}>
+                                                        {t('sales.table.proj_to_date')}
+                                                        {sortConfig?.key === 'projectedToDate' ? (
+                                                            sortConfig.direction === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
+                                                        ) : <ArrowUpDown size={13} className="opacity-0 group-hover:opacity-40" />}
+                                                    </div>
+                                                </th>
+                                            )}
+                                            <th className="px-3 py-3 lg:px-4 text-right cursor-pointer hover:text-[#1C1917] dark:hover:text-white transition-colors group whitespace-nowrap" onClick={() => requestSort('amount')}>
+                                                <div className={`flex items-center justify-end gap-1 ${sortConfig?.key === 'amount' ? 'text-[#B91C1C] dark:text-red-400' : ''}`}>
+                                                    {t('sales.table.actual')}
+                                                    {sortConfig?.key === 'amount' ? (
+                                                        sortConfig.direction === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
+                                                    ) : <ArrowUpDown size={13} className="opacity-0 group-hover:opacity-40" />}
+                                                </div>
+                                            </th>
+                                            <th className="px-3 py-3 lg:px-4 text-right cursor-pointer hover:text-[#1C1917] dark:hover:text-white transition-colors group whitespace-nowrap" onClick={() => requestSort('projectedSales')}>
+                                                <div className={`flex items-center justify-end gap-1 ${sortConfig?.key === 'projectedSales' ? 'text-[#B91C1C] dark:text-red-400' : ''}`}>
+                                                    {t('sales.table.projected_col')}
+                                                    {sortConfig?.key === 'projectedSales' ? (
+                                                        sortConfig.direction === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
+                                                    ) : <ArrowUpDown size={13} className="opacity-0 group-hover:opacity-40" />}
+                                                </div>
+                                            </th>
+                                            <th className="px-3 py-3 lg:px-4 text-right cursor-pointer hover:text-[#1C1917] dark:hover:text-white transition-colors group whitespace-nowrap" onClick={() => requestSort('diff')}>
+                                                <div className={`flex items-center justify-end gap-1 ${sortConfig?.key === 'diff' ? 'text-[#B91C1C] dark:text-red-400' : ''}`}>
+                                                    {t('sales.table.variance')}
+                                                    {sortConfig?.key === 'diff' ? (
+                                                        sortConfig.direction === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
+                                                    ) : <ArrowUpDown size={13} className="opacity-0 group-hover:opacity-40" />}
+                                                </div>
+                                            </th>
+                                            <th className="px-3 py-3 lg:px-4 text-right cursor-pointer hover:text-[#1C1917] dark:hover:text-white transition-colors group whitespace-nowrap" onClick={() => requestSort('orderCount')}>
+                                                <div className={`flex items-center justify-end gap-1 ${sortConfig?.key === 'orderCount' ? 'text-[#B91C1C] dark:text-red-400' : ''}`}>
+                                                    {t('sales.orders')}
+                                                    {sortConfig?.key === 'orderCount' ? (
+                                                        sortConfig.direction === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
+                                                    ) : <ArrowUpDown size={13} className="opacity-0 group-hover:opacity-40" />}
+                                                </div>
+                                            </th>
+                                            <th className="px-3 py-3 lg:px-4 text-right cursor-pointer hover:text-[#1C1917] dark:hover:text-white transition-colors group whitespace-nowrap" onClick={() => requestSort('avgTicket')}>
+                                                <div className={`flex items-center justify-end gap-1 ${sortConfig?.key === 'avgTicket' ? 'text-[#B91C1C] dark:text-red-400' : ''}`}>
+                                                    {t('sales.avg_ticket')}
+                                                    {sortConfig?.key === 'avgTicket' ? (
+                                                        sortConfig.direction === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
+                                                    ) : <ArrowUpDown size={13} className="opacity-0 group-hover:opacity-40" />}
+                                                </div>
+                                            </th>
+                                            <th className="px-3 py-3 lg:px-4 text-right cursor-pointer hover:text-[#1C1917] dark:hover:text-white transition-colors group whitespace-nowrap" onClick={() => requestSort('laborPercentage')}>
+                                                <div className={`flex items-center justify-end gap-1 ${sortConfig?.key === 'laborPercentage' ? 'text-[#B91C1C] dark:text-red-400' : ''}`}>
+                                                    {t('sales.labor_pct')}
+                                                    {sortConfig?.key === 'laborPercentage' ? (
+                                                        sortConfig.direction === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
+                                                    ) : <ArrowUpDown size={13} className="opacity-0 group-hover:opacity-40" />}
+                                                </div>
+                                            </th>
+                                            {!isSubDayOrDowFiltered && foodCostData?.byStore && Object.keys(foodCostData.byStore).length > 0 && (
+                                                <th className="px-3 py-3 lg:px-5 text-right cursor-pointer hover:text-[#1C1917] dark:hover:text-white transition-colors group whitespace-nowrap" onClick={() => requestSort('foodCostPct')}>
+                                                    <div className={`flex items-center justify-end gap-1 ${sortConfig?.key === 'foodCostPct' ? 'text-[#B91C1C] dark:text-red-400' : ''}`}>
+                                                        {t('sales.food_label')}
+                                                        {sortConfig?.key === 'foodCostPct' ? (
+                                                            sortConfig.direction === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
+                                                        ) : <ArrowUpDown size={13} className="opacity-0 group-hover:opacity-40" />}
+                                                    </div>
+                                                </th>
+                                            )}
                                         </tr>
-                                    )}
-                                    {sortedStoreData.map((store: any, idx: number) => {
-                                        const storeAmount = Number(store.amount || 0)
-                                        const actualOrders = Number(store.orderCount || 0)
-                                        const avgTicket = actualOrders > 0 ? storeAmount / actualOrders : 0
-                                        const laborPct = Number(store.laborPercentage || 0).toFixed(2)
-                                        const diffVal = storeAmount - (isActivePeriod ? Number(store.projectedToDate || 0) : Number(store.projectedSales || 0))
-                                        const isSelectedRow = selectedStore !== 'all' && (
-                                            store.storeId === selectedStore ||
-                                            store.storeName === selectedStore ||
-                                            store.name === selectedStore ||
-                                            formatStoreName(store.storeName || store.name || '').toLowerCase().trim() === formatStoreName(selectedStore).toLowerCase().trim()
-                                        )
-
-                                        return (
-                                            <tr
-                                                key={store.storeId || store.name || idx}
-                                                onClick={() => handleStoreClick(store.storeId)}
-                                                className={`hover:bg-black/5 dark:hover:bg-white/5 transition-colors group cursor-pointer ${isSelectedRow ? 'bg-emerald-50/70 dark:bg-emerald-950/30' : ''}`}
-                                            >
-                                                <td className="px-2.5 py-3 lg:px-6 lg:py-4 text-center text-slate-400 font-mono text-sm">
-                                                    {idx + 1}
+                                    </thead>
+                                    <tbody className="divide-y divide-[#F2EDE4] dark:divide-stone-800/80">
+                                        {sortedStoreData.length === 0 && (
+                                            <tr>
+                                                <td colSpan={10} className="px-6 py-8 text-center text-sm text-stone-500 dark:text-stone-400">
+                                                    {t('sales.table.no_store_data')}
                                                 </td>
-                                                <td className="px-2.5 py-3 lg:px-6 lg:py-4 font-semibold text-slate-900 dark:text-white text-sm lg:text-lg">
-                                                    {formatStoreName(store.name || store.storeName)}
-                                                </td>
-                                                {isActivePeriod && (
-                                                    <td className="px-2.5 py-3 lg:px-6 lg:py-4 text-right text-cyan-600 dark:text-cyan-400 font-mono font-bold text-sm lg:text-lg whitespace-nowrap">
-                                                        <MoneyCell value={Number(store.projectedToDate || 0)} />
-                                                    </td>
-                                                )}
-                                                <td className="px-2.5 py-3 lg:px-6 lg:py-4 text-right text-emerald-600 dark:text-emerald-400 font-mono font-bold text-sm lg:text-lg whitespace-nowrap">
-                                                    <MoneyCell value={storeAmount} />
-                                                </td>
-                                                <td
-                                                    className={`px-2.5 py-3 lg:px-6 lg:py-4 text-right font-mono font-bold text-sm lg:text-lg whitespace-nowrap ${(store.manualOverride || store.manualOverrideDays > 0) ? 'text-amber-600 dark:text-amber-400' : 'text-indigo-500 dark:text-indigo-400'}`}
-                                                    title={(store.manualOverride || store.manualOverrideDays > 0) ? `${t('sales.table.manual_override_tooltip')}${store.overriddenBy ? ` ${t('sales.table.manual_override_by')} ${store.overriddenBy}` : ''} (${t('sales.table.ai_original')}: ${formatSignedUSD(Math.round(Number(store.aiBaseSales || 0)), { decimals: 0 })})` : undefined}
-                                                >
-                                                    <span className="inline-flex items-center justify-end gap-1">
-                                                        {(store.manualOverride || store.manualOverrideDays > 0) && <Lock size={13} className="shrink-0" />}
-                                                        <MoneyCell value={Number(store.projectedSales || 0)} />
-                                                    </span>
-                                                </td>
-                                                <td className={`px-2.5 py-3 lg:px-6 lg:py-4 text-right font-mono font-bold text-sm lg:text-lg whitespace-nowrap ${Math.round(diffVal * 100) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                                                    <MoneyCell
-                                                        value={diffVal}
-                                                        prefix={Math.round(diffVal * 100) >= 0 ? '+' : ''}
-                                                    />
-                                                </td>
-                                                <td className="px-2.5 py-3 lg:px-6 lg:py-4 text-right text-slate-700 dark:text-white font-medium">
-                                                    {actualOrders.toLocaleString('en-US')}
-                                                </td>
-                                                <td className="px-2.5 py-3 lg:px-6 lg:py-4 text-right text-slate-500 dark:text-slate-300">
-                                                    {formatSignedUSD(avgTicket, { decimals: 2 })}
-                                                </td>
-                                                <td className="px-2.5 py-3 lg:px-6 lg:py-4 text-right">
-                                                    <span className={`px-2 py-0.5 lg:px-2.5 lg:py-1 rounded-lg font-bold text-sm lg:text-lg inline-flex items-center gap-1 ${Number(laborPct) < 21.5
-                                                        ? 'bg-emerald-100 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                                        : Number(laborPct) > 23
-                                                            ? 'bg-rose-100 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 animate-pulse'
-                                                            : 'bg-yellow-100 dark:bg-yellow-500/10 text-yellow-600 dark:text-yellow-400'
-                                                        }`}>
-                                                        {laborPct}%
-                                                    </span>
-                                                </td>
-                                                {!isSubDayOrDowFiltered && foodCostData?.byStore && Object.keys(foodCostData.byStore).length > 0 && (
-                                                    <td className="px-2.5 py-3 lg:px-6 lg:py-4 text-right" onClick={(e) => e.stopPropagation()}>
-                                                        {(() => {
-                                                            const storeFC = getValidStoreFC(store.storeId, store.storeName || store.name)
-                                                            if (!storeFC) {
-                                                                return <span className="text-slate-400 text-sm">—</span>
-                                                            }
-                                                            const fcPct = storeFC.costPercentage
-                                                            return (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => window.open(`/admin/food-cost?store=${encodeURIComponent(store.storeId)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`, '_blank', 'noopener,noreferrer')}
-                                                                    className={`px-2 py-0.5 lg:px-2.5 lg:py-1 rounded-lg font-bold text-sm lg:text-lg inline-flex items-center gap-1 cursor-pointer hover:ring-2 hover:ring-offset-1 hover:ring-teal-400/50 transition-all ${
-                                                                    fcPct <= FOOD_COST_HEALTHY_MAX
-                                                                        ? 'bg-emerald-100 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                                                        : fcPct > FOOD_COST_WARNING_MAX
-                                                                            ? 'bg-rose-100 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                                                                            : 'bg-yellow-100 dark:bg-yellow-500/10 text-yellow-600 dark:text-yellow-400'
-                                                                }`}
-                                                                    title={(storeFC.packagingPercentage ?? 0) > 0 ? `${t('sales.summary.packaging_sub')}: ${storeFC.packagingPercentage!.toFixed(1)}%` : undefined}
-                                                                >
-                                                                    <span>{fcPct.toFixed(1)}%</span>
-                                                                    {(storeFC.packagingPercentage ?? 0) > 0 && (
-                                                                        <span className="text-[10px] font-semibold opacity-75">+{storeFC.packagingPercentage!.toFixed(1)}%</span>
-                                                                    )}
-                                                                </button>
-                                                            )
-                                                        })()}
-                                                    </td>
-                                                )}
                                             </tr>
-                                        )
-                                    })}
-                                </tbody>
-                            </table>
-                        </div>
+                                        )}
+                                        {sortedStoreData.map((store: any, idx: number) => {
+                                            const storeAmount = Number(store.amount || 0)
+                                            const actualOrders = Number(store.orderCount || 0)
+                                            const avgTicket = actualOrders > 0 ? storeAmount / actualOrders : 0
+                                            const laborNum = Number(store.laborPercentage || 0)
+                                            const laborPct = laborNum.toFixed(2)
+                                            const diffVal = storeAmount - (isActivePeriod ? Number(store.projectedToDate || 0) : Number(store.projectedSales || 0))
+                                            const isSelectedRow = selectedStore !== 'all' && (
+                                                store.storeId === selectedStore ||
+                                                store.storeName === selectedStore ||
+                                                store.name === selectedStore ||
+                                                formatStoreName(store.storeName || store.name || '').toLowerCase().trim() === formatStoreName(selectedStore).toLowerCase().trim()
+                                            )
+
+                                            return (
+                                                <tr
+                                                    key={store.storeId || store.name || idx}
+                                                    onClick={() => handleStoreClick(store.storeId)}
+                                                    className={`transition-colors cursor-pointer ${
+                                                        isSelectedRow
+                                                            ? 'bg-red-50/70 dark:bg-red-950/30'
+                                                            : 'hover:bg-[#FAF8F4] dark:hover:bg-stone-800/50'
+                                                    }`}
+                                                >
+                                                    <td className="px-3 py-3 lg:px-5 text-center text-stone-400 font-mono text-xs">
+                                                        {idx + 1}
+                                                    </td>
+                                                    <td className="px-3 py-3 lg:px-5 font-semibold text-[#1C1917] dark:text-stone-100 whitespace-nowrap">
+                                                        <span className="inline-flex items-center gap-2">
+                                                            <span>{formatStoreName(store.name || store.storeName)}</span>
+                                                            {isSelectedRow && (
+                                                                <span className="px-1.5 py-0.5 rounded bg-[#B91C1C] text-white text-[10px] font-bold">
+                                                                    {t('sales.suite.active_badge')}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                    </td>
+                                                    {isActivePeriod && (
+                                                        <td className="px-3 py-3 lg:px-4 text-right text-stone-500 dark:text-stone-400 font-mono whitespace-nowrap">
+                                                            <MoneyCell value={Number(store.projectedToDate || 0)} />
+                                                        </td>
+                                                    )}
+                                                    <td className="px-3 py-3 lg:px-4 text-right text-[#1C1917] dark:text-stone-100 font-mono font-bold text-sm lg:text-base whitespace-nowrap">
+                                                        <MoneyCell value={storeAmount} />
+                                                    </td>
+                                                    <td
+                                                        className={`px-3 py-3 lg:px-4 text-right font-mono whitespace-nowrap ${(store.manualOverride || store.manualOverrideDays > 0) ? 'text-[#9A6708] dark:text-amber-400 font-semibold' : 'text-stone-500 dark:text-stone-400'}`}
+                                                        title={(store.manualOverride || store.manualOverrideDays > 0) ? `${t('sales.table.manual_override_tooltip')}${store.overriddenBy ? ` ${t('sales.table.manual_override_by')} ${store.overriddenBy}` : ''} (${t('sales.table.ai_original')}: ${formatSignedUSD(Math.round(Number(store.aiBaseSales || 0)), { decimals: 0 })})` : undefined}
+                                                    >
+                                                        <span className="inline-flex items-center justify-end gap-1">
+                                                            {(store.manualOverride || store.manualOverrideDays > 0) && <Lock size={12} className="shrink-0" />}
+                                                            <MoneyCell value={Number(store.projectedSales || 0)} />
+                                                        </span>
+                                                    </td>
+                                                    <td className={`px-3 py-3 lg:px-4 text-right font-mono font-bold whitespace-nowrap ${Math.round(diffVal * 100) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
+                                                        <MoneyCell
+                                                            value={diffVal}
+                                                            prefix={Math.round(diffVal * 100) >= 0 ? '+' : ''}
+                                                        />
+                                                    </td>
+                                                    <td className="px-3 py-3 lg:px-4 text-right text-[#1C1917] dark:text-stone-200 font-mono">
+                                                        {actualOrders.toLocaleString('en-US')}
+                                                    </td>
+                                                    <td className="px-3 py-3 lg:px-4 text-right text-stone-500 dark:text-stone-400 font-mono">
+                                                        {formatSignedUSD(avgTicket, { decimals: 2 })}
+                                                    </td>
+                                                    <td className="px-3 py-3 lg:px-4 text-right">
+                                                        <span className={`px-2 py-0.5 rounded-md font-mono font-bold text-xs inline-flex items-center border ${
+                                                            laborNum > 23
+                                                                ? 'bg-red-50 dark:bg-red-950/50 text-[#B91C1C] dark:text-red-300 border-red-200 dark:border-red-900/60'
+                                                                : laborNum >= 21.5
+                                                                    ? 'bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border-[#EAD9B0] dark:border-amber-800/50'
+                                                                    : 'bg-[#FAF8F4] dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-[#E7E2D8] dark:border-stone-700'
+                                                        }`}>
+                                                            {laborPct}%
+                                                        </span>
+                                                    </td>
+                                                    {!isSubDayOrDowFiltered && foodCostData?.byStore && Object.keys(foodCostData.byStore).length > 0 && (
+                                                        <td className="px-3 py-3 lg:px-5 text-right" onClick={(e) => e.stopPropagation()}>
+                                                            {(() => {
+                                                                const storeFC = getValidStoreFC(store.storeId, store.storeName || store.name)
+                                                                if (!storeFC) {
+                                                                    return <span className="text-stone-400 text-xs">—</span>
+                                                                }
+                                                                const fcPct = storeFC.costPercentage
+                                                                return (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => window.open(`/admin/food-cost?store=${encodeURIComponent(store.storeId)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`, '_blank', 'noopener,noreferrer')}
+                                                                        className={`px-2 py-0.5 rounded-md font-mono font-bold text-xs inline-flex items-center gap-1 border cursor-pointer hover:opacity-80 transition-opacity ${
+                                                                            fcPct > FOOD_COST_WARNING_MAX
+                                                                                ? 'bg-red-50 dark:bg-red-950/50 text-[#B91C1C] dark:text-red-300 border-red-200 dark:border-red-900/60'
+                                                                                : fcPct > FOOD_COST_HEALTHY_MAX
+                                                                                    ? 'bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border-[#EAD9B0] dark:border-amber-800/50'
+                                                                                    : 'bg-[#FAF8F4] dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-[#E7E2D8] dark:border-stone-700'
+                                                                        }`}
+                                                                        title={(storeFC.packagingPercentage ?? 0) > 0 ? `${t('sales.summary.packaging_sub')}: ${storeFC.packagingPercentage!.toFixed(1)}%` : undefined}
+                                                                    >
+                                                                        <span>{fcPct.toFixed(1)}%</span>
+                                                                        {(storeFC.packagingPercentage ?? 0) > 0 && (
+                                                                            <span className="text-[10px] font-semibold opacity-70">+{storeFC.packagingPercentage!.toFixed(1)}%</span>
+                                                                        )}
+                                                                    </button>
+                                                                )
+                                                            })()}
+                                                        </td>
+                                                    )}
+                                                </tr>
+                                            )
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                     </div>
                 )}

@@ -8,28 +8,29 @@
  * - Matches stores by canonical store_id (with normalized name fallback) to prevent skew on store renames.
  * - Excludes newly opened / closed stores from MVP/Alert rankings and reports Same-Store Growth alongside Global Growth.
  * - Excludes the current in-progress calendar month from "Worst Month" red highlighting.
- * - Exportable to formula-safe CSV (UTF-8 BOM) and printable directly via window.print().
+ * - Printable directly via window.print(). (CSV export removed 2026-12-23 per product direction.)
  * @dataFlow
  * - Client -> GET /api/ventas/yearly -> Supabase sales_daily_cache -> History Matrix UI & Symmetrical YTD BI Analysis.
  * @notes
  * - 2026-11-23 Deep Audit Fix: Fixed asymmetric YTD (live current year vs closed prior year), UTC year mismatch after 4 PM PST,
  *   fake "+100% New Store" on earliest historical year, AbortController race conditions, negative/positive diff formatting,
- *   mobile Global totals & Diff parity, CSV injection escaping, and in-progress month false "Worst Month" highlight.
+ *   mobile Global totals & Diff parity, and in-progress month false "Worst Month" highlight.
+ * - 2026-12-23 Gavilán Heritage 1992 redesign: Unified VentasSuiteHeader, warm ivory/stone/crimson/maize palette,
+ *   warm Heritage Global totals footer & mobile card (zero black footer in light mode), and removed CSV export.
  */
 'use client'
 
 import React, { useState, useEffect, useMemo } from 'react'
-import { useRouter } from 'next/navigation'
-import { ArrowLeft, Download, Printer, TrendingUp, Award, AlertCircle, Info } from 'lucide-react'
+import { Printer, TrendingUp, AlertCircle, Info } from 'lucide-react'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import VentasSuiteHeader from '@/components/sales/VentasSuiteHeader'
 import { formatStoreName } from '@/lib/supabase'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import { useLanguage } from '@/lib/i18n'
 import {
     getBusinessDateLA,
     addDaysIso,
-    formatSignedUSD,
-    escapeCsvCell
+    formatSignedUSD
 } from '@/lib/inventory/food-cost-sales-resolver'
 
 interface YearlyStoreRow {
@@ -54,7 +55,6 @@ function clampIsoToYear(isoDate: string, targetYear: number): string {
 
 function HistoryPageContent() {
     const { t, language } = useLanguage()
-    const router = useRouter()
 
     const businessDateLA = useMemo(() => getBusinessDateLA(), [])
     const currentBusinessYear = useMemo(() => parseInt(businessDateLA.slice(0, 4), 10), [businessDateLA])
@@ -161,40 +161,10 @@ function HistoryPageContent() {
 
     const formatCurrency = (val: number) => formatSignedUSD(val, { decimals: 2 })
 
-    // Export CSV Handler (formula-safe & UTF-8 BOM)
-    const handleExportCSV = () => {
-        if (!data || data.length === 0) return
-        const headers = [t('sales.history_page.store'), ...months, t('sales.history_page.total')]
-        const rows = data.map(row => [
-            escapeCsvCell(formatStoreName(row.name)),
-            ...row.months.map((m) => Number(m || 0).toFixed(2)),
-            Number(row.total || 0).toFixed(2)
-        ])
-        rows.push([
-            escapeCsvCell(t('sales.history_page.global')),
-            ...monthTotals.map((tot) => Number(tot || 0).toFixed(2)),
-            Number(grandTotal || 0).toFixed(2)
-        ])
-
-        const csvContent = [
-            headers.map(h => escapeCsvCell(h)).join(','),
-            ...rows.map(r => r.join(','))
-        ].join('\n')
-        const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
-        const url = URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.setAttribute('href', url)
-        link.setAttribute('download', language === 'es' ? `historial_ventas_${year}.csv` : `sales_history_${year}.csv`)
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-        URL.revokeObjectURL(url)
-    }
-
     // Determine cell highlight (excludes incomplete current month from "Worst Month" red alert)
     const getCellStyle = (val: number, rowMonths: number[], mIdx: number) => {
         const isCurrentInProgressMonth = year === currentBusinessYear && mIdx === currentBusinessMonthIdx
-        if (!Number.isFinite(val) || val <= 0) return 'text-slate-300 dark:text-slate-700'
+        if (!Number.isFinite(val) || val <= 0) return 'text-stone-300 dark:text-stone-700'
 
         const completedValues = rowMonths
             .map((v, idx) => ({ v, idx }))
@@ -204,107 +174,98 @@ function HistoryPageContent() {
         const allPositiveValues = rowMonths.filter(v => v > 0)
         if (allPositiveValues.length <= 1) {
             return isCurrentInProgressMonth
-                ? 'bg-sky-50/70 dark:bg-sky-900/20 text-sky-700 dark:text-sky-300 font-medium border border-sky-300/40 dark:border-sky-700/40'
-                : 'text-slate-600 dark:text-slate-300'
+                ? 'bg-[#FDF6E7] dark:bg-amber-950/30 text-[#9A6708] dark:text-amber-300 font-semibold border border-[#EAD9B0] dark:border-amber-800/50'
+                : 'text-[#1C1917] dark:text-stone-300'
         }
 
         const max = Math.max(...allPositiveValues)
         if (val === max) {
-            return 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-bold border-2 border-emerald-500/20'
+            return 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200 dark:border-emerald-800/50'
         }
 
         if (isCurrentInProgressMonth) {
-            return 'bg-sky-50/70 dark:bg-sky-900/20 text-sky-700 dark:text-sky-300 font-medium border border-sky-300/40 dark:border-sky-700/40'
+            return 'bg-[#FDF6E7] dark:bg-amber-950/30 text-[#9A6708] dark:text-amber-300 font-semibold border border-[#EAD9B0] dark:border-amber-800/50'
         }
 
         if (completedValues.length >= 2) {
             const minCompleted = Math.min(...completedValues)
             if (val === minCompleted) {
-                return 'bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 font-bold border-2 border-rose-500/10'
+                return 'bg-red-50 dark:bg-red-950/35 text-[#B91C1C] dark:text-red-300 font-bold border border-red-200 dark:border-red-900/50'
             }
         }
 
-        return 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-white/5'
+        return 'text-stone-700 dark:text-stone-300 hover:bg-[#FAF8F4] dark:hover:bg-stone-800/50'
     }
 
     return (
-        <div className="min-h-screen bg-slate-50/50 dark:bg-[#0a0a0a] p-4 md:p-8">
-            <div className="max-w-[1600px] mx-auto space-y-6">
+        <div className="min-h-screen bg-[#FAF8F4] dark:bg-[#141210] p-3 sm:p-4 md:p-6 pb-24">
+            <div className="max-w-[1600px] mx-auto space-y-5">
 
-                {/* Header */}
-                <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-6">
-                    <div className="flex items-center gap-4">
-                        <button
-                            type="button"
-                            onClick={() => router.back()}
-                            aria-label={t('sales.history_page.back_aria')}
-                            className="p-3 hover:bg-black/5 dark:hover:bg-white/10 rounded-full transition-colors group cursor-pointer print:hidden"
-                        >
-                            <ArrowLeft className="text-slate-700 dark:text-slate-300 group-hover:-translate-x-1 transition-transform" />
-                        </button>
-                        <div>
-                            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white flex items-center gap-3">
-                                <Award className="text-yellow-500 fill-yellow-500/20 shrink-0" />
-                                {t('sales.history_page.title')}
-                            </h1>
-                            <p className="text-slate-500 dark:text-slate-400 font-medium text-sm sm:text-base">
-                                {t('sales.history_page.subtitle')}
-                            </p>
-                        </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3 w-full xl:w-auto print:hidden">
-                        <button
-                            type="button"
-                            onClick={handleExportCSV}
-                            disabled={loading || data.length === 0}
-                            className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-sm cursor-pointer disabled:opacity-50"
-                        >
-                            <Download size={15} />
-                            {t('sales.history_page.export_csv')}
-                        </button>
-
+                {/* Unified Gavilán Heritage 1992 Suite Header */}
+                <VentasSuiteHeader
+                    activeTab="historial"
+                    title={t('sales.history_page.title')}
+                    subtitle={t('sales.history_page.subtitle')}
+                    actions={
                         <button
                             type="button"
                             onClick={() => window.print()}
                             disabled={loading || data.length === 0}
-                            className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-sm cursor-pointer disabled:opacity-50"
+                            className="flex items-center gap-1.5 px-3 py-2 bg-[#FAF8F4] dark:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl text-xs font-bold text-[#1C1917] dark:text-stone-200 hover:bg-[#F2EDE4] dark:hover:bg-stone-700 transition-colors cursor-pointer disabled:opacity-50"
                         >
-                            <Printer size={15} />
+                            <Printer size={14} />
                             {t('sales.history_page.print_report')}
                         </button>
+                    }
+                />
 
-                        <div className="overflow-x-auto pb-1 xl:pb-0 scrollbar-hide max-w-full">
-                            <div className="flex items-center gap-2 p-1 bg-slate-100 dark:bg-slate-900/50 rounded-2xl border border-black/5 dark:border-slate-800 backdrop-blur-md">
-                                {years.map(y => (
-                                    <button
-                                        key={y}
-                                        type="button"
-                                        onClick={() => setYear(y)}
-                                        className={`
-                                            relative px-5 sm:px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-300 whitespace-nowrap cursor-pointer
-                                            ${year === y
-                                                ? 'bg-white dark:bg-emerald-500 text-slate-900 dark:text-white shadow-lg shadow-black/5 dark:shadow-emerald-500/20 scale-100 ring-1 ring-black/5 dark:ring-transparent'
-                                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-white/5'
-                                            }
-                                        `}
-                                    >
-                                        {y}
-                                        {y === currentBusinessYear && (
-                                            <span className="absolute top-2 right-2 flex h-1.5 w-1.5">
-                                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                                                <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
-                                            </span>
-                                        )}
-                                    </button>
-                                ))}
-                            </div>
+                {/* Year Selector Bar & Matrix Legend */}
+                <div className="bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 rounded-2xl p-3 sm:p-3.5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
+                    <div className="overflow-x-auto scrollbar-hide max-w-full">
+                        <div className="inline-flex items-center gap-1 p-1 bg-[#F2EDE4] dark:bg-stone-950 rounded-xl border border-[#E7E2D8] dark:border-stone-800">
+                            {years.map(y => (
+                                <button
+                                    key={y}
+                                    type="button"
+                                    onClick={() => setYear(y)}
+                                    className={`relative px-4 sm:px-5 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
+                                        year === y
+                                            ? 'bg-[#B91C1C] text-white shadow-xs'
+                                            : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-stone-100 hover:bg-white/60 dark:hover:bg-stone-800/60'
+                                    }`}
+                                >
+                                    {y}
+                                    {y === currentBusinessYear && (
+                                        <span className="absolute top-1.5 right-1.5 flex h-1.5 w-1.5">
+                                            <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${year === y ? 'bg-[#FDF6E7]' : 'bg-[#C98A1A]'}`}></span>
+                                            <span className={`relative inline-flex rounded-full h-1.5 w-1.5 ${year === y ? 'bg-[#FDF6E7]' : 'bg-[#C98A1A]'}`}></span>
+                                        </span>
+                                    )}
+                                </button>
+                            ))}
                         </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs font-semibold text-stone-600 dark:text-stone-300 items-center px-1">
+                        <span className="flex items-center gap-1.5">
+                            <span className="w-3.5 h-3.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-400 rounded-full"></span>
+                            <span>{t('sales.history_page.best_month')}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                            <span className="w-3.5 h-3.5 bg-red-50 dark:bg-red-950/35 border border-[#B91C1C]/60 rounded-full"></span>
+                            <span>{t('sales.history_page.worst_month')}</span>
+                        </span>
+                        {year === currentBusinessYear && (
+                            <span className="flex items-center gap-1.5">
+                                <span className="w-3.5 h-3.5 bg-[#FDF6E7] dark:bg-amber-950/30 border border-[#C98A1A] rounded-full"></span>
+                                <span>{t('sales.history_page.in_progress_month')}</span>
+                            </span>
+                        )}
                     </div>
                 </div>
 
                 {errorMsg && (
-                    <div className="flex items-center gap-3 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-sm font-medium">
+                    <div className="flex items-center gap-3 p-4 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-[#B91C1C] dark:text-red-300 text-sm font-medium">
                         <AlertCircle size={18} className="shrink-0" />
                         <span>{errorMsg}</span>
                     </div>
@@ -313,80 +274,63 @@ function HistoryPageContent() {
                 {loading ? (
                     <SurpriseLoader size="lg" message={t('sales.history_page.loading')} />
                 ) : data.length === 0 ? (
-                    <div className="bg-white dark:bg-slate-900 border border-black/5 dark:border-slate-800 rounded-3xl p-12 text-center shadow-sm">
-                        <Info size={32} className="mx-auto text-slate-400 mb-3" />
-                        <p className="text-slate-600 dark:text-slate-300 font-semibold">{t('sales.history_page.no_data')}</p>
+                    <div className="bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 rounded-2xl p-12 text-center shadow-xs">
+                        <Info size={32} className="mx-auto text-stone-400 mb-3" />
+                        <p className="text-stone-600 dark:text-stone-300 font-semibold">{t('sales.history_page.no_data')}</p>
                     </div>
                 ) : (
                     <>
-                        <div className="flex flex-wrap gap-4 sm:gap-8 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-300 justify-end items-center mb-4 px-2">
-                            <div className="flex items-center gap-2">
-                                <span className="w-4 h-4 bg-emerald-100 dark:bg-emerald-900/40 border-2 border-emerald-500 rounded-full shadow-sm"></span>
-                                <span>{t('sales.history_page.best_month')}</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <span className="w-4 h-4 bg-rose-100 dark:bg-rose-900/40 border-2 border-rose-500 rounded-full shadow-sm"></span>
-                                <span>{t('sales.history_page.worst_month')}</span>
-                            </div>
-                            {year === currentBusinessYear && (
-                                <div className="flex items-center gap-2">
-                                    <span className="w-4 h-4 bg-sky-50 dark:bg-sky-900/30 border-2 border-sky-400 rounded-full shadow-sm"></span>
-                                    <span>{t('sales.history_page.in_progress_month')}</span>
-                                </div>
-                            )}
-                        </div>
-
-                        {/* DESKTOP MATRIX */}
-                        <div className="hidden md:block bg-white dark:bg-slate-900 border border-black/5 dark:border-slate-800 rounded-3xl overflow-hidden shadow-2xl shadow-black/5">
+                        {/* DESKTOP MATRIX — Heritage 1992 */}
+                        <div className="hidden md:block bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 rounded-2xl overflow-hidden shadow-xs">
                             <div className="overflow-x-auto">
                                 <table className="w-full text-xs md:text-sm">
                                     <thead>
-                                        <tr className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 uppercase text-[10px] md:text-xs tracking-wider font-bold">
-                                            <th className="px-3 py-3 text-left border-b dark:border-slate-800 sticky left-0 bg-slate-100 dark:bg-slate-950 z-20 w-48 md:w-56 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">{t('sales.history_page.store')}</th>
+                                        <tr className="bg-[#FAF8F4] dark:bg-stone-950/70 text-stone-500 dark:text-stone-400 uppercase text-[10px] md:text-[11px] tracking-wider font-bold">
+                                            <th className="px-4 py-3 text-left border-b border-r border-[#E7E2D8] dark:border-stone-800 sticky left-0 bg-[#FAF8F4] dark:bg-stone-950 z-20 w-48 md:w-56">{t('sales.history_page.store')}</th>
                                             {months.map((m, mIdx) => (
-                                                <th key={m} className="px-1 py-3 text-center border-b border-r border-slate-100 dark:border-slate-800 dark:border-r-slate-800/50 min-w-[80px] last:border-r-0">
+                                                <th key={m} className="px-1.5 py-3 text-center border-b border-r border-[#F2EDE4] dark:border-stone-800/70 min-w-[82px] last:border-r-0">
                                                     <span>{m}</span>
                                                     {year === currentBusinessYear && mIdx === currentBusinessMonthIdx && (
-                                                        <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-sky-500 align-middle" title={t('sales.history_page.in_progress_month')} />
+                                                        <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-[#C98A1A] align-middle" title={t('sales.history_page.in_progress_month')} />
                                                     )}
                                                 </th>
                                             ))}
-                                            <th className="px-3 py-3 text-right border-b dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 font-medium text-slate-900 dark:text-white min-w-[100px]">{t('sales.history_page.total')}</th>
+                                            <th className="px-4 py-3 text-right border-b border-l border-[#E7E2D8] dark:border-stone-800 bg-[#F2EDE4] dark:bg-stone-800/80 font-black text-[#1C1917] dark:text-stone-100 min-w-[110px]">{t('sales.history_page.total')}</th>
                                         </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                    <tbody className="divide-y divide-[#F2EDE4] dark:divide-stone-800">
                                         {data.map((row) => (
-                                            <tr key={row.store_id || row.name} className="group transition-all hover:bg-blue-50 dark:hover:bg-blue-900/20 cursor-default">
-                                                <td className="px-3 py-2 font-bold text-slate-800 dark:text-slate-200 border-r dark:border-slate-800 sticky left-0 bg-white dark:bg-slate-900 z-10 group-hover:bg-blue-50 dark:group-hover:bg-blue-900/20 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] text-sm md:text-base truncate max-w-[250px] transition-colors" title={formatStoreName(row.name)}>
+                                            <tr key={row.store_id || row.name} className="group transition-colors hover:bg-[#FAF8F4] dark:hover:bg-stone-800/40 cursor-default">
+                                                <td className="px-4 py-2 font-bold text-[#1C1917] dark:text-stone-200 border-r border-[#E7E2D8] dark:border-stone-800 sticky left-0 bg-white dark:bg-stone-900 z-10 group-hover:bg-[#FAF8F4] dark:group-hover:bg-stone-800 text-sm truncate max-w-[240px] transition-colors" title={formatStoreName(row.name)}>
                                                     {formatStoreName(row.name)}
                                                 </td>
                                                 {row.months.map((val, mIdx) => (
-                                                    <td key={mIdx} className="p-0.5 border-r border-slate-100 dark:border-slate-800/50 last:border-r-0">
+                                                    <td key={mIdx} className="p-0.5 border-r border-[#F2EDE4] dark:border-stone-800/50 last:border-r-0">
                                                         <div
-                                                            className={`w-full h-full flex items-center justify-center px-1.5 py-1.5 rounded-md transition-all text-[11px] md:text-[13px] ${getCellStyle(val, row.months, mIdx)} group-hover:scale-105 group-hover:shadow-sm`}
+                                                            className={`w-full h-full flex items-center justify-center px-1.5 py-1.5 rounded-md transition-colors text-[11px] md:text-[12px] font-mono ${getCellStyle(val, row.months, mIdx)}`}
                                                             title={year === currentBusinessYear && mIdx === currentBusinessMonthIdx ? t('sales.history_page.in_progress_month') : undefined}
                                                         >
                                                             {val === 0 ? '-' : formatCurrency(val)}
                                                         </div>
                                                     </td>
                                                 ))}
-                                                <td className="px-3 py-2 text-right font-medium text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900/30 border-l dark:border-slate-800 text-sm md:text-base group-hover:bg-blue-100 dark:group-hover:bg-blue-900/40 transition-colors">
+                                                <td className="px-4 py-2 text-right font-bold font-mono text-[#1C1917] dark:text-stone-100 bg-[#FAF8F4]/70 dark:bg-stone-800/30 border-l border-[#E7E2D8] dark:border-stone-800 text-sm">
                                                     {formatCurrency(row.total)}
                                                 </td>
                                             </tr>
                                         ))}
                                     </tbody>
                                     <tfoot>
-                                        <tr className="bg-slate-900 dark:bg-black text-white font-medium text-[10px] md:text-xs">
-                                            <td className="px-3 py-3 sticky left-0 bg-slate-900 dark:bg-black z-20 border-t border-slate-700 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)]">{t('sales.history_page.global')}</td>
+                                        <tr className="bg-[#F2EDE4] dark:bg-stone-800/90 text-[#1C1917] dark:text-stone-100 font-bold text-[10px] md:text-xs border-t-2 border-[#D6CFC2] dark:border-stone-700">
+                                            <td className="px-4 py-3 sticky left-0 bg-[#F2EDE4] dark:bg-stone-800 z-20 uppercase tracking-wider font-black text-[#B91C1C] dark:text-red-400 border-r border-[#D6CFC2] dark:border-stone-700">{t('sales.history_page.global')}</td>
                                             {monthTotals.map((tot, idx) => (
-                                                <td key={idx} className="px-1 py-3 text-right border-t border-slate-700">
+                                                <td key={idx} className="px-1.5 py-3 text-right font-mono">
                                                     {tot > 0 ? (
-                                                        <span className="opacity-90">{formatCurrency(tot)}</span>
-                                                    ) : <span className="opacity-20">-</span>}
+                                                        <span>{formatCurrency(tot)}</span>
+                                                    ) : <span className="opacity-30">-</span>}
                                                 </td>
                                             ))}
-                                            <td className="px-3 py-3 text-right text-emerald-400 font-medium text-lg md:text-xl border-t border-slate-700 bg-slate-800/50">
+                                            <td className="px-4 py-3 text-right text-[#B91C1C] dark:text-red-400 font-black font-mono text-base md:text-lg border-l border-[#D6CFC2] dark:border-stone-700 bg-white/60 dark:bg-stone-900/50">
                                                 {formatCurrency(grandTotal)}
                                             </td>
                                         </tr>
@@ -395,22 +339,22 @@ function HistoryPageContent() {
                             </div>
                         </div>
 
-                        {/* MOBILE CARD VIEW FOR HISTORY MATRIX (Includes Global Totals Card) */}
-                        <div className="md:hidden space-y-4">
-                            <div className="bg-slate-900 dark:bg-slate-950 text-white rounded-2xl p-4 shadow-md border border-slate-800">
-                                <div className="flex justify-between items-center mb-3 border-b border-slate-800 pb-2">
-                                    <h3 className="font-bold text-base uppercase tracking-wider text-slate-200">
+                        {/* MOBILE CARD VIEW FOR HISTORY MATRIX (Includes Warm Heritage Global Totals Card) */}
+                        <div className="md:hidden space-y-3.5">
+                            <div className="bg-[#F2EDE4] dark:bg-stone-800/90 text-[#1C1917] dark:text-stone-100 rounded-2xl p-4 shadow-xs border border-[#D6CFC2] dark:border-stone-700 border-t-4 border-t-[#B91C1C]">
+                                <div className="flex justify-between items-center mb-3 border-b border-[#D6CFC2] dark:border-stone-700 pb-2 gap-2">
+                                    <h3 className="font-black text-sm uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
                                         {t('sales.history_page.global')} ({year})
                                     </h3>
-                                    <span className="bg-emerald-500/20 text-emerald-300 px-2.5 py-1 rounded-lg text-sm font-bold font-mono">
+                                    <span className="bg-white dark:bg-stone-900 border border-[#D6CFC2] dark:border-stone-700 text-[#1C1917] dark:text-stone-100 px-2.5 py-1 rounded-lg text-sm font-black font-mono shrink-0">
                                         {formatCurrency(grandTotal)}
                                     </span>
                                 </div>
                                 <div className="grid grid-cols-3 gap-2 text-center">
                                     {monthTotals.map((tot, mIdx) => (
-                                        <div key={mIdx} className="rounded-lg p-1.5 flex flex-col bg-slate-800/70">
-                                            <span className="text-[10px] uppercase font-bold text-slate-400">{months[mIdx]}</span>
-                                            <span className="text-xs font-semibold text-white font-mono">
+                                        <div key={mIdx} className="rounded-lg p-1.5 flex flex-col bg-white/80 dark:bg-stone-900/60 border border-[#E7E2D8] dark:border-stone-700">
+                                            <span className="text-[10px] uppercase font-bold text-stone-500 dark:text-stone-400">{months[mIdx]}</span>
+                                            <span className="text-xs font-bold text-[#1C1917] dark:text-stone-100 font-mono">
                                                 {tot === 0 ? '-' : (tot >= 1000 ? `${(tot / 1000).toFixed(1)}k` : formatSignedUSD(tot, { decimals: 0 }))}
                                             </span>
                                         </div>
@@ -419,12 +363,12 @@ function HistoryPageContent() {
                             </div>
 
                             {data.map((row) => (
-                                <div key={row.store_id || row.name} className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-slate-100 dark:border-slate-800">
-                                    <div className="flex justify-between items-center mb-4 border-b border-slate-100 dark:border-slate-800 pb-2 gap-2">
-                                        <h3 className="font-bold text-lg text-slate-800 dark:text-white truncate">
+                                <div key={row.store_id || row.name} className="bg-white dark:bg-stone-900 rounded-2xl p-4 shadow-xs border border-[#E7E2D8] dark:border-stone-800">
+                                    <div className="flex justify-between items-center mb-3 border-b border-[#F2EDE4] dark:border-stone-800 pb-2 gap-2">
+                                        <h3 className="font-bold text-base text-[#1C1917] dark:text-stone-100 truncate">
                                             {formatStoreName(row.name)}
                                         </h3>
-                                        <span className="bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 px-2 py-1 rounded-lg text-xs font-bold shrink-0 font-mono">
+                                        <span className="bg-[#FAF8F4] dark:bg-stone-800 border border-[#E7E2D8] dark:border-stone-700 text-[#1C1917] dark:text-stone-100 px-2 py-1 rounded-lg text-xs font-bold shrink-0 font-mono">
                                             {formatCurrency(row.total)}
                                         </span>
                                     </div>
@@ -439,7 +383,7 @@ function HistoryPageContent() {
                                             </div>
                                         ))}
                                     </div>
-                                    <div className="mt-3 pt-2 text-right text-xs text-slate-400">
+                                    <div className="mt-2.5 pt-1 text-right text-[11px] text-stone-400">
                                         {t('sales.history_page.values_in_k')}
                                     </div>
                                 </div>
@@ -451,14 +395,14 @@ function HistoryPageContent() {
 
             {/* SECCIÓN DE ANÁLISIS PROFUNDO (BUSINESS INTELLIGENCE) */}
             {!loading && data.length > 0 && (
-                <div className="max-w-[1600px] mx-auto space-y-6 mt-12 border-t pt-8 border-slate-200 dark:border-slate-800">
+                <div className="max-w-[1600px] mx-auto space-y-5 mt-10 border-t pt-7 border-[#E7E2D8] dark:border-stone-800">
                     <div className="flex items-center gap-3">
-                        <div className="p-3 bg-blue-100 dark:bg-blue-900/20 rounded-xl">
-                            <TrendingUp className="text-blue-600 dark:text-blue-400" size={24} />
+                        <div className="p-2.5 bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 rounded-xl shadow-xs">
+                            <TrendingUp className="text-[#B91C1C] dark:text-red-400" size={22} />
                         </div>
                         <div>
-                            <h2 className="text-2xl font-bold text-slate-900 dark:text-white">{t('sales.history_page.analysis.title')}</h2>
-                            <p className="text-slate-500 dark:text-slate-400">{t('sales.history_page.analysis.subtitle')} ({year - 1})</p>
+                            <h2 className="text-xl sm:text-2xl font-bold text-[#1C1917] dark:text-stone-100">{t('sales.history_page.analysis.title')}</h2>
+                            <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400">{t('sales.history_page.analysis.subtitle')} ({year - 1})</p>
                         </div>
                     </div>
 
@@ -559,16 +503,16 @@ function AnalysisSection({ currentData, year, businessDateLA, currentBusinessYea
 
     if (isJan1Building) {
         return (
-            <div className="bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/50 rounded-3xl p-8 flex items-center gap-4 text-sky-800 dark:text-sky-300">
-                <Info size={24} className="shrink-0" />
-                <p className="font-medium">{t('sales.history_page.ytd_building')}</p>
+            <div className="bg-[#FDF6E7] dark:bg-amber-950/30 border border-[#EAD9B0] dark:border-amber-800/50 rounded-2xl p-6 flex items-center gap-4 text-[#9A6708] dark:text-amber-300">
+                <Info size={22} className="shrink-0" />
+                <p className="font-medium text-sm">{t('sales.history_page.ytd_building')}</p>
             </div>
         )
     }
 
     if (errorPrev) {
         return (
-            <div className="flex items-center gap-3 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-sm font-medium">
+            <div className="flex items-center gap-3 p-4 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-[#B91C1C] dark:text-red-300 text-sm font-medium">
                 <AlertCircle size={18} className="shrink-0" />
                 <span>{errorPrev}</span>
             </div>
@@ -577,9 +521,9 @@ function AnalysisSection({ currentData, year, businessDateLA, currentBusinessYea
 
     if (prevData.length === 0) {
         return (
-            <div className="bg-white dark:bg-slate-900 border border-black/5 dark:border-slate-800 rounded-3xl p-8 flex items-center gap-4 text-slate-600 dark:text-slate-400">
-                <Info size={24} className="shrink-0 text-slate-400" />
-                <p className="font-medium">{t('sales.history_page.no_prev_year_data')}</p>
+            <div className="bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 rounded-2xl p-6 flex items-center gap-4 text-stone-600 dark:text-stone-400">
+                <Info size={22} className="shrink-0 text-stone-400" />
+                <p className="font-medium text-sm">{t('sales.history_page.no_prev_year_data')}</p>
             </div>
         )
     }
@@ -667,109 +611,109 @@ function AnalysisSection({ currentData, year, businessDateLA, currentBusinessYea
     return (
         <div className="space-y-8">
             {/* 1. TARJETAS DE KPIs */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {/* Global Growth */}
-                <div className={`p-6 rounded-3xl border ${globalDiff >= 0 ? 'bg-emerald-50 border-emerald-100 dark:bg-emerald-900/10 dark:border-emerald-500/20' : 'bg-rose-50 border-rose-100 dark:bg-rose-900/10 dark:border-rose-500/20'}`}>
-                    <h3 className="text-slate-500 dark:text-slate-400 font-medium mb-1">{t('sales.history_page.analysis.growth_card')}</h3>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+                {/* Global Growth — Heritage Protagonist Card */}
+                <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 border-t-4 border-t-[#B91C1C] shadow-xs">
+                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-1.5">{t('sales.history_page.analysis.growth_card')}</h3>
                     <div className="flex flex-wrap items-baseline gap-2">
-                        <span className={`text-3xl sm:text-4xl font-extrabold ${globalDiff >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        <span className={`text-3xl sm:text-4xl font-extrabold font-mono tracking-tight ${globalDiff >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
                             {formatPercent(globalPercent)}
                         </span>
-                        <span className={`text-sm font-semibold font-mono ${globalDiff >= 0 ? 'text-emerald-700/80 dark:text-emerald-300/80' : 'text-rose-700/80 dark:text-rose-300/80'}`}>
+                        <span className={`text-sm font-bold font-mono ${globalDiff >= 0 ? 'text-emerald-700/80 dark:text-emerald-300/80' : 'text-[#B91C1C]/80 dark:text-red-300/80'}`}>
                             {formatWholeUSD(globalDiff, true)}
                         </span>
                     </div>
                     {sameStorePercent !== null && comparableStores.length !== comparison.length && (
-                        <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 mt-1.5">
-                            {t('sales.history_page.same_store_growth')}: <span className={sameStorePercent >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>{formatPercent(sameStorePercent)}</span>
+                        <p className="text-xs font-semibold text-stone-600 dark:text-stone-300 mt-1.5">
+                            {t('sales.history_page.same_store_growth')}: <span className={`font-mono ${sameStorePercent >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>{formatPercent(sameStorePercent)}</span>
                         </p>
                     )}
-                    <p className="text-xs sm:text-sm mt-2 opacity-70">{comparisonLabel}</p>
+                    <p className="text-xs text-stone-500 dark:text-stone-400 mt-2">{comparisonLabel}</p>
                 </div>
 
                 {/* MVP Store (Strictly Comparable Stores) */}
-                <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-black/5 dark:border-slate-800 shadow-sm relative overflow-hidden group">
-                    <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
-                        <TrendingUp size={64} className="text-emerald-500" />
+                <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 shadow-xs relative overflow-hidden">
+                    <div className="absolute top-0 right-0 p-4 opacity-10">
+                        <TrendingUp size={56} className="text-emerald-600" />
                     </div>
-                    <h3 className="text-slate-500 dark:text-slate-400 font-medium mb-1 flex items-center gap-2">
-                        <span className="bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded text-xs font-bold">{t('sales.history_page.analysis.mvp_card.badge')}</span>
+                    <h3 className="text-stone-500 dark:text-stone-400 font-semibold text-xs uppercase tracking-wider mb-1.5 flex items-center gap-2">
+                        <span className="bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50 px-2 py-0.5 rounded text-[10px] font-bold">{t('sales.history_page.analysis.mvp_card.badge')}</span>
                         {t('sales.history_page.analysis.mvp_card.label')}
                     </h3>
                     <div className="mt-2">
-                        <span className="text-xl font-bold text-slate-900 dark:text-white block">{bestStore ? formatStoreName(bestStore.name) : '-'}</span>
-                        <span className={`font-bold ${bestStore && (bestStore.percent ?? 0) >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                        <span className="text-xl font-bold text-[#1C1917] dark:text-stone-100 block">{bestStore ? formatStoreName(bestStore.name) : '-'}</span>
+                        <span className={`font-bold font-mono text-lg ${bestStore && (bestStore.percent ?? 0) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
                             {bestStore && bestStore.percent !== null ? formatPercent(bestStore.percent) : 'N/A'}
                         </span>
-                        <p className="text-xs text-slate-400 font-normal mt-1">{comparisonLabel}</p>
+                        <p className="text-xs text-stone-500 dark:text-stone-400 font-normal mt-1">{comparisonLabel}</p>
                     </div>
                 </div>
 
                 {/* Alert Store (Adapts cleanly when all comparable stores are growing) */}
-                <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-black/5 dark:border-slate-800 shadow-sm relative overflow-hidden group">
-                    <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
-                        <AlertCircle size={64} className={allPositive ? 'text-amber-500' : 'text-rose-500'} />
+                <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-stone-900 border border-[#E7E2D8] dark:border-stone-800 shadow-xs relative overflow-hidden">
+                    <div className="absolute top-0 right-0 p-4 opacity-10">
+                        <AlertCircle size={56} className={allPositive ? 'text-[#C98A1A]' : 'text-[#B91C1C]'} />
                     </div>
-                    <h3 className="text-slate-500 dark:text-slate-400 font-medium mb-1 flex items-center gap-2">
-                        <span className={`px-2 py-0.5 rounded text-xs font-bold ${allPositive
-                            ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300'
-                            : 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300'
+                    <h3 className="text-stone-500 dark:text-stone-400 font-semibold text-xs uppercase tracking-wider mb-1.5 flex items-center gap-2">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${allPositive
+                            ? 'bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border-[#EAD9B0] dark:border-amber-800/50'
+                            : 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-red-200 dark:border-red-900/50'
                             }`}>
                             {t('sales.history_page.analysis.alert_card.badge')}
                         </span>
                         {allPositive ? t('sales.history_page.all_positive_growth') : t('sales.history_page.analysis.alert_card.label')}
                     </h3>
                     <div className="mt-2">
-                        <span className="text-xl font-bold text-slate-900 dark:text-white block">{worstStore ? formatStoreName(worstStore.name) : '-'}</span>
-                        <span className={`font-bold ${allPositive ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                        <span className="text-xl font-bold text-[#1C1917] dark:text-stone-100 block">{worstStore ? formatStoreName(worstStore.name) : '-'}</span>
+                        <span className={`font-bold font-mono text-lg ${allPositive ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
                             {worstStore && worstStore.percent !== null ? formatPercent(worstStore.percent) : 'N/A'}
                         </span>
-                        <p className="text-xs text-slate-400 font-normal mt-1">{comparisonLabel}</p>
+                        <p className="text-xs text-stone-500 dark:text-stone-400 font-normal mt-1">{comparisonLabel}</p>
                     </div>
                 </div>
             </div>
 
-            {/* 2. TABLA COMPARATIVA DETALLADA */}
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-black/5 dark:border-slate-800 overflow-hidden shadow-sm">
-                <div className="px-6 py-4 border-b border-black/5 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 flex flex-wrap justify-between items-center gap-2">
-                    <h3 className="font-bold text-slate-800 dark:text-slate-200">{t('sales.history_page.analysis.table_title')}</h3>
-                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">{comparisonLabel}</span>
+            {/* 2. TABLA COMPARATIVA DETALLADA — Heritage 1992 */}
+            <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 overflow-hidden shadow-xs">
+                <div className="px-5 py-3.5 border-b border-[#E7E2D8] dark:border-stone-800 bg-[#FAF8F4] dark:bg-stone-950/60 flex flex-wrap justify-between items-center gap-2">
+                    <h3 className="font-bold text-[#1C1917] dark:text-stone-100 text-sm sm:text-base">{t('sales.history_page.analysis.table_title')}</h3>
+                    <span className="text-xs font-medium text-stone-500 dark:text-stone-400">{comparisonLabel}</span>
                 </div>
 
                 {/* DESKTOP TABLE */}
                 <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-sm">
-                        <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 uppercase text-xs font-bold">
+                        <thead className="bg-[#FAF8F4] dark:bg-stone-950/40 text-stone-500 dark:text-stone-400 uppercase text-[11px] font-bold tracking-wider border-b border-[#E7E2D8] dark:border-stone-800">
                             <tr>
-                                <th className="px-6 py-3 text-left">{t('sales.history_page.analysis.columns.store')}</th>
-                                <th className="px-6 py-3 text-right">{t('sales.history_page.analysis.columns.sales_prev')} {year - 1}</th>
-                                <th className="px-6 py-3 text-right">{t('sales.history_page.analysis.columns.sales_curr')} {year}</th>
-                                <th className="px-6 py-3 text-right">{t('sales.history_page.analysis.columns.diff')}</th>
-                                <th className="px-6 py-3 text-right">{t('sales.history_page.analysis.columns.growth')}</th>
+                                <th className="px-5 py-3 text-left">{t('sales.history_page.analysis.columns.store')}</th>
+                                <th className="px-5 py-3 text-right">{t('sales.history_page.analysis.columns.sales_prev')} {year - 1}</th>
+                                <th className="px-5 py-3 text-right">{t('sales.history_page.analysis.columns.sales_curr')} {year}</th>
+                                <th className="px-5 py-3 text-right">{t('sales.history_page.analysis.columns.diff')}</th>
+                                <th className="px-5 py-3 text-right">{t('sales.history_page.analysis.columns.growth')}</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        <tbody className="divide-y divide-[#F2EDE4] dark:divide-stone-800">
                             {comparison.map((item) => (
-                                <tr key={item.key} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors group">
-                                    <td className="px-6 py-3 font-semibold text-slate-800 dark:text-slate-200">
+                                <tr key={item.key} className="hover:bg-[#FAF8F4] dark:hover:bg-stone-800/40 transition-colors">
+                                    <td className="px-5 py-3 font-semibold text-[#1C1917] dark:text-stone-200">
                                         {formatStoreName(item.name)}
-                                        {item.isNew && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 font-bold">{t('sales.history_page.new_store')}</span>}
-                                        {item.isClosed && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 font-bold">{t('sales.history_page.closed_store')}</span>}
+                                        {item.isNew && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[#FDF6E7] text-[#9A6708] border border-[#EAD9B0] dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800/50 font-bold">{t('sales.history_page.new_store')}</span>}
+                                        {item.isClosed && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[#F2EDE4] text-stone-600 dark:bg-stone-800 dark:text-stone-400 font-bold">{t('sales.history_page.closed_store')}</span>}
                                     </td>
-                                    <td className="px-6 py-3 text-right text-slate-500 dark:text-slate-400 font-mono">{formatWholeUSD(item.prev)}</td>
-                                    <td className="px-6 py-3 text-right font-bold text-slate-900 dark:text-white font-mono">{formatWholeUSD(item.curr)}</td>
-                                    <td className={`px-6 py-3 text-right font-medium font-mono ${item.diff >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                    <td className="px-5 py-3 text-right text-stone-500 dark:text-stone-400 font-mono">{formatWholeUSD(item.prev)}</td>
+                                    <td className="px-5 py-3 text-right font-bold text-[#1C1917] dark:text-stone-100 font-mono">{formatWholeUSD(item.curr)}</td>
+                                    <td className={`px-5 py-3 text-right font-semibold font-mono ${item.diff >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
                                         {formatWholeUSD(item.diff, true)}
                                     </td>
-                                    <td className="px-6 py-3 text-right">
+                                    <td className="px-5 py-3 text-right">
                                         {item.isNew ? (
-                                            <span className="px-2 py-1 rounded-lg font-bold text-xs bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300">
+                                            <span className="px-2 py-1 rounded-lg font-bold text-xs bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border border-[#EAD9B0] dark:border-amber-800/50">
                                                 {t('sales.history_page.new_badge')}
                                             </span>
                                         ) : (
-                                            <span className={`px-2 py-1 rounded-lg font-bold text-xs ${(item.percent ?? 0) >= 0
-                                                ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
-                                                : 'bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300'
+                                            <span className={`px-2 py-1 rounded-lg font-bold font-mono text-xs border ${(item.percent ?? 0) >= 0
+                                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50'
+                                                : 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-red-200 dark:border-red-900/50'
                                                 }`}>
                                                 {item.percent !== null ? formatPercent(item.percent) : 'N/A'}
                                             </span>
@@ -782,40 +726,40 @@ function AnalysisSection({ currentData, year, businessDateLA, currentBusinessYea
                 </div>
 
                 {/* MOBILE LIST (Includes $ Diff parity) */}
-                <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="md:hidden divide-y divide-[#F2EDE4] dark:divide-stone-800">
                     {comparison.map((item) => (
                         <div key={item.key} className="p-4 flex flex-col gap-2">
                             <div className="flex justify-between items-center gap-2">
-                                <h4 className="font-bold text-slate-900 dark:text-white truncate">
+                                <h4 className="font-bold text-[#1C1917] dark:text-stone-100 truncate">
                                     {formatStoreName(item.name)}
-                                    {item.isNew && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 font-bold">{t('sales.history_page.new_store')}</span>}
-                                    {item.isClosed && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 font-bold">{t('sales.history_page.closed_store')}</span>}
+                                    {item.isNew && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[#FDF6E7] text-[#9A6708] border border-[#EAD9B0] dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800/50 font-bold">{t('sales.history_page.new_store')}</span>}
+                                    {item.isClosed && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[#F2EDE4] text-stone-600 dark:bg-stone-800 dark:text-stone-400 font-bold">{t('sales.history_page.closed_store')}</span>}
                                 </h4>
                                 {item.isNew ? (
-                                    <span className="px-2 py-1 rounded-lg font-bold text-xs bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 shrink-0">
+                                    <span className="px-2 py-0.5 rounded-lg font-bold text-xs bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border border-[#EAD9B0] dark:border-amber-800/50 shrink-0">
                                         {t('sales.history_page.new_badge')}
                                     </span>
                                 ) : (
-                                    <span className={`px-2 py-1 rounded-lg font-bold text-xs shrink-0 ${(item.percent ?? 0) >= 0
-                                        ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
-                                        : 'bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300'
+                                    <span className={`px-2 py-0.5 rounded-lg font-bold font-mono text-xs border shrink-0 ${(item.percent ?? 0) >= 0
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50'
+                                        : 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-red-200 dark:border-red-900/50'
                                         }`}>
                                         {item.percent !== null ? formatPercent(item.percent) : 'N/A'}
                                     </span>
                                 )}
                             </div>
                             <div className="grid grid-cols-3 gap-2 text-xs">
-                                <div className="text-slate-500">
-                                    <span className="text-[10px] uppercase tracking-wider block opacity-70">{year - 1}</span>
+                                <div className="text-stone-500 dark:text-stone-400">
+                                    <span className="text-[10px] uppercase tracking-wider block opacity-75">{year - 1}</span>
                                     <span className="font-mono">{formatWholeUSD(item.prev)}</span>
                                 </div>
                                 <div className="text-center">
-                                    <span className="text-[10px] uppercase tracking-wider block opacity-70 text-slate-500">{year}</span>
-                                    <span className="font-bold text-slate-800 dark:text-white font-mono">{formatWholeUSD(item.curr)}</span>
+                                    <span className="text-[10px] uppercase tracking-wider block opacity-75 text-stone-500 dark:text-stone-400">{year}</span>
+                                    <span className="font-bold text-[#1C1917] dark:text-stone-100 font-mono">{formatWholeUSD(item.curr)}</span>
                                 </div>
                                 <div className="text-right">
-                                    <span className="text-[10px] uppercase tracking-wider block opacity-70 text-slate-500">{t('sales.history_page.analysis.columns.diff')}</span>
-                                    <span className={`font-bold font-mono ${item.diff >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                    <span className="text-[10px] uppercase tracking-wider block opacity-75 text-stone-500 dark:text-stone-400">{t('sales.history_page.analysis.columns.diff')}</span>
+                                    <span className={`font-bold font-mono ${item.diff >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
                                         {formatWholeUSD(item.diff, true)}
                                     </span>
                                 </div>

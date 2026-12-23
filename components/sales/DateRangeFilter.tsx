@@ -58,6 +58,8 @@ interface DateRangeFilterProps {
     fullWidthMobile?: boolean
     /** Optional full-width trigger button across ALL viewports. */
     fullWidth?: boolean
+    /** Optional visual variant ('heritage' applies warm Tacos Gavilan 1992 styling for /ventas). */
+    variant?: 'default' | 'heritage'
 }
 
 const parseDateSafe = (str: string): Date | null => {
@@ -91,7 +93,9 @@ export default function DateRangeFilter({
     hiddenPresets,
     fullWidthMobile = false,
     fullWidth = false,
+    variant = 'default',
 }: DateRangeFilterProps) {
+    const isHeritage = variant === 'heritage'
     const { t, language } = useLanguage()
     const localeObj = language === 'es' ? es : enUS
     const maxDateObj = maxDate ? parseDateSafe(maxDate) : null
@@ -365,10 +369,10 @@ export default function DateRangeFilter({
                             onMouseEnter={() => { if (!isAfterMax) setHoverDate(day) }}
                             className={`h-9 w-full rounded-md text-xs font-semibold flex items-center justify-center transition-all ${!isCurrentMonth || isAfterMax ? 'opacity-25 text-slate-400 pointer-events-none' : 'cursor-pointer'
                                 } ${isStart || isEnd
-                                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-bold z-10 shadow-sm'
+                                    ? (isHeritage ? 'bg-[#B91C1C] text-white font-bold z-10 shadow-sm' : 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-bold z-10 shadow-sm')
                                     : isInRange || isHovered
-                                        ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white rounded-none'
-                                        : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                        ? (isHeritage ? 'bg-[#FDF6E7] dark:bg-amber-950/30 text-[#1C1917] dark:text-stone-100 rounded-none' : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white rounded-none')
+                                        : (isHeritage ? 'hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-300' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300')
                                 }`}
                         >
                             {format(day, 'd')}
@@ -420,11 +424,11 @@ export default function DateRangeFilter({
             <button
                 type="button"
                 onClick={toggleDropdown}
-                className={`flex items-center min-w-0 max-w-full ${fullWidth ? 'w-full justify-between' : fullWidthMobile ? 'w-full md:w-auto justify-between' : ''} gap-2 sm:gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 sm:px-3 py-1.5 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer`}
+                className={`flex items-center min-w-0 max-w-full ${fullWidth ? 'w-full justify-between' : fullWidthMobile ? 'w-full md:w-auto justify-between' : ''} gap-2 sm:gap-3 rounded-xl px-2.5 sm:px-3 py-1.5 transition-colors cursor-pointer ${isHeritage ? 'bg-[#FAF8F4] dark:bg-stone-950 border border-[#D6CFC2] dark:border-stone-700 text-[#1C1917] dark:text-stone-100 hover:bg-[#F2EDE4] dark:hover:bg-stone-800' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800'}`}
             >
                 <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-                    <div className="p-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0">
-                        <CalendarIcon size={16} className="text-slate-600 dark:text-slate-400" />
+                    <div className={`p-1.5 rounded-lg shrink-0 ${isHeritage ? 'bg-white dark:bg-stone-800 border border-[#E7E2D8] dark:border-stone-700' : 'bg-slate-100 dark:bg-slate-800'}`}>
+                        <CalendarIcon size={15} className={isHeritage ? 'text-[#B91C1C] dark:text-red-400' : 'text-slate-600 dark:text-slate-400'} />
                     </div>
                     {getButtonLabel()}
                 </div>
@@ -469,8 +473,8 @@ export default function DateRangeFilter({
                                                 }
                                             }}
                                             className={`px-2 py-2.5 rounded-xl text-[11px] font-bold transition-all text-center leading-tight ${period === item.id
-                                                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-md'
-                                                : 'text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 active:bg-slate-200'
+                                                ? (isHeritage ? 'bg-[#B91C1C] text-white shadow-sm' : 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-md')
+                                                : (isHeritage ? 'text-stone-700 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-800 border border-[#E7E2D8] dark:border-stone-700' : 'text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 active:bg-slate-200')
                                                 }`}
                                         >
                                             {item.label}
@@ -541,7 +545,7 @@ export default function DateRangeFilter({
                                 <button type="button" onClick={closeDropdown} className="flex-1 px-4 py-3.5 rounded-xl text-sm font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 active:scale-95 transition-transform">
                                     {t('sales.cancel')}
                                 </button>
-                                <button type="button" onClick={handleApply} className="flex-1 px-4 py-3.5 rounded-xl text-sm font-bold bg-slate-900 dark:bg-blue-600 text-white active:scale-95 transition-transform shadow-lg">
+                                <button type="button" onClick={handleApply} className={`flex-1 px-4 py-3.5 rounded-xl text-sm font-bold text-white active:scale-95 transition-transform shadow-lg ${isHeritage ? 'bg-[#B91C1C] hover:bg-[#991B1B]' : 'bg-slate-900 dark:bg-blue-600'}`}>
                                     {t('sales.apply')}
                                 </button>
                             </div>
@@ -567,8 +571,8 @@ export default function DateRangeFilter({
                                     type="button"
                                     onClick={() => handlePreset(item.id as Period)}
                                     className={`text-left px-3 py-2 rounded-md text-sm font-medium transition-colors ${period === item.id
-                                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                        ? (isHeritage ? 'bg-[#B91C1C] text-white' : 'bg-slate-900 text-white dark:bg-white dark:text-slate-900')
+                                        : (isHeritage ? 'text-stone-700 dark:text-stone-300 hover:bg-[#F2EDE4] dark:hover:bg-stone-800' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800')
                                         }`}
                                 >
                                     {item.label}
@@ -578,8 +582,8 @@ export default function DateRangeFilter({
                                 type="button"
                                 onClick={() => {}}
                                 className={`text-left px-3 py-2 rounded-md text-sm font-medium transition-colors ${period === 'custom'
-                                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                    ? (isHeritage ? 'bg-[#B91C1C] text-white' : 'bg-slate-900 text-white dark:bg-white dark:text-slate-900')
+                                    : (isHeritage ? 'text-stone-700 dark:text-stone-300 hover:bg-[#F2EDE4] dark:hover:bg-stone-800' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800')
                                     }`}
                             >
                                 {t('sales.custom_date')}
@@ -655,7 +659,7 @@ export default function DateRangeFilter({
                                 </div>
                                 <div className="flex gap-2 self-end">
                                     <button type="button" onClick={closeDropdown} className="px-3 py-1.5 rounded-md text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">{t('sales.cancel')}</button>
-                                    <button type="button" onClick={handleApply} className="px-3 py-1.5 rounded-md text-xs font-medium bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm">{t('sales.apply')}</button>
+                                    <button type="button" onClick={handleApply} className={`px-3 py-1.5 rounded-md text-xs font-bold shadow-sm cursor-pointer ${isHeritage ? 'bg-[#B91C1C] hover:bg-[#991B1B] text-white' : 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'}`}>{t('sales.apply')}</button>
                                 </div>
                             </div>
                         </div>

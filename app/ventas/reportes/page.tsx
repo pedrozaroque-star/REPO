@@ -14,14 +14,17 @@
  * - 2026-11-23 Deep Audit Fix: Wrapped hooks inside ProtectedRoute, removed 145 lines of dead calculateWeekStats & dead handleAutoFill,
  *   fixed UTC/DST preset & month shifts, fixed America/Los_Angeles AM/PM punch/leader windows, fixed weighted Labor % / Avg Order / SOS Time,
  *   stopped SOS seconds (ebt_count) from leaking into EBT column, fixed Monthly Footer Avg Order dead branch, added cross-month Sunday Week Sales,
- *   ignored pre-seeded $0 future rows, fixed AbortController & error banners, added formula-safe CSV Export & Print, and full ES/EN i18n.
+ *   ignored pre-seeded $0 future rows, fixed AbortController & error banners, Print, and full ES/EN i18n.
+ * - 2026-12-23 Gavilán Heritage 1992 redesign: Unified VentasSuiteHeader, warm ivory/stone/crimson/maize palette across
+ *   Operaciones, Bitácora Laboral, and Mensual (desktop + mobile cards), and removed CSV export per product direction (Print retained).
  */
 'use client'
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { FileText, Calendar, Store, Calculator, Clock, Download, Printer, AlertCircle } from 'lucide-react'
+import { Calendar, Store, Calculator, Printer, AlertCircle } from 'lucide-react'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import VentasSuiteHeader from '@/components/sales/VentasSuiteHeader'
 import { getSupabaseClient, formatStoreName } from '@/lib/supabase'
 import { sortStoresAlphabetically } from '@/lib/store-display'
 import { useSmartProjections } from '@/app/planificador/hooks/useSmartProjections'
@@ -32,8 +35,7 @@ import {
     getMondayIso,
     addDaysIso,
     buildLAInstant,
-    formatSignedUSD,
-    escapeCsvCell
+    formatSignedUSD
 } from '@/lib/inventory/food-cost-sales-resolver'
 
 // 1. STRUCTURE DEFINITION (Matches Excel Rows)
@@ -1224,88 +1226,6 @@ function ReportesPageContent() {
         return '-'
     }, [monthlyData])
 
-    // Export CSV across all 3 tabs (formula-safe UTF-8 BOM)
-    const handleExportCSV = () => {
-        if (!selectedStore || !weekDate) return
-        const storeLabel = selectedStore === 'all'
-            ? t('sales.reports_page.controls.all_stores')
-            : formatStoreName(stores.find(s => String(s.id) === String(selectedStore))?.name || selectedStore)
-        const safeStoreSlug = storeLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_')
-
-        let lines: string[][] = []
-        let filename = ''
-
-        if (activeTab === 'ops') {
-            const monIso = getMondayIso(weekDate)
-            const headers = [
-                t('sales.reports_page.concept'),
-                ...DAYS.map((d, i) => `${getDayLabel(d.key)} (${formatUsDateFromIso(addDaysIso(monIso, i))})`),
-                t('sales.reports_page.weekly_summary')
-            ]
-            lines.push(headers)
-            REPORT_STRUCTURE.filter(r => r.type !== 'header').forEach(row => {
-                lines.push([
-                    getRowLabel(row.id, row.label),
-                    ...DAYS.map(d => String(getCellValue(d.key, row.id) || '')),
-                    String(calculateWeekTotal(row.id, row.type) || '')
-                ])
-            })
-            filename = `ops_${safeStoreSlug}_${monIso}.csv`
-        } else if (activeTab === 'labor') {
-            const monIso = getMondayIso(weekDate)
-            lines.push([
-                t('sales.reports_page.labor_table.day'),
-                t('sales.reports_page.monthly_cols.date'),
-                t('sales.reports_page.labor_table.morning'),
-                t('sales.reports_page.labor_table.night'),
-                t('sales.reports_page.labor_table.total')
-            ])
-            laborLogData.forEach((d: any) => {
-                lines.push([
-                    getDayLabel(d.dayKey || d.dayLabel),
-                    formatUsDateFromIso(d.date),
-                    `${d.morning}%`,
-                    `${d.night}%`,
-                    `${d.total}%`
-                ])
-            })
-            lines.push([
-                t('sales.reports_page.weekly_summary'),
-                '',
-                `${weeklyLaborLogSummary.avgMorning.toFixed(2)}%`,
-                `${weeklyLaborLogSummary.avgNight.toFixed(2)}%`,
-                `${weeklyLaborLogSummary.avgTotal.toFixed(2)}%`
-            ])
-            filename = `labor_log_${safeStoreSlug}_${monIso}.csv`
-        } else {
-            const monthKey = weekDate.substring(0, 7)
-            lines.push(MONTHLY_STRUCTURE.map(col => getMonthlyLabel(col.id, col.label)))
-            Object.keys(monthlyData).sort().forEach(dateKey => {
-                const row = monthlyData[dateKey]
-                lines.push([
-                    formatUsDateFromIso(dateKey),
-                    ...MONTHLY_STRUCTURE.slice(1).map(col => String(row[col.id] || ''))
-                ])
-            })
-            lines.push([
-                t('sales.reports_page.controls.total_label'),
-                ...MONTHLY_STRUCTURE.slice(1).map(col => getMonthlyFooterValue(col.id, col.type))
-            ])
-            filename = `monthly_${safeStoreSlug}_${monthKey}.csv`
-        }
-
-        const csvContent = lines.map(row => row.map(cell => escapeCsvCell(cell)).join(',')).join('\n')
-        const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
-        const url = URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.setAttribute('href', url)
-        link.setAttribute('download', filename)
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-        URL.revokeObjectURL(url)
-    }
-
     const handleWeekDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (!e.target.value) {
             setWeekDate('')
@@ -1335,67 +1255,83 @@ function ReportesPageContent() {
     }, [weekDate, activeTab, language])
 
     return (
-        <div className="min-h-screen bg-slate-50/50 dark:bg-[#0a0a0a] p-2 md:p-6 pb-32">
-            <div className="max-w-[1800px] mx-auto space-y-6">
+        <div className="min-h-screen bg-[#FAF8F4] dark:bg-[#141210] p-2.5 sm:p-4 md:p-6 pb-32">
+            <div className="max-w-[1800px] mx-auto space-y-5">
 
-                    {/* Header Controls */}
-                    <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row items-center gap-4 sticky top-0 z-30">
-                        <div className="flex items-center gap-3">
-                            <div className="p-2 bg-indigo-100 dark:bg-indigo-900/30 rounded-lg text-indigo-600 dark:text-indigo-400">
-                                <FileText size={24} />
-                            </div>
-                            <div>
-                                <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-                                    {activeTab === 'ops' ? t('sales.reports_page.title') : activeTab === 'labor' ? t('sales.reports_page.tabs.labor') : t('sales.reports_page.tabs.monthly')}
-                                </h1>
-                                <p className="text-xs text-slate-500">{t('sales.reports_page.subtitle')}</p>
-                            </div>
-                        </div>
+                    {/* Unified Gavilán Heritage 1992 Suite Header */}
+                    <VentasSuiteHeader
+                        activeTab="reportes"
+                        title={activeTab === 'ops' ? t('sales.reports_page.title') : activeTab === 'labor' ? t('sales.reports_page.tabs.labor') : t('sales.reports_page.tabs.monthly')}
+                        subtitle={t('sales.reports_page.subtitle')}
+                        actions={
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => activeTab === 'monthly' ? fetchMonthlyReport() : fetchReport()}
+                                    disabled={loading || !selectedStore || !weekDate}
+                                    className="flex items-center gap-1.5 px-3 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded-xl text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer shadow-xs"
+                                >
+                                    <Calculator size={14} /> {t('sales.refresh')}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => window.print()}
+                                    disabled={loading || !selectedStore || !weekDate}
+                                    className="flex items-center gap-1.5 px-3 py-2 bg-[#FAF8F4] dark:bg-stone-800 text-[#1C1917] dark:text-stone-200 border border-[#D6CFC2] dark:border-stone-700 rounded-xl text-xs font-bold hover:bg-[#F2EDE4] dark:hover:bg-stone-700 transition-colors disabled:opacity-50 cursor-pointer"
+                                >
+                                    <Printer size={14} /> {t('sales.reports_page.controls.print_report')}
+                                </button>
+                            </>
+                        }
+                    />
 
-                        {/* Tab Switcher */}
-                        <div className="flex w-full md:w-auto justify-center md:justify-start overflow-x-auto bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800 md:ml-4">
+                    {/* Sticky Filter & Sub-Tab Controls Bar */}
+                    <div className="bg-white dark:bg-stone-900 p-3 sm:p-3.5 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 shadow-xs flex flex-col lg:flex-row lg:items-center gap-3 sticky top-0 z-30 print:hidden">
+                        {/* Sub-tab Switcher */}
+                        <div className="flex w-full lg:w-auto justify-start overflow-x-auto bg-[#F2EDE4] dark:bg-stone-950 p-1 rounded-xl border border-[#E7E2D8] dark:border-stone-800 shrink-0">
                             <button
+                                type="button"
                                 onClick={() => setActiveTab('ops')}
-                                className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${activeTab === 'ops' ? 'bg-white dark:bg-slate-800 text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${activeTab === 'ops' ? 'bg-white dark:bg-stone-800 text-[#B91C1C] dark:text-red-400 shadow-xs ring-1 ring-[#E7E2D8] dark:ring-stone-700' : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-stone-200'}`}
                             >
                                 {t('sales.reports_page.tabs.ops')}
                             </button>
                             <button
+                                type="button"
                                 onClick={() => setActiveTab('labor')}
-                                className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${activeTab === 'labor' ? 'bg-white dark:bg-slate-800 text-emerald-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${activeTab === 'labor' ? 'bg-white dark:bg-stone-800 text-[#B91C1C] dark:text-red-400 shadow-xs ring-1 ring-[#E7E2D8] dark:ring-stone-700' : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-stone-200'}`}
                             >
                                 {t('sales.reports_page.tabs.labor')}
                             </button>
                             <button
+                                type="button"
                                 onClick={() => setActiveTab('monthly')}
-                                className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${activeTab === 'monthly' ? 'bg-white dark:bg-slate-800 text-orange-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${activeTab === 'monthly' ? 'bg-white dark:bg-stone-800 text-[#B91C1C] dark:text-red-400 shadow-xs ring-1 ring-[#E7E2D8] dark:ring-stone-700' : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-stone-200'}`}
                             >
                                 {t('sales.reports_page.tabs.monthly')}
                             </button>
                         </div>
 
-                        <div className="h-8 w-[1px] bg-slate-200 dark:bg-slate-800 hidden md:block mx-2"></div>
+                        <div className="h-7 w-px bg-[#E7E2D8] dark:bg-stone-800 hidden lg:block"></div>
 
-                        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+                        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto flex-1">
                             <select
                                 value={selectedStore}
                                 onChange={(e) => setSelectedStore(e.target.value)}
-                                className={`px-3 py-2 border rounded-xl text-sm font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors ${selectedStore === 'all'
-                                    ? 'bg-indigo-600 text-white border-indigo-500'
-                                    : 'bg-slate-100 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+                                className={`px-3 py-2 border rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 transition-colors cursor-pointer ${selectedStore === 'all'
+                                    ? 'bg-[#B91C1C] text-white border-[#B91C1C]'
+                                    : 'bg-[#FAF8F4] dark:bg-stone-950 border-[#D6CFC2] dark:border-stone-700 text-[#1C1917] dark:text-stone-100'
                                     }`}
                             >
-                                <option value="" className="text-slate-500 bg-white">{t('sales.reports_page.controls.select_store')}</option>
-                                <option value="all" className="bg-indigo-600 text-white font-black uppercase tracking-wider">🌟 {t('sales.reports_page.controls.all_stores')}</option>
-                                {stores.map(s => <option key={s.id} value={s.id} className="text-slate-900 bg-white">{formatStoreName(s.name)}</option>)}
+                                <option value="" className="text-stone-500 bg-white dark:bg-stone-900">{t('sales.reports_page.controls.select_store')}</option>
+                                <option value="all" className="bg-[#B91C1C] text-white font-bold uppercase tracking-wider">{t('sales.reports_page.controls.all_stores')}</option>
+                                {stores.map(s => <option key={s.id} value={s.id} className="text-[#1C1917] bg-white dark:bg-stone-900 dark:text-stone-100">{formatStoreName(s.name)}</option>)}
                             </select>
 
-
-
-                            <div className="flex items-center bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 p-1">
+                            <div className="flex items-center bg-[#FAF8F4] dark:bg-stone-950 rounded-xl border border-[#D6CFC2] dark:border-stone-700 p-1">
                                 <select
                                     value={datePreset}
-                                    className="bg-transparent text-sm font-bold text-slate-700 dark:text-slate-200 outline-none px-3 py-1.5 cursor-pointer max-w-[160px]"
+                                    className="bg-transparent text-sm font-semibold text-[#1C1917] dark:text-stone-100 outline-none px-3 py-1.5 cursor-pointer max-w-[170px]"
                                     onChange={(e) => {
                                         const val = e.target.value
                                         setDatePreset(val)
@@ -1432,12 +1368,12 @@ function ReportesPageContent() {
                                     <option value="custom" disabled hidden>{activePeriodLabel || t('sales.custom_date')}</option>
                                 </select>
 
-                                <div className="h-6 w-[1px] bg-slate-200 dark:bg-slate-800 mx-1"></div>
+                                <div className="h-6 w-px bg-[#E7E2D8] dark:bg-stone-800 mx-1"></div>
 
                                 <div className="relative group px-2 flex items-center gap-1.5">
-                                    <Calendar size={18} className="text-slate-400 group-hover:text-indigo-500 transition-colors cursor-pointer shrink-0" />
+                                    <Calendar size={17} className="text-[#B91C1C] dark:text-red-400 transition-colors cursor-pointer shrink-0" />
                                     {activePeriodLabel && (
-                                        <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 whitespace-nowrap hidden sm:inline">
+                                        <span className="text-xs font-bold text-[#9A6708] dark:text-amber-400 whitespace-nowrap hidden sm:inline">
                                             {activePeriodLabel}
                                         </span>
                                     )}
@@ -1462,46 +1398,17 @@ function ReportesPageContent() {
                             </div>
                         </div>
 
-                        <div className="flex-1"></div>
-
-                        {/* Actions (Refresh + CSV Export + Print) */}
-                        <div className="flex flex-wrap items-center gap-2 print:hidden">
-                            <button
-                                type="button"
-                                onClick={() => activeTab === 'monthly' ? fetchMonthlyReport() : fetchReport()}
-                                disabled={loading || !selectedStore || !weekDate}
-                                className="flex items-center gap-1.5 px-3 py-2 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 rounded-xl text-xs font-bold hover:bg-emerald-200 dark:hover:bg-emerald-900/50 transition-colors disabled:opacity-50 cursor-pointer"
-                            >
-                                <Calculator size={15} /> {t('sales.refresh')}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleExportCSV}
-                                disabled={loading || !selectedStore || !weekDate}
-                                className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
-                            >
-                                <Download size={15} /> {t('sales.reports_page.controls.export_csv')}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => window.print()}
-                                disabled={loading || !selectedStore || !weekDate}
-                                className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
-                            >
-                                <Printer size={15} /> {t('sales.reports_page.controls.print_report')}
-                            </button>
-                        </div>
                     </div>
 
                     {errorMsg && (
-                        <div className="flex items-center gap-3 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-sm font-medium">
+                        <div className="flex items-center gap-3 p-4 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-[#B91C1C] dark:text-red-300 text-sm font-medium">
                             <AlertCircle size={18} className="shrink-0" />
                             <span>{errorMsg}</span>
                         </div>
                     )}
 
                     {loading ? (
-                        <div className="bg-white/50 dark:bg-slate-900/50 rounded-3xl border border-slate-200 dark:border-slate-800">
+                        <div className="bg-white/70 dark:bg-stone-900/60 rounded-2xl border border-[#E7E2D8] dark:border-stone-800">
                             <SurpriseLoader
                                 size="lg"
                                 message={t('sales.reports_page.controls.processing_data')}
@@ -1510,13 +1417,13 @@ function ReportesPageContent() {
                         </div>
                     ) : selectedStore && weekDate ? (
                         activeTab === 'ops' ? (
-                            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden animate-in fade-in slide-in-from-bottom-4 pb-4">
+                            <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 shadow-xs overflow-hidden pb-2">
                                 {/* DESKTOP TABLE VIEW */}
                                 <div className="hidden md:block overflow-x-auto">
                                     <table className="w-full border-collapse">
                                         <thead>
-                                            <tr className="bg-slate-50 dark:bg-slate-800/50">
-                                                <th className="px-6 py-4 text-left text-xs font-black text-slate-400 uppercase tracking-wider border-r dark:border-slate-700 sticky left-0 bg-slate-50 dark:bg-slate-800 z-20 border-b border-slate-200 dark:border-slate-700">
+                                            <tr className="bg-[#FAF8F4] dark:bg-stone-950/70">
+                                                <th className="px-5 py-3.5 text-left text-[11px] font-black text-stone-500 dark:text-stone-400 uppercase tracking-wider border-r border-[#E7E2D8] dark:border-stone-800 sticky left-0 bg-[#FAF8F4] dark:bg-stone-950 z-20 border-b border-[#E7E2D8] dark:border-stone-800">
                                                     {t('sales.reports_page.concept')}
                                                 </th>
                                                 {DAYS.map((day, i) => {
@@ -1531,17 +1438,17 @@ function ReportesPageContent() {
                                                     const infoTags = dayData?.weather_notes || []
 
                                                     return (
-                                                        <th key={day.key} className="px-4 py-4 text-center border-r dark:border-slate-700 border-b border-slate-200 dark:border-slate-700 min-w-[120px]">
-                                                            <span className="block text-[13px] font-bold text-slate-900 dark:text-white uppercase leading-tight font-sans">
+                                                        <th key={day.key} className="px-3.5 py-3.5 text-center border-r border-[#E7E2D8] dark:border-stone-800 border-b border-[#E7E2D8] dark:border-stone-800 min-w-[120px]">
+                                                            <span className="block text-[12px] font-bold text-[#1C1917] dark:text-stone-100 uppercase leading-tight font-sans">
                                                                 {getDayLabel(day.key)}
                                                             </span>
-                                                            <span className="text-[10px] text-slate-400 font-normal font-sans">
+                                                            <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium font-mono">
                                                                 {(`${d.getUTCMonth() + 1}`).padStart(2, '0')}/{(`${d.getUTCDate()}`).padStart(2, '0')}/{d.getUTCFullYear()}
                                                             </span>
                                                             {infoTags.length > 0 && (
                                                                 <div className="flex flex-col gap-0.5 mt-1.5 align-middle items-center justify-center">
                                                                     {infoTags.map((tag: string, idx: number) => (
-                                                                        <span key={idx} className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300 whitespace-nowrap overflow-hidden text-ellipsis max-w-[100px] mx-auto block text-center">
+                                                                        <span key={idx} className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-[#FDF6E7] text-[#9A6708] border border-[#EAD9B0] dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900/50 whitespace-nowrap overflow-hidden text-ellipsis max-w-[100px] mx-auto block text-center">
                                                                             {tag}
                                                                         </span>
                                                                     ))}
@@ -1550,8 +1457,8 @@ function ReportesPageContent() {
                                                         </th>
                                                     )
                                                 })}
-                                                <th className="px-4 py-4 text-center bg-indigo-50/50 dark:bg-indigo-900/20 border-b border-slate-200 dark:border-slate-700">
-                                                    <span className="block text-[13px] font-black text-indigo-600 dark:text-indigo-400 font-sans uppercase">
+                                                <th className="px-4 py-3.5 text-center bg-[#F2EDE4] dark:bg-stone-800/80 border-b border-[#D6CFC2] dark:border-stone-700">
+                                                    <span className="block text-[12px] font-black text-[#B91C1C] dark:text-red-400 font-sans uppercase tracking-wider">
                                                         {t('sales.reports_page.weekly_summary')}
                                                     </span>
                                                 </th>
@@ -1561,8 +1468,8 @@ function ReportesPageContent() {
                                             {REPORT_STRUCTURE.map(row => {
                                                 if (row.type === 'header') {
                                                     return (
-                                                        <tr key={row.id} className="bg-slate-100/50 dark:bg-white/5">
-                                                            <td colSpan={DAYS.length + 2} className="px-6 py-1.5 text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest border-b border-slate-200 dark:border-slate-800">
+                                                        <tr key={row.id} className="bg-[#F2EDE4]/70 dark:bg-stone-800/50">
+                                                            <td colSpan={DAYS.length + 2} className="px-5 py-1.5 text-[10px] font-black text-[#9A6708] dark:text-amber-400 uppercase tracking-[0.14em] border-b border-[#E7E2D8] dark:border-stone-800">
                                                                 {getRowLabel(row.id, row.label)}
                                                             </td>
                                                         </tr>
@@ -1574,8 +1481,8 @@ function ReportesPageContent() {
                                                 const isProjected = row.id.startsWith('projected_') || row.id.startsWith('target_') || row.id === 'scheduled_hours'
 
                                                 return (
-                                                    <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-white/5 transition-colors group">
-                                                        <td className="px-6 py-2 font-medium text-slate-700 dark:text-slate-300 border-r dark:border-slate-800 sticky left-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800 transition-colors z-10 border-b border-slate-100 dark:border-slate-800">
+                                                    <tr key={row.id} className="hover:bg-[#FAF8F4] dark:hover:bg-stone-800/40 transition-colors group">
+                                                        <td className="px-5 py-2 font-medium text-[#1C1917] dark:text-stone-200 border-r border-[#E7E2D8] dark:border-stone-800 sticky left-0 bg-white dark:bg-stone-900 group-hover:bg-[#FAF8F4] dark:group-hover:bg-stone-800 transition-colors z-10 border-b border-[#F2EDE4] dark:border-stone-800">
                                                             {getRowLabel(row.id, row.label)}
                                                         </td>
 
@@ -1601,7 +1508,7 @@ function ReportesPageContent() {
                                                                         value={value}
                                                                         onChange={(e) => handleInputChange(day.key, row.id, e.target.value)}
                                                                         onBlur={(e) => handleInputBlur(day.key, row.id, e.target.value)}
-                                                                        className={`w-full h-full py-3 px-2 text-center bg-transparent border-none outline-none focus:bg-indigo-50 dark:focus:bg-indigo-900/30 font-sans text-xs md:text-sm text-slate-800 dark:text-slate-200 transition-all placeholder:text-transparent ${isProjected ? 'font-bold text-indigo-700 dark:text-indigo-400' : ''} ${isPending ? 'text-yellow-800 dark:text-yellow-200 font-bold italic' : ''}`}
+                                                                        className={`w-full h-full py-3 px-2 text-center bg-transparent border-none outline-none focus:bg-[#FDF6E7] dark:focus:bg-amber-950/30 font-mono text-xs md:text-sm text-[#1C1917] dark:text-stone-200 transition-all placeholder:text-transparent ${isProjected ? 'font-bold text-[#9A6708] dark:text-amber-400' : ''} ${isPending ? 'text-amber-800 dark:text-amber-200 font-bold italic' : ''}`}
                                                                         placeholder="-"
                                                                     />
                                                                 </td>
@@ -1614,7 +1521,7 @@ function ReportesPageContent() {
                                                             const totalStyle = isComputed ? getComputedStyle(totalValue, isInverse) : ''
 
                                                             return (
-                                                                <td className={`px-4 py-2 text-center font-bold font-sans text-xs md:text-sm border-b border-slate-100 dark:border-slate-800 ${totalStyle || 'bg-indigo-50/30 dark:bg-indigo-900/10'} ${isProjected ? 'text-indigo-900 dark:text-indigo-100 italic' : (totalStyle ? '' : 'text-slate-900 dark:text-white')}`}>
+                                                                <td className={`px-4 py-2 text-center font-bold font-mono text-xs md:text-sm border-b border-[#F2EDE4] dark:border-stone-800 ${totalStyle || 'bg-[#FAF8F4] dark:bg-stone-800/40'} ${isProjected ? 'text-[#9A6708] dark:text-amber-300 italic' : (totalStyle ? '' : 'text-[#1C1917] dark:text-stone-100')}`}>
                                                                     {totalString}
                                                                 </td>
                                                             )
@@ -1627,7 +1534,7 @@ function ReportesPageContent() {
                                 </div>
 
                                 {/* MOBILE CARD VIEW */}
-                                <div className="md:hidden flex flex-col gap-4 p-3 bg-slate-50 dark:bg-black/20">
+                                <div className="md:hidden flex flex-col gap-3.5 p-3 bg-[#FAF8F4] dark:bg-stone-950/50">
                                     {DAYS.map((day, i) => {
                                         const [y, m, dayNum] = weekDate.split('-').map(Number);
                                         const d = new Date(Date.UTC(y, m - 1, dayNum, 12, 0, 0));
@@ -1638,16 +1545,16 @@ function ReportesPageContent() {
                                         const dateLabel = `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}/${d.getUTCFullYear()}`;
 
                                         return (
-                                            <div key={day.key} className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden">
-                                                <div className="bg-slate-100 dark:bg-slate-800/50 px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center">
-                                                    <h3 className="font-black text-slate-700 dark:text-white uppercase">{getDayLabel(day.key)}</h3>
-                                                    <span className="text-xs font-bold text-slate-400 bg-white dark:bg-slate-800 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700">{dateLabel}</span>
+                                            <div key={day.key} className="bg-white dark:bg-stone-900 rounded-xl shadow-xs border border-[#E7E2D8] dark:border-stone-800 overflow-hidden">
+                                                <div className="bg-[#F2EDE4] dark:bg-stone-800/70 px-4 py-2.5 border-b border-[#E7E2D8] dark:border-stone-800 flex justify-between items-center">
+                                                    <h3 className="font-bold text-[#1C1917] dark:text-stone-100 uppercase text-sm tracking-wide">{getDayLabel(day.key)}</h3>
+                                                    <span className="text-xs font-mono font-semibold text-stone-600 dark:text-stone-300 bg-white dark:bg-stone-900 px-2 py-0.5 rounded-md border border-[#E7E2D8] dark:border-stone-700">{dateLabel}</span>
                                                 </div>
                                                 <div className="p-0">
                                                     {REPORT_STRUCTURE.map(row => {
                                                         if (row.type === 'header') {
                                                             return (
-                                                                <div key={row.id} className="bg-indigo-50/50 dark:bg-indigo-900/10 px-4 py-1.5 text-[10px] font-black text-indigo-400 uppercase tracking-widest border-y border-indigo-100 dark:border-indigo-900/20 mt-2 first:mt-0">
+                                                                <div key={row.id} className="bg-[#FAF8F4] dark:bg-stone-800/50 px-4 py-1.5 text-[10px] font-black text-[#9A6708] dark:text-amber-400 uppercase tracking-[0.14em] border-y border-[#E7E2D8] dark:border-stone-800 mt-1 first:mt-0">
                                                                     {getRowLabel(row.id, row.label)}
                                                                 </div>
                                                             )
@@ -1669,7 +1576,7 @@ function ReportesPageContent() {
                                                                     value={value}
                                                                     onChange={(e) => handleInputChange(day.key, row.id, e.target.value)}
                                                                     onBlur={(e) => handleInputBlur(day.key, row.id, e.target.value)}
-                                                                    className={`text-right bg-transparent border-b border-dashed border-slate-300 dark:border-slate-700 outline-none focus:border-indigo-500 w-24 ${isProjected ? 'font-bold text-indigo-700 dark:text-indigo-400' : 'text-slate-700 dark:text-slate-300'}`}
+                                                                    className={`text-right bg-transparent border-b border-dashed border-[#D6CFC2] dark:border-stone-700 outline-none focus:border-[#B91C1C] font-mono w-24 ${isProjected ? 'font-bold text-[#9A6708] dark:text-amber-400' : 'text-[#1C1917] dark:text-stone-200'}`}
                                                                     placeholder="-"
                                                                 />
                                                             )
@@ -1687,19 +1594,19 @@ function ReportesPageContent() {
                                         )
                                     })}
 
-                                    {/* WEEK TOTAL CARD */}
-                                    <div className="bg-indigo-900 text-white rounded-xl shadow-lg border border-indigo-800 overflow-hidden mt-4">
-                                        <div className="px-4 py-3 border-b border-indigo-800 bg-indigo-950/50">
-                                            <h3 className="font-black uppercase tracking-wider text-center">{t('sales.reports_page.weekly_summary')}</h3>
+                                    {/* WEEK TOTAL CARD — Heritage 1992 */}
+                                    <div className="bg-[#F2EDE4] dark:bg-stone-800/90 text-[#1C1917] dark:text-stone-100 rounded-xl shadow-xs border border-[#D6CFC2] dark:border-stone-700 border-t-4 border-t-[#B91C1C] overflow-hidden mt-2">
+                                        <div className="px-4 py-2.5 border-b border-[#D6CFC2] dark:border-stone-700 bg-white/60 dark:bg-stone-900/50">
+                                            <h3 className="font-black uppercase tracking-wider text-center text-sm text-[#B91C1C] dark:text-red-400">{t('sales.reports_page.weekly_summary')}</h3>
                                         </div>
                                         <div className="p-4 space-y-2">
                                             {REPORT_STRUCTURE.filter(r => r.type !== 'header').map(row => {
                                                 const totalString = calculateWeekTotal(row.id, row.type)
                                                 if (!totalString || totalString === '$0.00' || totalString === '0.00') return null
                                                 return (
-                                                    <div key={row.id} className="flex justify-between items-center border-b border-indigo-800/50 last:border-0 pb-1 last:pb-0 text-sm">
-                                                        <span className="text-indigo-300 font-medium">{getRowLabel(row.id, row.label)}</span>
-                                                        <span className="font-bold">{totalString}</span>
+                                                    <div key={row.id} className="flex justify-between items-center border-b border-[#E7E2D8] dark:border-stone-700 last:border-0 pb-1.5 last:pb-0 text-sm gap-2">
+                                                        <span className="text-stone-600 dark:text-stone-300 font-medium">{getRowLabel(row.id, row.label)}</span>
+                                                        <span className="font-bold font-mono text-[#1C1917] dark:text-stone-100 shrink-0">{totalString}</span>
                                                     </div>
                                                 )
                                             })}
@@ -1708,27 +1615,27 @@ function ReportesPageContent() {
                                 </div>
                             </div>
                         ) : activeTab === 'labor' ? (
-                            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden animate-in fade-in slide-in-from-bottom-4">
+                            <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 shadow-xs overflow-hidden">
                                 {/* DESKTOP TABLE */}
                                 <div className="hidden md:block overflow-x-auto">
                                     <table className="w-full border-collapse">
                                         <thead>
-                                            <tr className="bg-slate-50 dark:bg-slate-800/50">
-                                                <th className="px-6 py-6 text-left text-xs font-black text-slate-400 uppercase tracking-wider border-r dark:border-slate-700 border-b border-slate-200 dark:border-slate-700">
+                                            <tr className="bg-[#FAF8F4] dark:bg-stone-950/70">
+                                                <th className="px-6 py-5 text-left text-[11px] font-black text-stone-500 dark:text-stone-400 uppercase tracking-wider border-r border-[#E7E2D8] dark:border-stone-800 border-b border-[#E7E2D8] dark:border-stone-800">
                                                     {t('sales.reports_page.labor_table.day')}
                                                 </th>
-                                                <th className="px-6 py-6 text-center text-[13px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-wider border-r dark:border-slate-700 border-b border-slate-200 dark:border-slate-700">
+                                                <th className="px-6 py-5 text-center text-xs font-black text-[#9A6708] dark:text-amber-400 uppercase tracking-wider border-r border-[#E7E2D8] dark:border-stone-800 border-b border-[#E7E2D8] dark:border-stone-800">
                                                     {t('sales.reports_page.labor_table.morning')}
                                                 </th>
-                                                <th className="px-6 py-6 text-center text-[13px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-wider border-r dark:border-slate-700 border-b border-slate-200 dark:border-slate-700">
+                                                <th className="px-6 py-5 text-center text-xs font-black text-[#9A6708] dark:text-amber-400 uppercase tracking-wider border-r border-[#E7E2D8] dark:border-stone-800 border-b border-[#E7E2D8] dark:border-stone-800">
                                                     {t('sales.reports_page.labor_table.night')}
                                                 </th>
-                                                <th className="px-6 py-6 text-center text-[13px] font-black text-slate-900 dark:text-white uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
+                                                <th className="px-6 py-5 text-center text-xs font-black text-[#1C1917] dark:text-stone-100 uppercase tracking-wider border-b border-[#E7E2D8] dark:border-stone-800">
                                                     {t('sales.reports_page.labor_table.total')}
                                                 </th>
                                             </tr>
                                         </thead>
-                                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                        <tbody className="divide-y divide-[#F2EDE4] dark:divide-stone-800">
                                             {laborLogData.map((day, idx) => {
                                                 const mNum = Number(day.morning)
                                                 const nNum = Number(day.night)
@@ -1736,27 +1643,27 @@ function ReportesPageContent() {
                                                 const threshold = 21.5
 
                                                 return (
-                                                    <tr key={day.date} className="hover:bg-slate-50 dark:hover:bg-white/5 transition-colors">
-                                                        <td className="px-6 py-4 border-r dark:border-slate-800">
+                                                    <tr key={day.date} className="hover:bg-[#FAF8F4] dark:hover:bg-stone-800/40 transition-colors">
+                                                        <td className="px-6 py-4 border-r border-[#E7E2D8] dark:border-stone-800">
                                                             <div className="flex flex-col">
-                                                                <span className="font-bold text-slate-900 dark:text-white text-sm md:text-base leading-tight">{getDayLabel(day.dayKey || day.dayLabel)}</span>
-                                                                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                                                                <span className="font-bold text-[#1C1917] dark:text-stone-100 text-sm md:text-base leading-tight">{getDayLabel(day.dayKey || day.dayLabel)}</span>
+                                                                <span className="text-xs font-mono font-medium text-stone-500 dark:text-stone-400 mt-0.5">
                                                                     {formatUsDateFromIso(day.date)}
                                                                 </span>
                                                             </div>
                                                         </td>
-                                                        <td className="px-6 py-4 text-center border-r dark:border-slate-800 bg-indigo-50/20 dark:bg-indigo-900/10">
-                                                            <span className={`text-sm font-bold ${mNum > threshold ? 'text-red-600 dark:text-red-400' : 'text-indigo-700 dark:text-indigo-300'}`}>
+                                                        <td className="px-6 py-4 text-center border-r border-[#E7E2D8] dark:border-stone-800 bg-[#FAF8F4]/60 dark:bg-stone-800/20">
+                                                            <span className={`text-sm font-mono font-bold ${mNum > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-200'}`}>
                                                                 {day.morning}%
                                                             </span>
                                                         </td>
-                                                        <td className="px-6 py-4 text-center border-r dark:border-slate-800 bg-indigo-50/20 dark:bg-indigo-900/10">
-                                                            <span className={`text-sm font-bold ${nNum > threshold ? 'text-red-600 dark:text-red-400' : 'text-indigo-700 dark:text-indigo-300'}`}>
+                                                        <td className="px-6 py-4 text-center border-r border-[#E7E2D8] dark:border-stone-800 bg-[#FAF8F4]/60 dark:bg-stone-800/20">
+                                                            <span className={`text-sm font-mono font-bold ${nNum > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-200'}`}>
                                                                 {day.night}%
                                                             </span>
                                                         </td>
                                                         <td className="px-6 py-4 text-center">
-                                                            <span className={`text-sm font-black ${tNum > threshold ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white'}`}>
+                                                            <span className={`text-sm font-mono font-black ${tNum > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}`}>
                                                                 {day.total}%
                                                             </span>
                                                         </td>
@@ -1770,22 +1677,22 @@ function ReportesPageContent() {
                                                 const threshold = 21.5
 
                                                 return (
-                                                    <tr className="bg-slate-50 dark:bg-slate-800/80">
-                                                        <td className="px-6 py-6 font-black text-indigo-600 dark:text-indigo-400 uppercase text-xs border-r dark:border-slate-700">
+                                                    <tr className="bg-[#F2EDE4] dark:bg-stone-800/90 border-t-2 border-[#D6CFC2] dark:border-stone-700">
+                                                        <td className="px-6 py-5 font-black text-[#B91C1C] dark:text-red-400 uppercase tracking-wider text-xs border-r border-[#D6CFC2] dark:border-stone-700">
                                                             {t('sales.reports_page.weekly_summary')}
                                                         </td>
-                                                        <td className="px-6 py-6 text-center text-lg font-black border-r dark:border-slate-700">
-                                                            <span className={avgMorning > threshold ? 'text-red-600 dark:text-red-400' : 'text-indigo-700 dark:text-indigo-400'}>
+                                                        <td className="px-6 py-5 text-center text-lg font-mono font-black border-r border-[#D6CFC2] dark:border-stone-700">
+                                                            <span className={avgMorning > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}>
                                                                 {avgMorning.toFixed(2)}%
                                                             </span>
                                                         </td>
-                                                        <td className="px-6 py-6 text-center text-lg font-black border-r dark:border-slate-700">
-                                                            <span className={avgNight > threshold ? 'text-red-600 dark:text-red-400' : 'text-indigo-700 dark:text-indigo-400'}>
+                                                        <td className="px-6 py-5 text-center text-lg font-mono font-black border-r border-[#D6CFC2] dark:border-stone-700">
+                                                            <span className={avgNight > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}>
                                                                 {avgNight.toFixed(2)}%
                                                             </span>
                                                         </td>
-                                                        <td className="px-6 py-6 text-center text-lg font-black">
-                                                            <span className={avgTotal > threshold ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white'}>
+                                                        <td className="px-6 py-5 text-center text-lg font-mono font-black">
+                                                            <span className={avgTotal > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}>
                                                                 {avgTotal.toFixed(2)}%
                                                             </span>
                                                         </td>
@@ -1797,7 +1704,7 @@ function ReportesPageContent() {
                                 </div>
 
                                 {/* MOBILE CARD VIEW */}
-                                <div className="md:hidden flex flex-col gap-3 p-3 bg-slate-50 dark:bg-black/20">
+                                <div className="md:hidden flex flex-col gap-3 p-3 bg-[#FAF8F4] dark:bg-stone-950/50">
                                     {laborLogData.map((day, idx) => {
                                         const mNum = Number(day.morning)
                                         const nNum = Number(day.night)
@@ -1806,27 +1713,27 @@ function ReportesPageContent() {
                                         const dateObj = new Date(day.date + 'T12:00:00')
 
                                         return (
-                                            <div key={day.date} className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-4">
+                                            <div key={day.date} className="bg-white dark:bg-stone-900 rounded-xl shadow-xs border border-[#E7E2D8] dark:border-stone-800 p-4">
                                                 <div className="flex justify-between items-center mb-3">
                                                     <div>
-                                                        <h3 className="font-black text-slate-800 dark:text-white text-lg">{getDayLabel(day.dayKey || day.dayLabel)}</h3>
-                                                        <p className="text-xs text-slate-400 font-bold">{formatUsDateFromIso(day.date)}</p>
+                                                        <h3 className="font-bold text-[#1C1917] dark:text-stone-100 text-base">{getDayLabel(day.dayKey || day.dayLabel)}</h3>
+                                                        <p className="text-xs text-stone-500 dark:text-stone-400 font-mono font-medium">{formatUsDateFromIso(day.date)}</p>
                                                     </div>
-                                                    <div className={`text-xl font-black ${tNum > threshold ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-white'}`}>
+                                                    <div className={`text-xl font-mono font-black ${tNum > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}`}>
                                                         {day.total}%
                                                     </div>
                                                 </div>
 
-                                                <div className="grid grid-cols-2 gap-3">
-                                                    <div className="bg-indigo-50/50 dark:bg-indigo-900/10 p-2 rounded-lg text-center">
-                                                        <span className="text-xs font-bold text-indigo-400 uppercase block mb-1">{t('sales.reports_page.labor_table.morning')}</span>
-                                                        <span className={`text-lg font-bold ${mNum > threshold ? 'text-red-600 dark:text-red-400' : 'text-indigo-600 dark:text-indigo-300'}`}>
+                                                <div className="grid grid-cols-2 gap-2.5">
+                                                    <div className="bg-[#FAF8F4] dark:bg-stone-800/60 border border-[#E7E2D8] dark:border-stone-700 p-2.5 rounded-lg text-center">
+                                                        <span className="text-[10px] font-bold text-stone-500 dark:text-stone-400 uppercase tracking-wider block mb-0.5">{t('sales.reports_page.labor_table.morning')}</span>
+                                                        <span className={`text-lg font-mono font-bold ${mNum > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}`}>
                                                             {day.morning}%
                                                         </span>
                                                     </div>
-                                                    <div className="bg-indigo-50/50 dark:bg-indigo-900/10 p-2 rounded-lg text-center">
-                                                        <span className="text-xs font-bold text-indigo-400 uppercase block mb-1">{t('sales.reports_page.labor_table.night')}</span>
-                                                        <span className={`text-lg font-bold ${nNum > threshold ? 'text-red-600 dark:text-red-400' : 'text-indigo-600 dark:text-indigo-300'}`}>
+                                                    <div className="bg-[#FAF8F4] dark:bg-stone-800/60 border border-[#E7E2D8] dark:border-stone-700 p-2.5 rounded-lg text-center">
+                                                        <span className="text-[10px] font-bold text-stone-500 dark:text-stone-400 uppercase tracking-wider block mb-0.5">{t('sales.reports_page.labor_table.night')}</span>
+                                                        <span className={`text-lg font-mono font-bold ${nNum > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}`}>
                                                             {day.night}%
                                                         </span>
                                                     </div>
@@ -1835,27 +1742,27 @@ function ReportesPageContent() {
                                         )
                                     })}
 
-                                    {/* WEEK SUMMARY CARD */}
-                                    <div className="bg-slate-800 text-white rounded-xl shadow-lg border border-slate-700 p-4 mt-2">
+                                    {/* WEEK SUMMARY CARD — Heritage 1992 */}
+                                    <div className="bg-[#F2EDE4] dark:bg-stone-800/90 text-[#1C1917] dark:text-stone-100 rounded-xl shadow-xs border border-[#D6CFC2] dark:border-stone-700 border-t-4 border-t-[#B91C1C] p-4 mt-2">
                                         {(() => {
                                             const { avgMorning, avgNight, avgTotal } = weeklyLaborLogSummary
                                             const threshold = 21.5
 
                                             return (
-                                                <div className="flex justify-between items-center text-center">
-                                                    <div>
-                                                        <span className="text-xs text-slate-400 uppercase font-bold block">{t('sales.reports_page.labor_table.morning')}</span>
-                                                        <span className={`font-bold text-lg ${avgMorning > threshold ? 'text-red-400' : 'text-indigo-200'}`}>{avgMorning.toFixed(2)}%</span>
+                                                <div className="flex justify-between items-center text-center gap-2">
+                                                    <div className="flex-1 min-w-0">
+                                                        <span className="text-[10px] text-stone-500 dark:text-stone-400 uppercase font-bold block">{t('sales.reports_page.labor_table.morning')}</span>
+                                                        <span className={`font-mono font-bold text-base ${avgMorning > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}`}>{avgMorning.toFixed(2)}%</span>
                                                     </div>
-                                                    <div className="w-[1px] h-8 bg-slate-600"></div>
-                                                    <div>
-                                                        <span className="text-xs text-slate-400 uppercase font-bold block">{t('sales.reports_page.labor_table.night')}</span>
-                                                        <span className={`font-bold text-lg ${avgNight > threshold ? 'text-red-400' : 'text-indigo-200'}`}>{avgNight.toFixed(2)}%</span>
+                                                    <div className="w-px h-8 bg-[#D6CFC2] dark:bg-stone-700"></div>
+                                                    <div className="flex-1 min-w-0">
+                                                        <span className="text-[10px] text-stone-500 dark:text-stone-400 uppercase font-bold block">{t('sales.reports_page.labor_table.night')}</span>
+                                                        <span className={`font-mono font-bold text-base ${avgNight > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}`}>{avgNight.toFixed(2)}%</span>
                                                     </div>
-                                                    <div className="w-[1px] h-8 bg-slate-600"></div>
-                                                    <div>
-                                                        <span className="text-xs text-slate-400 uppercase font-bold block">{t('sales.reports_page.weekly_summary')}</span>
-                                                        <span className={`font-black text-xl ${avgTotal > threshold ? 'text-red-400' : 'text-white'}`}>{avgTotal.toFixed(2)}%</span>
+                                                    <div className="w-px h-8 bg-[#D6CFC2] dark:bg-stone-700"></div>
+                                                    <div className="flex-1 min-w-0">
+                                                        <span className="text-[10px] text-[#B91C1C] dark:text-red-400 uppercase font-bold block">{t('sales.reports_page.weekly_summary')}</span>
+                                                        <span className={`font-mono font-black text-lg ${avgTotal > threshold ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1C1917] dark:text-stone-100'}`}>{avgTotal.toFixed(2)}%</span>
                                                     </div>
                                                 </div>
                                             )
@@ -1866,20 +1773,20 @@ function ReportesPageContent() {
                         ) : (
                             // MONTHLY TAB VIEW
                             // MONTHLY TAB VIEW
-                            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden animate-in fade-in slide-in-from-bottom-4">
+                            <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 shadow-xs overflow-hidden">
                                 {/* DESKTOP TABLE */}
                                 <div className="hidden md:block max-h-[800px] overflow-x-auto overflow-y-auto custom-scrollbar">
                                     <table className="w-full border-collapse relative">
-                                        <thead className="sticky top-0 z-20 shadow-sm">
-                                            <tr className="bg-orange-100 dark:bg-orange-900/30">
+                                        <thead className="sticky top-0 z-20 shadow-xs">
+                                            <tr className="bg-[#F2EDE4] dark:bg-stone-800">
                                                 {MONTHLY_STRUCTURE.map(col => (
-                                                    <th key={col.id} className="p-3 text-center text-[10px] font-black text-orange-800 dark:text-orange-200 uppercase tracking-wider border border-orange-200 dark:border-orange-800/50" style={{ width: col.width }}>
+                                                    <th key={col.id} className="p-3 text-center text-[10px] font-black text-[#1C1917] dark:text-stone-200 uppercase tracking-wider border border-[#E7E2D8] dark:border-stone-700" style={{ width: col.width }}>
                                                         {getMonthlyLabel(col.id, col.label)}
                                                     </th>
                                                 ))}
                                             </tr>
                                         </thead>
-                                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                        <tbody className="divide-y divide-[#F2EDE4] dark:divide-stone-800">
                                             {/* Sort keys to ensure dates order */}
                                             {Object.keys(monthlyData).sort().map((dateKey, idx) => {
                                                 const row = monthlyData[dateKey]
@@ -1892,17 +1799,17 @@ function ReportesPageContent() {
                                                 const isWeekend = dayOfWeek === 5 || dayOfWeek === 6 || dayOfWeek === 0 // Fri, Sat, Sun
 
                                                 return (
-                                                    <tr key={dateKey} className={`hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors ${isWeekend ? 'bg-yellow-50 dark:bg-yellow-900/20 border-b border-yellow-200' : ''} ${isSunday ? 'border-b-4 border-indigo-200' : ''}`}>
-                                                        <td className="p-2 text-center text-xs font-bold text-slate-500 border-r border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
+                                                    <tr key={dateKey} className={`hover:bg-[#FAF8F4] dark:hover:bg-stone-800/40 transition-colors ${isWeekend ? 'bg-[#FDF6E7]/70 dark:bg-amber-950/15' : ''} ${isSunday ? 'border-b-2 border-[#C98A1A]/50 dark:border-amber-700/60' : ''}`}>
+                                                        <td className="p-2 text-center text-xs font-mono font-bold text-stone-600 dark:text-stone-300 border-r border-[#E7E2D8] dark:border-stone-800 bg-[#FAF8F4] dark:bg-stone-950/50">
                                                             {dateDisp}
                                                         </td>
                                                         {MONTHLY_STRUCTURE.slice(1).map(col => (
-                                                            <td key={col.id} className="p-1 border border-slate-100 dark:border-slate-800">
+                                                            <td key={col.id} className="p-1 border border-[#F2EDE4] dark:border-stone-800">
                                                                 <input
                                                                     type="text"
                                                                     value={row[col.id] || ''}
                                                                     onChange={(e) => handleMonthlyInputChange(dateKey, col.id, e.target.value)}
-                                                                    className="w-full h-full p-1 text-center bg-transparent text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-orange-500/50 rounded"
+                                                                    className="w-full h-full p-1 text-center bg-transparent text-xs font-mono font-medium text-[#1C1917] dark:text-stone-200 focus:outline-none focus:bg-white dark:focus:bg-stone-800 focus:ring-2 focus:ring-[#B91C1C]/40 rounded"
                                                                 />
                                                             </td>
                                                         ))}
@@ -1911,9 +1818,9 @@ function ReportesPageContent() {
                                             })}
                                         </tbody>
                                         {/* Footer - Monthly Totals (True Weighted Avg Order & SOS Time) */}
-                                        <tfoot className="sticky bottom-0 bg-slate-100 dark:bg-slate-800 z-20 font-bold border-t-2 border-slate-200 dark:border-slate-700">
+                                        <tfoot className="sticky bottom-0 bg-[#F2EDE4] dark:bg-stone-800/95 text-[#1C1917] dark:text-stone-100 z-20 font-bold border-t-2 border-[#D6CFC2] dark:border-stone-700">
                                             <tr>
-                                                <td className="p-3 text-center text-xs">{t('sales.reports_page.controls.total_label')}</td>
+                                                <td className="p-3 text-center text-xs uppercase tracking-wider text-[#B91C1C] dark:text-red-400 font-black">{t('sales.reports_page.controls.total_label')}</td>
                                                 {MONTHLY_STRUCTURE.slice(1).map(col => (
                                                     <td key={col.id} className="p-2 text-center text-xs font-mono">
                                                         {getMonthlyFooterValue(col.id, col.type)}
@@ -1925,7 +1832,7 @@ function ReportesPageContent() {
                                 </div>
 
                                 {/* MOBILE CARD VIEW */}
-                                <div className="md:hidden flex flex-col gap-4 p-3 bg-slate-50 dark:bg-black/20">
+                                <div className="md:hidden flex flex-col gap-3.5 p-3 bg-[#FAF8F4] dark:bg-stone-950/50">
                                     {Object.keys(monthlyData).sort().map((dateKey, idx) => {
                                         const row = monthlyData[dateKey]
                                         const [y, m, d] = dateKey.split('-')
@@ -1935,27 +1842,27 @@ function ReportesPageContent() {
                                         const isSunday = getIsoWeekdayUTC(dateKey) === 0
 
                                         return (
-                                            <div key={dateKey} className={`bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden ${isSunday ? 'ring-2 ring-indigo-200 dark:ring-indigo-900' : ''}`}>
-                                                <div className="bg-orange-50 dark:bg-orange-900/20 px-4 py-2 border-b border-orange-100 dark:border-orange-800/30 flex justify-between items-center">
-                                                    <h3 className="font-black text-orange-900 dark:text-orange-200 capitalize">{dayOfWeek} {dateDisp}</h3>
+                                            <div key={dateKey} className={`bg-white dark:bg-stone-900 rounded-xl shadow-xs border border-[#E7E2D8] dark:border-stone-800 overflow-hidden ${isSunday ? 'ring-2 ring-[#C98A1A]/40 dark:ring-amber-700/50' : ''}`}>
+                                                <div className="bg-[#FAF8F4] dark:bg-stone-800/70 px-4 py-2 border-b border-[#E7E2D8] dark:border-stone-800 flex justify-between items-center gap-2">
+                                                    <h3 className="font-bold text-[#1C1917] dark:text-stone-100 capitalize text-sm">{dayOfWeek} <span className="font-mono text-stone-600 dark:text-stone-300">{dateDisp}</span></h3>
                                                     {row.week_sales && (
-                                                        <span className="bg-emerald-100 text-emerald-800 text-xs font-bold px-2 py-1 rounded-md shadow-sm">
+                                                        <span className="bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border border-[#EAD9B0] dark:border-amber-800/50 text-xs font-bold px-2 py-0.5 rounded-md font-mono shrink-0">
                                                             {t('sales.reports_page.controls.week_label')}: {row.week_sales}
                                                         </span>
                                                     )}
                                                 </div>
-                                                <div className="p-3 grid grid-cols-2 gap-x-4 gap-y-2">
+                                                <div className="p-3 grid grid-cols-2 gap-x-3 gap-y-2">
                                                     {MONTHLY_STRUCTURE.slice(1).map(col => {
                                                         if (col.id === 'week_sales') return null // Handled in header
 
                                                         return (
                                                             <div key={col.id} className="flex flex-col">
-                                                                <label className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 mb-0.5">{getMonthlyLabel(col.id, col.label)}</label>
+                                                                <label className="text-[10px] uppercase font-bold text-stone-500 dark:text-stone-400 mb-0.5">{getMonthlyLabel(col.id, col.label)}</label>
                                                                 <input
                                                                     type="text"
                                                                     value={row[col.id] || ''}
                                                                     onChange={(e) => handleMonthlyInputChange(dateKey, col.id, e.target.value)}
-                                                                    className="bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-slate-800 rounded px-2 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-200 focus:border-orange-500 focus:ring-1 focus:ring-orange-500 outline-none transition-all"
+                                                                    className="bg-[#FAF8F4] dark:bg-stone-950/60 border border-[#E7E2D8] dark:border-stone-700 rounded-lg px-2 py-1.5 text-sm font-mono font-semibold text-[#1C1917] dark:text-stone-100 focus:border-[#B91C1C] focus:ring-1 focus:ring-[#B91C1C]/40 outline-none transition-all"
                                                                     placeholder="-"
                                                                 />
                                                             </div>
@@ -1966,19 +1873,19 @@ function ReportesPageContent() {
                                         )
                                     })}
 
-                                    {/* MONTHLY SUMMARY CARD */}
-                                    <div className="bg-orange-900 text-white rounded-xl shadow-lg border border-orange-800 p-4 mt-4">
-                                        <h3 className="font-black uppercase text-center mb-4 border-b border-orange-800 pb-2">{t('sales.reports_page.monthly_totals')}</h3>
-                                        <div className="grid grid-cols-2 gap-4">
+                                    {/* MONTHLY SUMMARY CARD — Heritage 1992 */}
+                                    <div className="bg-[#F2EDE4] dark:bg-stone-800/90 text-[#1C1917] dark:text-stone-100 rounded-xl shadow-xs border border-[#D6CFC2] dark:border-stone-700 border-t-4 border-t-[#B91C1C] p-4 mt-2">
+                                        <h3 className="font-black uppercase tracking-wider text-center text-sm text-[#B91C1C] dark:text-red-400 mb-3 border-b border-[#D6CFC2] dark:border-stone-700 pb-2">{t('sales.reports_page.monthly_totals')}</h3>
+                                        <div className="grid grid-cols-2 gap-3">
                                             {MONTHLY_STRUCTURE.slice(1).map(col => {
                                                 if (col.id === 'week_sales') return null
                                                 const disp = getMonthlyFooterValue(col.id, col.type)
                                                 if (col.id === 'sos_time' && (!disp || disp === '-')) return null
 
                                                 return (
-                                                    <div key={col.id} className="flex justify-between items-center text-sm border-b border-orange-800/50 pb-1 gap-2">
-                                                        <span className="text-orange-300 font-medium truncate">{getMonthlyLabel(col.id, col.label)}</span>
-                                                        <span className="font-bold font-mono shrink-0">{disp}</span>
+                                                    <div key={col.id} className="flex justify-between items-center text-xs sm:text-sm border-b border-[#E7E2D8] dark:border-stone-700 pb-1 gap-1.5 min-w-0">
+                                                        <span className="text-stone-600 dark:text-stone-300 font-medium truncate">{getMonthlyLabel(col.id, col.label)}</span>
+                                                        <span className="font-bold font-mono text-[#1C1917] dark:text-stone-100 shrink-0">{disp}</span>
                                                     </div>
                                                 )
                                             })}
@@ -1988,8 +1895,8 @@ function ReportesPageContent() {
                             </div>
                         )
                     ) : (
-                        <div className="h-96 flex flex-col items-center justify-center text-slate-400 border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-3xl bg-slate-50/50 dark:bg-slate-900/50 px-4 text-center">
-                            <Store size={48} className="mb-4 text-slate-300" />
+                        <div className="h-80 flex flex-col items-center justify-center text-stone-500 dark:text-stone-400 border-2 border-dashed border-[#D6CFC2] dark:border-stone-700 rounded-2xl bg-white/70 dark:bg-stone-900/50 px-4 text-center">
+                            <Store size={44} className="mb-3 text-[#C98A1A]/70" />
                             <p className="font-medium">
                                 {!selectedStore ? t('sales.reports_page.controls.select_store') : t('sales.reports_page.controls.select_date_prompt')}
                             </p>
