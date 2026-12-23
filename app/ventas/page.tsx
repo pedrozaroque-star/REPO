@@ -13,8 +13,9 @@
 'use client'
 
 import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react'
+import { createPortal } from 'react-dom'
 import { useSearchParams } from 'next/navigation'
-import { CalendarDays, ChevronDown, ChevronUp, Store, Clock, RefreshCw, TrendingUp, WifiOff, ShieldCheck, CheckCircle, ArrowUpDown, ChevronLeft, ChevronRight, Info, X, Zap, Lock } from 'lucide-react'
+import { CalendarDays, ChevronDown, ChevronUp, Store, Clock, RefreshCw, TrendingUp, WifiOff, ShieldCheck, CheckCircle, ArrowUpDown, ChevronLeft, ChevronRight, Info, X, Zap, Lock, SlidersHorizontal } from 'lucide-react'
 import SalesSummary from '@/components/sales/SalesSummary'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import SalesCharts from '@/components/sales/SalesCharts'
@@ -203,6 +204,22 @@ function SalesPageContent() {
     const [customHourEnd, setCustomHourEnd] = useState(14)
     const [showWelcomeModal, setShowWelcomeModal] = useState(false)
     const [showMobileFormula, setShowMobileFormula] = useState(false)
+    const [showMobileFiltersSheet, setShowMobileFiltersSheet] = useState(false)
+
+    // Lock background scroll & close mobile filter sheet on Escape
+    useEffect(() => {
+        if (!showMobileFiltersSheet) return
+        const prevOverflow = document.body.style.overflow
+        document.body.style.overflow = 'hidden'
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setShowMobileFiltersSheet(false)
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => {
+            document.body.style.overflow = prevOverflow
+            window.removeEventListener('keydown', onKeyDown)
+        }
+    }, [showMobileFiltersSheet])
     const { user } = useAuth()
     const { t, language } = useLanguage()
     const normalizedRole = (user?.role || '').trim().toLowerCase()
@@ -1186,207 +1203,64 @@ function SalesPageContent() {
                         }
                     />
 
-                    {/* Warm Heritage Unified Filter Bar (Ruler-aligned 3-row layout on mobile, 1 row on desktop) */}
-                    <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 p-3 shadow-xs relative z-30">
-                        <div className="flex flex-wrap items-center gap-2">
-                            {/* Row 1 on mobile: Symmetrical edge-to-edge Date Stepper + DateRangeFilter */}
-                            <div className="flex items-center gap-1.5 w-full md:w-auto min-w-0 max-w-full">
-                                <button
-                                    type="button"
-                                    onClick={() => shiftDate(-1)}
-                                    className="h-[44px] w-10 md:h-9 md:w-9 flex items-center justify-center text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors cursor-pointer shrink-0"
-                                    title={t('sales.prev_day')}
-                                >
-                                    <ChevronLeft className="w-4 h-4" />
-                                </button>
-                                <DateRangeFilter
-                                    period={period}
-                                    startDate={startDate}
-                                    endDate={endDate}
-                                    variant="heritage"
-                                    fullWidthMobile
-                                    className="flex-1 min-w-0 md:flex-none"
-                                    onChange={(p, s, e) => {
-                                        setPeriod(p as any)
-                                        setStartDate(s)
-                                        setEndDate(e)
-                                        if (['today', 'yesterday'].includes(p) || s === e) {
-                                            setDayOfWeekFilter(null)
-                                        }
-                                    }}
-                                />
-                                <button
-                                    type="button"
-                                    onClick={() => shiftDate(1)}
-                                    disabled={isTodayOrFuture}
-                                    className="h-[44px] w-10 md:h-9 md:w-9 flex items-center justify-center text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
-                                    title={t('sales.next_day')}
-                                >
-                                    <ChevronRight className="w-4 h-4" />
-                                </button>
-                            </div>
-
-                            {/* Row 2 on mobile: Full-width Store Filter (A–Z, zero truncation) */}
-                            {storeList.length > 0 && (
-                                <div className="relative min-w-0 w-full sm:w-auto sm:flex-none">
-                                    <select
-                                        value={selectedStore}
-                                        onChange={(e) => setSelectedStore(e.target.value)}
-                                        className={`appearance-none h-10 md:h-9 pl-8 pr-8 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:min-w-[180px] sm:w-auto ${
-                                            selectedStore !== 'all'
-                                                ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
-                                                : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
-                                        }`}
-                                    >
-                                        <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.all_stores')}</option>
-                                        {storeList.map((store) => (
-                                            <option key={store} value={store} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
-                                                {formatStoreName(store)}
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <Store size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${selectedStore !== 'all' ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
-                                    <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
-                                </div>
-                            )}
-
-                            {/* Day-of-Week Comparison Filter */}
-                            {(() => {
-                                const isMultiDay = startDate !== endDate
-                                const daysInRange = new Set<number>()
-                                if (isMultiDay) {
-                                    const [sY, sM, sD] = startDate.split('-').map(Number)
-                                    const [eY, eM, eD] = endDate.split('-').map(Number)
-                                    const cur = new Date(sY, sM - 1, sD)
-                                    const end = new Date(eY, eM - 1, eD)
-                                    const diffDays = Math.round((end.getTime() - cur.getTime()) / 86400000)
-                                    if (diffDays >= 6) {
-                                        for (let i = 0; i < 7; i++) daysInRange.add(i)
-                                    } else {
-                                        while (cur <= end) {
-                                            daysInRange.add(cur.getDay())
-                                            cur.setDate(cur.getDate() + 1)
-                                        }
-                                    }
+                    {/* Warm Heritage Filter Bar — Mobile: 1 compact bar + iOS Bottom Sheet | Desktop (sm:+): inline bar */}
+                    {(() => {
+                        const isMultiDay = startDate !== endDate
+                        const daysInRange = new Set<number>()
+                        if (isMultiDay) {
+                            const [sY, sM, sD] = startDate.split('-').map(Number)
+                            const [eY, eM, eD] = endDate.split('-').map(Number)
+                            const cur = new Date(sY, sM - 1, sD)
+                            const end = new Date(eY, eM - 1, eD)
+                            const diffDays = Math.round((end.getTime() - cur.getTime()) / 86400000)
+                            if (diffDays >= 6) {
+                                for (let i = 0; i < 7; i++) daysInRange.add(i)
+                            } else {
+                                while (cur <= end) {
+                                    daysInRange.add(cur.getDay())
+                                    cur.setDate(cur.getDate() + 1)
                                 }
-                                const dayOptions = [
-                                    { value: '1', label: t('sales.day_filter.monday') },
-                                    { value: '2', label: t('sales.day_filter.tuesday') },
-                                    { value: '3', label: t('sales.day_filter.wednesday') },
-                                    { value: '4', label: t('sales.day_filter.thursday') },
-                                    { value: '5', label: t('sales.day_filter.friday') },
-                                    { value: '6', label: t('sales.day_filter.saturday') },
-                                    { value: '0', label: t('sales.day_filter.sunday') },
-                                ]
-                                return (
-                                    <div className={`relative min-w-0 ${isMultiDay ? 'flex-1 sm:flex-none' : 'hidden sm:block sm:flex-none'}`}>
-                                        <select
-                                            value={dayOfWeekFilter === null ? 'all' : String(dayOfWeekFilter)}
-                                            onChange={(e) => setDayOfWeekFilter(e.target.value === 'all' ? null : Number(e.target.value))}
-                                            disabled={!isMultiDay}
-                                            className={`appearance-none h-10 md:h-9 pl-7 sm:pl-8 pr-6 sm:pr-8 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:w-auto ${
-                                                !isMultiDay
-                                                    ? 'bg-[#FAF8F4] dark:bg-stone-950 text-stone-400 dark:text-stone-600 border-[#E7E2D8] dark:border-stone-800 opacity-55 cursor-not-allowed'
-                                                    : dayOfWeekFilter !== null
-                                                        ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
-                                                        : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
-                                            }`}
-                                        >
-                                            <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.day_filter.all_days')}</option>
-                                            {dayOptions.filter(d => daysInRange.has(Number(d.value))).map(d => (
-                                                <option key={d.value} value={d.value} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{d.label}</option>
-                                            ))}
-                                        </select>
-                                        <CalendarDays size={14} className={`absolute left-2 sm:left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${dayOfWeekFilter !== null && isMultiDay ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
-                                        <ChevronDown size={14} className="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
-                                    </div>
-                                )
-                            })()}
-
-                            {/* Time Comparison Filter (shares Row 3 cleanly with Intelligence v3.1 on single day, or with Day-of-Week on multi-day) */}
-                            <div className={`flex flex-wrap items-center gap-1.5 min-w-0 ${timeFilter === 'custom' ? 'w-full sm:w-auto' : 'flex-1 sm:flex-none'}`}>
-                                <div className="relative flex-1 sm:flex-none min-w-0">
-                                    <select
-                                        value={timeFilter}
-                                        onChange={(e) => setTimeFilter(e.target.value)}
-                                        className={`appearance-none h-10 md:h-9 pl-7 sm:pl-8 pr-6 sm:pr-8 rounded-xl text-base md:text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 w-full sm:w-auto ${
-                                            timeFilter !== 'all'
-                                                ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
-                                                : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
-                                        }`}
-                                    >
-                                        <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.all_hours')}</option>
-                                        <option value="6-11" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.breakfast')}</option>
-                                        <option value="11-16" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.lunch')}</option>
-                                        <option value="16-23" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.dinner')}</option>
-                                        <option value="23-6" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.late_night')}</option>
-                                        <option value="custom" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.custom')}</option>
-                                    </select>
-                                    <Clock size={14} className={`absolute left-2 sm:left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${timeFilter !== 'all' ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
-                                    <ChevronDown size={14} className="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
-                                </div>
-                                {timeFilter === 'custom' && (
-                                    <div className="flex items-center gap-1">
-                                        <select
-                                            value={customHourStart}
-                                            onChange={(e) => {
-                                                setCustomHourStart(Number(e.target.value))
-                                                setTimeFilter('custom')
-                                            }}
-                                            className="appearance-none px-2 py-2 rounded-lg text-base md:text-xs font-semibold bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30"
-                                        >
-                                            {Array.from({ length: 24 }, (_, i) => (
-                                                <option key={i} value={i} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
-                                                    {i === 0 ? '12am' : i < 12 ? `${i}am` : i === 12 ? '12pm' : `${i - 12}pm`}
-                                                </option>
-                                            ))}
-                                        </select>
-                                        <span className="text-stone-400 text-xs">→</span>
-                                        <select
-                                            value={customHourEnd}
-                                            onChange={(e) => {
-                                                setCustomHourEnd(Number(e.target.value))
-                                                setTimeFilter('custom')
-                                            }}
-                                            className="appearance-none px-2 py-2 rounded-lg text-base md:text-xs font-semibold bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30"
-                                        >
-                                            {Array.from({ length: 24 }, (_, i) => (
-                                                <option key={i} value={i} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
-                                                    {i === 0 ? '12am' : i < 12 ? `${i}am` : i === 12 ? '12pm' : `${i - 12}pm`}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                )}
-                            </div>
-
-                            <div className="flex-1 hidden lg:block" />
-
-                            {/* Collapsible Intelligence v3.1 Pill Toggle (zero clutter above title!) */}
-                            {hasProjectionMeta && (
-                                <button
-                                    type="button"
-                                    onClick={() => setShowMobileFormula(prev => !prev)}
-                                    className={`inline-flex items-center justify-center gap-1.5 h-10 md:h-9 px-2.5 sm:px-3 rounded-xl border text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${(startDate !== endDate || timeFilter === 'custom') ? 'w-full sm:w-auto' : ''} ${
-                                        showMobileFormula
-                                            ? 'bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border-[#EAD9B0] dark:border-amber-800/60'
-                                            : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300 border-[#D6CFC2] dark:border-stone-700'
-                                    }`}
-                                >
-                                    <TrendingUp size={13} className="text-[#C98A1A] shrink-0" />
-                                    <span>{t('sales.suite.ai_formula_btn')}</span>
-                                    <ChevronDown size={12} className={`transition-transform shrink-0 ${showMobileFormula ? 'rotate-180' : ''}`} />
-                                </button>
-                            )}
-                        </div>
-
-                        {/* Expandable Intelligence v3.1 Formula Drawer */}
-                        {hasProjectionMeta && showMobileFormula && (
-                            <div className="mt-3 pt-3 border-t border-[#EFE9DE] dark:border-stone-800">
-                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FFFBF2] dark:bg-stone-800/70 border border-[#E7DCC8] dark:border-amber-900/40 text-xs text-stone-700 dark:text-stone-200 leading-relaxed">
-                                    <div className="flex items-start gap-2 min-w-0">
-                                        <TrendingUp size={14} className="text-[#C98A1A] shrink-0 mt-0.5" />
-                                        <span className="min-w-0 break-words">
+                            }
+                        }
+                        const dayOptions = [
+                            { value: '1', label: t('sales.day_filter.monday') },
+                            { value: '2', label: t('sales.day_filter.tuesday') },
+                            { value: '3', label: t('sales.day_filter.wednesday') },
+                            { value: '4', label: t('sales.day_filter.thursday') },
+                            { value: '5', label: t('sales.day_filter.friday') },
+                            { value: '6', label: t('sales.day_filter.saturday') },
+                            { value: '0', label: t('sales.day_filter.sunday') },
+                        ]
+                        const timeOptions = [
+                            { value: 'all', label: t('sales.suite.filter_hours_all') },
+                            { value: '6-11', label: t('sales.time_filter.breakfast') },
+                            { value: '11-16', label: t('sales.time_filter.lunch') },
+                            { value: '16-23', label: t('sales.time_filter.dinner') },
+                            { value: '23-6', label: t('sales.time_filter.late_night') },
+                            { value: 'custom', label: t('sales.time_filter.custom') },
+                        ]
+                        const formatHourLabel = (h: number) => h === 0 ? '12am' : h < 12 ? `${h}am` : h === 12 ? '12pm' : `${h - 12}pm`
+                        const activeDayLabel = dayOfWeekFilter !== null
+                            ? (dayOptions.find(d => Number(d.value) === dayOfWeekFilter)?.label || '')
+                            : ''
+                        const activeTimeLabel = timeFilter !== 'all'
+                            ? (timeFilter === 'custom'
+                                ? `${formatHourLabel(customHourStart)}–${formatHourLabel(customHourEnd)}`
+                                : (timeOptions.find(o => o.value === timeFilter)?.label || ''))
+                            : ''
+                        const activeFiltersCount =
+                            (selectedStore !== 'all' ? 1 : 0) +
+                            (dayOfWeekFilter !== null && isMultiDay ? 1 : 0) +
+                            (timeFilter !== 'all' ? 1 : 0)
+                        const resetAllFilters = () => {
+                            setSelectedStore('all')
+                            setDayOfWeekFilter(null)
+                            setTimeFilter('all')
+                        }
+                        const formulaBodyNode = (
+                            <div className="flex items-start gap-2 min-w-0">
+                                <TrendingUp size={14} className="text-[#C98A1A] shrink-0 mt-0.5" />
+                                <span className="min-w-0 break-words">
                                             {(() => {
                                                 let targetRows = data.rawRows;
                                                 if (selectedStore !== 'all') {
@@ -1551,18 +1425,473 @@ function SalesPageContent() {
                                                 );
                                             })()}
                                         </span>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowMobileFormula(false)}
-                                        className="self-start sm:self-center text-xs font-bold text-[#9A6708] dark:text-amber-400 underline underline-offset-2 shrink-0 cursor-pointer"
-                                    >
-                                        {t('sales.hide_formula')}
-                                    </button>
-                                </div>
                             </div>
-                        )}
-                    </div>
+                        )
+
+                        return (
+                            <>
+                                <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 p-2.5 sm:p-3 shadow-xs relative z-30">
+                                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                                        {/* Date Stepper + DateRangeFilter (Mobile: shares 1 clean row with Filtros button) */}
+                                        <div className="flex items-center gap-1.5 flex-1 sm:flex-none min-w-0 max-w-full">
+                                            <button
+                                                type="button"
+                                                onClick={() => shiftDate(-1)}
+                                                className="h-10 w-9 sm:h-9 sm:w-9 flex items-center justify-center text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors cursor-pointer shrink-0"
+                                                title={t('sales.prev_day')}
+                                            >
+                                                <ChevronLeft className="w-4 h-4" />
+                                            </button>
+                                            <DateRangeFilter
+                                                period={period}
+                                                startDate={startDate}
+                                                endDate={endDate}
+                                                variant="heritage"
+                                                fullWidthMobile
+                                                className="flex-1 min-w-0 sm:flex-none"
+                                                onChange={(p, s, e) => {
+                                                    setPeriod(p as any)
+                                                    setStartDate(s)
+                                                    setEndDate(e)
+                                                    if (['today', 'yesterday'].includes(p) || s === e) {
+                                                        setDayOfWeekFilter(null)
+                                                    }
+                                                }}
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => shiftDate(1)}
+                                                disabled={isTodayOrFuture}
+                                                className="h-10 w-9 sm:h-9 sm:w-9 flex items-center justify-center text-stone-600 dark:text-stone-300 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 border border-[#D6CFC2] dark:border-stone-700 rounded-xl transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                                                title={t('sales.next_day')}
+                                            >
+                                                <ChevronRight className="w-4 h-4" />
+                                            </button>
+                                        </div>
+
+                                        {/* Mobile-only compact Filters Sheet Trigger */}
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowMobileFiltersSheet(true)}
+                                            aria-label={t('sales.suite.filters_btn')}
+                                            className={`sm:hidden h-10 px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl border text-xs font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                                                activeFiltersCount > 0
+                                                    ? 'bg-[#B91C1C] text-white border-[#B91C1C] shadow-xs'
+                                                    : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
+                                            }`}
+                                        >
+                                            <SlidersHorizontal size={14} className="shrink-0" />
+                                            <span className="hidden min-[370px]:inline">{t('sales.suite.filters_btn')}</span>
+                                            {activeFiltersCount > 0 && (
+                                                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[#B91C1C] text-[10px] font-black leading-none">
+                                                    {activeFiltersCount}
+                                                </span>
+                                            )}
+                                        </button>
+
+                                        {/* Desktop / Tablet (sm:+) Inline Store Filter */}
+                                        {storeList.length > 0 && (
+                                            <div className="hidden sm:block relative min-w-0 flex-none">
+                                                <select
+                                                    value={selectedStore}
+                                                    onChange={(e) => setSelectedStore(e.target.value)}
+                                                    className={`appearance-none h-9 pl-8 pr-8 rounded-xl text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 min-w-[180px] ${
+                                                        selectedStore !== 'all'
+                                                            ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
+                                                            : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
+                                                    }`}
+                                                >
+                                                    <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.all_stores')}</option>
+                                                    {storeList.map((store) => (
+                                                        <option key={store} value={store} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
+                                                            {formatStoreName(store)}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                                <Store size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${selectedStore !== 'all' ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                                <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
+                                            </div>
+                                        )}
+
+                                        {/* Desktop / Tablet (sm:+) Inline Day-of-Week Filter */}
+                                        <div className="hidden sm:block relative min-w-0 flex-none">
+                                            <select
+                                                value={dayOfWeekFilter === null ? 'all' : String(dayOfWeekFilter)}
+                                                onChange={(e) => setDayOfWeekFilter(e.target.value === 'all' ? null : Number(e.target.value))}
+                                                disabled={!isMultiDay}
+                                                className={`appearance-none h-9 pl-8 pr-8 rounded-xl text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 ${
+                                                    !isMultiDay
+                                                        ? 'bg-[#FAF8F4] dark:bg-stone-950 text-stone-400 dark:text-stone-600 border-[#E7E2D8] dark:border-stone-800 opacity-55 cursor-not-allowed'
+                                                        : dayOfWeekFilter !== null
+                                                            ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
+                                                            : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
+                                                }`}
+                                            >
+                                                <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.day_filter.all_days')}</option>
+                                                {dayOptions.filter(d => daysInRange.has(Number(d.value))).map(d => (
+                                                    <option key={d.value} value={d.value} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{d.label}</option>
+                                                ))}
+                                            </select>
+                                            <CalendarDays size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${dayOfWeekFilter !== null && isMultiDay ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                            <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
+                                        </div>
+
+                                        {/* Desktop / Tablet (sm:+) Inline Time Filter */}
+                                        <div className="hidden sm:flex flex-wrap items-center gap-1.5 min-w-0 flex-none">
+                                            <div className="relative flex-none min-w-0">
+                                                <select
+                                                    value={timeFilter}
+                                                    onChange={(e) => setTimeFilter(e.target.value)}
+                                                    className={`appearance-none h-9 pl-8 pr-8 rounded-xl text-xs font-semibold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 ${
+                                                        timeFilter !== 'all'
+                                                            ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
+                                                            : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-[#1C1917] dark:text-stone-200 border-[#D6CFC2] dark:border-stone-700'
+                                                    }`}
+                                                >
+                                                    <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.all_hours')}</option>
+                                                    <option value="6-11" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.breakfast')}</option>
+                                                    <option value="11-16" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.lunch')}</option>
+                                                    <option value="16-23" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.dinner')}</option>
+                                                    <option value="23-6" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.late_night')}</option>
+                                                    <option value="custom" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.time_filter.custom')}</option>
+                                                </select>
+                                                <Clock size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${timeFilter !== 'all' ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                                <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
+                                            </div>
+                                            {timeFilter === 'custom' && (
+                                                <div className="flex items-center gap-1">
+                                                    <select
+                                                        value={customHourStart}
+                                                        onChange={(e) => {
+                                                            setCustomHourStart(Number(e.target.value))
+                                                            setTimeFilter('custom')
+                                                        }}
+                                                        className="appearance-none h-9 px-2 rounded-lg text-xs font-semibold bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30"
+                                                    >
+                                                        {Array.from({ length: 24 }, (_, i) => (
+                                                            <option key={i} value={i} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
+                                                                {formatHourLabel(i)}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                    <span className="text-stone-400 text-xs">→</span>
+                                                    <select
+                                                        value={customHourEnd}
+                                                        onChange={(e) => {
+                                                            setCustomHourEnd(Number(e.target.value))
+                                                            setTimeFilter('custom')
+                                                        }}
+                                                        className="appearance-none h-9 px-2 rounded-lg text-xs font-semibold bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30"
+                                                    >
+                                                        {Array.from({ length: 24 }, (_, i) => (
+                                                            <option key={i} value={i} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
+                                                                {formatHourLabel(i)}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div className="flex-1 hidden lg:block" />
+
+                                        {/* Desktop / Tablet (sm:+) Collapsible Intelligence v3.1 Pill */}
+                                        {hasProjectionMeta && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowMobileFormula(prev => !prev)}
+                                                className={`hidden sm:inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                                                    showMobileFormula
+                                                        ? 'bg-[#FDF6E7] dark:bg-amber-950/40 text-[#9A6708] dark:text-amber-300 border-[#EAD9B0] dark:border-amber-800/60'
+                                                        : 'bg-[#FAF8F4] dark:bg-stone-950 hover:bg-[#F2EDE4] dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300 border-[#D6CFC2] dark:border-stone-700'
+                                                }`}
+                                            >
+                                                <TrendingUp size={13} className="text-[#C98A1A] shrink-0" />
+                                                <span>{t('sales.suite.ai_formula_btn')}</span>
+                                                <ChevronDown size={12} className={`transition-transform shrink-0 ${showMobileFormula ? 'rotate-180' : ''}`} />
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {/* Mobile Active Filter Chips (rendered ONLY when at least 1 filter is active) */}
+                                    {activeFiltersCount > 0 && (
+                                        <div className="sm:hidden flex flex-wrap items-center gap-1.5 mt-2 pt-2 border-t border-[#F2EDE4] dark:border-stone-800">
+                                            {selectedStore !== 'all' && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSelectedStore('all')}
+                                                    aria-label={t('sales.suite.clear_filter_aria')}
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/60 text-[11px] font-semibold cursor-pointer"
+                                                >
+                                                    <Store size={11} className="shrink-0" />
+                                                    <span>{formatStoreName(selectedStore)}</span>
+                                                    <X size={11} className="shrink-0 opacity-75" />
+                                                </button>
+                                            )}
+                                            {dayOfWeekFilter !== null && isMultiDay && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setDayOfWeekFilter(null)}
+                                                    aria-label={t('sales.suite.clear_filter_aria')}
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/60 text-[11px] font-semibold cursor-pointer"
+                                                >
+                                                    <CalendarDays size={11} className="shrink-0" />
+                                                    <span>{activeDayLabel}</span>
+                                                    <X size={11} className="shrink-0 opacity-75" />
+                                                </button>
+                                            )}
+                                            {timeFilter !== 'all' && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setTimeFilter('all')}
+                                                    aria-label={t('sales.suite.clear_filter_aria')}
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/60 text-[11px] font-semibold cursor-pointer"
+                                                >
+                                                    <Clock size={11} className="shrink-0" />
+                                                    <span>{activeTimeLabel}</span>
+                                                    <X size={11} className="shrink-0 opacity-75" />
+                                                </button>
+                                            )}
+                                            {activeFiltersCount >= 2 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={resetAllFilters}
+                                                    className="ml-auto text-[11px] font-bold text-stone-500 dark:text-stone-400 underline underline-offset-2 cursor-pointer"
+                                                >
+                                                    {t('sales.suite.reset_filters')}
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {/* Desktop / Tablet (sm:+) Expandable Intelligence v3.1 Formula Drawer */}
+                                    {hasProjectionMeta && showMobileFormula && (
+                                        <div className="hidden sm:block mt-3 pt-3 border-t border-[#EFE9DE] dark:border-stone-800">
+                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FFFBF2] dark:bg-stone-800/70 border border-[#E7DCC8] dark:border-amber-900/40 text-xs text-stone-700 dark:text-stone-200 leading-relaxed">
+                                                {formulaBodyNode}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowMobileFormula(false)}
+                                                    className="self-start sm:self-center text-xs font-bold text-[#9A6708] dark:text-amber-400 underline underline-offset-2 shrink-0 cursor-pointer"
+                                                >
+                                                    {t('sales.hide_formula')}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Mobile iOS-Style Filters Bottom Sheet (Portal z-[130], above BottomTabBar z-50 & chat FAB z-[45]) */}
+                                {showMobileFiltersSheet && typeof document !== 'undefined' && createPortal(
+                                    <div className="sm:hidden fixed inset-0 z-[130] flex flex-col justify-end" role="dialog" aria-modal="true" aria-label={t('sales.suite.filters_title')}>
+                                        {/* Backdrop */}
+                                        <div
+                                            className="absolute inset-0 bg-black/45 backdrop-blur-[2px] animate-in fade-in duration-150"
+                                            onClick={() => setShowMobileFiltersSheet(false)}
+                                        />
+                                        {/* Sheet Container */}
+                                        <div className="relative w-full max-h-[84dvh] flex flex-col rounded-t-3xl bg-white dark:bg-stone-900 border-t border-[#E7E2D8] dark:border-stone-800 shadow-2xl animate-in slide-in-from-bottom duration-200 overflow-hidden">
+                                            {/* Drag Handle */}
+                                            <div className="flex justify-center pt-2.5 pb-1 shrink-0">
+                                                <div className="w-10 h-1 rounded-full bg-stone-300 dark:bg-stone-700" />
+                                            </div>
+                                            {/* Sheet Header */}
+                                            <div className="flex items-center justify-between px-5 py-2.5 border-b border-[#F2EDE4] dark:border-stone-800 shrink-0">
+                                                <div className="flex items-center gap-2">
+                                                    <h2 className="text-base font-bold text-[#1C1917] dark:text-stone-100">
+                                                        {t('sales.suite.filters_title')}
+                                                    </h2>
+                                                    {activeFiltersCount > 0 && (
+                                                        <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-50 dark:bg-red-950/50 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/60 text-[11px] font-bold">
+                                                            {activeFiltersCount}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div className="flex items-center gap-3">
+                                                    {activeFiltersCount > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={resetAllFilters}
+                                                            className="text-xs font-bold text-[#B91C1C] dark:text-red-400 cursor-pointer"
+                                                        >
+                                                            {t('sales.suite.reset_filters')}
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowMobileFiltersSheet(false)}
+                                                        aria-label={t('sales.suite.done_btn')}
+                                                        className="w-8 h-8 rounded-full bg-[#FAF8F4] dark:bg-stone-800 border border-[#E7E2D8] dark:border-stone-700 flex items-center justify-center text-stone-600 dark:text-stone-300 cursor-pointer"
+                                                    >
+                                                        <X size={16} />
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            {/* Sheet Scrollable Controls */}
+                                            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+                                                {/* Store Select */}
+                                                {storeList.length > 0 && (
+                                                    <div className="space-y-1.5">
+                                                        <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                                                            {t('sales.suite.filter_store')}
+                                                        </label>
+                                                        <div className="relative">
+                                                            <select
+                                                                value={selectedStore}
+                                                                onChange={(e) => setSelectedStore(e.target.value)}
+                                                                className={`appearance-none w-full h-11 pl-9 pr-9 rounded-xl text-base font-semibold border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 ${
+                                                                    selectedStore !== 'all'
+                                                                        ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
+                                                                        : 'bg-[#FAF8F4] dark:bg-stone-950 text-[#1C1917] dark:text-stone-100 border-[#D6CFC2] dark:border-stone-700'
+                                                                }`}
+                                                            >
+                                                                <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.all_stores')}</option>
+                                                                {storeList.map((store) => (
+                                                                    <option key={store} value={store} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
+                                                                        {formatStoreName(store)}
+                                                                    </option>
+                                                                ))}
+                                                            </select>
+                                                            <Store size={15} className={`absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${selectedStore !== 'all' ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                                            <ChevronDown size={15} className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                                {/* Day of Week (only when multi-day range is active) */}
+                                                {isMultiDay && (
+                                                    <div className="space-y-1.5">
+                                                        <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                                                            {t('sales.suite.filter_day')}
+                                                        </label>
+                                                        <div className="relative">
+                                                            <select
+                                                                value={dayOfWeekFilter === null ? 'all' : String(dayOfWeekFilter)}
+                                                                onChange={(e) => setDayOfWeekFilter(e.target.value === 'all' ? null : Number(e.target.value))}
+                                                                className={`appearance-none w-full h-11 pl-9 pr-9 rounded-xl text-base font-semibold border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 ${
+                                                                    dayOfWeekFilter !== null
+                                                                        ? 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70'
+                                                                        : 'bg-[#FAF8F4] dark:bg-stone-950 text-[#1C1917] dark:text-stone-100 border-[#D6CFC2] dark:border-stone-700'
+                                                                }`}
+                                                            >
+                                                                <option value="all" className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{t('sales.day_filter.all_days')}</option>
+                                                                {dayOptions.filter(d => daysInRange.has(Number(d.value))).map(d => (
+                                                                    <option key={d.value} value={d.value} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">{d.label}</option>
+                                                                ))}
+                                                            </select>
+                                                            <CalendarDays size={15} className={`absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${dayOfWeekFilter !== null ? 'text-[#B91C1C] dark:text-red-400' : 'text-stone-400'}`} />
+                                                            <ChevronDown size={15} className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                                {/* Time Range Segmented Chip Grid */}
+                                                <div className="space-y-2">
+                                                    <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                                                        {t('sales.suite.filter_hours')}
+                                                    </label>
+                                                    <div className="grid grid-cols-2 gap-2">
+                                                        {timeOptions.map((opt) => {
+                                                            const isSelected = timeFilter === opt.value
+                                                            return (
+                                                                <button
+                                                                    key={opt.value}
+                                                                    type="button"
+                                                                    onClick={() => setTimeFilter(opt.value)}
+                                                                    className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold leading-tight text-center transition-colors cursor-pointer ${
+                                                                        isSelected
+                                                                            ? 'bg-[#B91C1C] text-white border-[#B91C1C] shadow-xs'
+                                                                            : 'bg-[#FAF8F4] dark:bg-stone-950 text-[#1C1917] dark:text-stone-200 border-[#E7E2D8] dark:border-stone-700 hover:bg-[#F2EDE4] dark:hover:bg-stone-800'
+                                                                    }`}
+                                                                >
+                                                                    {opt.label}
+                                                                </button>
+                                                            )
+                                                        })}
+                                                    </div>
+                                                    {timeFilter === 'custom' && (
+                                                        <div className="flex items-center gap-2 pt-1">
+                                                            <select
+                                                                value={customHourStart}
+                                                                onChange={(e) => {
+                                                                    setCustomHourStart(Number(e.target.value))
+                                                                    setTimeFilter('custom')
+                                                                }}
+                                                                className="appearance-none flex-1 h-11 px-3 rounded-xl text-base font-semibold bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 text-center cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30"
+                                                            >
+                                                                {Array.from({ length: 24 }, (_, i) => (
+                                                                    <option key={i} value={i} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
+                                                                        {formatHourLabel(i)}
+                                                                    </option>
+                                                                ))}
+                                                            </select>
+                                                            <span className="text-stone-400 font-bold text-sm">→</span>
+                                                            <select
+                                                                value={customHourEnd}
+                                                                onChange={(e) => {
+                                                                    setCustomHourEnd(Number(e.target.value))
+                                                                    setTimeFilter('custom')
+                                                                }}
+                                                                className="appearance-none flex-1 h-11 px-3 rounded-xl text-base font-semibold bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 text-center cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30"
+                                                            >
+                                                                {Array.from({ length: 24 }, (_, i) => (
+                                                                    <option key={i} value={i} className="bg-white text-[#1C1917] dark:bg-stone-900 dark:text-stone-100">
+                                                                        {formatHourLabel(i)}
+                                                                    </option>
+                                                                ))}
+                                                            </select>
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                {/* Intelligence v3.1 Live Projection Details */}
+                                                {hasProjectionMeta && (
+                                                    <div className="pt-3 border-t border-[#F2EDE4] dark:border-stone-800 space-y-2.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setShowMobileFormula(prev => !prev)}
+                                                            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FFFBF2] dark:bg-stone-800/70 border border-[#E7DCC8] dark:border-amber-900/40 cursor-pointer"
+                                                        >
+                                                            <span className="flex items-center gap-2 text-left min-w-0">
+                                                                <TrendingUp size={15} className="text-[#C98A1A] shrink-0" />
+                                                                <span className="min-w-0">
+                                                                    <span className="block text-xs font-bold text-[#9A6708] dark:text-amber-300">
+                                                                        {t('sales.suite.ai_formula_btn')}
+                                                                    </span>
+                                                                    <span className="block text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                                                                        {t('sales.suite.formula_hint')}
+                                                                    </span>
+                                                                </span>
+                                                            </span>
+                                                            <ChevronDown size={15} className={`text-[#9A6708] dark:text-amber-400 transition-transform shrink-0 ${showMobileFormula ? 'rotate-180' : ''}`} />
+                                                        </button>
+                                                        {showMobileFormula && (
+                                                            <div className="px-3.5 py-3 rounded-xl bg-[#FAF8F4] dark:bg-stone-950/60 border border-[#E7E2D8] dark:border-stone-800 text-xs text-stone-700 dark:text-stone-200 leading-relaxed">
+                                                                {formulaBodyNode}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            {/* Sticky Sheet Footer CTA */}
+                                            <div className="px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] border-t border-[#F2EDE4] dark:border-stone-800 bg-white dark:bg-stone-900 shrink-0">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowMobileFiltersSheet(false)}
+                                                    className="w-full h-11 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-sm font-bold shadow-xs transition-colors cursor-pointer"
+                                                >
+                                                    {t('sales.suite.done_btn')}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>,
+                                    document.body
+                                )}
+                            </>
+                        )
+                    })()}
                 </div>
 
                 {loading ? (
