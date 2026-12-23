@@ -143,6 +143,12 @@ export const CANONICAL_MEAT_LABEL: Record<string, string> = {
   buche: 'Buche',
   chorizo: 'Chorizo',
   carnitas: 'Carnitas',
+  jamon: 'Jamon',
+  ham: 'Jamon',
+  salchicha: 'Salchicha',
+  sausage: 'Salchicha',
+  wiener: 'Salchicha',
+  weenie: 'Salchicha',
 }
 
 /** Extrae las carnes canónicas presentes en un texto o nombre de platillo (ej. "chicken burrito" -> ["Pollo"]). */
@@ -542,13 +548,36 @@ export function extractTurnExplicitModifiersForItem(
 
   // 7) Mitad y Mitad (Half <Carne>, 42x reales en #6 LA Central — ej. "mitad asada y mitad pollo" sobre Burrito Asada -> "Half Pollo")
   const halfRe =
-    /\b(?:mitad|half)\s+(?:de\s+)?(carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/gi
+    /\b(?:mitad|half)\s+(?:de\s+)?(carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|jam[oó]n|ham|salchicha|sausage|wiener)\b/gi
   let hm: RegExpExecArray | null
   const itemPrimaryMeats = extractCanonicalMeats(normItem)
   while ((hm = halfRe.exec(work)) !== null) {
     const halfMeat = CANONICAL_MEAT_LABEL[normalizeKoreText(hm[1])]
     if (halfMeat && !itemPrimaryMeats.includes(halfMeat)) {
       pushMod(`Half ${halfMeat}`)
+    }
+  }
+  // 7b) Personalizaciones de huevo en Burrito Huevos / Desayunos (aparte encima, no revuelto, término medio / well done)
+  if (/\b(?:huevo|huevos|egg|breakfast)\b/i.test(normItem)) {
+    if (
+      /\b(?:(?:no|sin|not)\s+(?:lo\s+quiero\s+|la\s+quiero\s+)?(?:revuelt[oa]s?|revolver|scrambled)|(?:encima|arriba|on\s+top)\s+(?:de\s+la\s+(?:asada|carne)|of\s+the\s+(?:asada|meat))|huevo\s+aparte\s+encima|egg\s+on\s+top)\b/i.test(
+        work
+      )
+    ) {
+      pushMod('Huevo aparte encima')
+    } else if (/\b(?:huevo\s+(?:aparte|separado|al\s+lado|por\s+separado)|egg\s+(?:on\s+the\s+side|separate))\b/i.test(work)) {
+      pushMod('Huevo aparte')
+    }
+    if (/\b(?:t[eé]rmino\s+medio|over\s+medium|medium\s+well|medio\s+cocid[oa])\b/i.test(work)) {
+      pushMod('Medium Well')
+    } else if (/\b(?:well\s+done|bien\s+cocid[oa]s?|bien\s+cocinad[oa]s?|over\s+hard)\b/i.test(work)) {
+      pushMod('Well Done')
+    } else if (/\b(?:over\s+easy|voltead[oa]s?|tiern[oa]s?)\b/i.test(work)) {
+      pushMod('Over Easy')
+    } else if (/\b(?:sunny\s+side\s+up|estrellad[oa]s?)\b/i.test(work)) {
+      pushMod('Sunny Side Up')
+    } else if (/\b(?:sin\s+yema|no\s+yolk|puras?\s+claras?|egg\s+whites?)\b/i.test(work)) {
+      pushMod('No Yolk')
     }
   }
   if (/\b(?:en\s+(?:papel\s+)?aluminio|wrapped\s+in\s+foil|in\s+foil)\b/i.test(work)) {

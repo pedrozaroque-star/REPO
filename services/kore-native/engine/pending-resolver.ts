@@ -44,6 +44,7 @@ import {
   extractExplicitModifiers,
   extractExplicitQuantityNearDish,
   extractIceNote,
+  extractTurnExplicitModifiersForItem,
   getTierFamily,
   mergeModifiersUnique,
   normalizeDrinkItemName,
@@ -545,25 +546,43 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       return null
     }
 
-    // 0c2) Respuesta de proteína para Breakfast Burrito genérico -> 0 ms!
+    // 0c2) Respuesta de proteína (o combinación half-and-half / pollo / huevo aparte) para Breakfast Burrito genérico -> 0 ms!
     if (p.kind === 'breakfast_burrito' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
-      const bMap: ReadonlyArray<{ re: RegExp; sku: string }> = [
-        { re: /\bchorizos?\b/i, sku: 'Burrito Huevos con Chorizo' },
-        { re: /\b(?:jamon|ham)\b/i, sku: 'Burrito Huevos con Jamon' },
-        { re: /\b(?:asada|carne\s+asada|steak)\b/i, sku: 'Burrito Huevos con Asada' },
-        { re: /\b(?:salchicha|sausage|wiener|weenie)\b/i, sku: 'Burrito Huevos con Salchicha' },
-        { re: /\bmexicana\b/i, sku: 'Burrito Huevos Mexicana' },
-        { re: /\b(?:queso|cheese)\b/i, sku: 'Burrito Huevos con Queso' },
+      const bMap: ReadonlyArray<{ re: RegExp; sku: string; label: string }> = [
+        { re: /\b(?:chorizos?|mexican\s+sausage)\b/i, sku: 'Burrito Huevos con Chorizo', label: 'Chorizo' },
+        { re: /\b(?:jamon|ham)\b/i, sku: 'Burrito Huevos con Jamon', label: 'Jamon' },
+        { re: /\b(?:asada|carne\s+asada|steak)\b/i, sku: 'Burrito Huevos con Asada', label: 'Asada' },
+        { re: /\b(?:salchicha|(?<!mexican\s)sausage|wiener|weenie)\b/i, sku: 'Burrito Huevos con Salchicha', label: 'Salchicha' },
+        { re: /\b(?:pollo|chicken)\b/i, sku: 'Burrito Huevos con Pollo', label: 'Pollo' },
+        { re: /\b(?:pastor|al\s+pastor)\b/i, sku: 'Burrito Huevos con Pastor', label: 'Pastor' },
+        { re: /\bcabeza\b/i, sku: 'Burrito Huevos con Cabeza', label: 'Cabeza' },
+        { re: /\blengua\b/i, sku: 'Burrito Huevos con Lengua', label: 'Lengua' },
+        { re: /\bbuche\b/i, sku: 'Burrito Huevos con Buche', label: 'Buche' },
+        { re: /\bcarnitas?\b/i, sku: 'Burrito Huevos con Carnitas', label: 'Carnitas' },
+        { re: /\bmexicana\b/i, sku: 'Burrito Huevos Mexicana', label: 'Mexicana' },
+        { re: /\b(?:queso|cheese)\b/i, sku: 'Burrito Huevos con Queso', label: 'Queso' },
       ]
       const bMatches = bMap.filter((b) => b.re.test(norm))
-      if (bMatches.length === 1) {
-        const targetSku = bMatches[0].sku
-        // v1.6.0: toolAddItem estampa line.subOrder desde state.activeSubOrder (sin [Orden N] en notes).
+      const meatMatches = bMatches.filter((b) => b.label !== 'Mexicana' && b.label !== 'Queso')
+      let targetSku: string | null = null
+      let targetMods: string[] = [...(p.modifiers || [])]
+      let targetNotes = p.notes || ''
+      if (meatMatches.length >= 2) {
+        targetSku = `Burrito Huevos con ${meatMatches[0].label} y ${meatMatches[1].label}`
+      } else if (bMatches.length === 1) {
+        targetSku = bMatches[0].sku
+      }
+      if (targetSku) {
+        const targetMenuItem = ctx.menu.find((m) => normalizeKoreText(m.name) === normalizeKoreText(targetSku)) || null
+        const extraEggMods = extractTurnExplicitModifiersForItem(customerText, targetSku, targetMenuItem)
+        for (const em of extraEggMods) {
+          if (!targetMods.includes(em)) targetMods.push(em)
+        }
         const out = applyKoreTool(
           ctx.order,
           ctx.menu,
           'add_item',
-          { item_name: targetSku, quantity: p.quantity || 1, modifiers: p.modifiers || [], notes: p.notes || '' },
+          { item_name: targetSku, quantity: p.quantity || 1, modifiers: targetMods, notes: targetNotes },
           ctx.buildToolOpts(`${targetSku} regular`)
         )
         if (out.result.ok) {

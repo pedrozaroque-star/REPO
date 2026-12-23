@@ -314,7 +314,9 @@ export const KORE_BURRITO_HALF_MEAT_OPTIONS: ReadonlyArray<KoreModifierOption> =
   { guid: 'ac491d8e-07a9-4d1d-b8dc-9b4bbe2c0ed3', name: 'Half Cabeza', price: 0 },
   { guid: 'fbe42d67-a0f8-481f-bb28-e1717075c290', name: 'Half Lengua', price: 0 },
   { guid: 'b52ffce5-cc66-4930-bb96-70891c41643e', name: 'Half Buche', price: 0 },
-  { guid: '443938bb-ec20-4a64-9fa3-91d4f89de0a5', name: 'Half Carnitas', price: 0 }
+  { guid: '443938bb-ec20-4a64-9fa3-91d4f89de0a5', name: 'Half Carnitas', price: 0 },
+  { guid: 'instore:mod:half_jamon', name: 'Half Jamon', price: 0 },
+  { guid: 'instore:mod:half_salchicha', name: 'Half Salchicha', price: 0 }
 ])
 
 export const KORE_PREP_OPTIONS_GROUP_GUID = 'instore:group:prep_options'
@@ -1057,7 +1059,7 @@ const PHRASE_REWRITES: Array<[RegExp, string]> = [
     ` ${COURTESY_CEBOLLA_ASADA_TOKEN} `
   ],
   [
-    /(?<!\b(?:sin|no|without)\s+)\b(?:frijol(?:es|itos)?\s+(?:de\s+(?:la\s+)?olla|enteros?|en\s+caldo|caldosos?|de\s+cortesia|cortesia|gratis|suplementarios?)|(?:whole(?:\s+(?:pot|pinto))?|pot|free|courtesy|cup\s+of)\s+beans?|beans?\s+(?:from|in)\s+the\s+pot|frijol\s+d\s*l\s*o)\b/g,
+    /(?<!\b(?:sin|no|without)\s+)\b(?:frijol(?:es|itos)?(?:\s+(?:de\s+la\s+olla|de\s+olla|enteros?|en\s+caldo|caldosos?|aparte|al\s+lado|de\s+lado|en\s+vasito))?\s+(?:de\s+cortesia|cortesia|gratis|sin\s+costo|suplementarios?)|frijol(?:es|itos)?\s+(?:de\s+(?:la\s+)?olla|enteros?|en\s+caldo|caldosos?)|(?:whole(?:\s+(?:pot|pinto))?|pot|free|courtesy|complimentary)(?:\s+(?:side|cup|container|order|portion|small|little|of)){0,4}\s+beans?|cup\s+of\s+beans?|beans?\s+(?:from|in)\s+the\s+pot|frijol\s+d\s*l\s*o)\b/g,
     ` ${COURTESY_FRIJOL_OLLA_TOKEN} `
   ],
   [/\b(?:con todo|with everything|everything on it|all the way|todo incluido)\b/g, ` ${CON_TODO_TOKEN} `],
@@ -1421,7 +1423,7 @@ function pickOnce<T>(queryTokens: string[], candidates: Candidate<T>[], mode: 'i
           if (queryHasNo ? !c.tokens.includes('no') : c.tokens.includes('no')) return false
           // Jamás empatar modificadores "Half <Carne> ($0.00)" si la consulta NO pidió mitad/half (ej. "Extra Asada" tras descartar soft tokens)
           const grpGuid = (c.value as any)?.group?.guid
-          if (!queryHasHalf && (grpGuid === KORE_BURRITO_HALF_MEAT_GROUP_GUID || /^half\s+(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas)$/i.test(c.label))) {
+          if (!queryHasHalf && (grpGuid === KORE_BURRITO_HALF_MEAT_GROUP_GUID || /^half\s+(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas|jamon|salchicha)$/i.test(c.label))) {
             return false
           }
           // Jamás secuestrar "tortilla sin grasa" / "1 tortilla" / "tortilla a mano" hacia "Tortilla Dorada" (o Carne/Pan/Sope Dorado) si la consulta NO pidió dorado/crispy/tostado
@@ -1636,11 +1638,13 @@ export function mapAppMenuRowsToKoreMenu(
       if (maxSelections > 0 && minSelections > maxSelections) minSelections = maxSelections
       groups.push({ guid: gGuid, name: gName, required: effRequired, minSelections, maxSelections, multiSelect, options })
     }
+    const isBreakfastBurritoSku = /^breakfast$/i.test(category.trim()) && /^burrito\s+huevos\b/i.test(name.trim())
     const isMeatDishForHalf =
-      /^(?:(?:meat\s+only\s+)?(?:super\s+)?burritos?|platos?|(?:super\s+)?quesadillas?|(?:super\s+)?mulitas?|super\s+nachos?|tortas?)$/i.test(
+      ((/^(?:(?:meat\s+only\s+)?(?:super\s+)?burritos?|platos?|(?:super\s+)?quesadillas?|(?:super\s+)?mulitas?|super\s+nachos?|tortas?)$/i.test(
         category.trim()
       ) &&
-      /\b(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas)\b/i.test(name) &&
+        /\b(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas)\b/i.test(name)) ||
+        isBreakfastBurritoSku) &&
       !groups.some((g) => g.guid === KORE_BURRITO_HALF_MEAT_GROUP_GUID)
     if (isMeatDishForHalf) {
       groups.push({
@@ -3190,6 +3194,14 @@ function resolveModifiers(
     if (isEggDishWithoutNativeEggGroup && !/\b(?:sin|no|without)\s+(?:huevos?|eggs?)\b/.test(normInitialRest)) {
       const eggRewritten = applyPhraseRewrites(normRestPlain)
       let canonicalEggStyle: string | null = null
+      if (/^(?:(?:huevos?|eggs?)\s+)?(?:aparte\s+(?:encima|arriba)|encima|arriba|on\s+top)(?:\s+(?:de\s+la\s+(?:asada|carne)|of\s+the\s+(?:asada|meat)|no\s+revuelt[oa]|sin\s+revolver|not\s+scrambled))*$/.test(normRestPlain) || /^(?:no|sin|not)\s+(?:revuelt[oa]s?|revolver|scrambled)$/.test(normRestPlain) || /^(?:huevos?|eggs?)\s+(?:no\s+revuelt[oa]s?|sin\s+revolver|not\s+scrambled)$/.test(normRestPlain)) {
+        pushPrepNote('Huevo aparte encima (no revuelto)')
+        continue
+      }
+      if (/^(?:(?:huevos?|eggs?)\s+)?(?:aparte|separad[oa]s?|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side|separate)$/.test(normRestPlain)) {
+        pushPrepNote('Huevo aparte (no revuelto)')
+        continue
+      }
       if (/^(?:huevos?\s+)?scrambled$/.test(eggRewritten)) canonicalEggStyle = 'Scrambled'
       else if (/^(?:huevos?\s+)?sunny\s+side\s+up$/.test(eggRewritten)) canonicalEggStyle = 'Sunny Side Up'
       else if (/^(?:huevos?\s+)?over\s+easy$/.test(eggRewritten)) canonicalEggStyle = 'Over Easy'
@@ -4111,6 +4123,8 @@ function localizeMeatWordEn(rawMeat: string): string {
   const norm = normalizeKoreText(rawMeat)
   if (norm === 'pollo') return 'chicken'
   if (norm === 'pastor') return 'al pastor'
+  if (norm === 'jamon') return 'ham'
+  if (norm === 'salchicha') return 'sausage'
   if (norm === 'queso') return 'cheese'
   if (norm === 'vegetariano') return 'veggie'
   if (norm === 'no carne') return 'meatless'
@@ -4131,6 +4145,15 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
     const m2 = halfNoteMatch[2].toLowerCase()
     const isSuper = /^super\b|\bsuper\s+(?:burrito|quesadilla|mulita|nachos)\b/i.test(rawName)
     const isMeatOnly = /^meat\s+only\b/i.test(rawName)
+    if (/burrito\s+huevos/i.test(rawName)) {
+      const m1Es = m1 === 'jamon' ? 'jamón' : m1
+      const m2Es = m2 === 'jamon' ? 'jamón' : m2
+      if (lang === 'en') {
+        return `${qty} half ${localizeMeatWordEn(m1)} and half ${localizeMeatWordEn(m2)} breakfast ${plural ? 'burritos' : 'burrito'}`
+      }
+      const nounEs = plural ? 'burritos de huevo' : 'burrito de huevo'
+      return `${qty} ${nounEs} mitad ${m1Es} y mitad ${m2Es}`
+    }
     if (/burrito/i.test(rawName)) {
       if (lang === 'en') {
         const tier = isSuper ? 'super' : 'regular'
@@ -4170,6 +4193,11 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
     }
   }
 
+  if (/^burrito\s+huevos\s+con\s+asada$/.test(normName) && /\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/i.test(noteStr)) {
+    return lang === 'en'
+      ? `${qty} chicken breakfast ${plural ? 'burritos' : 'burrito'}`
+      : `${qty} ${plural ? 'burritos de huevo' : 'burrito de huevo'} con pollo`
+  }
   if (normName === 'cafe de olla') {
     return lang === 'en'
       ? `${qty} 16 oz ${plural ? 'cups of café de olla' : 'café de olla'}`
@@ -4505,7 +4533,7 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
 
     // Ya incluidos en el nombre base hablado, en conteo exacto ("3x Salsa Verde") o en cláusula de ubicación ("Salsa Verde adentro" / "Onions & Cilantro aparte"):
     if (/\btaco\b/.test(gNorm) && /^taco\s+/.test(mNorm)) continue
-    if ((/half\s*meat/.test(gNorm) || /^half\s+(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas)$/.test(mNorm)) && halfNoteMatch) {
+    if ((/half\s*meat/.test(gNorm) || /^half\s+(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas|jamon|salchicha)$/.test(mNorm)) && halfNoteMatch) {
       continue
     }
     const escapedModName = m.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -4759,6 +4787,7 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
   if (noteStr.trim()) {
     const cleanedCustomNote = noteStr
       .replace(/\bMITAD\s+[A-ZÁÉÍÓÚÑ]+\s*\/\s*MITAD\s+[A-ZÁÉÍÓÚÑ]+\b/gi, '')
+      .replace(/\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/gi, '')
       .replace(/\bCaf[eé]\s+de\s+(?:la\s+)?olla\b/gi, '')
       .replace(/^[\s—;,-]+|[\s—;,-]+$/g, '')
       .trim()
@@ -4796,6 +4825,9 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           if (plainNorm === 'medium well') return lang === 'en' ? 'over-medium' : 'término medio'
           if (plainNorm === 'well done') return lang === 'en' ? 'well-done' : 'bien cocidos'
           if (plainNorm === 'no yolk') return lang === 'en' ? 'without yolk' : 'sin yema'
+          if (/huevo\s+aparte\s+encima/.test(plainNorm)) return lang === 'en' ? 'egg separate on top, not scrambled,' : 'huevo aparte encima, sin revolver,'
+          if (/huevo\s+aparte/.test(plainNorm)) return lang === 'en' ? 'egg separate, not scrambled,' : 'huevo aparte, sin revolver,'
+          if (/^a\s+la\s+mexicana$/.test(plainNorm)) return lang === 'en' ? 'a la mexicana' : 'a la mexicana'
           return rawSeg.trim()
         }
         const subjRaw = mPlaced[1].trim()
@@ -5006,31 +5038,49 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
         } else if (/^(?:sin|no|without)\s+/i.test(seg)) {
           const remSubj = seg.replace(/^(?:sin|no|without)\s+/i, '').trim()
           const remSubjNorm = normalizeKoreText(remSubj)
-          const localizedRem = /^(?:lechugas?|lettuce)$/.test(remSubjNorm)
-            ? lang === 'en'
-              ? 'lettuce'
-              : 'lechuga'
-            : /^(?:hielo|ice)$/.test(remSubjNorm)
-              ? lang === 'en'
-                ? 'ice'
-                : 'hielo'
-              : /^(?:frijol(?:es)?|beans?)$/.test(remSubjNorm)
-                ? lang === 'en'
-                  ? 'beans'
-                  : 'frijoles'
-                : /^(?:arroz|rice)$/.test(remSubjNorm)
-                  ? lang === 'en'
-                    ? 'rice'
-                    : 'arroz'
-                  : /^(?:salsa\s+roja|red\s+salsa)$/.test(remSubjNorm)
-                    ? lang === 'en'
-                      ? 'red salsa'
-                      : 'salsa roja'
-                    : /^(?:salsa\s+verde|green\s+salsa)$/.test(remSubjNorm)
-                      ? lang === 'en'
-                        ? 'green salsa'
-                        : 'salsa verde'
-                      : remSubj
+          const localizedRem = /^(?:tomates?|jitomates?|tomato(?:es)?)$/.test(remSubjNorm)
+            ? lang === 'en' ? 'tomato' : 'tomate'
+            : /^(?:cebollas?|onions?)$/.test(remSubjNorm)
+              ? lang === 'en' ? 'onion' : 'cebolla'
+              : /^cilantro$/.test(remSubjNorm)
+                ? 'cilantro'
+                : /^(?:crema|sour\s*cream)$/.test(remSubjNorm)
+                  ? lang === 'en' ? 'sour cream' : 'crema'
+                  : /^(?:guacamole|guac|aguacate|avocado)$/.test(remSubjNorm)
+                    ? 'guacamole'
+                    : /^(?:queso|cheese)$/.test(remSubjNorm)
+                      ? lang === 'en' ? 'cheese' : 'queso'
+                      : /^(?:mayonesa|mayo)$/.test(remSubjNorm)
+                        ? lang === 'en' ? 'mayo' : 'mayonesa'
+                        : /^(?:yema|yolk)$/.test(remSubjNorm)
+                          ? lang === 'en' ? 'yolk' : 'yema'
+                          : /^(?:jamon|ham)$/.test(remSubjNorm)
+                            ? lang === 'en' ? 'ham' : 'jamón'
+                            : /^(?:salchichas?|wieners?|hot\s*dogs?)$/.test(remSubjNorm)
+                              ? lang === 'en' ? 'wiener' : 'salchicha'
+                              : /^(?:milanesa|breaded\s+steak)$/.test(remSubjNorm)
+                                ? lang === 'en' ? 'breaded steak' : 'milanesa'
+                                : /^(?:limon(?:es)?|limes?)$/.test(remSubjNorm)
+                                  ? lang === 'en' ? 'limes' : 'limones'
+                                  : /^(?:jalapenos?(?:\s+en\s+vinagre)?|pickled\s+jalapenos?)$/.test(remSubjNorm)
+                                    ? lang === 'en' ? 'jalapeños' : 'jalapeños'
+                                    : /^(?:tortillas?)$/.test(remSubjNorm)
+                                      ? 'tortilla'
+                                      : /^(?:salsa|chile)$/.test(remSubjNorm)
+                                        ? 'salsa'
+                                        : /^(?:lechugas?|lettuce)$/.test(remSubjNorm)
+                                          ? lang === 'en' ? 'lettuce' : 'lechuga'
+                                          : /^(?:hielo|ice)$/.test(remSubjNorm)
+                                            ? lang === 'en' ? 'ice' : 'hielo'
+                                            : /^(?:frijol(?:es)?|beans?)$/.test(remSubjNorm)
+                                              ? lang === 'en' ? 'beans' : 'frijoles'
+                                              : /^(?:arroz|rice)$/.test(remSubjNorm)
+                                                ? lang === 'en' ? 'rice' : 'arroz'
+                                                : /^(?:salsa\s+roja|red\s+salsa)$/.test(remSubjNorm)
+                                                  ? lang === 'en' ? 'red salsa' : 'salsa roja'
+                                                  : /^(?:salsa\s+verde|green\s+salsa)$/.test(remSubjNorm)
+                                                    ? lang === 'en' ? 'green salsa' : 'salsa verde'
+                                                    : remSubj
           pushUnique(withoutParts, localizedRem)
         } else {
           pushUnique(withParts, localizePlacedNoteSegment(seg))
@@ -6203,7 +6253,9 @@ const BURRITO_HALF_MEAT_DEFS: ReadonlyArray<BurritoHalfMeatDef> = Object.freeze(
   { key: 'asada', display: 'Asada', halfOptionName: 'Half Asada', re: /\b(?:carne\s+asada|asada|steak|beef(?!\s+(?:head|tongue|tripe)))\b/gi },
   { key: 'pastor', display: 'Pastor', halfOptionName: 'Half Pastor', re: /\b(?:al\s+pastor|pastor|adobad[ao]s?)\b/gi },
   { key: 'pollo', display: 'Pollo', halfOptionName: 'Half Pollo', re: /\b(?:pollo|chicken)\b/gi },
-  { key: 'chorizo', display: 'Chorizo', halfOptionName: 'Half Chorizo', re: /\b(?:chorizo|sausage)\b/gi },
+  { key: 'chorizo', display: 'Chorizo', halfOptionName: 'Half Chorizo', re: /\b(?:chorizo|mexican\s+sausage)\b/gi },
+  { key: 'jamon', display: 'Jamon', halfOptionName: 'Half Jamon', re: /\b(?:jam[oó]n|ham)\b/gi },
+  { key: 'salchicha', display: 'Salchicha', halfOptionName: 'Half Salchicha', re: /\b(?:salchichas?|(?<!mexican\s)sausage|wieners?|weenies?|hot\s*dogs?)\b/gi },
   { key: 'cabeza', display: 'Cabeza', halfOptionName: 'Half Cabeza', re: /\b(?:cabeza|beef\s+head)\b/gi },
   { key: 'lengua', display: 'Lengua', halfOptionName: 'Half Lengua', re: /\b(?:lengua|lingua|tongue)\b/gi },
   { key: 'buche', display: 'Buche', halfOptionName: 'Half Buche', re: /\b(?:buche|pork\s+(?:maw|stomach))\b/gi },
@@ -6455,6 +6507,8 @@ function extractPromotableCondimentsFromNotes(
   // Preservar notas estructuradas del motor (MITAD X / MITAD Y, Café de Olla, conteos exactos Nx, o cláusulas "aparte/on the side")
   if (
     /\bMITAD\s+[A-ZÁÉÍÓÚÑ]+\s*\/\s*MITAD\b/i.test(rawNotes) ||
+    /\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/i.test(rawNotes) ||
+    /\bHuevo\s+aparte/i.test(rawNotes) ||
     /^Caf[eé]\s+de\s+Olla$/i.test(rawNotes.trim()) ||
     /\b\d+x\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]+/i.test(rawNotes)
   ) {
@@ -6657,10 +6711,11 @@ type BurritoHalfResolution =
   | {
       kind: 'resolved'
       baseItem: KoreMenuItem
-      halfModifierName: string
+      halfModifierName?: string
+      extraNote?: string
       remainingRawModifiers: string[]
       meat1: BurritoHalfMeatDef
-      meat2: BurritoHalfMeatDef
+      meat2?: BurritoHalfMeatDef
     }
 
 function resolveBurritoHalfAndHalfRequest(params: {
@@ -6682,6 +6737,9 @@ function resolveBurritoHalfAndHalfRequest(params: {
   const combinedText = [rawQueryWithoutQty, variantArg || '', ...rawModifiersList, notesArg || ''].join(' ')
   const normCombined = stripCutInHalf(normalizeKoreText(normalizeKoreCustomerSpeech(combinedText, { mode: 'drive_thru' })))
   const hasExplicitHalfCue = /\b(?:mitad|half|50\s*50|campechan[oa]s?)\b/.test(normCombined)
+  const isBreakfastBurritoQuery =
+    /\b(?:huevos?|eggs?|breakfast|desayunos?)\b/.test(normQuery) ||
+    /\b(?:jamon|ham|salchicha|sausage|wieners?|weenies?)\b/.test(normCombined)
 
   const queryMeats = extractDistinctBurritoMeatsInOrder(rawQueryWithoutQty)
   const modHalfMeats: BurritoHalfMeatDef[] = []
@@ -6707,6 +6765,104 @@ function resolveBurritoHalfAndHalfRequest(params: {
   if (notesArg && /\b(?:mitad|half|50\s*\/?\s*50|campechan[oa]s?)\b/i.test(notesArg)) {
     for (const nm of extractDistinctBurritoMeatsInOrder(notesArg)) {
       if (!allDistinctMeats.some((x) => x.key === nm.key)) allDistinctMeats.push(nm)
+    }
+  }
+
+  // Breakfast Burrito: allow ANY inventory meat combination (jamón con chorizo, jamón con salchicha, half-and-half)
+  // AND full Asada -> Pollo swap ("burrito de huevo con pollo" -> Burrito Huevos con Asada + CAMBIAR ASADA POR POLLO).
+  if (isBreakfastBurritoQuery) {
+    const bBurritos = menu.filter((m) => /^breakfast$/i.test(m.category.trim()) && /^burrito\s+huevos\b/i.test(m.name.trim()))
+    if (bBurritos.length > 0) {
+      const findBreakfastSkuByMeat = (def: BurritoHalfMeatDef): KoreMenuItem | undefined =>
+        bBurritos.find((m) => normalizeKoreText(m.name) === normalizeKoreText(`Burrito Huevos con ${def.display}`))
+      const hasMexicanaCue = /\bmexican[oa]?\b/.test(normCombined)
+      const hasQuesoCue = /\b(?:con\s+queso|cheese)\b/.test(normCombined)
+      const wantsChickenSwap =
+        allDistinctMeats.length === 1 &&
+        allDistinctMeats[0].key === 'pollo' &&
+        !hasExplicitHalfCue
+      if (wantsChickenSwap) {
+        const asadaBase = bBurritos.find((m) => /burrito\s+huevos\s+con\s+asada/i.test(m.name))
+        if (asadaBase) {
+          const extraNote = ['CAMBIAR ASADA POR POLLO', hasMexicanaCue ? 'A la Mexicana' : '', hasQuesoCue ? 'Con Queso' : '']
+            .filter(Boolean)
+            .join(' — ')
+          return {
+            kind: 'resolved',
+            baseItem: asadaBase,
+            extraNote,
+            remainingRawModifiers,
+            meat1: allDistinctMeats[0],
+          }
+        }
+      }
+      if (allDistinctMeats.length === 1 && hasExplicitHalfCue) {
+        if (hasMexicanaCue || hasQuesoCue) {
+          const baseM = bBurritos.find((m) =>
+            hasMexicanaCue ? /mexicana/i.test(m.name) : /con\s+queso/i.test(m.name)
+          )
+          if (baseM) {
+            const label1 = hasMexicanaCue ? 'Mexicana' : 'Queso'
+            return {
+              kind: 'resolved',
+              baseItem: baseM,
+              halfModifierName: allDistinctMeats[0].halfOptionName,
+              extraNote: `MITAD ${label1.toUpperCase()} / MITAD ${allDistinctMeats[0].display.toUpperCase()}`,
+              remainingRawModifiers,
+              meat1: allDistinctMeats[0],
+            }
+          }
+        }
+      }
+      if (allDistinctMeats.length >= 2) {
+        const [bm1, bm2] = allDistinctMeats
+        const bSku1 = findBreakfastSkuByMeat(bm1)
+        const bSku2 = findBreakfastSkuByMeat(bm2)
+        let bBase: KoreMenuItem | undefined
+        let bOther: BurritoHalfMeatDef = bm2
+        let swapPolloNote = ''
+        if (bSku1 && bSku2) {
+          if (toKoreCents(bSku2.price) > toKoreCents(bSku1.price)) {
+            bBase = bSku2
+            bOther = bm1
+          } else {
+            bBase = bSku1
+            bOther = bm2
+          }
+        } else if (bSku1) {
+          bBase = bSku1
+          bOther = bm2
+        } else if (bSku2) {
+          bBase = bSku2
+          bOther = bm1
+        } else {
+          bBase = bBurritos.find((m) => /burrito\s+huevos\s+con\s+asada/i.test(m.name)) || bBurritos[0]
+          bOther = bm2
+          swapPolloNote = bm1.key === 'pollo' ? 'CAMBIAR ASADA POR POLLO' : `CAMBIAR ASADA POR ${bm1.display.toUpperCase()}`
+        }
+        if (bBase) {
+          const extraParts = [swapPolloNote, hasMexicanaCue ? 'A la Mexicana' : '', hasQuesoCue ? 'Con Queso' : ''].filter(Boolean)
+          return {
+            kind: 'resolved',
+            baseItem: bBase,
+            halfModifierName: bOther.halfOptionName,
+            extraNote: extraParts.length > 0 ? extraParts.join(' — ') : undefined,
+            remainingRawModifiers,
+            meat1: bm1,
+            meat2: bm2,
+          }
+        }
+      }
+      if (hasExplicitHalfCue && allDistinctMeats.length < 2) {
+        const chosenHint = allDistinctMeats.length === 1 ? ` (ya indicó una mitad de ${allDistinctMeats[0].display}; falta la segunda carne)` : ''
+        const chosenHintEn = allDistinctMeats.length === 1 ? ` (customer picked ${allDistinctMeats[0].display} for one half; ask for the second meat)` : ''
+        return {
+          kind: 'ambiguous',
+          options: bBurritos.slice(0, 6),
+          messageEs: `¡Sí hacemos burritos de desayuno mitad y mitad sin costo extra!${chosenHint} Pregunta brevemente en ESPAÑOL qué dos carnes desea (Asada, Chorizo, Jamón, Salchicha, Pollo, Pastor, Cabeza, Lengua, Buche o Carnitas).`,
+          messageEn: `Yes, we make half-and-half breakfast burritos at no extra charge!${chosenHintEn} Ask briefly in ENGLISH which two meats they want (Asada, Chorizo, Ham, Sausage, Chicken, Pastor, Cabeza, Lengua, Buche, or Carnitas).`,
+        }
+      }
     }
   }
 
@@ -6823,7 +6979,9 @@ function reconcileBurritoHalfMeatAfterModifiers(params: {
   preferredPair?: [BurritoHalfMeatDef, BurritoHalfMeatDef] | null
 }): { item: KoreMenuItem; modifiers: KoreOrderModifier[]; notes: string | undefined } {
   let { item, modifiers, notes, menu, preferredPair } = params
+  const isBreakfastBurrito = /^breakfast$/i.test(item.category.trim()) && /^burrito\s+huevos\b/i.test(item.name.trim())
   if (
+    !isBreakfastBurrito &&
     !/^(?:(?:meat\s+only\s+)?(?:super\s+)?burritos?|platos?|(?:super\s+)?quesadillas?|(?:super\s+)?mulitas?|super\s+nachos?|tortas?)$/i.test(
       item.category.trim()
     )
@@ -6833,7 +6991,16 @@ function reconcileBurritoHalfMeatAfterModifiers(params: {
     }
     return { item, modifiers, notes: removeHalfMeatNote(notes) }
   }
-  const baseMeat = findBurritoMeatDef(item.name)
+  const swapMeatMatch = isBreakfastBurrito ? /\bCAMBIAR\s+ASADA\s+POR\s+([A-ZÁÉÍÓÚÑ]+)\b/i.exec(String(notes || '')) : null
+  const swappedDef = swapMeatMatch ? findBurritoMeatDef(swapMeatMatch[1]) : null
+  const baseMeat =
+    swappedDef ||
+    findBurritoMeatDef(item.name) ||
+    (isBreakfastBurrito && /mexicana/i.test(item.name)
+        ? { key: 'mexicana', display: 'Mexicana', halfOptionName: '', re: /mexicana/i }
+        : isBreakfastBurrito && /queso/i.test(item.name)
+          ? { key: 'queso', display: 'Queso', halfOptionName: '', re: /queso/i }
+          : null)
   if (!baseMeat) return { item, modifiers, notes }
 
   const halfGroupMods = modifiers.filter((m) => m.groupGuid === KORE_BURRITO_HALF_MEAT_GROUP_GUID || /^half\s+/i.test(m.name))
@@ -6860,7 +7027,7 @@ function reconcileBurritoHalfMeatAfterModifiers(params: {
   let activeHalfMod: KoreOrderModifier = { ...chosenHalf.mod, quantity: 1 }
 
   // Regla de protección financiera: si la 2da carne tiene mayor precio base en la misma categoría, usar el SKU de mayor precio.
-  const prefix = item.name.replace(/\s+(?:Asada|Pastor|Pollo|Chorizo|Cabeza|Lengua|Buche|Carnitas)$/i, '').trim()
+  const prefix = item.name.replace(/\s+(?:Asada|Pastor|Pollo|Chorizo|Cabeza|Lengua|Buche|Carnitas|Jamon|Salchicha)$/i, '').trim()
   const siblingHigher = menu.find(
     (m) =>
       m.category === item.category &&
@@ -7209,7 +7376,7 @@ function isExtraGuac(emNorm: string): boolean {
 }
 
 const UNAVAILABLE_MEAT_PATTERN =
-  /\b(tripas?|tripes?|fajitas?|suadero|asaderos?|cachetes?|trompas?|birria|barbacoa|chicharron(?:es)?|sesos?|mollejas?|cueritos?|costillas?|alambre|tinga|cochinita|pescado|fish|camaron(?:es)?|shrimp|mariscos?|picadillo|ground\s+beef|carne\s+molida|arrachera|cecina|machaca|panza|menudo|pozole|cabrito|borrego|chivo|pavo|turkey|moronga|longaniza|(?:tacos?\s+de|carne\s+de)\s+ojo|(?:de|con)\s+(?:nana|surtida|maciza))\b/gi
+  /\b(tripas?|tripes?|fajitas?|bacon|tocino|suadero|asaderos?|cachetes?|trompas?|birria|barbacoa|chicharron(?:es)?|sesos?|mollejas?|cueritos?|costillas?|alambre|tinga|cochinita|pescado|fish|camaron(?:es)?|shrimp|mariscos?|picadillo|ground\s+beef|carne\s+molida|arrachera|cecina|machaca|panza|menudo|pozole|cabrito|borrego|chivo|pavo|turkey|moronga|longaniza|(?:tacos?\s+de|carne\s+de)\s+ojo|(?:de|con)\s+(?:nana|surtida|maciza))\b/gi
 
 export function findUnavailableMeatsInText(text: string): string[] {
   const norm = normalizeKoreText(String(text ?? ''))
@@ -7768,6 +7935,23 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
   }
   let item = res.item
 
+  // v1.6.4 (Fix sesión real 5b41ec84): Si el cliente pidió frijoles de cortesía ("free side beans container", "the free ones",
+  // "frijoles gratis/de cortesía") y Gemini llamó add_item("Beans"), redirigir SIEMPRE a Frijol de la Olla (Cortesía) ($0.00),
+  // jamás cobrar Beans ($2.49).
+  if (item.guid !== 'courtesy:item:frijol_de_la_olla' && /^beans$/i.test(normalizeKoreText(item.name))) {
+    const beanCtxText = normalizeKoreText([
+      rawNameInput,
+      String(args.notes || ''),
+      ...rawModifiersList,
+      opts?.sessionCustomerTurns?.length ? String(opts.sessionCustomerTurns[opts.sessionCustomerTurns.length - 1] || '') : '',
+    ].join(' '))
+    const hasFreeCourtesyBeanCue = /\b(?:free|courtesy|complimentary|gratis|cortesia|sin\s+costo|de\s+(?:la\s+)?olla|whole\s+(?:pot\s+)?beans?|frijol(?:es)?\s+enteros?)\b/.test(beanCtxText)
+    const hasExplicitPaidRefriedCue = /\b(?:refried|refrit[oa]s?|molidos?|paid|pagad[oa]s?)\b/.test(beanCtxText)
+    if (hasFreeCourtesyBeanCue && !hasExplicitPaidRefriedCue) {
+      item = KORE_COURTESY_STANDALONE_ITEMS['courtesy:item:frijol_de_la_olla']
+    }
+  }
+
   if (/^burrito\s+(?:jamon|salchicha)$/i.test(normalizeKoreText(item.name)) && isKoreBreakfastOpen(opts?.now).open) {
     const mPartPre = item.name.replace(/^burrito\s+/i, '').trim()
     const directEggPre = menu.find((m) => normalizeKoreText(m.name) === normalizeKoreText(`Burrito Huevos con ${mPartPre}`))
@@ -8310,7 +8494,10 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
 
   let effectiveRawModifiers =
     burritoHalf.kind === 'resolved'
-      ? [...burritoHalf.remainingRawModifiers, burritoHalf.halfModifierName]
+      ? [
+          ...burritoHalf.remainingRawModifiers,
+          ...(burritoHalf.halfModifierName ? [burritoHalf.halfModifierName] : []),
+        ]
       : [...rawModifiersList]
   for (const prepMod of inlinePrep.prepModifiers) {
     const prepTokens = koreCanonicalTokens(prepMod)
@@ -8694,6 +8881,12 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
       }
     }
   }
+  if (burritoHalf.kind === 'resolved' && burritoHalf.extraNote) {
+    const extraAlready = String(initialRawNotes || '').toLowerCase().includes(burritoHalf.extraNote.toLowerCase())
+    if (!extraAlready) {
+      initialRawNotes = sanitizeNotes([burritoHalf.extraNote, initialRawNotes].filter(Boolean).join(' — '))
+    }
+  }
   if (poundHalfMeatNote && !/\bMITAD\s+[A-ZÁÉÍÓÚÑ]+\s*\/\s*MITAD\b/i.test(String(initialRawNotes || ''))) {
     initialRawNotes = sanitizeNotes([poundHalfMeatNote, initialRawNotes].filter(Boolean).join(' — '))
   }
@@ -8702,7 +8895,7 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
     modifiers: modRes.modifiers,
     notes: initialRawNotes,
     menu,
-    preferredPair: burritoHalf.kind === 'resolved' ? [burritoHalf.meat1, burritoHalf.meat2] : null
+    preferredPair: burritoHalf.kind === 'resolved' && burritoHalf.meat2 ? [burritoHalf.meat1, burritoHalf.meat2] : null
   })
   const itemAfterHalf = reconciledAdd.item
   const clampedFreeAdd = autoClampOptionalFreeGroupsWithNote(itemAfterHalf, reconciledAdd.modifiers, reconciledAdd.notes)

@@ -1001,8 +1001,9 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
       superDeltaCents: supItem ? Math.round((supItem.price - it.price) * 100) : null
     }
     if (effectiveIsMeatless) {
+      const keepHalfMeatOnBreakfastBurrito = /^burrito\s+huevos\b/i.test(it.name.trim())
       it.modifierGroups = it.modifierGroups
-        .filter((g) => g.guid !== 'instore:group:half_meat' && !/half\s*meat/i.test(g.name))
+        .filter((g) => keepHalfMeatOnBreakfastBurrito || (g.guid !== 'instore:group:half_meat' && !/half\s*meat/i.test(g.name)))
         .map((g) => {
           if (!/add\s*ons/i.test(g.name)) return g
           const filteredOpts = g.options.filter((o) => !/^double\s+(?:meat|carne)$/i.test(o.name.trim()))
