@@ -508,7 +508,7 @@ export async function loadActiveKoreLearnedRules(
     .order('status', { ascending: true }) // 'approved' < 'auto_applied' alfabéticamente: nunca expulsar reglas aprobadas del dueño
     .order('evidence_count', { ascending: false })
     .order('updated_at', { ascending: false })
-    .limit(80)
+    .limit(120)
 
   if (error || !Array.isArray(data)) return hit?.rules || []
 

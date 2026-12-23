@@ -1625,7 +1625,7 @@ function buildEssentialPoliciesText(kb: KoreKnowledgeEntry[], lang: KoreLang = '
   return brief.join('\n')
 }
 
-export const KORE_MAX_ACTIVE_LEARNED_RULES = 45
+export const KORE_MAX_ACTIVE_LEARNED_RULES = 120
 
 function sanitizeCustomerFacingKoreRuleText(rawText: string, lang: KoreLang): string {
   const replacement = lang === 'en' ? 'side salad' : 'ensalada'

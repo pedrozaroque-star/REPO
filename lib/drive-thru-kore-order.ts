@@ -1051,7 +1051,7 @@ const COURTESY_CONTAINER_TOKENS = new Set([
 /** Reescrituras de frases (sobre texto ya normalizado) aplicadas igual a consultas y a nombres del menú. */
 const PHRASE_REWRITES: Array<[RegExp, string]> = [
   [
-    /(?<!\b(?:sin|no|without)\s+)\b(?:ceboll(?:a|as|ita|itas)\s+(?:asad(?:a|as)|dorad(?:a|as)|toread(?:a|as)|al\s+grill|cambray)|(?:grilled|roasted|charred)\s+onions?)\b/g,
+    /(?<!\b(?:sin|no|without)\s+)\b(?:ceboll(?:a|as|ita|itas)\s+(?:asad(?:a|as)|dorad(?:a|as)|toread(?:a|as)|guisad(?:a|as)|al\s+grill|cambray)|(?:grilled|roasted|charred)\s+onions?)\b/g,
     ` ${COURTESY_CEBOLLA_ASADA_TOKEN} `
   ],
   [
@@ -1171,7 +1171,8 @@ const PHRASE_REWRITES: Array<[RegExp, string]> = [
   // Pickled Jalapeños SOLO cuando el cliente dice explícitamente vinagre/curtidos/escabeche/pickled o hot/pickled carrots/zanahorias (v1.5.3 #13:37).
   [/\b(?:chiles?\s+(?:jalapenos?\s+)?(?:en\s+vinagre|curtidos?|en\s+escabeche)|jalapenos?\s+(?:en\s+vinagre|curtidos?|en\s+escabeche|pickled)|pickled\s+jalapenos?|(?:(?:extra|hot|spicy|pickled|jalapeno)\s+)*carrots?|zanahorias?(?:\s+(?:en\s+vinagre|curtidas?|picantes?|en\s+escabeche))?)\b/g, 'pickled jalapenos'],
   // "Chiles jalapeños" / "jalapeños" / "chiles toreados" / "chiles asados" = jalapeños asados que vienen JUNTO con la Cebolla Asada (cortesía $0.00), NUNCA Pickled Jalapeños.
-  [/\b(?:chiles?\s+(?:jalapenos?|toreados?|asados?)(?:\s+asados?)?|jalapenos?\s+(?:asados?|toreados?)|(?<!pickled\s)jalapenos?)\b(?!\s+(?:en\s+vinagre|curtid|en\s+escabeche|pickled))/g, 'cebolla asada'],
+  // v1.6.5: Emitir COURTESY_CEBOLLA_ASADA_TOKEN directo porque la regla de cebolla asada (L1054) ya corrió antes!
+  [/\b(?:chiles?\s+(?:jalapenos?|toreados?|asados?)(?:\s+asados?)?|jalapenos?\s+(?:asados?|toreados?)|(?:grilled|roasted)\s+jalapenos?|(?<!pickled\s)jalapenos?)\b(?!\s+(?:en\s+vinagre|curtid|en\s+escabeche|pickled))/g, ` ${COURTESY_CEBOLLA_ASADA_TOKEN} `],
   [/\b(?:chiles?\s+verdes?|picante\s+verde)\b/g, 'salsa verde'],
   [/\b(?:chiles?\s+roj[oa]s?|picante\s+roj[oa])\b/g, 'salsa roja'],
   [
