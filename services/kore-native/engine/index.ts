@@ -68,14 +68,254 @@ import {
 
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
-const SILENCE_NUDGE_MS = 18_000
+const SILENCE_NUDGE_MS = 15_000
 const SILENCE_NUDGE_FINAL_MS = 16_000
-const CART_IDLE_NUDGE_MS = 25_000
+const PENDING_NUDGE_MS = 10_000
+const PENDING_NUDGE_FINAL_MS = 14_000
+const PENDING_NUDGE_RETRY_MS = 6_000
+const CART_IDLE_NUDGE_MS = 14_000
+const CART_IDLE_NUDGE_SECOND_MS = 16_000
+const CART_IDLE_WAIT_MOMENT_MS = 20_000
+const CART_IDLE_RETRY_MS = 8_000
 const POST_CONFIRM_SUBORDER_WINDOW_MS = 35_000
 const POST_CONFIRM_EDIT_WINDOW_MS = 20_000
 const POST_CONFIRM_CAR2_ROLLOVER_MS = 18_000
 const MAX_CART_IDLE_DEFERRALS = 3
+const MAX_PENDING_NUDGE_DEFERRALS = 2
+const MAX_IDLE_NUDGES_PER_CAR = 6
 const STORE_HOURS_REFRESH_MS = 30 * 60_000
+
+const CUSTOMER_WAIT_MOMENT_RE =
+  /\b(?:un\s+momento|un\s+momentito|un\s+minuto|un\s+minutito|un\s+segundo|un\s+segundito|esp[eé]reme|d[eé]jame\s+ver|d[eé]jeme\s+ver|aguanta|hold\s+on|one\s+(?:moment|second|sec|minute)|give\s+me\s+a\s+(?:sec|second|moment|minute)|let\s+me\s+(?:check|see|ask)|just\s+a\s+(?:sec|second|moment))\b/i
+const KORE_DRINK_PROMPT_RE =
+  /\b(?:algo\s+(?:de|para)\s+tomar|alguna\s+bebida|anything\s+to\s+drink|something\s+to\s+drink|any\s+drinks)\b/i
+
+export interface SilenceIceBreakerContext {
+  lang: 'es' | 'en'
+  orderLinesCount: number
+  hasAnyDrinkLine: boolean
+  hasCustomerTurn: boolean
+  lastKoreText: string
+  lastCustomerText: string
+  pending: import('./types').PendingClarification | null
+  activeSubOrder?: number
+  nudgeStep: 1 | 2
+}
+
+export interface SilenceIceBreakerResult {
+  stage: 'pre_order' | 'empty_after_greeting' | 'wait_moment' | 'pending' | 'drink_prompt' | 'split_order' | 'cart_idle'
+  text: string
+  clipKey?: string
+  delayMs: number
+}
+
+function cleanDishHintForNudge(raw: string | undefined, isEn: boolean): string {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim()
+  if (!s || s.length > 36 || /^platillo$/i.test(s)) return isEn ? 'order' : 'orden'
+  const lower = s.toLowerCase()
+  if (isEn) return lower
+  return lower.replace(
+    /\b(burrito|taco|torta|quesadilla|mulita|sope|plato)\s+(asada|pastor|al pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|chicharr[oó]n|jam[oó]n)\b/i,
+    '$1 de $2'
+  )
+}
+
+/**
+ * Rompe-hielos contextual (v1.6.3): elige la frase y el tiempo exactos según la parte de la orden
+ * en la que se quedaron callados el cliente y Kora (saludo, "un momento", aclaración pendiente,
+ * pregunta de bebida, segunda orden o cierre).
+ */
+export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext): SilenceIceBreakerResult {
+  const isEn = ctx.lang === 'en'
+  const step = ctx.nudgeStep
+
+  if (ctx.pending) {
+    if (step === 2) {
+      return {
+        stage: 'pending',
+        text: isEn
+          ? "Can you still hear me? Whenever you're ready, just let me know so we can continue."
+          : '¿Me alcanza a escuchar? Cuando guste dígame para continuar con su orden.',
+        delayMs: PENDING_NUDGE_FINAL_MS,
+      }
+    }
+    const hint = cleanDishHintForNudge(ctx.pending.rawDishName, isEn)
+    const hasSpecificHint = hint !== 'orden' && hint !== 'order'
+    let text: string
+    switch (ctx.pending.kind) {
+      case 'tier':
+        text = isEn
+          ? hasSpecificHint
+            ? `Sorry, would you like your ${hint} Regular or Super?`
+            : 'Sorry, would you like that Regular or Super?'
+          : hasSpecificHint
+            ? `Disculpe, ¿entonces su ${hint} lo prefiere Regular o Super?`
+            : 'Disculpe, ¿entonces lo prefiere Regular o Super?'
+        break
+      case 'meat':
+        text = isEn
+          ? hasSpecificHint
+            ? `Sorry, which meat would you like for your ${hint}?`
+            : 'Sorry, which meat would you like?'
+          : hasSpecificHint
+            ? `Disculpe, ¿de qué carne le gustaría su ${hint}?`
+            : 'Disculpe, ¿de qué carne le gustaría?'
+        break
+      case 'meat_and_tier':
+        text = isEn
+          ? 'Sorry, which meat would you like, and Regular or Super?'
+          : 'Disculpe, ¿de qué carne le gustaría, y Regular o Super?'
+        break
+      case 'drink_size':
+        text = isEn
+          ? hasSpecificHint
+            ? `Sorry, would you like your ${hint} medium or large?`
+            : 'Sorry, would you like that drink medium or large?'
+          : hasSpecificHint
+            ? `Disculpe, ¿su ${hint} la prefiere mediana o grande?`
+            : 'Disculpe, ¿la bebida la prefiere mediana o grande?'
+        break
+      case 'drink_flavor':
+        text = isEn
+          ? 'Sorry, which flavor agua fresca would you like?'
+          : 'Disculpe, ¿de qué sabor le gustaría su agua fresca?'
+        break
+      case 'tortilla':
+        text = isEn
+          ? 'Sorry, corn or flour tortillas?'
+          : 'Disculpe, ¿con tortillas de maíz o de harina?'
+        break
+      case 'salsa_color':
+        text = isEn ? 'Sorry, green or red salsa?' : 'Disculpe, ¿salsa verde o salsa roja?'
+        break
+      case 'condiment_placement':
+        text = isEn
+          ? 'Sorry, would you like that inside or on the side?'
+          : 'Disculpe, ¿lo prefiere adentro o aparte?'
+        break
+      case 'coffee_condiments':
+      case 'coffee_type_and_condiments':
+        text = isEn
+          ? 'Sorry, how many creamers and sugars would you like?'
+          : 'Disculpe, ¿cuántas cremas y sobres de azúcar va a querer?'
+        break
+      case 'coffee_type':
+        text = isEn
+          ? 'Sorry, regular coffee or café de olla?'
+          : 'Disculpe, ¿café regular o café de olla?'
+        break
+      case 'breakfast_burrito':
+        text = isEn
+          ? 'Sorry, which breakfast burrito would you like?'
+          : 'Disculpe, ¿de qué le gustaría su burrito de desayuno?'
+        break
+      case 'dish_for_meat':
+        text = isEn
+          ? 'Sorry, would you like that meat in tacos, a burrito, a torta, or a quesadilla?'
+          : 'Disculpe, ¿en qué platillo le gustaría esa carne: tacos, burrito, torta o quesadilla?'
+        break
+      default:
+        text = isEn
+          ? 'Sorry, I missed that — could you repeat your choice please?'
+          : 'Disculpe, no le escuché bien — ¿me lo podría repetir por favor?'
+        break
+    }
+    return { stage: 'pending', text, delayMs: PENDING_NUDGE_MS }
+  }
+
+  if (ctx.lastCustomerText && CUSTOMER_WAIT_MOMENT_RE.test(ctx.lastCustomerText)) {
+    return {
+      stage: 'wait_moment',
+      text:
+        step === 1
+          ? isEn
+            ? "No rush at all, I'm right here whenever you're ready."
+            : 'Sin prisa, cuando esté listo aquí le escucho.'
+          : isEn
+            ? "Whenever you're ready, I'm still here to take your order."
+            : 'Cuando guste, aquí sigo pendiente para tomarle su orden.',
+      delayMs: step === 1 ? CART_IDLE_WAIT_MOMENT_MS : 18_000,
+    }
+  }
+
+  if (ctx.orderLinesCount === 0) {
+    if (!ctx.hasCustomerTurn) {
+      return step === 1
+        ? {
+            stage: 'pre_order',
+            text: 'Tómese su tiempo, cuando guste aquí le escucho.',
+            clipKey: 'silence_nudge_es',
+            delayMs: SILENCE_NUDGE_MS,
+          }
+        : {
+            stage: 'pre_order',
+            text: '¿Todavía está ahí? Cuando esté listo, dígame su orden por favor.',
+            clipKey: 'silence_nudge_final_es',
+            delayMs: SILENCE_NUDGE_FINAL_MS,
+          }
+    }
+    return {
+      stage: 'empty_after_greeting',
+      text:
+        step === 1
+          ? isEn
+            ? "Whenever you're ready, just let me know what you'd like to order."
+            : 'Cuando guste, dígame qué le gustaría ordenar.'
+          : isEn
+            ? "Are you still there? Whenever you're ready, go ahead with your order."
+            : '¿Todavía está ahí? Cuando esté listo, dígame su orden por favor.',
+      clipKey: step === 2 && !isEn ? 'silence_nudge_final_es' : undefined,
+      delayMs: step === 1 ? 16_000 : SILENCE_NUDGE_FINAL_MS,
+    }
+  }
+
+  if (!ctx.hasAnyDrinkLine && KORE_DRINK_PROMPT_RE.test(ctx.lastKoreText || '')) {
+    return {
+      stage: 'drink_prompt',
+      text:
+        step === 1
+          ? isEn
+            ? 'Would you like any drinks with that, or is just the food all right?'
+            : '¿Le gustaría alguna bebida para acompañar, o solo la comida está bien?'
+          : isEn
+            ? "Whenever you're ready, let me know if you'd like a drink or if that's everything for the window."
+            : 'Cuando guste dígame si agregamos bebida o si ya sería todo para mandarla a la ventanilla.',
+      delayMs: step === 1 ? CART_IDLE_NUDGE_MS : CART_IDLE_NUDGE_SECOND_MS,
+    }
+  }
+
+  if ((ctx.activeSubOrder ?? 1) > 1) {
+    return {
+      stage: 'split_order',
+      text:
+        step === 1
+          ? isEn
+            ? 'Still adding to your next order, or is that everything?'
+            : '¿Seguimos agregando a su siguiente orden, o ya sería todo?'
+          : isEn
+            ? "Whenever you're ready, let me know if you'd like anything else or if we can wrap up your orders."
+            : 'Cuando guste dígame si agregamos algo más o si ya cerramos sus órdenes.',
+      delayMs: step === 1 ? CART_IDLE_NUDGE_MS : CART_IDLE_NUDGE_SECOND_MS,
+    }
+  }
+
+  return step === 1
+    ? {
+        stage: 'cart_idle',
+        text: isEn
+          ? 'Would you like to add anything else, or is that everything?'
+          : '¿Le gustaría agregar algo más o sería todo?',
+        clipKey: isEn ? 'cart_idle_nudge_en' : 'cart_idle_nudge_es',
+        delayMs: CART_IDLE_NUDGE_MS,
+      }
+    : {
+        stage: 'cart_idle',
+        text: isEn
+          ? "Still there? Whenever you're ready, let me know if I can send your order to the window."
+          : '¿Todo bien con su orden? Cuando guste dígame si es todo para pasarle a la ventanilla.',
+        delayMs: CART_IDLE_NUDGE_SECOND_MS,
+      }
+}
 
 /**
  * Compuerta de horarios y festivos para Drive-Thru (v1.5.9).
@@ -376,8 +616,12 @@ export class KoreLaneRunner {
   private silenceNudgeCount = 0
   private silenceNudgeSkipRetries = 0
   private cartIdleNudgeSent = false
+  private cartIdleTurnCount = 0
+  private totalIdleNudgesThisCar = 0
   private cartIdleDeferrals = 0
   private pendingSilenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingNudgeCount = 0
+  private pendingNudgeDeferrals = 0
   private lastPendingNudgedAskedAtMs = 0
   private hardwareTakeover = false
   private carTakeoverLatchedUntilDeparture = false
@@ -657,11 +901,12 @@ export class KoreLaneRunner {
   }
 
   /**
-   * Recuperación anti-silencio en aclaración pendiente (v1.5.5, Orden #863):
-   * Si Kora preguntó Regular/Super, carne, tamaño o tortilla y pasan 10 s sin recibir respuesta
-   * (ej. ruido exterior o voz muy suave), re-pregunta amablemente UNA sola vez en lugar de quedar muda 30 s.
+   * Recuperación anti-silencio en aclaración pendiente (v1.6.3):
+   * - Si Kora preguntó Regular/Super, carne, tamaño, tortilla, etc., re-pregunta a los 10 s con contexto del platillo.
+   * - Si detecta ruido exterior justo a los 10 s, reintenta en 6 s (hasta 2×) en vez de morir en silencio como en f3007cfe.
+   * - Si aún sigue callado tras +14 s, lanza un único check amable "¿Me alcanza a escuchar?".
    */
-  private armPendingSilenceNudge(expectedEpoch: number): void {
+  private armPendingSilenceNudge(expectedEpoch: number, overrideDelayMs?: number): void {
     if (this.pendingSilenceNudgeTimer) {
       clearTimeout(this.pendingSilenceNudgeTimer)
       this.pendingSilenceNudgeTimer = null
@@ -671,7 +916,24 @@ export class KoreLaneRunner {
       return
     }
     const askedAt = pendingNow.askedAtMs
-    if (askedAt === this.lastPendingNudgedAskedAtMs) return
+    if (askedAt !== this.lastPendingNudgedAskedAtMs) {
+      this.lastPendingNudgedAskedAtMs = askedAt
+      this.pendingNudgeCount = 0
+      this.pendingNudgeDeferrals = 0
+    }
+    if (this.pendingNudgeCount >= 2) return
+    const nextStep: 1 | 2 = this.pendingNudgeCount === 0 ? 1 : 2
+    const iceBreaker = resolveContextualSilenceIceBreaker({
+      lang: this.brain.lang,
+      orderLinesCount: this.brain.order.lines.length,
+      hasAnyDrinkLine: false,
+      hasCustomerTurn: true,
+      lastKoreText: '',
+      lastCustomerText: '',
+      pending: pendingNow,
+      nudgeStep: nextStep,
+    })
+    const delayMs = overrideDelayMs ?? iceBreaker.delayMs
     this.pendingSilenceNudgeTimer = setTimeout(() => {
       this.pendingSilenceNudgeTimer = null
       const curPending = this.brain.pending
@@ -683,39 +945,29 @@ export class KoreLaneRunner {
         this.pendingClose ||
         !curPending ||
         curPending.askedAtMs !== askedAt ||
-        this.lastPendingNudgedAskedAtMs === askedAt ||
-        this.transcriber.isSpeechActiveRecently(2_500) ||
+        this.pendingNudgeCount >= 2 ||
         !this.voice
       ) {
         return
       }
-      this.lastPendingNudgedAskedAtMs = askedAt
-      const isEn = this.brain.lang === 'en'
-      const reprompt =
-        curPending.kind === 'tier'
-          ? isEn
-            ? 'Sorry, would you like that Regular or Super?'
-            : 'Disculpe, ¿entonces lo prefiere Regular o Super?'
-          : curPending.kind === 'meat'
-            ? isEn
-              ? 'Sorry, which meat would you like?'
-              : 'Disculpe, ¿de qué carne le gustaría?'
-            : curPending.kind === 'drink_size'
-              ? isEn
-                ? 'Sorry, would you like that medium or large?'
-                : 'Disculpe, ¿la prefiere mediana o grande?'
-              : curPending.kind === 'tortilla'
-                ? isEn
-                  ? 'Sorry, corn or flour tortillas?'
-                  : 'Disculpe, ¿con tortillas de maíz o de harina?'
-                : curPending.kind === 'salsa_color'
-                  ? isEn
-                    ? 'Sorry, green or red salsa?'
-                    : 'Disculpe, ¿salsa verde o salsa roja?'
-                  : isEn
-                    ? 'Sorry, I missed that — could you repeat your choice please?'
-                    : 'Disculpe, no le escuché bien — ¿me lo podría repetir por favor?'
-      log(`[Lane ${this.lane}] Pending silence recovery (10s, kind=${curPending.kind}) -> "${reprompt}"`)
+      if (this.transcriber.isSpeechActiveRecently(2_500)) {
+        if (this.pendingNudgeDeferrals < MAX_PENDING_NUDGE_DEFERRALS) {
+          this.pendingNudgeDeferrals += 1
+          log(
+            `[Lane ${this.lane}] Pending silence recovery deferred (speech detected) -> retrying in ${PENDING_NUDGE_RETRY_MS}ms (${this.pendingNudgeDeferrals}/${MAX_PENDING_NUDGE_DEFERRALS})`
+          )
+          this.armPendingSilenceNudge(expectedEpoch, PENDING_NUDGE_RETRY_MS)
+        } else {
+          log(`[Lane ${this.lane}] Pending silence recovery skipped — max defer retries reached`)
+        }
+        return
+      }
+      this.pendingNudgeDeferrals = 0
+      this.pendingNudgeCount += 1
+      const reprompt = iceBreaker.text
+      log(
+        `[Lane ${this.lane}] Pending silence recovery #${this.pendingNudgeCount} (${delayMs}ms, kind=${curPending.kind}) -> "${reprompt}"`
+      )
       this.processingQueue = this.processingQueue
         .then(async () => {
           if (
@@ -749,10 +1001,13 @@ export class KoreLaneRunner {
           if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
             this.clearSpeakingAndUnmute('pending_nudge_done')
             this.emitSnapshot('live')
+            if (this.pendingNudgeCount < 2 && this.brain.pending?.askedAtMs === askedAt) {
+              this.armPendingSilenceNudge(expectedEpoch)
+            }
           }
         })
         .catch(() => this.clearSpeakingAndUnmute('pending_nudge_err'))
-    }, 10_000)
+    }, delayMs)
   }
 
   private armSilenceNudge(expectedEpoch: number, overrideDelayMs?: number): void {
@@ -773,8 +1028,6 @@ export class KoreLaneRunner {
       }
       const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
       if (hasHumanTurn || this.brain.order.lines.length > 0) return
-      // Guardia anti-mutilación de Turno 1 (#728) + re-intento #1180: si hubo ruido/voz que Dual-Ear luego descarta,
-      // re-armar en 10 s (hasta 2 veces) en vez de dejar al cliente 67 s en silencio!
       if (this.transcriber.isSpeechActiveRecently(2_500)) {
         if (this.silenceNudgeSkipRetries < 2) {
           this.silenceNudgeSkipRetries += 1
@@ -790,11 +1043,17 @@ export class KoreLaneRunner {
       this.silenceNudgeSkipRetries = 0
       const nudgeNumber = ++this.silenceNudgeCount
       const isSecondPrompt = nudgeNumber === 1
-      const nudgeText = isSecondPrompt
-        ? 'Tómese su tiempo, cuando guste aquí le escucho.'
-        : '¿Todavía está ahí? Cuando esté listo, dígame su orden por favor.'
-      const nudgeClipKey = isSecondPrompt ? 'silence_nudge_es' : 'silence_nudge_final_es'
-      log(`[Lane ${this.lane}] Silence nudge #${nudgeNumber} (${nudgeNumber === 1 ? '2nd' : '3rd'} overall, after ${delayMs}ms) -> "${nudgeText}"`)
+      const ib = resolveContextualSilenceIceBreaker({
+        lang: 'es',
+        orderLinesCount: 0,
+        hasAnyDrinkLine: false,
+        hasCustomerTurn: false,
+        lastKoreText: '',
+        lastCustomerText: '',
+        pending: null,
+        nudgeStep: isSecondPrompt ? 1 : 2,
+      })
+      log(`[Lane ${this.lane}] Silence nudge #${nudgeNumber} (${nudgeNumber === 1 ? '2nd' : '3rd'} overall, after ${delayMs}ms) -> "${ib.text}"`)
       this.processingQueue = this.processingQueue
         .then(async () => {
           if (
@@ -807,18 +1066,18 @@ export class KoreLaneRunner {
             return
           }
           const uttId = this.nextUtteranceId(isSecondPrompt ? 'nudge' : 'nudge-final')
-          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(nudgeText))
+          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(ib.text))
           this.brain.history.push({
             id: `k-nudge-${Date.now()}`,
             role: 'kore',
-            text: nudgeText,
+            text: ib.text,
             final: true,
             at: new Date().toISOString(),
             lang: 'es',
           })
           this.emitSnapshot('live')
-          const sp = await this.voice.speak(this.lane, nudgeText, {
-            clipKey: nudgeClipKey,
+          const sp = await this.voice.speak(this.lane, ib.text, {
+            clipKey: ib.clipKey,
             utteranceId: uttId,
             lang: 'es',
           })
@@ -826,19 +1085,9 @@ export class KoreLaneRunner {
           if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
             this.clearSpeakingAndUnmute('nudge_done')
             this.emitSnapshot('live')
-          } else if (isSecondPrompt) {
-            await this.waitForCurrentPlaybackDrain(8_000)
-          }
-          // #1088: Tras la 2ª llamada (nudge #1), programar una 3ª ocasión (+22 s) si el cliente sigue en silencio.
-          if (
-            isSecondPrompt &&
-            this.sessionActive &&
-            this.sessionEpoch === expectedEpoch &&
-            !this.isCashierTakeoverActive() &&
-            !this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') &&
-            this.brain.order.lines.length === 0
-          ) {
-            this.armSilenceNudge(expectedEpoch)
+            if (isSecondPrompt && !this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')) {
+              this.armSilenceNudge(expectedEpoch)
+            }
           }
         })
         .catch(() => this.clearSpeakingAndUnmute('nudge_err'))
@@ -846,21 +1095,49 @@ export class KoreLaneRunner {
   }
 
   /**
-   * Fix Orden #1190 (v1.5.7): tras "¿Algo más?" con artículos en el carrito y sin pregunta pendiente,
-   * si el cliente guarda silencio 25 s, preguntar 1 sola vez si desea agregar algo más o sería todo.
+   * Rompe-hielos contextual (v1.6.3):
+   * - Cubre saludo sin pedido (`empty_after_greeting`, ej. "Good morning."), `"un momento"`,
+   *   pregunta de bebidas (`487c6918`), órdenes separadas y cierre (`7823c601`).
+   * - Reinicia por cada nuevo turno del cliente (tope `MAX_IDLE_NUDGES_PER_CAR = 6` por auto).
+   * - Siempre cuenta silencio REAL a partir de `playback_done`.
    */
-  private armCartIdleNudge(expectedEpoch: number): void {
+  private armCartIdleNudge(expectedEpoch: number, overrideDelayMs?: number): void {
     this.clearSilenceNudge()
     if (
-      this.cartIdleNudgeSent ||
+      this.cartIdleTurnCount >= 2 ||
+      this.totalIdleNudgesThisCar >= MAX_IDLE_NUDGES_PER_CAR ||
       this.cfg.mode !== 'live' ||
       !this.voice ||
       this.orderConfirmedAwaitingDeparture ||
-      this.brain.order.lines.length === 0 ||
+      this.pendingClose ||
       this.brain.pending
     ) {
       return
     }
+    const hasCustomerTurn = this.brain.history.some((h) => h.role === 'customer')
+    if (!hasCustomerTurn && this.brain.order.lines.length === 0) return
+
+    const lastKoreText = [...this.brain.history].reverse().find((h) => h.role === 'kore')?.text || ''
+    const lastCustomerText = [...this.brain.history].reverse().find((h) => h.role === 'customer')?.text || ''
+    const hasAnyDrinkLine = this.brain.order.lines.some((l) =>
+      /\b(?:horchata|jamaica|tamarindo|pina|piña|melon|sandia|fresa|limon|agua|coke|coca|sprite|fanta|champurrado|coffee|cafe|café|tea|drink|soda|bottle|jarrito|bottled)\b/i.test(
+        `${l.name} ${l.category || ''}`
+      )
+    )
+    const maxSubOrder = this.brain.order.lines.reduce((m, l) => Math.max(m, l.subOrder ?? 1), 1)
+    const nextStep: 1 | 2 = this.cartIdleTurnCount === 0 ? 1 : 2
+    const ib = resolveContextualSilenceIceBreaker({
+      lang: this.brain.lang,
+      orderLinesCount: this.brain.order.lines.length,
+      hasAnyDrinkLine,
+      hasCustomerTurn,
+      lastKoreText,
+      lastCustomerText,
+      pending: null,
+      activeSubOrder: maxSubOrder,
+      nudgeStep: nextStep,
+    })
+    const delayMs = overrideDelayMs ?? ib.delayMs
     this.silenceNudgeTimer = setTimeout(() => {
       this.silenceNudgeTimer = null
       if (
@@ -868,9 +1145,10 @@ export class KoreLaneRunner {
         this.sessionEpoch !== expectedEpoch ||
         this.isCashierTakeoverActive() ||
         this.koreSpeaking ||
-        this.cartIdleNudgeSent ||
+        this.cartIdleTurnCount >= 2 ||
+        this.totalIdleNudgesThisCar >= MAX_IDLE_NUDGES_PER_CAR ||
         this.orderConfirmedAwaitingDeparture ||
-        this.brain.order.lines.length === 0 ||
+        this.pendingClose ||
         this.brain.pending
       ) {
         return
@@ -879,45 +1157,45 @@ export class KoreLaneRunner {
         if (this.cartIdleDeferrals < MAX_CART_IDLE_DEFERRALS) {
           this.cartIdleDeferrals += 1
           log(
-            `[Lane ${this.lane}] Cart idle nudge deferred (speech detected) -> retrying (${this.cartIdleDeferrals}/${MAX_CART_IDLE_DEFERRALS})`
+            `[Lane ${this.lane}] Contextual ice-breaker (${ib.stage}) deferred (speech detected) -> retrying in ${CART_IDLE_RETRY_MS}ms (${this.cartIdleDeferrals}/${MAX_CART_IDLE_DEFERRALS})`
           )
-          this.armCartIdleNudge(expectedEpoch)
+          this.armCartIdleNudge(expectedEpoch, CART_IDLE_RETRY_MS)
         } else {
-          log(`[Lane ${this.lane}] Cart idle nudge skipped — max defer retries (${MAX_CART_IDLE_DEFERRALS}) reached`)
+          log(`[Lane ${this.lane}] Contextual ice-breaker skipped — max defer retries (${MAX_CART_IDLE_DEFERRALS}) reached`)
         }
         return
       }
       this.cartIdleDeferrals = 0
-      this.cartIdleNudgeSent = true
-      const isEn = this.brain.lang === 'en'
-      const text = isEn
-        ? 'Would you like to add anything else, or is that everything?'
-        : '¿Le gustaría agregar algo más o sería todo?'
-      const clipKey = isEn ? 'cart_idle_nudge_en' : 'cart_idle_nudge_es'
-      log(`[Lane ${this.lane}] Cart idle recovery (25s) -> "${text}"`)
+      this.cartIdleTurnCount += 1
+      this.totalIdleNudgesThisCar += 1
+      this.cartIdleNudgeSent = this.cartIdleTurnCount >= 2
+      log(`[Lane ${this.lane}] Contextual ice-breaker #${this.cartIdleTurnCount} (${ib.stage}, ${delayMs}ms) -> "${ib.text}"`)
       this.processingQueue = this.processingQueue
         .then(async () => {
           if (
             !this.sessionActive ||
             this.sessionEpoch !== expectedEpoch ||
             this.isCashierTakeoverActive() ||
+            this.koreSpeaking ||
+            this.transcriber.isSpeechActiveRecently(2_500) ||
+            this.brain.pending ||
             !this.voice
           ) {
             return
           }
-          const uttId = this.nextUtteranceId('cart-idle')
-          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(text))
+          const uttId = this.nextUtteranceId(`idle-${ib.stage}`)
+          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(ib.text))
           this.brain.history.push({
             id: `k-cidle-${Date.now()}`,
             role: 'kore',
-            text,
+            text: ib.text,
             final: true,
             at: new Date().toISOString(),
             lang: this.brain.lang,
           })
           this.emitSnapshot('live')
-          const sp = await this.voice.speak(this.lane, text, {
-            clipKey,
+          const sp = await this.voice.speak(this.lane, ib.text, {
+            clipKey: ib.clipKey,
             utteranceId: uttId,
             lang: this.brain.lang,
           })
@@ -925,10 +1203,13 @@ export class KoreLaneRunner {
           if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
             this.clearSpeakingAndUnmute('cart_idle_done')
             this.emitSnapshot('live')
+            if (this.cartIdleTurnCount < 2 && this.totalIdleNudgesThisCar < MAX_IDLE_NUDGES_PER_CAR) {
+              this.armCartIdleNudge(expectedEpoch)
+            }
           }
         })
         .catch(() => this.clearSpeakingAndUnmute('cart_idle_err'))
-    }, CART_IDLE_NUDGE_MS)
+    }, delayMs)
   }
 
   private cancelPendingClose(): void {
@@ -1176,8 +1457,22 @@ export class KoreLaneRunner {
     this.clearSpeakingAndUnmute(`playback_done:${ev.utteranceId}`)
     this.emitSnapshot()
     this.maybeScheduleDeferredClose(this.sessionEpoch, ev.utteranceId)
-    if (this.sessionActive && !this.pendingClose && this.brain.pending && !this.isCashierTakeoverActive()) {
-      this.armPendingSilenceNudge(this.sessionEpoch)
+    if (
+      this.sessionActive &&
+      !this.pendingClose &&
+      !this.orderConfirmedAwaitingDeparture &&
+      !this.isCashierTakeoverActive()
+    ) {
+      if (this.brain.pending) {
+        this.armPendingSilenceNudge(this.sessionEpoch)
+      } else if (
+        !this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') &&
+        this.brain.order.lines.length === 0
+      ) {
+        this.armSilenceNudge(this.sessionEpoch)
+      } else {
+        this.armCartIdleNudge(this.sessionEpoch)
+      }
     }
   }
 
@@ -1200,7 +1495,11 @@ export class KoreLaneRunner {
     this.silenceNudgeCount = 0
     this.silenceNudgeSkipRetries = 0
     this.cartIdleNudgeSent = false
+    this.cartIdleTurnCount = 0
+    this.totalIdleNudgesThisCar = 0
     this.cartIdleDeferrals = 0
+    this.pendingNudgeCount = 0
+    this.pendingNudgeDeferrals = 0
     this.lastPendingNudgedAskedAtMs = 0
     this.cancelPendingClose()
     const myEpoch = ++this.sessionEpoch
@@ -1299,8 +1598,8 @@ export class KoreLaneRunner {
       if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
         this.clearSpeakingAndUnmute('greeting_no_audio_or_cancelled')
         this.emitSnapshot('live')
+        this.armSilenceNudge(expectedEpoch)
       }
-      this.armSilenceNudge(expectedEpoch)
     } catch (e: unknown) {
       log(`[Lane ${this.lane}] Greeting speak error: ${e instanceof Error ? e.message : String(e)}`)
       this.clearSpeakingAndUnmute('greeting_error')
@@ -1344,6 +1643,10 @@ export class KoreLaneRunner {
       return
     }
     log(`[Lane ${this.lane}] CUSTOMER (${langHint || '?'}): "${text}"`)
+    this.clearSilenceNudge()
+    this.cartIdleTurnCount = 0
+    this.cartIdleNudgeSent = false
+    this.cartIdleDeferrals = 0
 
     const res = await this.brain.processCustomerTurn(text, langHint)
     if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
@@ -1356,7 +1659,7 @@ export class KoreLaneRunner {
       )
       if (this.brain.pending) {
         this.armPendingSilenceNudge(turnEpoch)
-      } else if (this.brain.order.lines.length > 0 && !this.orderConfirmedAwaitingDeparture && !this.cartIdleNudgeSent) {
+      } else if (!this.orderConfirmedAwaitingDeparture) {
         this.armCartIdleNudge(turnEpoch)
       }
       return
@@ -1439,13 +1742,15 @@ export class KoreLaneRunner {
       }
     } else if (
       this.sessionEpoch === turnEpoch &&
+      !waitingForSpeakerDrain &&
       !this.isCashierTakeoverActive() &&
-      !this.orderConfirmedAwaitingDeparture &&
-      this.brain.order.lines.length > 0 &&
-      !this.brain.pending &&
-      !this.cartIdleNudgeSent
+      !this.orderConfirmedAwaitingDeparture
     ) {
-      this.armCartIdleNudge(turnEpoch)
+      if (this.brain.pending) {
+        this.armPendingSilenceNudge(turnEpoch)
+      } else {
+        this.armCartIdleNudge(turnEpoch)
+      }
     }
   }
 
@@ -1480,7 +1785,11 @@ export class KoreLaneRunner {
     this.silenceNudgeCount = 0
     this.silenceNudgeSkipRetries = 0
     this.cartIdleNudgeSent = false
+    this.cartIdleTurnCount = 0
+    this.totalIdleNudgesThisCar = 0
     this.cartIdleDeferrals = 0
+    this.pendingNudgeCount = 0
+    this.pendingNudgeDeferrals = 0
     this.lastPendingNudgedAskedAtMs = 0
     this.orderConfirmedAwaitingDeparture = false
     this.orderConfirmedAtMs = 0
@@ -1527,6 +1836,11 @@ export class KoreLaneRunner {
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
     this.lastPendingNudgedAskedAtMs = 0
+    this.pendingNudgeCount = 0
+    this.pendingNudgeDeferrals = 0
+    this.cartIdleTurnCount = 0
+    this.totalIdleNudgesThisCar = 0
+    this.cartIdleNudgeSent = false
     this.cartIdleDeferrals = 0
     this.clearSilenceNudge()
     this.cancelPendingClose()
