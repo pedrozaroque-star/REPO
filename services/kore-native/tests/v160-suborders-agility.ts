@@ -457,6 +457,228 @@ async function main() {
     assert.doesNotMatch(src, /args\.notes = appendNoteUnique\(args\.notes, `\[Orden/)
   })
 
+  // ─── v1.6.1 Bug real 514af61e (08:42 PT): "de harina" sobre Burrito / Taco / Sope / Plato / Huevos Rancheros ───
+  await test('514af61e-burrito-huevos-mexicana-champurrado-de-harina-0ms', async () => {
+    brain.resetForNewCar(tueNow)
+    brain.order = applyKoreTool(brain.order, brain.menu, 'add_item', {
+      item_name: 'Burrito Huevos Mexicana',
+      quantity: 1,
+    }).state
+    brain.order = applyKoreTool(brain.order, brain.menu, 'add_item', {
+      item_name: 'Champurrado',
+      quantity: 3,
+    }).state
+    const r = await brain.processCustomerTurn('de harina')
+    assert.equal(r.usedFastPath, true)
+    assert.equal(brain.pending, null)
+    assert.match(r.replyText, /burritos ya van en tortilla de harina/i)
+    assert.doesNotMatch(r.replyText, /ma[ií]z o de harina/i)
+  })
+
+  await test('514af61e-burrito-asada-harina-y-maiz-0ms', async () => {
+    brain.resetForNewCar(tueNow)
+    await brain.processCustomerTurn('un burrito de asada')
+    await brain.processCustomerTurn('regular')
+    const rFlour = await brain.processCustomerTurn('de harina')
+    assert.equal(rFlour.usedFastPath, true)
+    assert.equal(brain.pending, null)
+    assert.match(rFlour.replyText, /burritos ya van en tortilla de harina/i)
+
+    const rCorn = await brain.processCustomerTurn('de maíz')
+    assert.equal(rCorn.usedFastPath, true)
+    assert.equal(brain.pending, null)
+    assert.match(rCorn.replyText, /solo se preparan en tortilla de harina/i)
+
+    // English mirror
+    brain.resetForNewCar(tueNow)
+    await brain.processCustomerTurn('Can I get a regular asada burrito, please?')
+    const rEn = await brain.processCustomerTurn('flour')
+    assert.equal(rEn.usedFastPath, true)
+    assert.equal(brain.pending, null)
+    assert.match(rEn.replyText, /burritos already come in a flour tortilla/i)
+  })
+
+  await test('514af61e-buildSafeReplyFromToolError-real-modifierGroups', () => {
+    const callErr = (
+      code: string,
+      msg: string,
+      rawItem: string,
+      args: Record<string, unknown>,
+      customerText: string
+    ) =>
+      (
+        brain as unknown as {
+          buildSafeReplyFromToolError: (
+            c: string,
+            m: string,
+            r: string,
+            a: Record<string, unknown>,
+            t: string
+          ) => string
+        }
+      ).buildSafeReplyFromToolError(code, msg, rawItem, args, customerText)
+
+    // Burrito Huevos Mexicana (update_item with rawItem='') + invalid_modifiers "Flour Tortilla"
+    brain.resetForNewCar(tueNow)
+    brain.order = applyKoreTool(brain.order, brain.menu, 'add_item', {
+      item_name: 'Burrito Huevos Mexicana',
+      quantity: 1,
+    }).state
+    const rBurr = callErr(
+      'invalid_modifiers',
+      'Modifier "Flour Tortilla" is not available on this item.',
+      '',
+      { line_id: 'L1', add_modifiers: ['Flour Tortilla'] },
+      'de harina'
+    )
+    assert.equal(brain.pending, null)
+    assert.match(rBurr, /burritos ya van en tortilla de harina/i)
+    assert.doesNotMatch(rBurr, /ma[ií]z o de harina/i)
+
+    // Taco Asada + flour
+    brain.resetForNewCar(tueNow)
+    brain.order = applyKoreTool(brain.order, brain.menu, 'add_item', { item_name: 'Taco Asada', quantity: 2 }).state
+    const rTaco = callErr(
+      'invalid_modifiers',
+      'Modifier "Flour Tortilla" is not valid.',
+      '',
+      { line_id: 'L1' },
+      'de harina'
+    )
+    assert.equal(brain.pending, null)
+    assert.match(rTaco, /tacos solo van en tortilla de ma[ií]z/i)
+
+    // Sope Asada + flour
+    brain.resetForNewCar(tueNow)
+    brain.order = applyKoreTool(brain.order, brain.menu, 'add_item', { item_name: 'Sope Asada', quantity: 1 }).state
+    const rSope = callErr(
+      'invalid_modifiers',
+      'Modifier "Flour Tortilla" is not valid.',
+      '',
+      { line_id: 'L1' },
+      'de harina'
+    )
+    assert.equal(brain.pending, null)
+    assert.match(rSope, /sopes solo van en masa de ma[ií]z/i)
+
+    // Plato Asada WITHOUT tortilla yet -> DOES ask Corn or Flour with real lineId='L1'
+    brain.resetForNewCar(tueNow)
+    const rawPlato = applyKoreTool(brain.order, brain.menu, 'add_item', {
+      item_name: 'Plato Asada',
+      quantity: 1,
+    })
+    assert.equal(rawPlato.result.ok, false)
+    // Put a synthetic unsatisfied Plato line to simulate incomplete_order_items on an existing Plato line
+    brain.order = {
+      ...brain.order,
+      lines: [
+        {
+          lineId: 'L1',
+          itemGuid: brain.menu.find((m) => m.name === 'Plato Asada')!.guid,
+          name: 'Plato Asada',
+          category: 'Platos',
+          quantity: 1,
+          basePrice: 13.99,
+          basePriceCents: 1399,
+          unitPrice: 13.99,
+          unitPriceCents: 1399,
+          modifiers: [],
+          lineTotal: 13.99,
+          lineTotalCents: 1399,
+        },
+      ],
+    }
+    const rPlatoAsk = callErr(
+      'incomplete_order_items',
+      'Missing tortilla choice (corn or flour) for Plato Asada.',
+      '',
+      {},
+      ''
+    )
+    assert.equal(brain.pending?.kind, 'tortilla')
+    assert.equal(brain.pending?.rawDishName, 'Plato Asada')
+    assert.equal(brain.pending?.lineId, 'L1')
+    assert.match(rPlatoAsk, /ma[ií]z o de harina/i)
+
+    // Plato Asada WITH Corn Tortilla ALREADY satisfied -> must NOT re-ask tortillas!
+    brain.resetForNewCar(tueNow)
+    const platoDoneOut = applyKoreTool(brain.order, brain.menu, 'add_item', {
+      item_name: 'Plato Asada',
+      quantity: 1,
+      modifiers: ['Corn Tortilla'],
+    })
+    assert.equal(platoDoneOut.result.ok, true)
+    brain.order = platoDoneOut.state
+    const rPlatoDone = callErr(
+      'invalid_modifiers',
+      'Invalid modifier "extra tortilla" on Plato Asada.',
+      '',
+      { line_id: 'L1' },
+      'de maíz'
+    )
+    assert.equal(brain.pending, null)
+    assert.doesNotMatch(rPlatoDone, /ma[ií]z o de harina/i)
+
+    // Stale pending='tortilla' on a Burrito inside pending-resolver MUST clear pending safely
+    brain.resetForNewCar(tueNow)
+    brain.order = applyKoreTool(brain.order, brain.menu, 'add_item', {
+      item_name: 'Burrito Huevos Mexicana',
+      quantity: 1,
+    }).state
+    brain.pending = {
+      kind: 'tortilla',
+      rawDishName: 'Burrito Huevos Mexicana',
+      quantity: 1,
+      lineId: 'L1',
+      askedAtMs: Date.now(),
+    }
+  })
+
+  await test('514af61e-plato-y-huevos-rancheros-aplican-tortilla-maiz-0ms', async () => {
+    brain.resetForNewCar(tueNow)
+    const platoItem = brain.menu.find((m) => m.name === 'Plato Asada')!
+    brain.order = {
+      ...brain.order,
+      lines: [
+        {
+          lineId: 'L1',
+          itemGuid: platoItem.guid,
+          name: platoItem.name,
+          category: platoItem.category,
+          quantity: 1,
+          basePrice: platoItem.price,
+          basePriceCents: Math.round(platoItem.price * 100),
+          unitPrice: platoItem.price,
+          unitPriceCents: Math.round(platoItem.price * 100),
+          modifiers: [],
+          lineTotal: platoItem.price,
+          lineTotalCents: Math.round(platoItem.price * 100),
+        },
+      ],
+    }
+    const rP = await brain.processCustomerTurn('de maíz')
+    assert.equal(rP.usedFastPath, true)
+    assert.ok(rP.order.lines[0].modifiers.some((m) => m.name === 'Corn Tortilla'))
+
+    // Stale pending='tortilla' on Burrito cleared cleanly via pending-resolver
+    brain.resetForNewCar(tueNow)
+    brain.order = applyKoreTool(brain.order, brain.menu, 'add_item', {
+      item_name: 'Burrito Huevos Mexicana',
+      quantity: 1,
+    }).state
+    brain.pending = {
+      kind: 'tortilla',
+      rawDishName: 'Burrito Huevos Mexicana',
+      quantity: 1,
+      lineId: 'L1',
+      askedAtMs: Date.now(),
+    }
+    const rGuard = await brain.processCustomerTurn('de harina')
+    assert.equal(brain.pending, null)
+    assert.match(rGuard.replyText, /burritos ya van en tortilla de harina/i)
+    assert.ok(rGuard.toolsExecuted.includes('guard:tortilla_pending_on_burrito'))
+  })
+
   console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`)
   if (failed > 0) process.exit(1)
 }

@@ -68,6 +68,7 @@ export interface PendingResolverCtx {
   buildToolOpts(latestCustomerText: string): KoreToolOptions
   guardItemArgs(rawItem: string, qty: number, modifiers: string[], lineId?: string): string | null
   itemHasSuperCounterpart(rawName: string): boolean
+  itemHasTortillaChoiceGroup(itemName: string): boolean
   recordTierPreferenceIfMeat(itemName: string): void
   buildConsolidatedConfirmScript(askedTotal: boolean): string
   nextAck(lang: KoreLang): string
@@ -668,6 +669,47 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               ? 'Flour Tortilla'
               : null
       if (mod) {
+        // Fix v1.6.1 (514af61e): defensa adicional si un pending='tortilla' heredado apuntaba a un Burrito/Taco/Sope sin grupo Tortillas
+        const targetDishName = p.lineId
+          ? ctx.order.lines.find((l) => l.lineId === p.lineId)?.name || p.rawDishName
+          : p.rawDishName
+        if (!ctx.itemHasTortillaChoiceGroup(targetDishName)) {
+          ctx.pending = null
+          const isBurrito = /\bburrito\b/i.test(targetDishName)
+          const isSope = /\bsope\b/i.test(targetDishName)
+          const isTaco = /^taco\b/i.test(targetDishName.trim()) && !/^taco\s+plate\b/i.test(targetDishName.trim())
+          if (isBurrito) {
+            toolsExecuted.push('guard:tortilla_pending_on_burrito')
+            return {
+              reply: wantsCorn && !wantsFlour
+                ? ctx.lang === 'en'
+                  ? 'Sorry, our burritos only come in a flour tortilla. Anything else?'
+                  : 'Disculpe, nuestros burritos solo se preparan en tortilla de harina. ¿Algo más?'
+                : ctx.lang === 'en'
+                  ? 'Yes, our burritos already come in a flour tortilla. Anything else?'
+                  : 'Sí, los burritos ya van en tortilla de harina. ¿Algo más?',
+            }
+          }
+          if (isTaco || isSope) {
+            toolsExecuted.push('guard:tortilla_pending_on_corn_only')
+            const itemEs = isSope ? 'sopes' : 'tacos'
+            const itemEn = isSope ? 'sopes' : 'tacos'
+            return {
+              reply: wantsFlour && !wantsCorn
+                ? ctx.lang === 'en'
+                  ? `Sorry, our ${itemEn} only come on corn ${isSope ? 'masa' : 'tortillas'}. Anything else?`
+                  : `Disculpe, nuestros ${itemEs} solo van en ${isSope ? 'masa de maíz' : 'tortilla de maíz'}. ¿Algo más?`
+                : ctx.lang === 'en'
+                  ? `Yes, our ${itemEn} already come on corn ${isSope ? 'masa' : 'tortillas'}. Anything else?`
+                  : `Sí, los ${itemEs} ya van en ${isSope ? 'masa de maíz' : 'tortilla de maíz'}. ¿Algo más?`,
+            }
+          }
+          return {
+            reply: ctx.lang === 'en'
+              ? 'Which item did you mean for the tortillas?'
+              : '¿Para qué platillo me indicaba las tortillas?',
+          }
+        }
         const out = p.lineId
           ? applyKoreTool(
               ctx.order,

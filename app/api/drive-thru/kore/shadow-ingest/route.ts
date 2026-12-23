@@ -37,10 +37,13 @@
  *   cotización de drivers híbridos con ítems propios, detección `multiCarMerged` y captura de acompañantes).
  * - Blindaje `server-db-protection.md` (2026-12-15): caché RAM single-flight de 5 min en `resolveStoreByCode`,
  *   backoff con jitter ante `429/502/503/504` en el pool Gemini, y sanitización de errores internos en respuestas `500`/`502`.
- * - Interruptor de ahorro Gemini (2026-12-22): pausado por defecto (`DT_SHADOW_INGEST_ENABLED !== 'true'`) para eliminar
- *   el consumo de ~9–11 h/día de audio en `gemini-4-hydrogen` (~$20+/día). Cuando está pausado devuelve `HTTP 200`
- *   `{ ok: true, skipped: true, paused: true, reason: 'shadow_ingest_paused' }` (cero reintentos infinitos en la Mini PC,
- *   cero llamadas a Gemini y cero subidas nuevas a Storage). Para reactivar al entrenar otra tienda, fijar `DT_SHADOW_INGEST_ENABLED=true`.
+ * - Interruptor de ahorro Gemini (2026-12-22 / actualizado 2026-12-23 — Opción A): la transcripción Gemini 4 está
+ *   pausada por defecto (`DT_SHADOW_INGEST_ENABLED !== 'true'`) para eliminar ~$20+/día de consumo en `gemini-4-hydrogen`.
+ *   Mientras Gemini esté pausado, `isShadowArchiveWavOnlyEnabled()` (`DT_SHADOW_ARCHIVE_WAV_ONLY !== 'false'`, activo por defecto)
+ *   archiva **únicamente el archivo `.wav`** en `order-ready-tts/dt-training/...` (`$0` Gemini, cero filas en `dt_kore_sim_sessions`,
+ *   soportando los 3 modos: `upload-url`, `ingest-from-storage` sin borrar el WAV, y `POST audio/wav` directo) para que la
+ *   Bóveda de Audios (`/drive-thru?tab=audios`) muestre todas las grabaciones reales del día emparejadas con la sesión Kore en vivo.
+ *   Para pausa total (ni Gemini ni Storage), fijar `DT_SHADOW_ARCHIVE_WAV_ONLY=false`. Para reactivar Gemini, `DT_SHADOW_INGEST_ENABLED=true`.
  * - TEG-KoreNative v1.5.9 (2026-12-23): `computeKoreTotals` aplica `Taco Tuesday` (`applyTacoTuesday: true`, anclado a
  *   `startedAt`) y guarda `discountCents` + `promoApplied: 'Taco Tuesday'` en `order_json` cuando `discountCents > 0`.
  */
@@ -72,6 +75,10 @@ const MAX_DIRECT_STORAGE_AUDIO_BYTES = 19_000_000
 /** Pausado por defecto para proteger saldo Gemini (~$20+/día en audio crudo). Reactivar con DT_SHADOW_INGEST_ENABLED=true. */
 function isShadowIngestEnabled(): boolean {
   return String(process.env.DT_SHADOW_INGEST_ENABLED || '').trim().toLowerCase() === 'true'
+}
+/** Opción A ($0 Gemini): con Gemini pausado, archivar solo el `.wav` en Storage para la Bóveda de Audios (default true; 'false' apaga todo). */
+function isShadowArchiveWavOnlyEnabled(): boolean {
+  return String(process.env.DT_SHADOW_ARCHIVE_WAV_ONLY || '').trim().toLowerCase() !== 'false'
 }
 const TRANSCRIBE_MODELS = [
   'gemini-4-hydrogen',
@@ -348,21 +355,129 @@ export async function POST(request: Request) {
     const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.min(300, Math.round(rawDur)) : 15
 
     const teMode = (request.headers.get('x-teg-mode') || '').trim().toLowerCase()
-    const directDayYmd = getLaDateYmd(rawStartedAt ? new Date(rawStartedAt) : new Date())
+    const parsedDirectStart = rawStartedAt ? new Date(rawStartedAt) : new Date()
+    const safeDirectStart = Number.isFinite(parsedDirectStart.getTime()) ? parsedDirectStart : new Date()
+    const directDayYmd = getLaDateYmd(safeDirectStart)
     const directStoragePath = `dt-training/${storeCode}/${directDayYmd}/${clipName}`
 
-    // Candado de ahorro Gemini: si shadow-ingest está pausado (default), devolver HTTP 200 skipped:true ANTES de leer buffer (cero Gemini, cero Storage, cero reintentos)
+    // Candado de ahorro Gemini: si shadow-ingest está pausado (default):
+    // - Opción A (`DT_SHADOW_ARCHIVE_WAV_ONLY !== 'false'`): archivar solo el `.wav` en Storage ($0 Gemini, cero DB)
+    //   para que la Bóveda de Audios (`/drive-thru?tab=audios`) siga mostrando todos los audios reales del día.
+    // - Si `DT_SHADOW_ARCHIVE_WAV_ONLY === 'false'`: pausa total (cero Gemini, cero Storage).
     if (!isShadowIngestEnabled()) {
+      if (!isShadowArchiveWavOnlyEnabled()) {
+        if (teMode === 'ingest-from-storage') {
+          await supabaseAdmin.storage.from('order-ready-tts').remove([directStoragePath]).catch(() => null)
+        }
+        return NextResponse.json({
+          ok: true,
+          skipped: true,
+          paused: true,
+          reason: 'shadow_ingest_paused',
+          audioUploaded: false,
+          audioStoragePath: null,
+        })
+      }
+
+      if (teMode === 'upload-url') {
+        const { data: signed, error: signErr } = await supabaseAdmin.storage
+          .from('order-ready-tts')
+          .createSignedUploadUrl(directStoragePath, { upsert: true })
+        if (signErr || !signed?.signedUrl) {
+          return NextResponse.json({ ok: false, error: signErr?.message || 'SIGN_FAILED' }, { status: 500 })
+        }
+        return NextResponse.json({
+          ok: true,
+          uploadUrl: signed.signedUrl,
+          audioStoragePath: directStoragePath,
+          archiveOnly: true,
+          geminiSkipped: true,
+        })
+      }
+
       if (teMode === 'ingest-from-storage') {
-        await supabaseAdmin.storage.from('order-ready-tts').remove([directStoragePath]).catch(() => null)
+        // Verificar metadata ligera sin descargar hasta 19 MB por Vercel ni borrar el WAV ya subido.
+        const folderPath = `dt-training/${storeCode}/${directDayYmd}`
+        const { data: listed, error: listErr } = await supabaseAdmin.storage
+          .from('order-ready-tts')
+          .list(folderPath, { limit: 10, search: clipName })
+        if (!listErr && Array.isArray(listed)) {
+          const match = listed.find((f) => f?.name === clipName)
+          if (!match) {
+            return NextResponse.json({ ok: false, error: 'NOT_FOUND_IN_STORAGE' }, { status: 404 })
+          }
+          const sizeBytes = Number((match.metadata as { size?: unknown } | null)?.size)
+          if (Number.isFinite(sizeBytes) && sizeBytes >= 0 && sizeBytes < 4096) {
+            await supabaseAdmin.storage.from('order-ready-tts').remove([directStoragePath]).catch(() => null)
+            return NextResponse.json({
+              ok: true,
+              skipped: true,
+              paused: true,
+              archiveOnly: true,
+              geminiSkipped: true,
+              reason: 'audio_too_short',
+              audioUploaded: false,
+              audioStoragePath: null,
+            })
+          }
+        }
+        return NextResponse.json({
+          ok: true,
+          skipped: true,
+          paused: true,
+          archiveOnly: true,
+          geminiSkipped: true,
+          reason: 'gemini_paused_wav_archived',
+          audioUploaded: true,
+          audioStoragePath: directStoragePath,
+          lane,
+          durationSec,
+        })
+      }
+
+      const wavOnlyBuf = await request.arrayBuffer()
+      if (!wavOnlyBuf || wavOnlyBuf.byteLength < 4096) {
+        return NextResponse.json({
+          ok: true,
+          skipped: true,
+          paused: true,
+          archiveOnly: true,
+          geminiSkipped: true,
+          reason: 'audio_too_short',
+          audioUploaded: false,
+          audioStoragePath: null,
+        })
+      }
+      if (wavOnlyBuf.byteLength > MAX_AUDIO_BYTES) {
+        return NextResponse.json(
+          { error: `Audio excede el límite seguro (${MAX_AUDIO_BYTES} bytes)` },
+          { status: 413 }
+        )
+      }
+      const { error: upOnlyErr } = await supabaseAdmin.storage
+        .from('order-ready-tts')
+        .upload(directStoragePath, Buffer.from(wavOnlyBuf), {
+          contentType: 'audio/wav',
+          upsert: true,
+        })
+      if (upOnlyErr) {
+        console.warn('[shadow-ingest] WAV-only Storage upload error:', sanitizeInternalErrorLog(upOnlyErr))
+        return NextResponse.json(
+          { ok: false, error: 'STORAGE_UPLOAD_FAILED', audioUploaded: false, audioStoragePath: null },
+          { status: 502 }
+        )
       }
       return NextResponse.json({
         ok: true,
         skipped: true,
         paused: true,
-        reason: 'shadow_ingest_paused',
-        audioUploaded: false,
-        audioStoragePath: null,
+        archiveOnly: true,
+        geminiSkipped: true,
+        reason: 'gemini_paused_wav_archived',
+        audioUploaded: true,
+        audioStoragePath: directStoragePath,
+        lane,
+        durationSec: Math.max(durationSec, Math.round((wavOnlyBuf.byteLength - 44) / 32000)),
       })
     }
 

@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/order-brain
- * @description Cerebro determinista blindado v1.6.0 (sub-órdenes deterministas `expectedSubOrders`/`activeSubOrder` 1..4 sin contaminar `notes` + `cancelSplitOrder2` borra Orden 2+ + modo ágil `<=3` líneas / `<=6` piezas + strip Spanglish `#1160` + `autoDefaultRegular` env flag) de órdenes Drive-Thru para `TEG-KoreNative`.
+ * @description Cerebro determinista blindado v1.6.1 (fix real `514af61e` tortilla `harina`/`maíz` según `modifierGroups` reales + fast-path `0 ms` de tortilla sobre Burrito/Taco/Sope/Plato + sub-órdenes deterministas `expectedSubOrders`/`activeSubOrder` 1..4 + modo ágil `<=3` líneas / `<=6` piezas + strip Spanglish `#1160` + `autoDefaultRegular` env flag) de órdenes Drive-Thru para `TEG-KoreNative`.
  *   Combina **Fast-Path Determinista (`0–2 ms`)** con **LLM estructurado (`gemini-3.5-flash-lite` + `responseSchema`
  *   estricto + `AbortSignal.timeout(10s)`)** ejecutando exclusivamente las herramientas reales de `lib/drive-thru-kore-order.ts`,
  *   hidratado con `recipeMeta` real de Supabase, reglas aprendidas (`dt_kore_learning_items`) y `phone_knowledge_base`.
@@ -453,6 +453,110 @@ export class KoreOrderBrain {
     return /\b(?:beans?\s*\/?\s*rice|rice\s*\/?\s*beans?|beans?\s*\/?\s*cheese|cheese\s*\/?\s*rice|vegetariano|veggie|quesadilla\s+(?:de\s+)?(?:solo\s+)?queso|cheese\s+quesadilla|mulita\s+(?:de\s+)?(?:solo\s+)?queso|cheese\s+mulita|sope\s+(?:de\s+)?(?:solo\s+)?queso|chile\s+relleno|solo\s+queso|cheese\s+only)\b/i.test(
       n
     )
+  }
+
+  private itemHasTortillaChoiceGroup(itemName: string): boolean {
+    const found = this.findMenuItem(itemName)
+    if (!found) return false
+    return found.modifierGroups.some(
+      (g) =>
+        /\btortillas?\b/i.test(g.name) ||
+        g.options.some((o) => /\b(?:flour|corn)\s+tortilla\b|\bhalf\s+flour\/corn\b|\bno\s+tortillas?\b/i.test(o.name))
+    )
+  }
+
+  private lineHasTortillaChoiceSatisfied(line: KoreOrderState['lines'][number]): boolean {
+    return line.modifiers.some(
+      (m) =>
+        /\b(?:flour\s+tortilla|corn\s+tortilla|half\s+flour\/corn|no\s+tortillas?)\b/i.test(m.name) ||
+        /\btortillas?\b/i.test(m.groupName || '')
+    )
+  }
+
+  private buildNonTortillaGroupReply(targetName: string, customerText: string): string {
+    const norm = normalizeKoreText(customerText)
+    const wantsFlour = /\b(?:harina|flour|flower)\b/i.test(norm)
+    const wantsCorn = /\b(?:maiz|mais|corn|horn|born)\b/i.test(norm)
+    if (/\bburrito\b/i.test(targetName)) {
+      if (wantsCorn && !wantsFlour) {
+        return this.lang === 'en'
+          ? 'Sorry, our burritos only come in a flour tortilla. Would you like to keep it as flour?'
+          : 'Disculpe, nuestros burritos solo se preparan en tortilla de harina. ¿Le gustaría dejarlo en harina?'
+      }
+      return this.lang === 'en'
+        ? 'Yes, our burritos already come in a flour tortilla. Anything else?'
+        : 'Sí, los burritos ya van en tortilla de harina. ¿Algo más?'
+    }
+    const isSope = /\bsope\b/i.test(targetName)
+    const isTaco = /^taco\b/i.test(targetName.trim()) && !/^taco\s+plate\b/i.test(targetName.trim())
+    if (isTaco || isSope) {
+      const labelEs = isSope ? 'sopes' : 'tacos'
+      const matEs = isSope ? 'masa de maíz' : 'tortilla de maíz'
+      const matEn = isSope ? 'corn masa' : 'corn tortillas'
+      if (wantsFlour && !wantsCorn) {
+        return this.lang === 'en'
+          ? `Sorry, our ${labelEs} only come on ${matEn}. Anything else?`
+          : `Disculpe, nuestros ${labelEs} solo van en ${matEs}. ¿Algo más?`
+      }
+      return this.lang === 'en'
+        ? `Yes, our ${labelEs} already come on ${matEn}. Anything else?`
+        : `Sí, los ${labelEs} ya van en ${matEs}. ¿Algo más?`
+    }
+    if (/\b(?:quesadilla|mulita)\b/i.test(targetName)) {
+      return this.lang === 'en'
+        ? 'That item already comes with its standard tortilla and does not have a tortilla-swap option. Anything else?'
+        : 'Ese platillo ya viene con su tortilla estándar y no tiene opción para cambiarla. ¿Algo más?'
+    }
+    return this.lang === 'en'
+      ? 'Which item did you mean for the tortillas?'
+      : '¿Para qué platillo me indicaba las tortillas?'
+  }
+
+  private resolveTortillaErrorReply(
+    rawItem: string,
+    args: Record<string, unknown>,
+    customerText: string
+  ): string | null {
+    const lineIdArg = typeof args.line_id === 'string' ? args.line_id : undefined
+    const targetLine = lineIdArg ? this.order.lines.find((l) => l.lineId === lineIdArg) : undefined
+    const candidateName = targetLine?.name || rawItem
+    const candidateHasGroup = candidateName ? this.itemHasTortillaChoiceGroup(candidateName) : false
+    if (candidateHasGroup) {
+      if (targetLine && this.lineHasTortillaChoiceSatisfied(targetLine)) {
+        return null
+      }
+      this.pending = {
+        kind: 'tortilla',
+        rawDishName: candidateName,
+        quantity: targetLine?.quantity || Number(args.quantity ?? 1),
+        modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : [],
+        notes: typeof args.notes === 'string' ? args.notes : '',
+        ...(targetLine ? { lineId: targetLine.lineId } : {}),
+        askedAtMs: Date.now(),
+      }
+      return this.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
+    }
+    if (candidateName) {
+      this.pending = null
+      return this.buildNonTortillaGroupReply(candidateName, customerText)
+    }
+    const unsatisfiedPlate = this.order.lines.find(
+      (l) => this.itemHasTortillaChoiceGroup(l.name) && !this.lineHasTortillaChoiceSatisfied(l)
+    )
+    if (unsatisfiedPlate) {
+      this.pending = {
+        kind: 'tortilla',
+        rawDishName: unsatisfiedPlate.name,
+        quantity: unsatisfiedPlate.quantity,
+        lineId: unsatisfiedPlate.lineId,
+        askedAtMs: Date.now(),
+      }
+      return this.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
+    }
+    this.pending = null
+    return this.lang === 'en'
+      ? 'Which item did you mean for the tortillas?'
+      : '¿Para qué platillo me indicaba las tortillas?'
   }
 
   private itemHasSuperCounterpart(itemName: string): boolean {
@@ -1677,6 +1781,64 @@ export class KoreOrderBrain {
       }
     }
 
+    // ─── FAST-PATH #2g (v1.6.1, bug 514af61e): Seguimiento escueto de tortilla ("de harina" / "de maíz" / "flour" / "corn") en 0 ms ───
+    if (
+      !this.pending &&
+      this.order.lines.length > 0 &&
+      !EXTRA_ITEM_IN_REPLY_RE.test(customerText) &&
+      /^(?:(?:en|con|de|in|with|por\s+favor|please|si|sí|yes|uh|um|ah|eh)\s*,?\s*)*(?:(?:en|con|de)\s+)?(?:tortillas?\s+de\s+)?(?:harina|flour|flower|ma[ií]z|corn)(?:\s*,?\s*(?:por\s+favor|please))?[.!?]*$/i.test(
+        customerText.trim()
+      )
+    ) {
+      const subLines = this.order.lines.filter((l) => getEffectiveLineSubOrder(l) === this.activeSubOrder)
+      const scopeLines = subLines.length > 0 ? subLines : this.order.lines
+      const unsatisfiedTortillaLines = scopeLines.filter(
+        (l) => this.itemHasTortillaChoiceGroup(l.name) && !this.lineHasTortillaChoiceSatisfied(l)
+      )
+      const wantsFlour = /\b(?:harina|flour|flower)\b/i.test(norm)
+      const wantsCorn = /\b(?:maiz|mais|corn)\b/i.test(norm)
+      if (unsatisfiedTortillaLines.length === 1 && wantsFlour !== wantsCorn) {
+        const targetPlate = unsatisfiedTortillaLines[0]
+        const tortMod = wantsFlour ? 'Flour Tortilla' : 'Corn Tortilla'
+        const out = applyKoreTool(
+          this.order,
+          this.menu,
+          'update_item',
+          { line_id: targetPlate.lineId, add_modifiers: [tortMod] },
+          this.buildToolOpts(customerText)
+        )
+        if (out.result.ok) {
+          this.order = out.state
+          toolsExecuted.push(`update_item:fast_tortilla(${targetPlate.lineId}:${tortMod})`)
+          const updatedLine = this.order.lines.find((l) => l.lineId === targetPlate.lineId)
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...this.order, lines: updatedLine ? [updatedLine] : [] },
+            { lang: this.lang, includeTotal: false }
+          ).itemsReadback
+          const reply = `${this.nextAck(this.lang)}, ${spoken}. ${this.nextTailPrompt()}`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
+      } else if (unsatisfiedTortillaLines.length === 0) {
+        const lastFoodLine = [...scopeLines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name))
+        if (
+          lastFoodLine &&
+          (/\bburrito\b/i.test(lastFoodLine.name) ||
+            /\bsope\b/i.test(lastFoodLine.name) ||
+            (/^taco\b/i.test(lastFoodLine.name.trim()) && !/^taco\s+plate\b/i.test(lastFoodLine.name.trim())))
+        ) {
+          toolsExecuted.push(
+            /\bburrito\b/i.test(lastFoodLine.name)
+              ? wantsCorn && !wantsFlour
+                ? 'fast:burrito_corn_unavailable'
+                : 'fast:burrito_flour_already_included'
+              : 'fast:corn_only_tortilla_info'
+          )
+          const reply = this.buildNonTortillaGroupReply(lastFoodLine.name, customerText)
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
+      }
+    }
+
     // ─── FAST-PATH #2f: Seguimiento de nota de hielo sobre la última bebida fría ("Poco hielo", "Sin hielo", Orden #714) ───
     if (!this.pending && this.order.lines.length > 0 && isModifierOnlyTurn(customerText)) {
       const iceOnlyNote = extractIceNote(customerText)
@@ -2487,15 +2649,8 @@ export class KoreOrderBrain {
           return this.lang === 'en' ? 'Green or red salsa?' : '¿Salsa verde o salsa roja?'
         }
         if (msgLower.includes('tortilla') || msgLower.includes('corn') || msgLower.includes('flour')) {
-          const platoLine = this.order.lines.find((l) => /\bplato\b/i.test(l.name))
-          this.pending = {
-            kind: 'tortilla',
-            rawDishName: platoLine?.name || rawItem || 'Plato',
-            quantity: platoLine?.quantity || 1,
-            lineId: platoLine?.lineId,
-            askedAtMs: Date.now(),
-          }
-          return this.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
+          const tortillaReply = this.resolveTortillaErrorReply(rawItem, args, customerText)
+          if (tortillaReply) return tortillaReply
         }
         if (msgLower.includes('taco plate') || msgLower.includes('3 tacos')) {
           return this.lang === 'en'
@@ -2522,16 +2677,11 @@ export class KoreOrderBrain {
         return this.lang === 'en' ? 'Sure, which meat would you like?' : 'Claro, ¿de qué carne le gustaría?'
 
       case 'missing_tortilla':
-      case 'clarify_tortilla':
-        this.pending = {
-          kind: 'tortilla',
-          rawDishName: rawItem,
-          quantity: Number(args.quantity ?? 1),
-          modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : [],
-          notes: typeof args.notes === 'string' ? args.notes : '',
-          askedAtMs: Date.now(),
-        }
-        return this.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
+      case 'clarify_tortilla': {
+        const tortillaReply = this.resolveTortillaErrorReply(rawItem, args, customerText)
+        if (tortillaReply) return tortillaReply
+        break
+      }
 
       case 'unavailable_meat_no_silent_swap': {
         const unavailList = findUnavailableMeatsInText(`${customerText} ${rawItem}`)
@@ -2678,15 +2828,8 @@ export class KoreOrderBrain {
       return this.lang === 'en' ? 'Sure, which meat would you like?' : 'Claro, ¿de qué carne le gustaría?'
     }
     if (lowMsg.includes('tortilla') || lowMsg.includes('flour') || lowMsg.includes('harina')) {
-      this.pending = {
-        kind: 'tortilla',
-        rawDishName: rawItem,
-        quantity: Number(args.quantity ?? 1),
-        modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : [],
-        notes: typeof args.notes === 'string' ? args.notes : '',
-        askedAtMs: Date.now(),
-      }
-      return this.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?'
+      const tortillaReply = this.resolveTortillaErrorReply(rawItem, args, customerText)
+      if (tortillaReply) return tortillaReply
     }
 
     return this.lang === 'en'
@@ -4314,6 +4457,7 @@ export class KoreOrderBrain {
       buildToolOpts: (t) => self.buildToolOpts(t),
       guardItemArgs: (rawItem, qty, modifiers, lineId) => self.guardItemArgs(rawItem, qty, modifiers, lineId),
       itemHasSuperCounterpart: (n) => self.itemHasSuperCounterpart(n),
+      itemHasTortillaChoiceGroup: (n) => self.itemHasTortillaChoiceGroup(n),
       recordTierPreferenceIfMeat: (n) => self.recordTierPreferenceIfMeat(n),
       buildConsolidatedConfirmScript: (a) => self.buildConsolidatedConfirmScript(a),
       nextAck: (l) => self.nextAck(l),
