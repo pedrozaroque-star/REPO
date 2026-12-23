@@ -53,7 +53,7 @@ export function isDanglingFinalFragment(text: string): boolean {
 }
 
 const DANGLING_FINAL_COALESCE_MS = 1_550
-const MAX_COALESCE_WINDOW_MS = 3_000
+const MAX_COALESCE_WINDOW_MS = 3_800
 
 /**
  * Calcula el silencio óptimo antes de cerrar un turno (`audioStreamEnd`):
@@ -826,7 +826,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `You are a verbatim drive-thru speech transcriber for Tacos Gavilan (Spanish & English). Listen carefully to this audio clip. If a customer speaks (even softly or briefly), return ONLY the exact words spoken verbatim. Keep exact language (Spanish or English) and exact word count. CRITICAL ANTI-HALLUCINATION: NEVER invent, expand, or guess extra meats, dishes, or closing phrases (such as "al pastor", "cabeza", or "Es todo") that were not clearly spoken; if only one word or meat is spoken, return ONLY that word. Common Tacos Gavilan desserts include "flan", "flans", "flanes", and "cheesecake" (do NOT confuse "flan/flans/flanes" with "plan/plans/planes/plant/plants"). No timestamps, quotes, or commentary. CRITICAL NOISE RULE: If you hear ONLY car engine, motorcycle revving/exhaust, horn, street traffic, wind, music, siren, beep, or static with NO human voice at all, reply EXACTLY: [NO_SPEECH]. If human speech is present but completely unintelligible due to loud noise, reply EXACTLY: [UNINTELLIGIBLE].`,
+          `You are a verbatim drive-thru speech transcriber for Tacos Gavilan (Spanish & English). Listen carefully to this audio clip. If a customer speaks (even softly or briefly), return ONLY the exact words spoken verbatim. Keep exact language (Spanish or English) and exact word count. CRITICAL ANTI-HALLUCINATION: NEVER invent, expand, or guess extra meats, dishes, or closing phrases (such as "al pastor", "cabeza", or "Es todo") that were not clearly spoken; if only one word or meat is spoken, return ONLY that word. Common Tacos Gavilan desserts include "flan", "flans", "flanes", and "cheesecake" (do NOT confuse "flan/flans/flanes" with "plan/plans/planes/plant/plants"). Carefully distinguish "asada" from "cabeza" — never substitute one meat for another. No timestamps, quotes, or commentary. CRITICAL NOISE RULE: If you hear ONLY car engine, motorcycle revving/exhaust, horn, street traffic, wind, music, siren, beep, or static with NO human voice at all, reply EXACTLY: [NO_SPEECH]. If human speech is present but completely unintelligible due to loud noise, reply EXACTLY: [UNINTELLIGIBLE].`,
         ],
         config: {
           temperature: 0,
@@ -944,8 +944,20 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.coalesceTimer = null
     }
     const pending = this.pendingCoalescedFinal
+    if (!pending || expectedEpoch !== this.connEpoch || !this.active || this.muted) {
+      this.pendingCoalescedFinal = null
+      return
+    }
+    // Fix v1.5.7 (#1110): si el cliente volvió a hablar mientras vencía el coalesce de un fragmento abierto
+    // ("Sí, dos de asada y uno" -> +304 ms "uno regular con la pura carne y"), extender hasta MAX_COALESCE_WINDOW_MS.
+    const remainingCap = MAX_COALESCE_WINDOW_MS - (Date.now() - pending.startedAtMs)
+    if (remainingCap > 200 && (this.speechOpen || this.isSpeechActiveRecently(600))) {
+      this.coalesceTimer = setTimeout(() => {
+        this.flushCoalescedFinal(expectedEpoch)
+      }, Math.min(900, remainingCap))
+      return
+    }
     this.pendingCoalescedFinal = null
-    if (!pending || expectedEpoch !== this.connEpoch || !this.active || this.muted) return
     this.emit('final', { text: pending.text, lang: pending.lang, receivedAtMs: Date.now() })
   }
 

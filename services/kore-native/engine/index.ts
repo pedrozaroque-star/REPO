@@ -51,6 +51,7 @@ const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
 const SILENCE_NUDGE_MS = 28_000
 const SILENCE_NUDGE_FINAL_MS = 22_000
+const CART_IDLE_NUDGE_MS = 25_000
 
 function computeSpeakingWatchdogMs(replyText?: string): number {
   const len = typeof replyText === 'string' ? replyText.length : 0
@@ -238,6 +239,8 @@ export class KoreLaneRunner {
   private orderConfirmedAwaitingDeparture = false
   private silenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
   private silenceNudgeCount = 0
+  private silenceNudgeSkipRetries = 0
+  private cartIdleNudgeSent = false
   private pendingSilenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
   private lastPendingNudgedAskedAtMs = 0
   private hardwareTakeover = false
@@ -574,11 +577,11 @@ export class KoreLaneRunner {
     }, 10_000)
   }
 
-  private armSilenceNudge(expectedEpoch: number): void {
+  private armSilenceNudge(expectedEpoch: number, overrideDelayMs?: number): void {
     this.clearSilenceNudge()
     if (this.silenceNudgeCount >= 2 || this.cfg.mode !== 'live' || !this.voice) return
     const isFinalNudge = this.silenceNudgeCount === 1
-    const delayMs = isFinalNudge ? SILENCE_NUDGE_FINAL_MS : SILENCE_NUDGE_MS
+    const delayMs = overrideDelayMs ?? (isFinalNudge ? SILENCE_NUDGE_FINAL_MS : SILENCE_NUDGE_MS)
     this.silenceNudgeTimer = setTimeout(() => {
       this.silenceNudgeTimer = null
       if (
@@ -592,11 +595,21 @@ export class KoreLaneRunner {
       }
       const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
       if (hasHumanTurn || this.brain.order.lines.length > 0) return
-      // Guardia anti-mutilación de Turno 1 (#728): jamás disparar ni mutear si el cliente acaba de empezar a hablar
+      // Guardia anti-mutilación de Turno 1 (#728) + re-intento #1180: si hubo ruido/voz que Dual-Ear luego descarta,
+      // re-armar en 10 s (hasta 2 veces) en vez de dejar al cliente 67 s en silencio!
       if (this.transcriber.isSpeechActiveRecently(2_500)) {
-        log(`[Lane ${this.lane}] Silence nudge #${this.silenceNudgeCount + 1} skipped — active/recent customer speech detected`)
+        if (this.silenceNudgeSkipRetries < 2) {
+          this.silenceNudgeSkipRetries += 1
+          log(
+            `[Lane ${this.lane}] Silence nudge #${this.silenceNudgeCount + 1} deferred (speech detected) -> retrying in 10s (${this.silenceNudgeSkipRetries}/2)`
+          )
+          this.armSilenceNudge(expectedEpoch, 10_000)
+        } else {
+          log(`[Lane ${this.lane}] Silence nudge #${this.silenceNudgeCount + 1} skipped — max defer retries reached`)
+        }
         return
       }
+      this.silenceNudgeSkipRetries = 0
       const nudgeNumber = ++this.silenceNudgeCount
       const isSecondPrompt = nudgeNumber === 1
       const nudgeText = isSecondPrompt
@@ -652,6 +665,83 @@ export class KoreLaneRunner {
         })
         .catch(() => this.clearSpeakingAndUnmute('nudge_err'))
     }, delayMs)
+  }
+
+  /**
+   * Fix Orden #1190 (v1.5.7): tras "¿Algo más?" con artículos en el carrito y sin pregunta pendiente,
+   * si el cliente guarda silencio 25 s, preguntar 1 sola vez si desea agregar algo más o sería todo.
+   */
+  private armCartIdleNudge(expectedEpoch: number): void {
+    this.clearSilenceNudge()
+    if (
+      this.cartIdleNudgeSent ||
+      this.cfg.mode !== 'live' ||
+      !this.voice ||
+      this.orderConfirmedAwaitingDeparture ||
+      this.brain.order.lines.length === 0 ||
+      this.brain.pending
+    ) {
+      return
+    }
+    this.silenceNudgeTimer = setTimeout(() => {
+      this.silenceNudgeTimer = null
+      if (
+        !this.sessionActive ||
+        this.sessionEpoch !== expectedEpoch ||
+        this.isCashierTakeoverActive() ||
+        this.koreSpeaking ||
+        this.cartIdleNudgeSent ||
+        this.orderConfirmedAwaitingDeparture ||
+        this.brain.order.lines.length === 0 ||
+        this.brain.pending
+      ) {
+        return
+      }
+      if (this.transcriber.isSpeechActiveRecently(2_500)) {
+        this.armCartIdleNudge(expectedEpoch)
+        return
+      }
+      this.cartIdleNudgeSent = true
+      const isEn = this.brain.lang === 'en'
+      const text = isEn
+        ? 'Would you like to add anything else, or is that everything?'
+        : '¿Le gustaría agregar algo más o sería todo?'
+      const clipKey = isEn ? 'cart_idle_nudge_en' : 'cart_idle_nudge_es'
+      log(`[Lane ${this.lane}] Cart idle recovery (25s) -> "${text}"`)
+      this.processingQueue = this.processingQueue
+        .then(async () => {
+          if (
+            !this.sessionActive ||
+            this.sessionEpoch !== expectedEpoch ||
+            this.isCashierTakeoverActive() ||
+            !this.voice
+          ) {
+            return
+          }
+          const uttId = this.nextUtteranceId('cart-idle')
+          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(text))
+          this.brain.history.push({
+            id: `k-cidle-${Date.now()}`,
+            role: 'kore',
+            text,
+            final: true,
+            at: new Date().toISOString(),
+            lang: this.brain.lang,
+          })
+          this.emitSnapshot('live')
+          const sp = await this.voice.speak(this.lane, text, {
+            clipKey,
+            utteranceId: uttId,
+            lang: this.brain.lang,
+          })
+          if (this.sessionEpoch !== expectedEpoch) return
+          if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
+            this.clearSpeakingAndUnmute('cart_idle_done')
+            this.emitSnapshot('live')
+          }
+        })
+        .catch(() => this.clearSpeakingAndUnmute('cart_idle_err'))
+    }, CART_IDLE_NUDGE_MS)
   }
 
   private cancelPendingClose(): void {
@@ -919,6 +1009,8 @@ export class KoreLaneRunner {
   public async onCarArrived(): Promise<void> {
     this.clearSilenceNudge()
     this.silenceNudgeCount = 0
+    this.silenceNudgeSkipRetries = 0
+    this.cartIdleNudgeSent = false
     this.lastPendingNudgedAskedAtMs = 0
     this.cancelPendingClose()
     const myEpoch = ++this.sessionEpoch
@@ -1058,6 +1150,8 @@ export class KoreLaneRunner {
       )
       if (this.brain.pending) {
         this.armPendingSilenceNudge(turnEpoch)
+      } else if (this.brain.order.lines.length > 0 && !this.orderConfirmedAwaitingDeparture && !this.cartIdleNudgeSent) {
+        this.armCartIdleNudge(turnEpoch)
       }
       return
     }
@@ -1136,6 +1230,15 @@ export class KoreLaneRunner {
         log(`[Lane ${this.lane}] Session closing (${res.closeReason})`)
         await this.finalizeSession(closeOutcome, turnEpoch)
       }
+    } else if (
+      this.sessionEpoch === turnEpoch &&
+      !this.isCashierTakeoverActive() &&
+      !this.orderConfirmedAwaitingDeparture &&
+      this.brain.order.lines.length > 0 &&
+      !this.brain.pending &&
+      !this.cartIdleNudgeSent
+    ) {
+      this.armCartIdleNudge(turnEpoch)
     }
   }
 
