@@ -83,6 +83,7 @@ import {
 import { loadActivePhoneLearnedRules } from '@/lib/phone-agent-learning'
 import {
   analyzeDeliverySelfServiceIntent,
+  canSafelyPostDeliveryArmorAutoRescue,
   createOrUpdateDeliveryArmorPhoneNote
 } from '@/lib/delivery-armor-phone-notes'
 import {
@@ -2074,7 +2075,7 @@ export async function finalizePhoneKoreLiveCall(params: {
     if (rescuedPhone) {
       const promisedAst = cleanTranscript.find((t) => t.role === 'assistant' && isUnbackedAlertPromiseTurn(t.text))
       const normUserAll = normalizeSearchText(allUserJoined)
-      const deliveryIntent = analyzeDeliverySelfServiceIntent(allUserJoined, promisedAst?.text || '')
+      const deliveryIntent = analyzeDeliverySelfServiceIntent(allUserJoined)
       const rescuePlat = deliveryIntent.platform
       const promisedKitchen =
         /\b(?:kitchen|packing\s+(?:team|tablet|note|station|cashier)|cajera\s+de\s+empaque|empaque\s+ya\s+tiene|ya\s+envie\s+la\s+nota|cocina|tableta\s+de\s+empaque)\b/i.test(
@@ -2095,7 +2096,14 @@ export async function finalizePhoneKoreLiveCall(params: {
         (deliveryIntent.isPaidItemSwapOrAdd || deliveryIntent.isPlatformOnlyCancelRefundOrAddress)
       ) {
         blockCallbackRescue = true
-        if (deliveryIntent.condiments.length > 0) {
+        const freeSafe = canSafelyPostDeliveryArmorAutoRescue({
+          customerName: rescuedName,
+          orderCode: guardExtract.ticketNumber || null,
+          userText: allUserJoined,
+          condiments: deliveryIntent.condiments,
+          modifications: []
+        })
+        if (deliveryIntent.condiments.length > 0 && freeSafe.allowed) {
           const daRes = await createOrUpdateDeliveryArmorPhoneNote({
             storeId,
             source,
@@ -2130,6 +2138,18 @@ export async function finalizePhoneKoreLiveCall(params: {
           (promisedKitchen && (Boolean(rescuePlat) || deliveryIntent.condiments.length > 0 || deliveryIntent.modifications.length > 0)))
 
       if (isDeliveryPacking) {
+        const armorSafe = canSafelyPostDeliveryArmorAutoRescue({
+          customerName: rescuedName,
+          orderCode: guardExtract.ticketNumber || null,
+          userText: allUserJoined,
+          condiments: deliveryIntent.condiments,
+          modifications: deliveryIntent.modifications
+        })
+        if (!armorSafe.allowed) {
+          blockCallbackRescue = true
+        }
+      }
+      if (isDeliveryPacking && !blockCallbackRescue) {
         const armorReqType =
           deliveryIntent.condiments.length > 0 && deliveryIntent.modifications.length > 0
             ? 'both'

@@ -15,6 +15,16 @@
  *   WebSocket puente `dsp.ts` <-> `BidiGenerateContent` (`gemini-3.8-live`) -> tools live -> `phone_calls` / `phone_callback_requests`.
  *
  * @notes
+ * - v42 (2026-12-22, Cero Alertas Fantasma/Confusas en Tableta Delivery Armor):
+ *   1) `isUnbackedAlertPromiseTurn`: cuando el mismo turno contiene una petición de captura imperativa o interrogativa
+ *      ("Pásame el nombre en la orden, código y las dos carnes que deseas. Con gusto enviaré la nota a cocina..."),
+ *      JAMÁS dispara por ofertas en futuro ("enviaré"/"I'll send") — solo por afirmaciones explícitas de envío ya hecho
+ *      ("Ya envié la nota", "La cajera de empaque ya tiene la nota", "I've sent...").
+ *   2) Auto-rescate analiza ÚNICAMENTE el texto del cliente (+ rejArgs.reason_summary), NUNCA `promisedTurnText` de Kore
+ *      (evita raspar palabras explicativas de Kore como "mitad y mitad" cuando el cliente nunca nombró carnes).
+ *   3) Compuerta dura `canBridgeSafelyPostArmorAutoRescue`: prohíbe publicar alertas `[AUTO-RESCATE]` en la tableta cuando
+ *      (a) el nombre es genérico ("Cliente en línea" / "About To Order") sin código de orden, (b) el cliente aún NO ha
+ *      puesto la orden ("ahorita lo voy a poner", "quería pedir..."), o (c) no existe condimento/ajuste concreto accionable.
  * - v41 (2026-12-22, Blindaje Delivery Self-Service — Cero Recados al Gerente por Modificaciones/Condimentos/Artículos con Costo):
  *   1) Agrega clasificador unificado `analyzeBridgeDeliverySelfServiceIntent` + `detectBridgePaidDeliverySwapOrAdd` (cubre swaps
  *      contrastivos tipo "two Asada Burritos, not a torta", lados pagados como arroz/frijoles refritos/horchata/queso extra, y
@@ -2431,12 +2441,22 @@ function isUnbackedAlertPromiseTurn(rawAssistantText: string): boolean {
     return false
   }
 
-  // v39: Evaluar por oración declarativa para que una pregunta de confirmación en la oración 1
-  // (ej. "¿me confirmas este número? Ya envié la nota para agregar los frijoles de la olla.") NO oculte una promesa en la oración 2.
+  // v39/v42: Evaluar por oración declarativa para que una pregunta de confirmación en la oración 1
+  // NO oculte un envío YA afirmado ("Ya envié la nota..."), PERO si el turno pide datos ("Pásame el nombre, código y carnes..."),
+  // una oferta en futuro ("Con gusto enviaré la nota a cocina...") NO se confunde con un envío completado.
   const sentences = clean
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
     .filter(Boolean)
+  const BRIDGE_IMPERATIVE_OR_INTERROGATIVE_INTAKE_RE =
+    /\b(?:pasame|dame|dime|comparteme|indicame|regalame|enviame|proporcioname|me\s+(?:compartes|das|dices|indicas|regalas|podrias\s+(?:compartir|dar|decir|indicar))|may\s+i\s+have|can\s+i\s+(?:get|have)|could\s+you\s+(?:share|give|provide|tell|confirm)|give\s+me|share\s+(?:the|your)|tell\s+me)\b[^.!?]{0,80}\b(?:nombre|name|codigo|code|numero|number|platillo|carne|carnes|meats?|condiment|detalle|details?|motivo|reason|telefono|phone)\b/i
+  const hasIntakeRequestInTurn = sentences.some((s) => {
+    const ns = normalizeSearch(s)
+    return (/[?¿]/.test(s) && BRIDGE_INTAKE_GATING_QUESTION_RE.test(ns)) || BRIDGE_IMPERATIVE_OR_INTERROGATIVE_INTAKE_RE.test(ns)
+  })
+  const BRIDGE_COMPLETED_OR_PRESENT_CLAIM_RE =
+    /\b(?:ya\s+(?:le\s+|te\s+)?(?:envie|mande|registre|deje|notifique|tiene|recibio|recibi)|acabo\s+de\s+(?:enviar|mandar|registrar|notificar)|he\s+(?:enviado|mandado|registrado|notificado)|quedo\s+registrad[oa]|parpade(?:a|ando)\s+en\s+la\s+tableta|(?:la\s+cajera|empaque|cocina|el\s+gerente|la\s+gerente)[^.!?]{0,30}\bya\s+(?:tiene|recibio)|i\s*(?:'|\s*)?ve\s+(?:already\s+|just\s+)?(?:sent|logged|registered|submitted|notified|alerted)|i\s+(?:just\s+|already\s+)?(?:sent|logged|registered|submitted|notified|alerted)|(?:already\s+has|has\s+(?:already\s+)?been\s+(?:sent|logged|registered)|flashing\s+on))\b/i
+
   const declarativeCandidates = sentences.filter((s) => !/[?¿]/.test(s))
   if (declarativeCandidates.length === 0) return false
 
@@ -2453,7 +2473,13 @@ function isUnbackedAlertPromiseTurn(rawAssistantText: string): boolean {
       .trim()
     if (!stripped) continue
     const normClause = normalizeSearch(stripped)
+    if (BRIDGE_IMPERATIVE_OR_INTERROGATIVE_INTAKE_RE.test(normClause)) {
+      continue
+    }
     if (BRIDGE_INTAKE_GATING_QUESTION_RE.test(normClause) && /\b(?:please|por\s+favor|necesito|i\s+need|podrias|could\s+you)\b/i.test(normClause)) {
+      continue
+    }
+    if (hasIntakeRequestInTurn && !BRIDGE_COMPLETED_OR_PRESENT_CLAIM_RE.test(normClause)) {
       continue
     }
     if (
@@ -2618,7 +2644,7 @@ function extractSpokenCallerNameFromTranscript(userTexts: string[], entriesRef?:
   // ("Ashley", "Wendy", "Jermaine and yes.", "Joe. Yeah.", "John, two burritos. Extra salsa...")
   if (Array.isArray(entriesRef) && entriesRef.length >= 2) {
     const ASKED_NAME_RE =
-      /\b(?:may\s+i\s+have\s+your\s+name|can\s+i\s+(?:get|have)\s+your\s+name|share\s+your\s+name|what(?:'s|\s+is)\s+your\s+name|your\s+(?:first\s+)?name|me\s+(?:compartes|das|dices|indicas|regalas)\s+tu\s+nombre|cual\s+es\s+tu\s+nombre|tu\s+nombre|nombre\s+de\s+la\s+orden)\b/i
+      /\b(?:may\s+i\s+have\s+your\s+name|can\s+i\s+(?:get|have)\s+your\s+name|share\s+your\s+name|what(?:'s|\s+is)\s+your\s+name|your\s+(?:first\s+)?name|me\s+(?:compartes|das|dices|indicas|regalas|podrias\s+(?:compartir|dar|decir|indicar))\s+tu\s+nombre|cual\s+es\s+tu\s+nombre|tu\s+nombre|nombre\s+de\s+la\s+orden)\b/i
     for (let i = entriesRef.length - 1; i >= 1; i--) {
       const cur = entriesRef[i]
       if (cur.role !== "user") continue
@@ -8088,25 +8114,76 @@ function handleTwilioWebSocket(req: Request): Response {
       /\b(?:kitchen|packing\s+(?:team|tablet|note|station|cashier)|cajera\s+de\s+empaque|estacion\s+de\s+empaque|area\s+de\s+empaque|empaque\s+ya\s+tiene|nota\s+(?:de\s+empaque|para\s+(?:agregar|incluir|poner|quitar|modificar))|ya\s+envie\s+la\s+nota|cocina|tableta\s+de\s+empaque|delivery\s+armor)\b/i.test(
         promisedNorm
       )
-    const probeText = `${combinedUserText} ${rejArgs.reason_summary || ""} ${promisedTurnText}`
+    // v42: Analizar condimentos/mods ÚNICAMENTE desde lo dicho por el cliente (+ rejArgs.reason_summary),
+    // NUNCA desde `promisedTurnText` de Kore (evita raspar "mitad y mitad" de explicaciones de Kore).
+    const probeText = `${combinedUserText} ${rejArgs.reason_summary || ""}`.trim()
     const rescueIntent = analyzeBridgeDeliverySelfServiceIntent(
       combinedUserText,
-      `${rejArgs.reason_summary || ""} ${promisedTurnText}`,
+      String(rejArgs.reason_summary || ""),
       String(rejArgs.reason_category || "")
     )
-    const rescuePlatform = rescueIntent.platform
+    const rescuePlatform = rescueIntent.platform || detectBridgeDeliveryPlatformFromText(promisedTurnText)
     const rescueExtracted = { condiments: rescueIntent.condiments, modifications: rescueIntent.modifications }
     const isNonKitchenComplaint = rescueIntent.isPostDeliveryDefectOrStoreIssue
 
-    // v41 Blindaje Delivery Self-Service en Auto-Rescate: JAMÁS crear recado al gerente por swaps/productos con costo ni cancel/dirección 3P.
-    // Si además pidieron condimentos gratis ($0.00), enviar ÚNICAMENTE los condimentos gratis a Delivery Armor (callbackId: null).
+    const canPostArmorRescue = (opts: {
+      customerName: string
+      orderCode: string | null
+      condiments: string[]
+      modifications: string[]
+    }): boolean => {
+      const nn = normalizeSearch(opts.customerName)
+      const isGenericName =
+        !nn ||
+        nn.length < 2 ||
+        /^(?:cliente\s+en\s+linea|cliente|customer|about\s+to\s+order|unknown|anonimo|desconocido|sin\s+nombre|caller|delivery|uber\s*eats|doordash|grubhub)$/i.test(
+          nn
+        )
+      const cleanCd = String(opts.orderCode || "").trim()
+      const hasCode = cleanCd.length >= 2 && !/^SIN\s*TICKET/i.test(cleanCd)
+      if (isGenericName && !hasCode) return false
+      const nu = normalizeSearch(combinedUserText)
+      const saysNotOrderedYet =
+        /\b(?:voy\s+a\s+(?:poner|pedir|hacer|ordenar)|ahorita\s+(?:lo|la)\s+(?:voy\s+a\s+)?(?:poner|pongo|hago|pido)|queria\s+(?:pedir|hacer|poner)\s+una\s+orden|todavia\s+no\s+(?:la\s+|lo\s+)?(?:pongo|hago|ordeno|envio|mando)|aun\s+no\s+(?:la\s+|lo\s+)?(?:pongo|hago|ordeno)|no\s+me\s+deja\s+(?:pedir|ordenar|poner)|about\s+to\s+(?:order|place)|haven\s*t\s+(?:ordered|placed)|going\s+to\s+(?:order|place)|before\s+i\s+(?:order|place))\b/.test(
+          nu
+        )
+      const confirmsAlreadyPlaced =
+        /\b(?:ya\s+(?:la\s+|lo\s+)?(?:puse|hice|ordene|envie|mande|compre)|acabo\s+de\s+(?:poner|hacer|ordenar|pedir)|te\s+hice\s+una\s+orden|hice\s+una\s+orden|compre\s+un|compre\s+una|pedi\s+un|pedi\s+una|just\s+(?:ordered|placed|submitted)|already\s+(?:ordered|placed)|i\s+ordered|i\s+placed)\b/.test(
+          nu
+        )
+      if (saysNotOrderedYet && !confirmsAlreadyPlaced) return false
+      const hasNamedMeat = /\b(?:asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa)\b/.test(nu)
+      const isVagueHalfHalfOnly =
+        opts.condiments.length === 0 &&
+        opts.modifications.length > 0 &&
+        opts.modifications.every((m) => /^mitad\s+y\s+mitad$/i.test(normalizeSearch(m))) &&
+        !hasNamedMeat
+      if (isVagueHalfHalfOnly) return false
+      const hasAction =
+        opts.condiments.length > 0 ||
+        opts.modifications.length > 0 ||
+        /\b(?:familiar|recoger(?:a|\s+por)|picking\s+up\s+for|will\s+pick\s*up)\b/.test(nu)
+      return hasAction
+    }
+
+    // v41/v42 Blindaje Delivery Self-Service en Auto-Rescate: JAMÁS crear recado al gerente por swaps/productos con costo ni cancel/dirección 3P.
+    // Si además pidieron condimentos gratis ($0.00) en una orden ya colocada e identificable, enviar ÚNICAMENTE los condimentos gratis a Delivery Armor.
     if (
       !emergencyCheck.isEmergency &&
       rescueIntent.isThirdPartyDelivery &&
       !isNonKitchenComplaint &&
       (rescueIntent.isPaidItemSwapOrAdd || rescueIntent.isPlatformOnlyCancelRefundOrAddress)
     ) {
-      if (rescueExtracted.condiments.length > 0) {
+      const paidOrderCode = rejArgs.ticket_or_order_number ? String(rejArgs.ticket_or_order_number).trim() : null
+      if (
+        rescueExtracted.condiments.length > 0 &&
+        canPostArmorRescue({
+          customerName: finalCallerName,
+          orderCode: paidOrderCode,
+          condiments: rescueExtracted.condiments,
+          modifications: []
+        })
+      ) {
         const reqTargetIdPaid = Number(rejArgs.target_store_id)
         const destStorePaid =
           Number.isInteger(reqTargetIdPaid) && reqTargetIdPaid > 0
@@ -8203,8 +8280,19 @@ function handleTwilioWebSocket(req: Request): Response {
           ? "item_modification"
           : "condiments"
 
-    // v41: Toda nota de condimentos/ajuste sin costo de Delivery va DIRECTO y SOLO a la tableta Delivery Armor (0 recados gerente).
+    // v41/v42: Toda nota de condimentos/ajuste sin costo de Delivery va DIRECTO y SOLO a la tableta Delivery Armor (0 recados gerente),
+    // PERO jamás se envía una alerta anónima ("Cliente en línea"), de orden aún no puesta, ni sin acción concreta.
     if (isDeliveryPackingRescue) {
+      if (
+        !canPostArmorRescue({
+          customerName: finalCallerName,
+          orderCode: rawTicket,
+          condiments: rescueExtracted.condiments,
+          modifications: rescueExtracted.modifications
+        })
+      ) {
+        return false
+      }
       const daRes = await postBridgeDeliveryArmorPhoneNote({
         storeId: Number(destStore.id),
         callSid,
@@ -8316,7 +8404,15 @@ function handleTwilioWebSocket(req: Request): Response {
           confirmSaveUnmatched: true,
           businessDate: ptNow.businessDate
         }).catch(() => null)
-      } else if (inferredCat === "condiments_note" || isDeliveryPackingRescue) {
+      } else if (
+        (inferredCat === "condiments_note" || isDeliveryPackingRescue) &&
+        canPostArmorRescue({
+          customerName: finalCallerName,
+          orderCode: rawTicket,
+          condiments: rescueExtracted.condiments,
+          modifications: rescueExtracted.modifications
+        })
+      ) {
         await postBridgeDeliveryArmorPhoneNote({
           storeId: Number(destStore.id),
           callSid,

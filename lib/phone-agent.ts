@@ -236,6 +236,7 @@ import twilio from 'twilio'
 import { cleanSpokenTicketNumber, validateStoreOrderTicket } from '@/lib/toast-ticket-validator'
 import {
   analyzeDeliverySelfServiceIntent,
+  canSafelyPostDeliveryArmorAutoRescue,
   createOrUpdateDeliveryArmorPhoneNote
 } from '@/lib/delivery-armor-phone-notes'
 import {
@@ -432,7 +433,8 @@ export async function rescueUnfulfilledCallbackForCallSid(
   const promisedText = String(promisedAssistantTurn?.text || '')
   const normUserAll = normalizeSearchText(userJoinedText)
   const normPromised = normalizeSearchText(promisedText)
-  const deliveryIntent = analyzeDeliverySelfServiceIntent(userJoinedText, promisedText)
+  // v42: Analizar condimentos/mods ÚNICAMENTE desde lo dicho por el cliente (jamás raspar palabras de Kore como "mitad y mitad")
+  const deliveryIntent = analyzeDeliverySelfServiceIntent(userJoinedText)
   const rescuePlatform = deliveryIntent.platform
   const rescuedConds = deliveryIntent.condiments
   const rescuedMods = deliveryIntent.modifications
@@ -443,15 +445,22 @@ export async function rescueUnfulfilledCallbackForCallSid(
     )
   const isNonKitchenComplaint = deliveryIntent.isPostDeliveryDefectOrStoreIssue
 
-  // v41 Blindaje Delivery Self-Service: NUNCA rescatar al PC del gerente cambios/artículos con costo o cancel/dirección 3P.
-  // Si además pidió condimentos gratis ($0.00), enviar ÚNICAMENTE esos condimentos a Delivery Armor (0 recado gerente).
+  // v41/v42 Blindaje Delivery Self-Service: NUNCA rescatar al PC del gerente cambios/artículos con costo o cancel/dirección 3P.
+  // Si además pidió condimentos gratis ($0.00) en orden identificable ya puesta, enviar ÚNICAMENTE esos condimentos a Delivery Armor.
   if (
     !emergency.isEmergency &&
     deliveryIntent.isThirdPartyDelivery &&
     !isNonKitchenComplaint &&
     (deliveryIntent.isPaidItemSwapOrAdd || deliveryIntent.isPlatformOnlyCancelRefundOrAddress)
   ) {
-    if (rescuedConds.length > 0) {
+    const freeSafe = canSafelyPostDeliveryArmorAutoRescue({
+      customerName: resolvedName,
+      orderCode: guardExtract.ticketNumber || null,
+      userText: userJoinedText,
+      condiments: rescuedConds,
+      modifications: []
+    })
+    if (rescuedConds.length > 0 && freeSafe.allowed) {
       const freeOnlySummary = `[AUTO-RESCATE IA] Agregar ${rescuedConds.join(', ')}`.slice(0, 480)
       const daRes = await createOrUpdateDeliveryArmorPhoneNote({
         storeId: Number(callRow.store_id),
@@ -512,8 +521,19 @@ export async function rescueUnfulfilledCallbackForCallSid(
         ? 'item_modification'
         : 'condiments'
 
-  // v41 Red de seguridad Delivery Armor: toda nota de condimentos/ajuste sin costo de Delivery va DIRECTO y SOLO a la tableta
+  // v41/v42 Red de seguridad Delivery Armor: toda nota de condimentos/ajuste sin costo de Delivery va DIRECTO y SOLO a la tableta,
+  // bloqueando alertas anónimas ("Cliente en línea"), órdenes aún no colocadas o sin acción concreta.
   if (isDeliveryPackingRescue) {
+    const armorSafe = canSafelyPostDeliveryArmorAutoRescue({
+      customerName: resolvedName,
+      orderCode: guardExtract.ticketNumber || null,
+      userText: userJoinedText,
+      condiments: rescuedConds,
+      modifications: rescuedMods
+    })
+    if (!armorSafe.allowed) {
+      return { rescued: false }
+    }
     const daRes = await createOrUpdateDeliveryArmorPhoneNote({
       storeId: Number(callRow.store_id),
       source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
@@ -6482,8 +6502,18 @@ export function isUnbackedAlertPromiseTurn(rawAssistantText: string | null | und
   if (hasNegatedSend) return false
 
   // Evaluar cada oración declarativa (sin '?'/'¿') para que una pregunta de captura en la oración 1
-  // (ej. "¿me confirmas este número? Ya envié la nota para agregar los frijoles de la olla.") NO oculte una promesa en la oración 2.
+  // NO oculte un envío YA completado ("Ya envié la nota..."), PERO si el turno pide datos ("Pásame el nombre, código y carnes..."),
+  // una oferta en futuro ("Con gusto enviaré la nota a cocina...") NO se confunde con un envío realizado.
   const sentences = raw.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean)
+  const IMPERATIVE_OR_INTERROGATIVE_INTAKE_RE =
+    /\b(?:pasame|dame|dime|comparteme|indicame|regalame|enviame|proporcioname|me\s+(?:compartes|das|dices|indicas|regalas|podrias\s+(?:compartir|dar|decir|indicar))|may\s+i\s+have|can\s+i\s+(?:get|have)|could\s+you\s+(?:share|give|provide|tell|confirm)|give\s+me|share\s+(?:the|your)|tell\s+me)\b[^.!?]{0,80}\b(?:nombre|name|codigo|code|numero|number|platillo|carne|carnes|meats?|condiment|detalle|details?|motivo|reason|telefono|phone)\b/i
+  const hasIntakeRequestInTurn = sentences.some((s) => {
+    const ns = normalizeSearchText(s)
+    return (/[?¿]/.test(s) && INTAKE_GATING_QUESTION_CLAUSE_RE.test(ns)) || IMPERATIVE_OR_INTERROGATIVE_INTAKE_RE.test(ns)
+  })
+  const COMPLETED_OR_PRESENT_CLAIM_RE =
+    /\b(?:ya\s+(?:le\s+|te\s+)?(?:envie|mande|registre|deje|notifique|tiene|recibio|recibi)|acabo\s+de\s+(?:enviar|mandar|registrar|notificar)|he\s+(?:enviado|mandado|registrado|notificado)|quedo\s+registrad[oa]|parpade(?:a|ando)\s+en\s+la\s+tableta|(?:la\s+cajera|empaque|cocina|el\s+gerente|la\s+gerente)[^.!?]{0,30}\bya\s+(?:tiene|recibio)|i\s*(?:'|\s*)?ve\s+(?:already\s+|just\s+)?(?:sent|logged|registered|submitted|notified|alerted)|i\s+(?:just\s+|already\s+)?(?:sent|logged|registered|submitted|notified|alerted)|(?:already\s+has|has\s+(?:already\s+)?been\s+(?:sent|logged|registered)|flashing\s+on))\b/i
+
   const declarativeSentences = sentences.filter((s) => !/[?¿]/.test(s))
   if (declarativeSentences.length === 0) {
     return false
@@ -6493,7 +6523,11 @@ export function isUnbackedAlertPromiseTurn(rawAssistantText: string | null | und
   for (const clause of candidatesToCheck) {
     const normClause = normalizeSearchText(clause)
     if (!normClause || CONDITIONAL_OR_OFFER_ALERT_RE.test(normClause)) continue
+    if (IMPERATIVE_OR_INTERROGATIVE_INTAKE_RE.test(normClause)) continue
     if (INTAKE_GATING_QUESTION_CLAUSE_RE.test(normClause) && /\b(please|por\s+favor|necesito|i\s+need)\b/i.test(normClause)) {
+      continue
+    }
+    if (hasIntakeRequestInTurn && !COMPLETED_OR_PRESENT_CLAIM_RE.test(normClause)) {
       continue
     }
 

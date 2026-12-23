@@ -663,6 +663,67 @@ export function analyzeDeliverySelfServiceIntent(
 }
 
 /**
+ * Compuerta dura anti-confusión para alertas `[AUTO-RESCATE]` hacia la tableta Delivery Armor (v42):
+ * 1) Bloquea alertas anónimas ("Cliente en línea", "About To Order") sin código de orden.
+ * 2) Bloquea alertas cuando el cliente todavía NO ha puesto/enviado su orden ("ahorita lo voy a poner", "quería pedir...").
+ * 3) Bloquea alertas sin acción concreta del cliente (ej. "Ajuste: Mitad y mitad" sin carnes concretas ni condimentos).
+ */
+export function canSafelyPostDeliveryArmorAutoRescue(params: {
+  customerName: string | null | undefined
+  orderCode?: string | null
+  userText: string
+  condiments: string[]
+  modifications: string[]
+}): { allowed: boolean; reason?: string } {
+  const normName = foldAscii(params.customerName)
+  const isGenericName =
+    !normName ||
+    normName.length < 2 ||
+    /^(?:cliente\s+en\s+linea|cliente|customer|about\s+to\s+order|unknown|anonimo|desconocido|sin\s+nombre|caller|delivery|uber\s*eats|doordash|grubhub)$/i.test(
+      normName
+    )
+  const cleanCode = String(params.orderCode || '').trim()
+  const hasOrderCode = cleanCode.length >= 2 && !/^SIN\s*TICKET/i.test(cleanCode)
+  if (isGenericName && !hasOrderCode) {
+    return { allowed: false, reason: 'missing_customer_name_and_order_code' }
+  }
+
+  const normUser = foldAscii(params.userText)
+  const saysNotOrderedYet =
+    /\b(?:voy\s+a\s+(?:poner|pedir|hacer|ordenar)|ahorita\s+(?:lo|la)\s+(?:voy\s+a\s+)?(?:poner|pongo|hago|pido)|queria\s+(?:pedir|hacer|poner)\s+una\s+orden|todavia\s+no\s+(?:la\s+|lo\s+)?(?:pongo|hago|ordeno|envio|mando)|aun\s+no\s+(?:la\s+|lo\s+)?(?:pongo|hago|ordeno)|no\s+me\s+deja\s+(?:pedir|ordenar|poner)|about\s+to\s+(?:order|place)|haven\s*t\s+(?:ordered|placed)|going\s+to\s+(?:order|place)|before\s+i\s+(?:order|place))\b/.test(
+      normUser
+    )
+  const confirmsAlreadyPlaced =
+    /\b(?:ya\s+(?:la\s+|lo\s+)?(?:puse|hice|ordene|envie|mande|compre)|acabo\s+de\s+(?:poner|hacer|ordenar|pedir)|te\s+hice\s+una\s+orden|hice\s+una\s+orden|compre\s+un|compre\s+una|pedi\s+un|pedi\s+una|just\s+(?:ordered|placed|submitted)|already\s+(?:ordered|placed)|i\s+ordered|i\s+placed)\b/.test(
+      normUser
+    )
+  if (saysNotOrderedYet && !confirmsAlreadyPlaced) {
+    return { allowed: false, reason: 'order_not_placed_yet' }
+  }
+
+  const conds = Array.isArray(params.condiments) ? params.condiments.filter(Boolean) : []
+  const mods = Array.isArray(params.modifications) ? params.modifications.filter(Boolean) : []
+  const hasNamedMeat = /\b(?:asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa)\b/.test(normUser)
+  const isVagueHalfHalfOnly =
+    conds.length === 0 &&
+    mods.length > 0 &&
+    mods.every((m) => /^mitad\s+y\s+mitad$/i.test(foldAscii(m))) &&
+    !hasNamedMeat
+  if (isVagueHalfHalfOnly) {
+    return { allowed: false, reason: 'vague_half_and_half_without_meats' }
+  }
+  const hasExplicitAction =
+    conds.length > 0 ||
+    mods.length > 0 ||
+    /\b(?:familiar|recoger(?:a|\s+por)|picking\s+up\s+for|will\s+pick\s*up)\b/.test(normUser)
+  if (!hasExplicitAction) {
+    return { allowed: false, reason: 'no_concrete_packing_action' }
+  }
+
+  return { allowed: true }
+}
+
+/**
  * Normaliza códigos de orden de plataformas eliminando `#`, espacios y prefijos (`DD`, `SF`, `CAV`, `GH`, `UBER`, `UE`, `TOAST`),
  * preservando códigos hexadecimales/alfanuméricos incluso cuando son SOLO LETRAS (ej. Uber Eats `ABCDE` o `FACEB`).
  */
