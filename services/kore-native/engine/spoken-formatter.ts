@@ -1,0 +1,295 @@
+/**
+ * @module services/kore-native/engine/spoken-formatter
+ * @description Formateo de respuestas habladas, sanitización pre-TTS, coincidencia de clips precalentados
+ *   (`PREWARMED_CLIPS`), reloj laboral `America/Los_Angeles` (`06:00 AM–05:59 AM PT`) y guion de confirmación consolidada.
+ *
+ * @businessRules
+ * - `getPacificTimeContext` usa `getPacificBusinessDate(now)` (fix `HOL-DATEISO v1.5.9`) para alinear fecha y `Taco Tuesday`.
+ * - `sanitizeKoreSpokenReply` impone trato formal (`usted`), marca `Tacos Gavilan`, USD y cero muletillas prohibidas.
+ * - Módulo puro sin dependencias internas de otros módulos del motor (nivel 0 del DAG).
+ *
+ * @dataFlow
+ * - Extraído de `order-brain.ts` (`v1.5.9` Parte B); re-exportado desde `order-brain.ts`.
+ *
+ * @notes
+ * - Cero ciclos de importación; comportamiento idéntico bit a bit.
+ */
+
+import { sanitizeCustomerStoreReferencesInText } from '../../../lib/customer-store-names'
+import {
+  computeKoreTotals,
+  consolidateIdenticalOrderLines,
+  formatKoreSpokenOrderReadback,
+  formatKoreSpokenUsdEs,
+  formatKoreUsd,
+  isTacoTuesdayBusinessDayPt,
+  KORE_SPEAK_TOTAL_AT_SPEAKER_POST,
+  type KoreOrderState,
+} from '../../../lib/drive-thru-kore-order'
+import type { KoreLang } from './types'
+
+/** Mapea cualquier respuesta canónica del cerebro a su `clipKey` precalentado exacto (`PREWARMED_CLIPS` 20/20). */
+export function matchPrewarmedClipKey(reply: string): string | undefined {
+  const r = String(reply || '').trim()
+  if (!r) return undefined
+  if (/^¿(?:lo\s+prefiere|la\s+prefiere)\s+regular\s+o\s+super\??$/i.test(r)) return 'ask_tier_es'
+  if (/^would\s+you\s+like\s+(?:that|it)\s+regular\s+or\s+super\??$/i.test(r)) return 'ask_tier_en'
+  if (/^(?:claro\s*,?\s*|con\s+gusto\s*,?\s*)?¿de\s+qu[eé]\s+carne(?:\s+le\s+gustar[ií]a)?(?:\s*,?\s*por\s+favor)?\??$/i.test(r))
+    return 'ask_meat_es'
+  if (/^(?:sure\s*,?\s*|of\s+course\s*,?\s*)?which\s+meat(?:\s+would\s+you\s+like)?\??$/i.test(r)) return 'ask_meat_en'
+  if (/^¿(?:la|lo)\s+prefiere\s+mediana?\s+o\s+grande\??$/i.test(r)) return 'ask_size_es'
+  if (/^medium\s+or\s+large\??$/i.test(r)) return 'ask_size_en'
+  if (/^¿(?:con\s+)?tortillas?\s+de\s+ma[ií]z\s+o\s+de\s+harina\??$/i.test(r)) return 'ask_tortilla_es'
+  if (/^(?:would\s+you\s+like\s+)?corn\s+or\s+flour\s+tortillas\??$/i.test(r)) return 'ask_tortilla_en'
+  if (/^¿en\s+su\s+platillo\s+o\s+aparte\??$/i.test(r)) return 'ask_placement_es'
+  if (/^in\s+your\s+dish\s+or\s+on\s+the\s+side\??$/i.test(r)) return 'ask_placement_en'
+  if (/^¿(?:con\s+)?salsa\s+verde\s+o\s+(?:salsa\s+)?roja\??$/i.test(r)) return 'ask_salsa_es'
+  if (/^(?:would\s+you\s+like\s+)?green\s+or\s+red\s+salsa\??$/i.test(r)) return 'ask_salsa_en'
+  if (/^(?:claro\s*,?\s*|con\s+gusto\s*,?\s*)?¿de\s+qu[eé]\s+carne(?:\s+le\s+gustar[ií]a)?\s*,?\s*y\s+regular\s+o\s+super\??$/i.test(r))
+    return 'ask_meat_and_tier_es'
+  if (/^(?:sure\s*,?\s*|of\s+course\s*,?\s*)?which\s+meat(?:\s+would\s+you\s+like)?\s*,?\s*and\s+regular\s+or\s+super\??$/i.test(r))
+    return 'ask_meat_and_tier_en'
+  if (/^perm[ií]tame\s+un\s+segundito\s*,\s*enseguida\s+le\s+atiende\s+mi\s+compa[ñn]era\.?$/i.test(r)) return 'handoff_es'
+  if (/^one\s+quick\s+second\s*,\s*a\s+team\s+member\s+will\s+be\s+right\s+with\s+you\.?$/i.test(r)) return 'handoff_en'
+  if (/^disculpe\s*,\s*no\s+le\s+escuch[eé]\s+bien\s+por\s+el\s+ruido\s*,\s*¿?me\s+lo\s+repite\s+por\s+favor\??$/i.test(r)) return 'repeat_es'
+  if (/^sorry\s*,\s*i\s+missed\s+that\s+with\s+the\s+outside\s+noise\s*,\s*could\s+you\s+repeat\s+that\s+please\??$/i.test(r)) return 'repeat_en'
+  if (/^¡?perfecto\s*,\s*muchas\s+gracias\s*,\s*pase\s+a\s+la\s+ventanilla\s+por\s+favor!?$/i.test(r)) return 'fast_sendoff_es'
+  if (/^all\s+set\s*,\s*thank\s+you\s+so\s+much\s*,\s*please\s+pull\s+forward\s+to\s+the\s+window!?$/i.test(r)) return 'fast_sendoff_en'
+  return undefined
+}
+
+/** Top SKUs sencillos que usan acuse canónico ('Muy bien' / 'Got it') para multiplicar 4× el hit-rate del caché 1 ms RAM/NVMe. */
+export const CANONICAL_ACK_TOP_SKU_RE =
+  /^(?:champurrado|taco\s+asada|burrito\s+asada|super\s+burrito\s+asada|torta\s+asada|(?:medium|large)\s+(?:horchata|jamaica|coke))$/i
+
+/** Rotación formal estricta en español (PROHIBIDO "Listo", "Listos", "Sale", "Entendido", "Ok"). */
+export const SPANISH_ACKS = ['Muy bien', 'Perfecto', 'Claro', 'Con gusto', 'Anotado'] as const
+
+export const ENGLISH_ACKS = ['Got it', 'Perfect', 'Sounds good', 'Sure thing'] as const
+
+export function getPacificBusinessDate(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now)
+  const map: Record<string, string> = {}
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value
+  }
+  const hour = Number(map.hour || '0')
+  const baseUtc = new Date(Date.UTC(Number(map.year), Number(map.month) - 1, Number(map.day)))
+  if (hour < 6) baseUtc.setUTCDate(baseUtc.getUTCDate() - 1)
+  return baseUtc.toISOString().slice(0, 10)
+}
+
+export function getPacificTimeContext(now = new Date()): {
+  localTimeLabel: string
+  breakfastOpen: boolean
+  dateIso: string
+  isTacoTuesday: boolean
+} {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    weekday: 'long',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(now)
+  // Fix v1.5.9 (HOL-DATEISO): usar día laboral PT (06:00 AM–05:59 AM) para evitar "2026-12-23 | ¿Hoy es Taco Tuesday?: SÍ"
+  const dateIso = getPacificBusinessDate(now)
+  const hour24 = Number(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      hourCycle: 'h23',
+    }).format(now)
+  )
+  const isTacoTuesday = isTacoTuesdayBusinessDayPt(now)
+  return {
+    localTimeLabel: `${parts} PT`,
+    breakfastOpen: hour24 >= 6 && hour24 < 14,
+    dateIso,
+    isTacoTuesday,
+  }
+}
+
+/**
+ * Filtro determinista obligatorio sobre TODA frase hablada por Kora antes de enviarla a TTS:
+ * - Marca oficial estricta **Tacos Gavilan** + nombres cliente de sucursales LA (sin fugas internas).
+ * - Elimina `"16 oz."`, `"22 oz."`, `"32 oz."`, `"de 16 onzas"` sin dejar puntos huérfanos.
+ * - Reemplaza `"pesos"` por `"dollars"` en inglés y `"dólares"` en español.
+ * - En español, reemplaza `"Ok,"` / `"Okay,"` / `"Okey,"` / `"Oc,"` iniciales por rotación cálida.
+ * - Si el cliente NO pidió total, elimina la cláusula de total (incluyendo `"más impuesto"` / `"plus tax"`)
+ *   preservando el resto de la frase y **jamás devolviendo `""` vacío** si toda la frase era el total.
+ */
+export function sanitizeKoreSpokenReply(
+  rawText: string,
+  lang: KoreLang,
+  opts: { customerAskedOunces?: boolean; customerAskedTotal?: boolean; ackIndex?: number } = {}
+): string {
+  let text = String(rawText || '').trim()
+  if (!text) return ''
+  const hadOriginalText = true
+
+  text = text.replace(/Tacos\s+El\s+Gavil[aá]n/gi, 'Tacos Gavilan')
+  text = sanitizeCustomerStoreReferencesInText(text, lang)
+  text = text.replace(/\bpapelitos?\b/gi, lang === 'en' ? 'lettuce' : 'lechuga')
+  text = text.replace(/\bautoservicio\b/gi, 'Drive-Thru')
+  text = text.replace(/\bpesos\b/gi, lang === 'en' ? 'dollars' : 'dólares')
+
+  // Eliminar onzas en bebidas y cajas para llevar sin dejar puntos huérfanos ("96 onzas", "16 oz.", "32 oz.")
+  if (!opts.customerAskedOunces) {
+    text = text
+      .replace(/\s+de\s+(?:16|20|22|32|96|128|192)\s*(?:oz\.?|onzas?)(?=\s+[a-záéíóúñA-Z])/gi, '')
+      .replace(/\s+(?:16|20|22|32|96|128|192)\s*(?:oz\.?|onzas?)(?=\s+[a-záéíóúñA-Z])/gi, '')
+      .replace(/\s+de\s+(?:16|20|22|32|96|128|192)\s*(?:oz|onzas?)\b/gi, '')
+      .replace(/\s*\((?:16|20|22|32|96|128|192)\s*(?:oz\.?|onzas?)\)/gi, '')
+      .replace(/\s*(?:16|20|22|32|96|128|192)\s*(?:oz|onzas?)\b/gi, '')
+  }
+
+  // En español, prohibido decir Ok/Okay/Okey/Oc/Listo/Listos/Sale/Entendido al inicio de frase (trato formal estricto)
+  if (lang === 'es') {
+    const ack = SPANISH_ACKS[(opts.ackIndex ?? 0) % SPANISH_ACKS.length]
+    text = text.replace(/^\s*(?:ok|okay|okey|oc|listos?|sale|entendido)[,!.\s]+/i, `${ack}, `)
+    if (/^\s*(?:ok|okay|okey|oc|listos?|sale|entendido)[.!?]*$/i.test(text)) {
+      text = `${ack}.`
+    }
+  }
+
+  // Si el cliente NO preguntó el total (y la política global no pide decirlo de oficio), remover SOLO la cláusula del total
+  if (!KORE_SPEAK_TOTAL_AT_SPEAKER_POST && !opts.customerAskedTotal) {
+    const beforeTotalStrip = text
+    text = text
+      .replace(
+        /(?:(?:Su|El)\s+)?total(?:\s+estimado)?(?:\s+con\s+impuestos?)?\s+(?:es(?:\s+de)?|ser[ií]a(?:\s+de)?)\s+(?:\$?\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s+(?:m[aá]s|con)\s+impuestos?)?|\d+\s+d[oó]lares(?:\s+con\s+\d+\s+centavos)?(?:\s+(?:m[aá]s|con)\s+impuestos?)?|[^,.;!?]+)\s*(?:[,;]\s*|\.(?!\d)\s*|[!?]\s*|$)/gi,
+        ''
+      )
+      .replace(
+        /(?:(?:Your|The)\s+)?(?:estimated\s+)?total(?:\s+with\s+tax)?\s+(?:is|comes\s+to|will\s+be)\s+(?:\$?\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s+(?:plus|with|before)\s+tax)?|[^,.;!?]+)\s*(?:[,;]\s*|\.(?!\d)\s*|[!?]\s*|$)/gi,
+        ''
+      )
+      .trim()
+
+    if (text.length > 0) {
+      text = text[0].toUpperCase() + text.slice(1)
+    } else if (hadOriginalText && beforeTotalStrip !== text) {
+      // Jamás dejar la bocina en silencio si toda la oración era el total no pedido
+      text = lang === 'en' ? 'Please pull forward to the window.' : 'Pase a la ventanilla, por favor.'
+    }
+  }
+
+  // Suavizar etiquetas internas de cocina/tableta en voz hablada (el ticket conserva [Orden 1]/[Orden 2], En otro plato y Solo carne)
+  text = text
+    .replace(
+      /\s*\b(?:con|with)\s+\[Orden\s+1\]/gi,
+      lang === 'en' ? ' for the first order' : ' para la primera orden'
+    )
+    .replace(
+      /\s*\b(?:con|with)\s+\[Orden\s+2\]/gi,
+      lang === 'en' ? ' for the second order' : ' para la segunda orden'
+    )
+    .replace(/\s*\[Orden\s+[12]\]/gi, '')
+    .replace(
+      /\b(?:con|with)\s+En\s+otro\s+plato\b/gi,
+      lang === 'en' ? 'on a separate plate' : 'en otro plato'
+    )
+    .replace(
+      /\b(?:con|with)\s+En\s+un\s+plato\b/gi,
+      lang === 'en' ? 'on one plate' : 'en un plato'
+    )
+    .replace(
+      /\b(?:con|with)\s+Solo\s+carne\s*\(plain\)/gi,
+      lang === 'en' ? 'plain' : 'solo carne'
+    )
+
+  return text
+    .replace(/\bcon\s+con\b/gi, 'con')
+    .replace(/\bsin\s+sin\b/gi, 'sin')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;!?])/g, '$1')
+    .replace(/\.{2,}/g, '.')
+    .trim()
+}
+
+/**
+ * Construye el guion hablado de confirmación consolidada para `KoreOrderBrain`,
+ * anclado siempre al reloj de inicio de sesión (`sessionNow`) y a `Taco Tuesday`.
+ */
+export function buildConsolidatedConfirmScriptPure(params: {
+  order: KoreOrderState
+  taxRatePct: number
+  lang: KoreLang
+  askedTotal: boolean
+  sessionNow: Date
+  turnStartLineIds: Set<string>
+  hadCorrectionOrEditInSession: boolean
+  hadConfusionOrRepeatInSession: boolean
+  activeSplitOrderIndex: 1 | 2 | null
+}): { order: KoreOrderState; script: string } {
+  const order = consolidateIdenticalOrderLines(params.order)
+  const addedInThisTurn = order.lines.some((l) => !params.turnStartLineIds.has(l.lineId))
+  const totalPieces = order.lines.reduce((s, l) => s + l.quantity, 0)
+  const hasModsOrNotes = order.lines.some(
+    (l) => l.modifiers.length > 0 || Boolean((l.notes || '').trim())
+  )
+  const totalsNow = computeKoreTotals(order, params.taxRatePct, {
+    applyTacoTuesday: true,
+    now: params.sessionNow,
+  })
+  const shouldSpeakTotal = KORE_SPEAK_TOTAL_AT_SPEAKER_POST || params.askedTotal
+  const canUseFastSendoff =
+    order.sessionKind !== 'driver_pickup' &&
+    !addedInThisTurn &&
+    order.lines.length >= 1 &&
+    order.lines.length <= 2 &&
+    totalPieces <= 5 &&
+    totalsNow.subtotalCents < 4000 &&
+    !hasModsOrNotes &&
+    !params.hadCorrectionOrEditInSession &&
+    !params.hadConfusionOrRepeatInSession &&
+    params.activeSplitOrderIndex === null
+
+  if (canUseFastSendoff) {
+    if (shouldSpeakTotal) {
+      const amtEs = formatKoreSpokenUsdEs(totalsNow.totalCents)
+      const amtEn = formatKoreUsd(totalsNow.totalCents)
+      const script =
+        params.lang === 'en'
+          ? `All set! Your total with tax is ${amtEn}. Thank you so much, please pull forward to the window!`
+          : `¡Perfecto! Su total con impuesto es de ${amtEs}. ¡Muchas gracias, pase a la ventanilla por favor!`
+      return { order, script }
+    }
+    const script =
+      params.lang === 'en'
+        ? 'All set, thank you so much, please pull forward to the window!'
+        : '¡Perfecto, muchas gracias, pase a la ventanilla por favor!'
+    return { order, script }
+  }
+
+  const readback = formatKoreSpokenOrderReadback(order, {
+    lang: params.lang,
+    taxRatePct: params.taxRatePct,
+    includeTotal: shouldSpeakTotal,
+    fastSendoff: true,
+    applyTacoTuesday: true,
+    now: params.sessionNow,
+  })
+  if (!shouldSpeakTotal && order.lines.length >= 5 && readback.fullConfirmScript.length > 220) {
+    const compactItems = formatKoreSpokenOrderReadback(
+      { ...order, lines: order.lines.map((l) => ({ ...l, modifiers: [], notes: '' })) },
+      { lang: params.lang, includeTotal: false }
+    ).itemsReadback
+    const shortScript =
+      params.lang === 'en'
+        ? `Perfect! I have ${compactItems}. Please pull forward to the window!`
+        : `¡Perfecto! Tengo ${compactItems}. ¡Pase a la ventanilla por favor!`
+    if (shortScript.length < readback.fullConfirmScript.length) {
+      return { order, script: shortScript }
+    }
+  }
+  return { order, script: readback.fullConfirmScript }
+}

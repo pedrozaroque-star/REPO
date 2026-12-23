@@ -1,0 +1,669 @@
+/**
+ * @module services/kore-native/engine/fast-paths
+ * @description Fast-paths deterministas de `0 ms` (consulta de total/precio con impuesto, ítem simple,
+ *   reafirmación anti-duplicado `#1165` con `stripSplitTag`, y ajuste de cantidad hacia abajo `#1180`).
+ *
+ * @businessRules
+ * - `stripSplitTag` impide que `[Orden 1]` duplique `2 -> 4 tacos de lengua` (`#1165`).
+ * - `hasExplicitNumInBare` impide bajar `3 -> 1` por decir `"tacos"` suelto (`#1180`).
+ * - Todos los totales usan `applyTacoTuesday: true` y `now: ctx.getSessionNow()`.
+ *
+ * @dataFlow
+ * - Invocado por `KoreOrderBrain` vía adaptador `FastPathsCtx`.
+ *
+ * @notes
+ * - Extracción verbatim vía AST de TypeScript `5.9.3` (`this.` -> `ctx.`); cero cambios funcionales.
+ */
+
+import {
+  applyKoreTool,
+  computeKoreTotals,
+  findSuperCounterpartInMenu,
+  findUnavailableMeatsInText,
+  formatKoreSpokenOrderReadback,
+  formatKoreSpokenUsdEs,
+  formatKoreUsd,
+  type KoreMenuItem,
+  type KoreOrderState,
+  type KoreToolOptions,
+  normalizeKoreText,
+  toKoreCents,
+} from '../../../lib/drive-thru-kore-order'
+import {
+  ADDITIVE_QTY_CUE_RE,
+  CUSTOMER_QUESTION_RE,
+  DONE_PHRASE_RE,
+  EXTRA_DISH_ONLY_RE,
+  hasBulkDrinkContainer,
+  MODIFIER_IN_REPLY_RE,
+} from './asr-normalizer'
+import {
+  appendNoteUnique,
+  CANONICAL_MEAT_LABEL,
+  extractExplicitModifiers,
+  extractIceNote,
+  isModifierOnlyTurn,
+  normalizeDrinkItemName,
+  NUMBER_WORD_MAP,
+  stripRedundantCheeseModifier,
+} from './modifier-extractor'
+import { stripSplitTag } from './sub-order-state'
+import type { KoreLang, PendingClarification } from './types'
+
+export interface FastPathsCtx {
+  order: KoreOrderState
+  menu: KoreMenuItem[]
+  taxRatePct: number
+  lang: KoreLang
+  pending: PendingClarification | null
+  sessionMeatTierByFamily: Map<'burrito' | 'quesadilla' | 'mulita', 'regular' | 'super'>
+  lastAddedLineId: string | null
+  lastAddedAtMs: number
+  lastTurnAddedLineIds: Set<string>
+  lastTurnAddedAtMs: number
+  activeSplitOrderIndex: 1 | 2 | null
+  hadCorrectionOrEditInSession: boolean
+  getSessionNow(): Date
+  findMenuItem(itemName: string): KoreMenuItem | null
+  buildToolOpts(latestCustomerText: string): KoreToolOptions
+  guardItemArgs(rawItem: string, qty: number, modifiers: string[], lineId?: string): string | null
+  itemHasSuperCounterpart(rawName: string): boolean
+  recordTierPreferenceIfMeat(itemName: string): void
+  nextAck(lang: KoreLang): string
+  ackForLines(lines: ReadonlyArray<{ name: string; modifiers: unknown[]; notes?: string }>, lang: KoreLang): string
+  nextTailPrompt(): string
+}
+
+export function computeProjectedTotalWithExtraItemImpl(ctx: FastPathsCtx, item: KoreMenuItem, quantity: number): number {
+    const unitPriceCents = toKoreCents(item.price)
+    const qty = Math.max(1, Math.round(quantity || 1))
+    const lineTotalCents = unitPriceCents * qty
+    const simState: KoreOrderState = {
+      ...ctx.order,
+      lines: [
+        ...ctx.order.lines,
+        {
+          lineId: 'sim-price',
+          itemGuid: item.guid,
+          name: item.name,
+          category: item.category,
+          quantity: qty,
+          basePrice: item.price,
+          basePriceCents: unitPriceCents,
+          unitPrice: item.price,
+          unitPriceCents,
+          modifiers: [],
+          lineTotal: lineTotalCents / 100,
+          lineTotalCents,
+        },
+      ],
+    }
+    return computeKoreTotals(simState, ctx.taxRatePct, { applyTacoTuesday: true, now: ctx.getSessionNow() }).totalCents
+  }
+
+/**
+   * Fix Orden #883 (v1.5.5): Responde el total exacto con impuesto (10.25%) en 0 ms ante
+   * "¿Cuánto va a ser?" / "¿Cuánto es?" / "¿Cuánto llevo?" / "How much is it?" — tanto con carrito activo
+   * como durante aclaraciones pendientes (`drink_size` o `tier`), sin que `clarify_drink_size` borre el precio.
+   */
+export function tryAnswerTotalOrPendingPriceFastImpl(ctx: FastPathsCtx, customerText: string, norm: string, askedTotal: boolean, toolsExecuted: string[]): { reply: string } | null {
+    const askedBarePrice =
+      askedTotal || /^(?:(?:y|and|entonces|so)\s*,?\s*)?(?:¿?cu[aá]nto(?:\s+viene\s+siendo)?\??|how\s+much\??)[.!?]*$/i.test(norm)
+    if (!askedBarePrice) return null
+    if (DONE_PHRASE_RE.test(customerText)) return null
+    if (MODIFIER_IN_REPLY_RE.test(customerText)) return null
+
+    const p = ctx.pending
+    const pendingDishStripRe =
+      p?.rawDishName
+        ? new RegExp(
+            `\\b${p.rawDishName
+              .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+              .replace(/\s+/g, '\\s+')}s?\\b`,
+            'gi'
+          )
+        : null
+    const textWithoutPendingDish = pendingDishStripRe
+      ? customerText.replace(pendingDishStripRe, ' ')
+      : customerText
+    if (EXTRA_DISH_ONLY_RE.test(textWithoutPendingDish)) return null
+
+    // Caso 1: Pregunta de total mientras falta definir tamaño de bebida ("una horchata" -> "¿Mediana o grande?" -> "¿Cuánto va a ser?")
+    if (p?.kind === 'drink_size') {
+      const medSku = ctx.findMenuItem(normalizeDrinkItemName(`Medium ${p.rawDishName}`, { allowColaRegular: true }))
+      const lrgSku = ctx.findMenuItem(normalizeDrinkItemName(`Large ${p.rawDishName}`, { allowColaRegular: true }))
+      if (medSku && lrgSku) {
+        const qty = p.quantity || 1
+        const medCents = computeProjectedTotalWithExtraItemImpl(ctx, medSku, qty)
+        const lrgCents = computeProjectedTotalWithExtraItemImpl(ctx, lrgSku, qty)
+        const drinkLabel = p.rawDishName.toLowerCase()
+        ctx.pending = { ...p, askedAtMs: Date.now() }
+        toolsExecuted.push(`fast:price_pending_drink_size(${medSku.name}|${lrgSku.name})`)
+        if (ctx.order.lines.length > 0) {
+          const reply =
+            ctx.lang === 'en'
+              ? `With the medium ${drinkLabel}, your total with tax is ${formatKoreUsd(medCents)}, and with the large it's ${formatKoreUsd(lrgCents)}. Would you like medium or large?`
+              : `Con la ${drinkLabel} mediana su total con impuesto es de ${formatKoreSpokenUsdEs(medCents)}, y con la grande sería de ${formatKoreSpokenUsdEs(lrgCents)}. ¿La prefiere mediana o grande?`
+          return { reply }
+        }
+        const reply =
+          ctx.lang === 'en'
+            ? `With tax, the medium ${drinkLabel} is ${formatKoreUsd(medCents)} and the large is ${formatKoreUsd(lrgCents)}. Which size would you like?`
+            : `Con impuesto, la ${drinkLabel} mediana sale en ${formatKoreSpokenUsdEs(medCents)} y la grande en ${formatKoreSpokenUsdEs(lrgCents)}. ¿La prefiere mediana o grande?`
+        return { reply }
+      }
+    }
+
+    // Caso 2: Pregunta de total mientras falta definir Regular vs Super
+    if (p?.kind === 'tier') {
+      const regName = p.rawDishName.replace(/\bsuper\s+/gi, '').replace(/\s{2,}/g, ' ').trim()
+      const regSku = ctx.findMenuItem(regName)
+      const supSku = regSku ? findSuperCounterpartInMenu(regSku, ctx.menu) : null
+      if (regSku && supSku) {
+        const qty = p.quantity || 1
+        const regCents = computeProjectedTotalWithExtraItemImpl(ctx, regSku, qty)
+        const supCents = computeProjectedTotalWithExtraItemImpl(ctx, supSku, qty)
+        ctx.pending = { ...p, askedAtMs: Date.now() }
+        toolsExecuted.push(`fast:price_pending_tier(${regSku.name}|${supSku.name})`)
+        if (ctx.order.lines.length > 0) {
+          const reply =
+            ctx.lang === 'en'
+              ? `With the regular, your total with tax is ${formatKoreUsd(regCents)}, and with the super it's ${formatKoreUsd(supCents)}. Would you like Regular or Super?`
+              : `Con el regular su total con impuesto es de ${formatKoreSpokenUsdEs(regCents)}, y con el super sería de ${formatKoreSpokenUsdEs(supCents)}. ¿Lo prefiere Regular o Super?`
+          return { reply }
+        }
+        const reply =
+          ctx.lang === 'en'
+            ? `With tax, the regular is ${formatKoreUsd(regCents)} and the super is ${formatKoreUsd(supCents)}. Would you like Regular or Super?`
+            : `Con impuesto, el regular sale en ${formatKoreSpokenUsdEs(regCents)} y el super en ${formatKoreSpokenUsdEs(supCents)}. ¿Lo prefiere Regular o Super?`
+        return { reply }
+      }
+    }
+
+    // Caso 3: Carrito activo con 1+ líneas — dar el total exacto con impuesto al instante!
+    if (ctx.order.lines.length > 0) {
+      const totalsNow = computeKoreTotals(ctx.order, ctx.taxRatePct, { applyTacoTuesday: true, now: ctx.getSessionNow() })
+      const amtEs = formatKoreSpokenUsdEs(totalsNow.totalCents)
+      const amtEn = formatKoreUsd(totalsNow.totalCents)
+      toolsExecuted.push(`fast:quote_total(${amtEn})`)
+      if (p?.kind === 'salsa_color') {
+        ctx.pending = { ...p, askedAtMs: Date.now() }
+        return {
+          reply:
+            ctx.lang === 'en'
+              ? `Your total with tax is ${amtEn}. And would you like green or red salsa?`
+              : `Su total con impuesto es de ${amtEs}. ¿Y la salsa la prefiere verde o roja?`,
+        }
+      }
+      if (p?.kind === 'tortilla') {
+        ctx.pending = { ...p, askedAtMs: Date.now() }
+        return {
+          reply:
+            ctx.lang === 'en'
+              ? `Your total with tax is ${amtEn}. And would you like corn or flour tortillas?`
+              : `Su total con impuesto es de ${amtEs}. ¿Y sus tortillas de maíz o de harina?`,
+        }
+      }
+      return {
+        reply:
+          ctx.lang === 'en'
+            ? `Your total with tax is ${amtEn}. Would you like anything else, or is that everything?`
+            : `Su total con impuesto es de ${amtEs}. ¿Le gustaría agregar algo más o sería todo?`,
+      }
+    }
+
+    return null
+  }
+
+/**
+   * Fast-Path determinista conservador de 1 solo ítem (`0–2 ms`):
+   * Maneja pedidos limpios de una sola cláusula (burritos sin carne, "solo queso", champurrado, bebidas frías
+   * con tamaño o "regular" no-cola + notas de hielo, tacos/tortas/sopes/burritos/quesadillas/mulitas de 1 carne),
+   * delegando SIEMPRE a `applyKoreTool('add_item')` y cediendo al LLM ante cualquier duda, pregunta, edición o multi-ítem.
+   */
+export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: string, norm: string, toolsExecuted: string[], autoResolvedPrefix = ''): { reply: string; clipKey?: string } | null {
+    if (!norm || ctx.menu.length === 0) return null
+
+    // Exclusiones estrictas (siempre al LLM para cero regresiones)
+    if (CUSTOMER_QUESTION_RE.test(customerText)) return null
+    if (isModifierOnlyTurn(customerText)) return null
+    if (
+      /\b(?:cambia|cambiar|change|quita|quitar|remove|mejor|instead|en\s+vez|dije|no\s+dije|actually|never\s*mind|cancel|borra|elimina|otro\s+igual|same|make\s+that|hazlo|doordash|door\s+dash|uber\s*eats|grubhub|postmates|picking\s+up|recoger|driver|repartidor|delivery|order\s+for|vasos?\s+de\s+agua|cups?\s+of\s+water|water\s+cup|caf[eé]s?|coffees?|crema\s+y\s+az[uú]car|creamers?|sugars?|es\s+todo|ser[ií]a\s+todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|nothing\s+else|all\s+set|mitad|half|separad[ao]s?|aparte|on\s+the\s+side|bolsa|orden\s+\d+|order\s+\d+|con\s+todo|with\s+everything|everything|dorad[ao]|tostad[ao]|well\s+done|aluminio|partid[ao]|cut\s+in|extra\s+meat|doble\s+carne|meat\s+only|pura\s+carne|puro\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)|plato|plate|quesabirria|vampiro|alambre|desayuno|huevo|egg|chilaquiles|machaca|party\s+tray|charola|catering|combo|plus|adem[aá]s|y\s+me\s+das?|and\s+give\s+me|y\s+quiero|and\s+i\s+want|agua\s+fresca)\b/i.test(
+        customerText
+      )
+    ) {
+      return null
+    }
+    if (hasBulkDrinkContainer(customerText)) return null
+
+    const iceNote = extractIceNote(customerText)
+    const strippedForSingle = norm
+      .replace(/^[¿¡.,!?\s]+/, '')
+      .replace(/^(?:(?:hola|hi|hello|buenos\s+dias|buenas\s+tardes|buenas\s+noches|si|yes|yeah|ok|okay|y|and|eh|uh|um|ah|bueno|asi|este|pues|mira|mire|oiga|oye|entonces|well|so|a\s+ver)\s*[,!?¿¡]*\s*)+/i, '')
+      .replace(/\b(?:tambien|also)\b/gi, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+pedir|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|i(?:'d|'ll)\s+(?:like|have|take)|i\s+want|let\s+me\s+get|give\s+me)\s+)+/i, '')
+      .replace(/^(?:otros?|otras?)\s+(?=\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)/i, '')
+      .replace(/\b(?:por\s+favor|please|gracias|thanks|thank\s+you)\b/gi, '')
+      .replace(/\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less|sin|no|without|cero|zero|nada\s+de|extra|mucho|mas|more|aparte|on\s+the\s+side|al\s+lado)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
+      .replace(/\b(?:hielo|ice)\s+(?:poco|poquito|light|easy|aparte)\b/gi, ' ')
+      .replace(/[.,!?¿¡]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+
+    if (!strippedForSingle || strippedForSingle.split(/\s+/).length > 13) return null
+
+    // Extraer cantidad inicial (SIN límite rápido artificial — Orden #627: hasta KORE_MAX_LINE_QUANTITY = 999!)
+    let qty = 1
+    let body = strippedForSingle
+    const qtyLead = /^(\d+|un|una|uno|unos|unas|otro|otra|another|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|veinte|veinticinco|treinta|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|a|an)\s+(.+)$/i.exec(body)
+    if (qtyLead) {
+      const rawQ = qtyLead[1].toLowerCase()
+      const parsedQ =
+        rawQ === 'a' ||
+        rawQ === 'an' ||
+        rawQ === 'unos' ||
+        rawQ === 'unas' ||
+        rawQ === 'otro' ||
+        rawQ === 'otra' ||
+        rawQ === 'another'
+          ? 1
+          : NUMBER_WORD_MAP[rawQ] ?? Number.parseInt(rawQ, 10)
+      if (!Number.isFinite(parsedQ) || parsedQ <= 0 || parsedQ > 999) return null
+      qty = parsedQ
+      body = qtyLead[2].trim()
+    }
+
+    const prefixSpoken = (
+      spokenItem: string,
+      addedLine?: { name: string; modifiers: unknown[]; notes?: string }
+    ): string => {
+      const ack = !autoResolvedPrefix && addedLine ? ctx.ackForLines([addedLine], ctx.lang) : ctx.nextAck(ctx.lang)
+      const combined = autoResolvedPrefix ? `${autoResolvedPrefix} ${ctx.lang === 'en' ? 'and' : 'y'} ${spokenItem}` : spokenItem
+      return `${ack}, ${combined}. ${ctx.nextTailPrompt()}`
+    }
+
+    const tryCommitFastItem = (
+      itemName: string,
+      modifiers: string[],
+      notes: string,
+      optsText: string,
+      recordTier = false
+    ): { reply: string } | null => {
+      const menuItem = ctx.findMenuItem(itemName)
+      const cleanMods = stripRedundantCheeseModifier(itemName, modifiers, customerText, menuItem)
+      if (ctx.guardItemArgs(itemName, qty, cleanMods)) return null
+      // Corrección inmediata (arriba o abajo, #27/#1401/#816) o reafirmación de cantidad sobre línea recién agregada en el turno inmediato anterior sin conector aditivo
+      const prevLastLine = ctx.order.lines.length > 0 ? ctx.order.lines[ctx.order.lines.length - 1] : null
+      const recentSameNameLine =
+        ctx.lastTurnAddedLineIds.size > 0 && Date.now() - ctx.lastTurnAddedAtMs <= 30_000
+          ? [...ctx.order.lines]
+              .reverse()
+              .find((l) => ctx.lastTurnAddedLineIds.has(l.lineId) && normalizeKoreText(l.name) === normalizeKoreText(itemName))
+          : null
+      const candidatePrevLine =
+        recentSameNameLine ||
+        (prevLastLine &&
+        prevLastLine.lineId === ctx.lastAddedLineId &&
+        Date.now() - ctx.lastAddedAtMs <= 30_000 &&
+        normalizeKoreText(prevLastLine.name) === normalizeKoreText(itemName)
+          ? prevLastLine
+          : null)
+      const isAdditiveCue = /^(?:y|and|plus)\s+/i.test(norm) || /\b(?:tambien|also)\b/i.test(norm) || ADDITIVE_QTY_CUE_RE.test(norm)
+      const stripSplitTag = (s: string) => s.replace(/\[Orden\s+[12]\]/gi, '').trim()
+      if (
+        candidatePrevLine &&
+        cleanMods.length === 0 &&
+        candidatePrevLine.modifiers.length === 0 &&
+        !stripSplitTag(notes) &&
+        !stripSplitTag(candidatePrevLine.notes || '') &&
+        !isAdditiveCue
+      ) {
+        if (qty === candidatePrevLine.quantity) {
+          ctx.lastAddedAtMs = Date.now()
+          toolsExecuted.push(`add_item:fast_reaffirm_same_qty(${candidatePrevLine.lineId}:${qty}x ${itemName})`)
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: [candidatePrevLine] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const reply =
+            ctx.lang === 'en'
+              ? `Yes, we already have ${spoken} on your order. ${ctx.nextTailPrompt()}`
+              : `Sí, ya tenemos anotado ${spoken}. ${ctx.nextTailPrompt()}`
+          return { reply }
+        }
+        const updOut = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'update_item',
+          { line_id: candidatePrevLine.lineId, quantity: qty },
+          ctx.buildToolOpts(optsText)
+        )
+        if (updOut.result.ok) {
+          ctx.order = updOut.state
+          ctx.hadCorrectionOrEditInSession = true
+          ctx.lastAddedAtMs = Date.now()
+          toolsExecuted.push(`update_item:fast_qty(${candidatePrevLine.lineId}:${candidatePrevLine.quantity}->${qty}x ${itemName})`)
+          const updLine = ctx.order.lines.find((l) => l.lineId === candidatePrevLine.lineId)
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: updLine ? [updLine] : [] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const reply =
+            qty < candidatePrevLine.quantity
+              ? ctx.lang === 'en'
+                ? `Sorry about that, I updated it to ${spoken}. ${ctx.nextTailPrompt()}`
+                : `Disculpe, lo ajusté a ${spoken}. ${ctx.nextTailPrompt()}`
+              : ctx.lang === 'en'
+                ? `${ctx.nextAck(ctx.lang)}, updated to ${spoken}. ${ctx.nextTailPrompt()}`
+                : `${ctx.nextAck(ctx.lang)}, actualizamos a ${spoken}. ${ctx.nextTailPrompt()}`
+          return { reply }
+        }
+      }
+
+      const finalNotes = ctx.activeSplitOrderIndex
+        ? appendNoteUnique(notes, `[Orden ${ctx.activeSplitOrderIndex}]`)
+        : notes
+      const out = applyKoreTool(
+        ctx.order,
+        ctx.menu,
+        'add_item',
+        { item_name: itemName, quantity: qty, modifiers: cleanMods, notes: finalNotes },
+        ctx.buildToolOpts(optsText)
+      )
+      if (!out.result.ok) return null
+      ctx.order = out.state
+      if (recordTier) ctx.recordTierPreferenceIfMeat(itemName)
+      toolsExecuted.push(`add_item:fast(${qty}x ${itemName})`)
+      const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+      if (addedLine) {
+        ctx.lastAddedLineId = addedLine.lineId
+        ctx.lastAddedAtMs = Date.now()
+      }
+      const spoken = formatKoreSpokenOrderReadback(
+        { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+        { lang: ctx.lang, includeTotal: false }
+      ).itemsReadback
+      return { reply: prefixSpoken(spoken, addedLine) }
+    }
+
+    // 1) Champurrado sencillo (tamaño único — absorbe "champurrado mediano/grande" 58x reales sin error!)
+    if (
+      /^(?:(?:mediano|mediana|medium|med|grande|large|lg|chico|chica|small|regular|normal)\s+)?champurrados?(?:\s+(?:mediano|mediana|medium|med|grande|large|lg|chico|chica|small|regular|normal))?$/i.test(
+        body
+      )
+    ) {
+      const askedExplicitSize = /\b(?:mediano|mediana|medium|med|grande|large|lg|chico|chica|small)\b/i.test(body)
+      const res = tryCommitFastItem('Champurrado', [], '', customerText)
+      if (res && askedExplicitSize) {
+        const singleSizeNote =
+          ctx.lang === 'en'
+            ? 'Our Champurrado comes in one standard size.'
+            : 'El champurrado viene en un solo tamaño.'
+        return { reply: `${singleSizeNote} ${res.reply}` }
+      }
+      return res
+    }
+
+    // 2) Bebida fría de 1 solo sabor (con tamaño, "regular" no-cola, o pidiendo tamaño en 0 ms guardando nota de hielo!)
+    const drinkPatterns: ReadonlyArray<{ re: RegExp; canonical: string; isCola?: boolean }> = [
+      { re: /\bhorchatas?\b/i, canonical: 'Horchata' },
+      { re: /\bjamaicas?\b/i, canonical: 'Jamaica' },
+      { re: /\btamarindos?\b/i, canonical: 'Tamarindo' },
+      { re: /\b(?:pinas?|pineapple)\b/i, canonical: 'Piña' },
+      { re: /\b(?:coca\s*zero|coke\s*zero)\b/i, canonical: 'Coke Zero', isCola: true },
+      { re: /\b(?:diet\s*coke|coca\s+(?:de\s+)?dieta|coca\s+light)\b/i, canonical: 'Diet Coke', isCola: true },
+      { re: /\b(?:coca(?:\s*cola)?s?|cokes?)\b/i, canonical: 'Coke', isCola: true },
+      { re: /\bsprites?\b/i, canonical: 'Sprite' },
+      { re: /\b(?:lemonades?|limonadas?)\b/i, canonical: 'Lemonade' },
+      { re: /\b(?:iced\s*teas?|te\s+helado)\b/i, canonical: 'Iced Tea' },
+      { re: /\b(?:strawberry\s*fanta|fanta\s+(?:de\s+)?fresa)\b/i, canonical: 'Strawberry Fanta' },
+      { re: /\b(?:orange\s*fanta|fanta\s+(?:de\s+)?naranja|fantas?)\b/i, canonical: 'Orange Fanta' },
+    ]
+    const matchedDrinks = drinkPatterns.filter((d) => d.re.test(body))
+    const hasFoodWord = /\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|flan|cheesecake|arroz|frijol|rice|beans|chips)\b/i.test(body)
+    if (matchedDrinks.length === 1 && !hasFoodWord && !/\b(?:mexican|mexicana|vidrio|botella|jarritos?|agua\s+embotellada)\b/i.test(body)) {
+      const drink = matchedDrinks[0]
+      const residue = body
+        .replace(drink.re, ' ')
+        .replace(/\b(?:agua|aguas|de|of|soda|drink|bebida|mediana?s?|medium|med|grandes?|large|lg|regular|normal|con|with)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!residue) {
+        const normalizedDrink = normalizeDrinkItemName(body, { allowColaRegular: false })
+        if (/^(?:Medium|Large)\s+/i.test(normalizedDrink)) {
+          const isLg = /^Large\s+/i.test(normalizedDrink)
+          return tryCommitFastItem(
+            normalizedDrink,
+            [],
+            iceNote || '',
+            `${customerText} ${isLg ? 'grande' : 'mediana'}`
+          )
+        }
+        // Bebida fría sin tamaño (o "Coca regular" en Turno 1) -> preguntar tamaño en 0 ms preservando iceNote!
+        ctx.pending = {
+          kind: 'drink_size',
+          rawDishName: drink.canonical,
+          quantity: qty,
+          notes: iceNote || '',
+          askedAtMs: Date.now(),
+        }
+        return {
+          reply: ctx.lang === 'en' ? 'Medium or Large?' : '¿La prefiere mediana o grande?',
+          clipKey: ctx.lang === 'en' ? 'ask_size_en' : 'ask_size_es',
+        }
+      }
+    }
+
+    // 3) Burritos sin carne & Quesadilla/Mulita de "solo queso" (Órdenes #719, #724 — 0 preguntas!)
+    const matchedMeats = Array.from(
+      new Set(
+        Object.entries(CANONICAL_MEAT_LABEL)
+          .filter(([k]) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(body))
+          .map(([, v]) => v)
+      )
+    )
+    const hasSuperWord = /\b(?:super|supreme|suprem[ao])\b/i.test(body)
+    const hasRegularWord = /\b(?:regular|normal|sencill[ao])\b/i.test(body)
+    const hasGuacWord = /\b(?:guacamole|guac|aguacate|avocado)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:guacamole|guac|aguacate|avocado)\b/i.test(body)
+    const hasCreamWord = /\b(?:crema|sour\s*cream)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:crema|sour\s*cream)\b/i.test(body)
+    const hasCheeseWord = /\b(?:queso|cheese)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:queso|cheese)\b/i.test(body)
+    const hasRiceWord = /\b(?:arroz|rice)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:arroz|rice)\b/i.test(body)
+    const hasBeansWord = /\b(?:frijol(?:es)?|beans?)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:frijol(?:es)?|beans?)\b/i.test(body)
+
+    const hasNonMeatlessProteinOrSpecial =
+      /\b(?:jamon|ham|salchicha|sausage|wiener|milanesa|tocino|bacon|carne|meat|vegetariano|veggie|papa|potato|chicharron|camaron|shrimp|pescado|fish|chile\s+relleno)\b/i.test(
+        body
+      )
+    if (matchedMeats.length === 0 && !hasSuperWord && !hasGuacWord && !hasNonMeatlessProteinOrSpecial) {
+      const { mods: explicitMods, remaining: modRemaining } = extractExplicitModifiers(body)
+      const meatlessResidue = modRemaining
+        .replace(
+          /\b(?:burritos?|quesadillas?|mulitas?|arroz|rice|frijol(?:es)?|beans?|queso|cheese|crema|sour\s*cream|solo|solamente|puro|pura|just|only|a|an|un|una|de|of|with|con|y|e|and)\b/gi,
+          ' '
+        )
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!meatlessResidue && /\bburritos?\b/i.test(body) && (hasBeansWord || hasRiceWord)) {
+        const extraMods = [...explicitMods]
+        let targetSku: string | null = null
+        if (hasBeansWord && hasRiceWord && hasCheeseWord) {
+          targetSku = 'Burrito Beans/Cheese/Rice'
+          if (hasCreamWord && !extraMods.includes('Sour Cream')) extraMods.push('Sour Cream')
+        } else if (hasBeansWord && hasRiceWord && !hasCreamWord) {
+          targetSku = 'Burrito Rice/Beans'
+        } else if (hasBeansWord && hasCheeseWord && !hasCreamWord) {
+          targetSku = 'Burrito Beans/Cheese'
+        } else if (hasBeansWord && !hasRiceWord && !hasCheeseWord && !hasCreamWord) {
+          targetSku = 'Burrito Rice/Beans'
+          if (!extraMods.includes('No Rice')) extraMods.push('No Rice')
+        }
+        if (targetSku) {
+          const res = tryCommitFastItem(targetSku, extraMods, '', `${customerText} regular`)
+          if (res) return res
+        }
+      }
+      if (!meatlessResidue && /\bquesadillas?\b/i.test(body) && hasCheeseWord && !hasCreamWord && !hasBeansWord && !hasRiceWord) {
+        const res = tryCommitFastItem('Quesadilla Queso', explicitMods, '', `${customerText} regular`)
+        if (res) return res
+      }
+      if (!meatlessResidue && /\bmulitas?\b/i.test(body) && hasCheeseWord && !hasCreamWord && !hasBeansWord && !hasRiceWord) {
+        const res = tryCommitFastItem('Mulita Queso', explicitMods, '', `${customerText} regular`)
+        if (res) return res
+      }
+    }
+
+    // 4) Torta Cubana simple (sin carne adicional)
+    if (/\btortas?\s+cubanas?\b/i.test(body) && matchedMeats.length === 0) {
+      const { mods, remaining } = extractExplicitModifiers(body.replace(/\btortas?\s+cubanas?\b/i, ' '))
+      if (!remaining) {
+        const res = tryCommitFastItem('Torta Cubana', mods, '', customerText)
+        if (res) return res
+      }
+    }
+
+    // 4b) Platillo simple que requiere carne sin carne especificada ("dos mulitas", "four super burritos", "un taco") -> 0 ms!
+    if (
+      matchedMeats.length === 0 &&
+      !hasNonMeatlessProteinOrSpecial &&
+      !hasCheeseWord &&
+      !hasBeansWord &&
+      !hasRiceWord &&
+      !hasGuacWord &&
+      !hasCreamWord &&
+      findUnavailableMeatsInText(body).length === 0
+    ) {
+      const bareDishMap: ReadonlyArray<{ re: RegExp; canonical: string; supportsSuper?: boolean }> = [
+        { re: /\btacos?\b/i, canonical: 'Taco' },
+        { re: /\btortas?\b/i, canonical: 'Torta' },
+        { re: /\bsopes?\b/i, canonical: 'Sope' },
+        { re: /\bburritos?\b/i, canonical: 'Burrito', supportsSuper: true },
+        { re: /\bquesadillas?\b/i, canonical: 'Quesadilla', supportsSuper: true },
+        { re: /\bmulitas?\b/i, canonical: 'Mulita', supportsSuper: true },
+        { re: /\bnachos?\b/i, canonical: 'Super Nachos' },
+      ]
+      const bareHits = bareDishMap.filter((d) => d.re.test(body))
+      if (bareHits.length === 1) {
+        const bareDish = bareHits[0]
+        const residue = body
+          .replace(bareDish.re, ' ')
+          .replace(/\b(?:super|supreme|suprem[ao]|regular|normal|sencill[ao]|de|of|a|an|un|una|unos|unas)\b/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+        if (!residue) {
+          // Fix Orden #816 (v1.5.5): si en el turno INMEDIATO anterior se agregaron >=2 piezas de este mismo platillo
+          // (ej. "2 mulitas regulares de asada") y el cliente corrige al instante sin conector aditivo con cantidad menor ("una mulita"),
+          // ajustar la cantidad existente en 0 ms (2 -> 1) en vez de abrir un pedido nuevo y sumar 3!
+          const isAdditiveBareDish =
+            /^(?:y|and|plus)\s+/i.test(norm) || /\b(?:tambien|also)\b/i.test(norm) || ADDITIVE_QTY_CUE_RE.test(norm)
+          const hasExplicitNumInBare = /\b(?:\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(norm)
+          if (!isAdditiveBareDish && hasExplicitNumInBare && ctx.lastTurnAddedLineIds.size > 0 && Date.now() - ctx.lastTurnAddedAtMs <= 30_000) {
+            const matchingRecentDishLines = ctx.order.lines.filter(
+              (l) => ctx.lastTurnAddedLineIds.has(l.lineId) && bareDish.re.test(l.name) && l.quantity > qty
+            )
+            if (matchingRecentDishLines.length === 1) {
+              const fixLine = matchingRecentDishLines[0]
+              const updOut = applyKoreTool(
+                ctx.order,
+                ctx.menu,
+                'update_item',
+                { line_id: fixLine.lineId, quantity: qty },
+                ctx.buildToolOpts(customerText)
+              )
+              if (updOut.result.ok) {
+                ctx.order = updOut.state
+                ctx.hadCorrectionOrEditInSession = true
+                ctx.lastAddedAtMs = Date.now()
+                toolsExecuted.push(`update_item:fast_downward_qty(${fixLine.lineId}:${fixLine.quantity}->${qty}x ${fixLine.name})`)
+                const updLine = ctx.order.lines.find((l) => l.lineId === fixLine.lineId)
+                const spoken = formatKoreSpokenOrderReadback(
+                  { ...ctx.order, lines: updLine ? [updLine] : [] },
+                  { lang: ctx.lang, includeTotal: false }
+                ).itemsReadback
+                const reply =
+                  ctx.lang === 'en'
+                    ? `Sorry about that, I updated it to ${spoken}. ${ctx.nextTailPrompt()}`
+                    : `Disculpe, lo ajusté a ${spoken}. ${ctx.nextTailPrompt()}`
+                return { reply }
+              }
+            }
+          }
+          const rawDishName =
+            hasSuperWord && bareDish.supportsSuper ? `Super ${bareDish.canonical}` : bareDish.canonical
+          ctx.pending = {
+            kind: 'meat',
+            rawDishName,
+            quantity: qty,
+            ...(hasRegularWord && bareDish.supportsSuper ? { tier: 'regular' } : hasSuperWord && bareDish.supportsSuper ? { tier: 'super' } : {}),
+            askedAtMs: Date.now(),
+          }
+          return {
+            reply: ctx.lang === 'en' ? 'Sure, which meat would you like?' : 'Claro, ¿de qué carne le gustaría?',
+            clipKey: ctx.lang === 'en' ? 'ask_meat_en' : 'ask_meat_es',
+          }
+        }
+      }
+    }
+
+    // 5) 1 platillo simple con 1 sola carne explícita (Taco / Torta / Sope / Burrito / Quesadilla / Mulita)
+    if (matchedMeats.length === 1) {
+      const meatLabel = matchedMeats[0]
+      const dishMap: ReadonlyArray<{ re: RegExp; canonical: string; family?: 'burrito' | 'quesadilla' | 'mulita' }> = [
+        { re: /\btacos?\b/i, canonical: 'Taco' },
+        { re: /\btortas?\b/i, canonical: 'Torta' },
+        { re: /\bsopes?\b/i, canonical: 'Sope' },
+        { re: /\bburritos?\b/i, canonical: 'Burrito', family: 'burrito' },
+        { re: /\bquesadillas?\b/i, canonical: 'Quesadilla', family: 'quesadilla' },
+        { re: /\bmulitas?\b/i, canonical: 'Mulita', family: 'mulita' },
+        { re: /\bnachos?\b/i, canonical: 'Super Nachos' },
+      ]
+      const matchedDishes = dishMap.filter((d) => d.re.test(body))
+      if (matchedDishes.length === 1) {
+        const dish = matchedDishes[0]
+        const bodyWithoutDishAndMeat = body
+          .replace(dish.re, ' ')
+          .replace(/\b(?:carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|steak)\b/gi, ' ')
+          .replace(/\b(?:de|of|with|con|beef|pork)\b/gi, ' ')
+        const { mods, remaining } = extractExplicitModifiers(bodyWithoutDishAndMeat)
+        if (!remaining) {
+          const baseName = `${dish.canonical} ${meatLabel}`
+          if (!dish.family) {
+            const finalDishMods =
+              dish.canonical === 'Super Nachos' && !mods.some((m) => /queso\s+on\s+the\s+(?:chips|side)/i.test(m))
+                ? [...mods, 'Queso on the chips']
+                : mods
+            return tryCommitFastItem(baseName, finalDishMods, '', customerText)
+          }
+          // Familia Burrito / Quesadilla / Mulita CON CARNE -> Opción 2 híbrida!
+          const inheritedTier = ctx.sessionMeatTierByFamily.get(dish.family)
+          const chosenTier: 'super' | 'regular' | null = hasSuperWord
+            ? 'super'
+            : hasRegularWord
+              ? 'regular'
+              : inheritedTier ?? null
+          if (!chosenTier && ctx.itemHasSuperCounterpart(baseName)) {
+            ctx.pending = {
+              kind: 'tier',
+              rawDishName: baseName,
+              quantity: qty,
+              meat: meatLabel,
+              modifiers: mods,
+              notes: '',
+              tierAskCount: 1,
+              askedAtMs: Date.now(),
+            }
+            return {
+              reply: ctx.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?',
+              clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+            }
+          }
+          const finalTier = chosenTier || 'regular'
+          const targetName = finalTier === 'super' ? `Super ${baseName}` : baseName
+          return tryCommitFastItem(targetName, mods, '', `${customerText} ${finalTier}`, true)
+        }
+      }
+    }
+
+    return null
+  }

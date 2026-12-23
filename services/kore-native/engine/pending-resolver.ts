@@ -1,0 +1,1128 @@
+/**
+ * @module services/kore-native/engine/pending-resolver
+ * @description Resolución determinista (`0 ms`) de aclaraciones pendientes (`drink_size`, `drink_flavor`,
+ *   `meat`, `dish_for_meat`, `tortilla`, `salsa_color`, `tier`, `high_qty`, `sopes_confirm`, `burrito_confirm`,
+ *   `coffee_type`, `coffee_condiments`) para `TEG-KoreNative` (Tacos Gavilan).
+ *
+ * @businessRules
+ * - `P5` (`v1.5.9`): `"No."` aislado en `pending='tier'` aclara Regular vs quitar sin descartar el platillo.
+ * - `M9/M10` (`#1191 v1.5.9`): cantidad en respuesta de carne admite `1..999` (incluye `uno`/`one`/`1` y `>50`).
+ * - Totales de cierre anclados a `ctx.getSessionNow()` y `applyTacoTuesday: true`.
+ *
+ * @dataFlow
+ * - Invocado por `KoreOrderBrain.tryResolvePendingFast` con un contexto tipado `PendingResolverCtx`.
+ *
+ * @notes
+ * - Extracción verbatim vía AST de TypeScript `5.9.3` (`this.` -> `ctx.`); cero cambios funcionales.
+ */
+
+import {
+  applyKoreTool,
+  computeKoreTotals,
+  findUnavailableMeatsInText,
+  formatKoreSpokenOrderReadback,
+  formatKoreSpokenUsdEs,
+  formatKoreUsd,
+  type KoreMenuItem,
+  type KoreOrderState,
+  type KoreToolOptions,
+  normalizeKoreText,
+} from '../../../lib/drive-thru-kore-order'
+import {
+  ANY_DRINK_LINE_RE,
+  CONFIRM_YES_RE,
+  CUSTOMER_QUESTION_RE,
+  EXTRA_DISH_ONLY_RE,
+  EXTRA_ITEM_IN_REPLY_RE,
+  formatUnavailableMeatLabel,
+  MODIFIER_IN_REPLY_RE,
+  REJECT_PENDING_RE,
+} from './asr-normalizer'
+import {
+  appendNoteUnique,
+  CANONICAL_MEAT_LABEL,
+  extractExplicitModifiers,
+  extractExplicitQuantityNearDish,
+  extractIceNote,
+  getTierFamily,
+  mergeModifiersUnique,
+  normalizeDrinkItemName,
+  NUMBER_WORD_MAP,
+} from './modifier-extractor'
+import type { KoreLang, PendingClarification } from './types'
+
+export interface PendingResolverCtx {
+  order: KoreOrderState
+  menu: KoreMenuItem[]
+  taxRatePct: number
+  lang: KoreLang
+  pending: PendingClarification | null
+  sessionMeatTierByFamily: Map<'burrito' | 'quesadilla' | 'mulita', 'regular' | 'super'>
+  lastAddedLineId: string | null
+  lastAddedAtMs: number
+  activeSplitOrderIndex: 1 | 2 | null
+  getSessionNow(): Date
+  buildToolOpts(latestCustomerText: string): KoreToolOptions
+  guardItemArgs(rawItem: string, qty: number, modifiers: string[], lineId?: string): string | null
+  itemHasSuperCounterpart(rawName: string): boolean
+  recordTierPreferenceIfMeat(itemName: string): void
+  buildConsolidatedConfirmScript(askedTotal: boolean): string
+  nextAck(lang: KoreLang): string
+  ackForLines(lines: ReadonlyArray<{ name: string; modifiers: unknown[]; notes?: string }>, lang: KoreLang): string
+  nextTailPrompt(): string
+}
+
+export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText: string, norm: string, toolsExecuted: string[], askedTotal = false): {
+    reply: string
+    clipKey?: string
+    shouldCloseSession?: boolean
+    closeReason?: 'order_confirmed' | 'customer_cancelled'
+  } | null {
+    const p = ctx.pending
+    if (!p) return null
+
+    // Orden #757 ("El super, ¿qué es lo que le ponen?"): JAMÁS auto-agregar en 0 ms si el cliente hizo una pregunta de ingredientes/precio — delegar al LLM para responderla primero!
+    // Excepción Orden #883: si el cliente eligió tamaño/tier Y preguntó el total en la misma frase ("Mediana, ¿cuánto va a ser?"),
+    // dejar pasar para agregar el platillo y dar el total exacto con impuesto en 0 ms (sin preguntas de ingredientes).
+    const asksIngredientsOrDifference =
+      /\b(?:qu[eé]\s+(?:lleva|llevan|trae|traen|tiene|tienen|hay|incluye|contiene|es)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|what'?s\s+(?:in|on)|what\s+(?:is|comes|goes|do\s+you\s+put)\s+(?:in|on)|comes?\s+with|includes?|diferencia|difference)\b/i.test(
+        customerText
+      )
+    if (CUSTOMER_QUESTION_RE.test(customerText) && (!askedTotal || asksIngredientsOrDifference)) return null
+
+    // Fix v1.5.9 (P5): un "No." aislado en pending='tier' es ambiguo ("¿no Super/solo Regular?" vs "quitar platillo"); aclarar en vez de borrar!
+    if (p.kind === 'tier' && /^(?:no|nope|nah)[.!?]*$/i.test(customerText.trim())) {
+      ctx.pending = { ...p, askedAtMs: Date.now() }
+      toolsExecuted.push('clarify:tier_bare_no')
+      const dishLabel = p.rawDishName.trim()
+      const reply =
+        ctx.lang === 'en'
+          ? `Sorry, would you like the regular ${dishLabel}, or should we leave it off your order?`
+          : `Disculpe, ¿prefiere ${dishLabel} regular o mejor lo quitamos de su orden?`
+      return { reply }
+    }
+
+    // Si el cliente rechaza explícitamente el ítem pendiente ("Mejor no", "Never mind", "No gracias"), limpiar pending zombi
+    if (REJECT_PENDING_RE.test(customerText)) {
+      ctx.pending = null
+      const reply =
+        ctx.lang === 'en'
+          ? 'No problem at all. Anything else I can get for you?'
+          : 'Sin problema. ¿Algo más que le gustaría ordenar?'
+      return { reply }
+    }
+
+    // 0) Respuesta de tamaño de bebida ("mediana", "grande", "regular", "chica", opcionalmente con "poco hielo" / "sin hielo") -> 0 ms!
+    if (p.kind === 'drink_size') {
+      const pendingDrinkRe = p.rawDishName
+        ? new RegExp(`\\b${p.rawDishName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}s?\\b`, 'gi')
+        : null
+      if (EXTRA_DISH_ONLY_RE.test(pendingDrinkRe ? customerText.replace(pendingDrinkRe, ' ') : customerText)) return null
+      const iceNote = extractIceNote(customerText)
+      const cleanedNoIce = norm
+        .replace(/\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less|sin|no|without|cero|zero|nada\s+de|extra|mucho|mas|more|aparte|on\s+the\s+side|al\s+lado)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
+        .replace(/\b(?:hielo|ice)\s+(?:poco|poquito|light|easy|aparte)\b/gi, ' ')
+        .trim()
+      if (MODIFIER_IN_REPLY_RE.test(cleanedNoIce) && !/\b(?:regular|normal|mediana?s?|medium|grande|large|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)) {
+        return null
+      }
+      const wantsLg = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(cleanedNoIce)
+      const wantsMed = /\b(?:mediana?s?|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)
+      if (wantsLg !== wantsMed) {
+        const sizeEn = wantsLg ? 'Large' : 'Medium'
+        const sizeCue = wantsLg ? 'grande' : 'mediana'
+        const targetName = normalizeDrinkItemName(`${sizeEn} ${p.rawDishName}`, { allowColaRegular: true })
+        const notes = appendNoteUnique(p.notes, iceNote)
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          { item_name: targetName, quantity: p.quantity || 1, modifiers: p.modifiers || [], notes },
+          ctx.buildToolOpts(`${targetName} ${sizeCue}`)
+        )
+        if (out.result.ok) {
+          ctx.order = out.state
+          ctx.pending = null
+          toolsExecuted.push(`add_item(${p.quantity || 1}x ${targetName})`)
+          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const ack = ctx.nextAck(ctx.lang)
+          const alsoDone =
+            /\b(?:ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|solamente(?:\s+eso)?|nada\s+m[aá]s|that'?s\s+(?:it|all|everything)|nothing\s+else)\b/i.test(
+              customerText
+            )
+          if (alsoDone) {
+            const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
+            if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
+              ctx.order = conf.state
+              toolsExecuted.push('confirm_order:ok')
+              return {
+                reply: ctx.buildConsolidatedConfirmScript(askedTotal),
+                shouldCloseSession: true,
+                closeReason: 'order_confirmed',
+              }
+            }
+          }
+          if (askedTotal) {
+            const totalsNow = computeKoreTotals(ctx.order, ctx.taxRatePct, { applyTacoTuesday: true, now: ctx.getSessionNow() })
+            const totalClause =
+              ctx.lang === 'en'
+                ? `Your total with tax is ${formatKoreUsd(totalsNow.totalCents)}. Would you like anything else, or is that everything?`
+                : `Su total con impuesto es de ${formatKoreSpokenUsdEs(totalsNow.totalCents)}. ¿Le gustaría agregar algo más o sería todo?`
+            return { reply: `${ack}, ${spoken}. ${totalClause}` }
+          }
+          return { reply: `${ack}, ${spoken}. ${ctx.nextTailPrompt()}` }
+        }
+      }
+      return null
+    }
+
+    // 0b) Respuesta de sabor de bebida fría / Agua Fresca ("horchata", "jamaica", "coca", "sprite", etc.) -> 0 ms!
+    if (p.kind === 'drink_flavor') {
+      if (
+        EXTRA_DISH_ONLY_RE.test(
+          customerText.replace(
+            /\b(?:horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|pinas?|aguas?\s+frescas?|coca(?:\s*cola)?s?|cokes?|diet\s*coke|coca\s+zero|sprites?|lemonades?|limonadas?|iced\s*teas?|fantas?)\b/gi,
+            ''
+          )
+        )
+      ) {
+        return null
+      }
+      const flavorHit =
+        /\bhorchatas?\b/i.test(norm)
+          ? 'Horchata'
+          : /\bjamaicas?\b/i.test(norm)
+            ? 'Jamaica'
+            : /\btamarindos?\b/i.test(norm)
+              ? 'Tamarindo'
+              : /\b(?:pinas?|pineapple)\b/i.test(norm)
+                ? 'Piña'
+                : /\b(?:coca\s*zero|coke\s*zero)\b/i.test(norm)
+                  ? 'Coke Zero'
+                  : /\b(?:diet\s*coke|coca\s+(?:de\s+)?dieta|coca\s+light)\b/i.test(norm)
+                    ? 'Diet Coke'
+                    : /\b(?:coca(?:\s*cola)?s?|cokes?)\b/i.test(norm)
+                      ? 'Coke'
+                      : /\bsprites?\b/i.test(norm)
+                        ? 'Sprite'
+                        : /\b(?:lemonades?|limonadas?)\b/i.test(norm)
+                          ? 'Lemonade'
+                          : /\b(?:iced\s*teas?|te\s+helado)\b/i.test(norm)
+                            ? 'Iced Tea'
+                            : /\b(?:strawberry\s*fanta|fanta\s+(?:de\s+)?fresa)\b/i.test(norm)
+                              ? 'Strawberry Fanta'
+                              : /\b(?:orange\s*fanta|fanta\s+(?:de\s+)?naranja|fantas?)\b/i.test(norm)
+                                ? 'Orange Fanta'
+                                : null
+      if (flavorHit) {
+        const iceNote = appendNoteUnique(p.notes, extractIceNote(customerText))
+        const wantsLg = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(norm)
+        const wantsMed = /\b(?:mediana?s?|medium|med|22\s*oz|regular|normal)\b/i.test(norm)
+        const resolvedDrinkSize: 'large' | 'medium' | null =
+          wantsLg !== wantsMed ? (wantsLg ? 'large' : 'medium') : (p.drinkSize ?? null)
+        if (resolvedDrinkSize) {
+          const isLg = resolvedDrinkSize === 'large'
+          const targetName = `${isLg ? 'Large' : 'Medium'} ${flavorHit}`
+          const out = applyKoreTool(
+            ctx.order,
+            ctx.menu,
+            'add_item',
+            { item_name: targetName, quantity: p.quantity || 1, notes: iceNote },
+            ctx.buildToolOpts(`${targetName} ${isLg ? 'grande' : 'mediana'}`)
+          )
+          if (out.result.ok) {
+            ctx.order = out.state
+            ctx.pending = null
+            toolsExecuted.push(`add_item(${p.quantity || 1}x ${targetName})`)
+            const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+            const spoken = formatKoreSpokenOrderReadback(
+              { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+              { lang: ctx.lang, includeTotal: false }
+            ).itemsReadback
+            return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+          }
+        } else {
+          ctx.pending = {
+            kind: 'drink_size',
+            rawDishName: flavorHit,
+            quantity: p.quantity || 1,
+            notes: iceNote,
+            askedAtMs: Date.now(),
+          }
+          return {
+            reply: ctx.lang === 'en' ? 'Medium or Large?' : '¿La prefiere mediana o grande?',
+            clipKey: ctx.lang === 'en' ? 'ask_size_en' : 'ask_size_es',
+          }
+        }
+      }
+      return null
+    }
+
+    // 0c) Respuesta de carne o relleno sin carne ("de asada", "no, solo arroz y frijoles", "solo queso") -> 0 ms!
+    if (p.kind === 'meat' || p.kind === 'meat_and_tier') {
+      if (!EXTRA_DISH_ONLY_RE.test(customerText)) {
+        const baseDishNorm = normalizeKoreText(p.rawDishName)
+        const isBurritoBase = /\bburrito\b/i.test(baseDishNorm)
+        const isQuesadillaBase = /\bquesadilla\b/i.test(baseDishNorm)
+        const isMulitaBase = /\bmulita\b/i.test(baseDishNorm)
+        const isSopeBase = /\bsope\b/i.test(baseDishNorm)
+        const isTacoPlateBase = /\btaco\s+plate\b/i.test(baseDishNorm)
+
+        // Rellenos sin carne (Orden #719 "No, solo arroz y frijoles" y #724 "solo queso") -> 0 preguntas extra!
+        const matchedMeats = Object.entries(CANONICAL_MEAT_LABEL).filter(([k]) =>
+          new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(norm)
+        )
+        const uniqueMeatLabels = Array.from(new Set(matchedMeats.map(([, v]) => v)))
+
+        if (uniqueMeatLabels.length === 0) {
+          // Carnes no manejadas (#1362: "tripa", "suadero", "birria", etc.) -> informar amablemente manteniendo `this.pending` activo!
+          const unavailInMeatReply = findUnavailableMeatsInText(customerText)
+          if (unavailInMeatReply.length > 0) {
+            ctx.pending = { ...p, askedAtMs: Date.now() }
+            const unavailLabel = formatUnavailableMeatLabel(unavailInMeatReply[0])
+            const reply =
+              ctx.lang === 'en'
+                ? `Sorry, we don't carry ${unavailLabel}. Which other meat would you like?`
+                : `Disculpe, no manejamos ${unavailLabel}. ¿De qué otra carne le gustaría?`
+            return { reply }
+          }
+
+          const hasRice = /\b(?:arroz|rice)\b/i.test(norm) && !/\b(?:sin|no|without|nada\s+de|none\s+of(?:\s+that)?)\s+(?:arroz|rice)\b/i.test(norm)
+          const hasBeans = /\b(?:frijol(?:es)?|beans?)\b/i.test(norm) && !/\b(?:sin|no|without|nada\s+de|none\s+of(?:\s+that)?)\s+(?:frijol(?:es)?|beans?)\b/i.test(norm)
+          const hasCheese = /\b(?:queso|cheese)\b/i.test(norm) && !/\b(?:sin|no|without|nada\s+de|none\s+of(?:\s+that)?)\s+(?:queso|cheese)\b/i.test(norm)
+          const hasCream = /\b(?:crema|sour\s*cream)\b/i.test(norm) && !/\b(?:sin|no|without|nada\s+de|none\s+of(?:\s+that)?)\s+(?:crema|sour\s*cream)\b/i.test(norm)
+          const hasVeggie = /\b(?:vegetariano|veggie|verdura)\b/i.test(norm) && !/\b(?:sin|no|without|nada\s+de|none\s+of(?:\s+that)?)\s+(?:vegetariano|veggie|verdura)\b/i.test(norm)
+
+          let meatlessTarget: string | null = null
+          const meatlessMods = [...(p.modifiers || [])]
+          if (isBurritoBase) {
+            if (hasVeggie) meatlessTarget = 'Burrito Vegetariano'
+            else if (hasBeans && hasRice && hasCheese) {
+              meatlessTarget = 'Burrito Beans/Cheese/Rice'
+              if (hasCream && !meatlessMods.includes('Sour Cream')) meatlessMods.push('Sour Cream')
+            } else if (hasBeans && hasRice) meatlessTarget = 'Burrito Rice/Beans'
+            else if (hasBeans && hasCheese) meatlessTarget = 'Burrito Beans/Cheese'
+            else if (hasBeans && !hasRice && !hasCheese) {
+              meatlessTarget = 'Burrito Rice/Beans'
+              if (!meatlessMods.includes('No Rice')) meatlessMods.push('No Rice')
+            }
+          } else if (isQuesadillaBase && hasCheese) {
+            meatlessTarget = 'Quesadilla Queso'
+          } else if (isMulitaBase && hasCheese) {
+            meatlessTarget = 'Mulita Queso'
+          } else if (isSopeBase && hasCheese) {
+            meatlessTarget = 'Sope Queso'
+          }
+
+          if (meatlessTarget) {
+            const out = applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'add_item',
+              { item_name: meatlessTarget, quantity: p.quantity || 1, modifiers: meatlessMods, notes: p.notes || '' },
+              ctx.buildToolOpts(`${meatlessTarget} regular`)
+            )
+            if (out.result.ok) {
+              ctx.order = out.state
+              ctx.pending = null
+              toolsExecuted.push(`add_item(${p.quantity || 1}x ${meatlessTarget})`)
+              const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+              const spoken = formatKoreSpokenOrderReadback(
+                { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+                { lang: ctx.lang, includeTotal: false }
+              ).itemsReadback
+              return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+            }
+          }
+        }
+
+        // Respuesta limpia de 1 sola carne (sin modificadores complejos)
+        if (uniqueMeatLabels.length === 1 && !MODIFIER_IN_REPLY_RE.test(customerText)) {
+          const meatLabel = uniqueMeatLabels[0]
+          const oosMsg = ctx.guardItemArgs(meatLabel, p.quantity || 1, [])
+          if (oosMsg) {
+            ctx.pending = null
+            return { reply: oosMsg }
+          }
+          // Fix Orden #201 (split parcial de varias carnes): si ya teníamos 1 carne guardada ("una al pastor") y ahora dicen la 2.ª ("asada"), combinar ambas!
+          if (!isTacoPlateBase && p.partialSelectedMeats && p.partialSelectedMeats.length > 0) {
+            const cleanBase = p.rawDishName.replace(/\bsuper\s+/gi, '').trim()
+            const usedQty = p.partialSelectedMeats.reduce((acc, item) => acc + item.qty, 0)
+            const remQty = Math.max(1, (p.quantity || 2) - usedQty)
+            const combinedMeats = [...p.partialSelectedMeats, { meat: meatLabel, qty: remQty }]
+            const sampleWithMeat = `${cleanBase} ${meatLabel}`
+            const fam = getTierFamily(sampleWithMeat)
+            const wantsSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm) || /\bsuper\b/i.test(p.rawDishName) || p.tier === 'super'
+            const wantsReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm) || p.tier === 'regular'
+            const inheritedTier = fam ? ctx.sessionMeatTierByFamily.get(fam) : undefined
+            const chosenTier: 'super' | 'regular' | null = wantsSuper ? 'super' : wantsReg ? 'regular' : inheritedTier ?? null
+            if (fam && !chosenTier && ctx.itemHasSuperCounterpart(sampleWithMeat)) {
+              ctx.pending = {
+                kind: 'tier',
+                rawDishName: cleanBase,
+                quantity: p.quantity || 2,
+                partialSelectedMeats: combinedMeats,
+                modifiers: p.modifiers || [],
+                notes: p.notes || '',
+                tierAskCount: 1,
+                askedAtMs: Date.now(),
+              }
+              return {
+                reply: ctx.lang === 'en' ? 'Would you like those Regular or Super?' : '¿Las prefiere Regular o Super?',
+                clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+              }
+            }
+            const addedLines = []
+            let allOk = true
+            for (const entry of combinedMeats) {
+              const targetName = chosenTier === 'super' ? `Super ${cleanBase} ${entry.meat}` : `${cleanBase} ${entry.meat}`
+              const out = applyKoreTool(
+                ctx.order,
+                ctx.menu,
+                'add_item',
+                { item_name: targetName, quantity: entry.qty, modifiers: p.modifiers || [], notes: p.notes || '' },
+                ctx.buildToolOpts(`${targetName} ${chosenTier || ''}`.trim())
+              )
+              if (out.result.ok) {
+                ctx.order = out.state
+                if (chosenTier) ctx.recordTierPreferenceIfMeat(targetName)
+                toolsExecuted.push(`add_item(${entry.qty}x ${targetName})`)
+                const last = ctx.order.lines[ctx.order.lines.length - 1]
+                if (last) addedLines.push(last)
+              } else {
+                allOk = false
+              }
+            }
+            if (allOk && addedLines.length > 0) {
+              ctx.pending = null
+              const spoken = formatKoreSpokenOrderReadback(
+                { ...ctx.order, lines: addedLines },
+                { lang: ctx.lang, includeTotal: false }
+              ).itemsReadback
+              return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+            }
+          }
+          // Fix Orden #201: si pidió qty >= 2 ("dos mulitas") y responde split incompleto ("de una de pastor y una de"), NO asignar las 2 a pastor!
+          const isPartialSplitTurn =
+            !isTacoPlateBase &&
+            (p.quantity || 1) >= 2 &&
+            /\b(?:(?:un[ao]?|1|one)\s+(?:de\s+)?(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas).*\b(?:y|e|and)\s+(?:un[ao]?|1|one|otr[ao]?|another)|(?:y|e|and)\s+(?:un[ao]?|otr[ao]?|one|a|an|another)\s*(?:de|of)?\s*$)/i.test(
+              norm
+            )
+          if (isPartialSplitTurn) {
+            // Fix v1.5.7 (#1110): respetar la cantidad hablada ("dos de asada y uno" -> qty=2, jamás bajar a "una"!)
+            const qtyNearMeatMatch =
+              /\b(\d+|un[ao]?|dos|tres|cuatro|cinco|one|two|three|four|five)\s+(?:de\s+)?(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.exec(norm)
+            const rawMQty = qtyNearMeatMatch ? qtyNearMeatMatch[1].toLowerCase() : ''
+            const parsedMQty = rawMQty ? NUMBER_WORD_MAP[rawMQty] ?? Number.parseInt(rawMQty, 10) : 1
+            const keptMeatQty = Number.isFinite(parsedMQty) && parsedMQty >= 1 ? parsedMQty : 1
+            const pendingQtyTotal = Math.max(p.quantity || 2, keptMeatQty)
+            ctx.pending = {
+              ...p,
+              quantity: pendingQtyTotal,
+              partialSelectedMeats: [{ meat: meatLabel, qty: keptMeatQty }],
+              askedAtMs: Date.now(),
+            }
+            toolsExecuted.push(`clarify:partial_meat_split(${keptMeatQty}x ${meatLabel})`)
+            const meatSpokenEs = meatLabel === 'Pastor' ? 'al pastor' : `de ${meatLabel.toLowerCase()}`
+            const remaining = pendingQtyTotal - keptMeatQty
+            const qtyLabelEn = keptMeatQty === 1 ? 'one' : String(keptMeatQty)
+            const qtyLabelEs = keptMeatQty === 1 ? 'una' : String(keptMeatQty)
+            const reply =
+              ctx.lang === 'en'
+                ? remaining === 1
+                  ? `Got it, ${qtyLabelEn} ${meatLabel.toLowerCase()} — and which meat for the other one?`
+                  : remaining <= 0
+                    ? `Got it, ${qtyLabelEn} ${meatLabel.toLowerCase()} — what else would you like to add?`
+                    : `Got it, ${qtyLabelEn} ${meatLabel.toLowerCase()} — and which meats for the rest?`
+                : remaining === 1
+                  ? `Anotado, ${qtyLabelEs} ${meatSpokenEs} — ¿y de qué carne la otra?`
+                  : remaining <= 0
+                    ? `Anotado, ${qtyLabelEs} ${meatSpokenEs} — ¿qué más le gustaría agregar?`
+                    : `Anotado, ${qtyLabelEs} ${meatSpokenEs} — ¿y de qué carne las otras?`
+            return { reply }
+          }
+          if (isTacoPlateBase) {
+            const out = applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'add_item',
+              { item_name: 'Taco Plate', quantity: p.quantity || 1, modifiers: [`3x Taco ${meatLabel}`], notes: p.notes || '' },
+              ctx.buildToolOpts(`Taco Plate ${meatLabel}`)
+            )
+            if (out.result.ok) {
+              ctx.order = out.state
+              ctx.pending = null
+              toolsExecuted.push(`add_item(${p.quantity || 1}x Taco Plate ${meatLabel})`)
+              const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+              const spoken = formatKoreSpokenOrderReadback(
+                { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+                { lang: ctx.lang, includeTotal: false }
+              ).itemsReadback
+              return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+            }
+          } else {
+            // Fix v1.5.9 (M9/M10, #1191): respetar cantidad explícita 1..999 (incluye "uno"/"one"/"1" y >50 según Regla #5 sin límites)
+            const meatReplyQtyMatch =
+              /^(?:(?:de|al|of|the|y|and|por\s+favor|please)\s+)*(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:de|al|of))?(?:\s+(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))(?:\s+(?:por\s+favor|please))?$/i.exec(
+                norm
+              ) ||
+              /^(?:(?:de|al|of|the)\s+)*(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\s+(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:por\s+favor|please))?$/i.exec(
+                norm
+              )
+            const rawMeatQtyTok = meatReplyQtyMatch ? meatReplyQtyMatch[1].toLowerCase() : ''
+            const parsedMeatQty = rawMeatQtyTok
+              ? NUMBER_WORD_MAP[rawMeatQtyTok] ?? Number.parseInt(rawMeatQtyTok, 10)
+              : NaN
+            const effectiveQty =
+              Number.isFinite(parsedMeatQty) && parsedMeatQty >= 1 && parsedMeatQty <= 999
+                ? parsedMeatQty
+                : p.quantity || 1
+            const cleanBase = p.rawDishName.replace(/\bsuper\s+/gi, '').trim()
+            const baseWithMeat = /\b(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)\b/i.test(cleanBase)
+              ? cleanBase
+              : `${cleanBase} ${meatLabel}`
+            const fam = getTierFamily(baseWithMeat)
+            const wantsSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm) || /\bsuper\b/i.test(p.rawDishName) || p.tier === 'super'
+            const wantsReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm) || p.tier === 'regular'
+            const inheritedTier = fam ? ctx.sessionMeatTierByFamily.get(fam) : undefined
+            const chosenTier: 'super' | 'regular' | null = wantsSuper
+              ? 'super'
+              : wantsReg
+                ? 'regular'
+                : inheritedTier ?? null
+
+            if (fam && !chosenTier && ctx.itemHasSuperCounterpart(baseWithMeat)) {
+              ctx.pending = {
+                kind: 'tier',
+                rawDishName: baseWithMeat,
+                quantity: effectiveQty,
+                meat: meatLabel,
+                modifiers: p.modifiers || [],
+                notes: p.notes || '',
+                tierAskCount: 1,
+                askedAtMs: Date.now(),
+              }
+              return {
+                reply: ctx.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?',
+                clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+              }
+            }
+            const targetName = chosenTier === 'super' ? `Super ${baseWithMeat}` : baseWithMeat
+            const out = applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'add_item',
+              { item_name: targetName, quantity: effectiveQty, modifiers: p.modifiers || [], notes: p.notes || '' },
+              ctx.buildToolOpts(`${targetName} ${chosenTier || ''}`.trim())
+            )
+            if (out.result.ok) {
+              ctx.order = out.state
+              ctx.pending = null
+              if (chosenTier) ctx.recordTierPreferenceIfMeat(targetName)
+              toolsExecuted.push(`add_item(${effectiveQty}x ${targetName})`)
+              const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+              const spoken = formatKoreSpokenOrderReadback(
+                { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+                { lang: ctx.lang, includeTotal: false }
+              ).itemsReadback
+              return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+            }
+          }
+        }
+      }
+      return null
+    }
+
+    // 0c2) Respuesta de proteína para Breakfast Burrito genérico -> 0 ms!
+    if (p.kind === 'breakfast_burrito' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
+      const bMap: ReadonlyArray<{ re: RegExp; sku: string }> = [
+        { re: /\bchorizos?\b/i, sku: 'Burrito Huevos con Chorizo' },
+        { re: /\b(?:jamon|ham)\b/i, sku: 'Burrito Huevos con Jamon' },
+        { re: /\b(?:asada|carne\s+asada|steak)\b/i, sku: 'Burrito Huevos con Asada' },
+        { re: /\b(?:salchicha|sausage|wiener|weenie)\b/i, sku: 'Burrito Huevos con Salchicha' },
+        { re: /\bmexicana\b/i, sku: 'Burrito Huevos Mexicana' },
+        { re: /\b(?:queso|cheese)\b/i, sku: 'Burrito Huevos con Queso' },
+      ]
+      const bMatches = bMap.filter((b) => b.re.test(norm))
+      if (bMatches.length === 1) {
+        const targetSku = bMatches[0].sku
+        const notes = ctx.activeSplitOrderIndex
+          ? appendNoteUnique(p.notes, `[Orden ${ctx.activeSplitOrderIndex}]`)
+          : p.notes || ''
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          { item_name: targetSku, quantity: p.quantity || 1, modifiers: p.modifiers || [], notes },
+          ctx.buildToolOpts(`${targetSku} regular`)
+        )
+        if (out.result.ok) {
+          ctx.order = out.state
+          ctx.pending = null
+          toolsExecuted.push(`add_item(${p.quantity || 1}x ${targetSku})`)
+          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          if (addedLine) {
+            ctx.lastAddedLineId = addedLine.lineId
+            ctx.lastAddedAtMs = Date.now()
+          }
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const ack = ctx.nextAck(ctx.lang)
+          return { reply: `${ack}, ${spoken}. ${ctx.nextTailPrompt()}` }
+        }
+      }
+      return null
+    }
+
+    // 0c3) Respuesta de platillo tras carne suelta ("carnitas" -> "¿Qué platillo?" -> "a sope" / "dos tacos", fix Orden #222) -> 0 ms!
+    if (p.kind === 'dish_for_meat' && p.meat && !/\b(?:change|instead|actually|en\s+vez|cambia|cambiar|mejor)\b/i.test(norm)) {
+      const dfmDishes: ReadonlyArray<{ re: RegExp; canonical: string; family?: 'burrito' | 'quesadilla' | 'mulita' }> = [
+        { re: /\btacos?\b/i, canonical: 'Taco' },
+        { re: /\bsopes?\b/i, canonical: 'Sope' },
+        { re: /\btortas?\b/i, canonical: 'Torta' },
+        { re: /\bnachos?\b/i, canonical: 'Super Nachos' },
+        { re: /\bburritos?\b/i, canonical: 'Burrito', family: 'burrito' },
+        { re: /\bquesadillas?\b/i, canonical: 'Quesadilla', family: 'quesadilla' },
+        { re: /\bmulitas?\b/i, canonical: 'Mulita', family: 'mulita' },
+      ]
+      const hits = dfmDishes.filter((d) => d.re.test(norm))
+      if (hits.length === 1) {
+        const d = hits[0]
+        const q = extractExplicitQuantityNearDish(customerText)
+        const baseName = `${d.canonical} ${p.meat}`
+        const hasSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm)
+        const hasReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm)
+        if (d.family && !hasSuper && !hasReg && ctx.itemHasSuperCounterpart(baseName)) {
+          const inherited = ctx.sessionMeatTierByFamily.get(d.family)
+          if (!inherited) {
+            ctx.pending = {
+              kind: 'tier',
+              rawDishName: baseName,
+              quantity: q,
+              meat: p.meat,
+              tierAskCount: 1,
+              askedAtMs: Date.now(),
+            }
+            return {
+              reply: ctx.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?',
+              clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+            }
+          }
+        }
+        const finalName =
+          d.family && hasSuper && ctx.itemHasSuperCounterpart(baseName) ? `Super ${baseName}` : baseName
+        const mods = d.canonical === 'Super Nachos' ? ['Queso on the chips'] : []
+        const notes = ctx.activeSplitOrderIndex ? `[Orden ${ctx.activeSplitOrderIndex}]` : ''
+        const tierHint = d.family ? (hasSuper ? 'super' : 'regular') : ''
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          { item_name: finalName, quantity: q, modifiers: mods, notes },
+          ctx.buildToolOpts(`${finalName} ${tierHint}`.trim())
+        )
+        if (out.result.ok) {
+          ctx.order = out.state
+          ctx.pending = null
+          if (d.family) ctx.recordTierPreferenceIfMeat(finalName)
+          toolsExecuted.push(`add_item:dish_for_meat(${q}x ${finalName})`)
+          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          if (addedLine) {
+            ctx.lastAddedLineId = addedLine.lineId
+            ctx.lastAddedAtMs = Date.now()
+          }
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const ack = addedLine ? ctx.ackForLines([addedLine], ctx.lang) : ctx.nextAck(ctx.lang)
+          return { reply: `${ack}, ${spoken}. ${ctx.nextTailPrompt()}` }
+        }
+      }
+      return null
+    }
+
+    // 0d) Respuesta de tortilla ("maíz"/"corn"/"horn", "harina"/"flour"/"flower", "mitad y mitad"/"both", "sin tortillas") -> 0 ms!
+    if (p.kind === 'tortilla' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
+      const wantsHalf = /\b(?:mitad\s+y\s+mitad|half\s+and\s+half|las\s+dos|los\s+dos|ambas|both|half\s+flour|half\s+corn)\b/i.test(norm)
+      const wantsNone = /\b(?:sin\s+tortillas?|no\s+tortillas?|ninguna|none)\b/i.test(norm)
+      const wantsCorn = /\b(?:maiz|mais|corn|horn|born)\b/i.test(norm)
+      const wantsFlour = /\b(?:harina|flour|flower)\b/i.test(norm)
+      const mod = wantsNone
+        ? 'No Tortillas'
+        : wantsHalf || (wantsCorn && wantsFlour)
+          ? 'Half Flour/Corn'
+          : wantsCorn
+            ? 'Corn Tortilla'
+            : wantsFlour
+              ? 'Flour Tortilla'
+              : null
+      if (mod) {
+        const out = p.lineId
+          ? applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'update_item',
+              { line_id: p.lineId, add_modifiers: [mod] },
+              ctx.buildToolOpts(customerText)
+            )
+          : applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'add_item',
+              {
+                item_name: p.rawDishName,
+                quantity: p.quantity || 1,
+                modifiers: mergeModifiersUnique(p.modifiers, [mod]),
+                notes: p.notes || '',
+              },
+              ctx.buildToolOpts(`${p.rawDishName} ${mod}`)
+            )
+        if (out.result.ok) {
+          ctx.order = out.state
+          ctx.pending = null
+          toolsExecuted.push(`${p.lineId ? 'update_item' : 'add_item'}(${mod})`)
+          const ack = ctx.nextAck(ctx.lang)
+          const targetLine = p.lineId
+            ? ctx.order.lines.find((l) => l.lineId === p.lineId)
+            : ctx.order.lines[ctx.order.lines.length - 1]
+          if (targetLine) {
+            const spoken = formatKoreSpokenOrderReadback(
+              { ...ctx.order, lines: [targetLine] },
+              { lang: ctx.lang, includeTotal: false }
+            ).itemsReadback
+            return { reply: `${ack}, ${spoken}. ${ctx.nextTailPrompt()}` }
+          }
+          const label =
+            mod === 'No Tortillas'
+              ? ctx.lang === 'en'
+                ? 'no tortillas'
+                : 'sin tortillas'
+              : mod === 'Half Flour/Corn'
+                ? ctx.lang === 'en'
+                  ? 'half flour and half corn tortillas'
+                  : 'mitad tortillas de harina y mitad de maíz'
+                : mod === 'Corn Tortilla'
+                  ? ctx.lang === 'en'
+                    ? 'corn tortillas'
+                    : 'tortillas de maíz'
+                  : ctx.lang === 'en'
+                    ? 'flour tortillas'
+                    : 'tortillas de harina'
+          const prepWord = mod === 'No Tortillas' ? '' : ctx.lang === 'en' ? 'with ' : 'con '
+          return { reply: `${ack}, ${prepWord}${label}. ${ctx.nextTailPrompt()}` }
+        }
+      }
+      return null
+    }
+
+    // 0e) Respuesta de color de salsa ("verde"/"green", "roja"/"red", "las dos"/"los dos"/"both", "sin salsa") -> aplica a TODAS las líneas pendientes y auto-confirma si venía de "Es todo" (fix 01:49 AM)!
+    if (p.kind === 'salsa_color' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
+      const wantsNone = /\b(?:sin\s+salsa|no\s+salsa|ninguna|neither|none|no\s+quiero\s+salsa)\b/i.test(norm)
+      const wantsGreen = !wantsNone && /\b(?:verde|green)\b/i.test(norm)
+      const wantsRed = !wantsNone && /\b(?:roja|red)\b/i.test(norm)
+      const wantsBoth = !wantsNone && /\b(?:las\s+dos|los\s+dos|de\s+las\s+dos|ambas|both|dos)\b/i.test(norm)
+      const salsaMods = wantsNone
+        ? ['Sin Salsa']
+        : wantsBoth || (wantsGreen && wantsRed)
+          ? ['Salsa Verde', 'Salsa Roja']
+          : wantsGreen
+            ? ['Salsa Verde']
+            : wantsRed
+              ? ['Salsa Roja']
+              : []
+      if (salsaMods.length > 0) {
+        const linesNeedingSalsa = ctx.order.lines.filter((l) => l.needsSalsaChoice)
+        const fallbackLine =
+          (p.lineId ? ctx.order.lines.find((l) => l.lineId === p.lineId) : undefined) ||
+          [...ctx.order.lines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name)) ||
+          ctx.order.lines[ctx.order.lines.length - 1]
+        const targetLines = linesNeedingSalsa.length > 0 ? linesNeedingSalsa : fallbackLine ? [fallbackLine] : []
+        let updatedCount = 0
+        for (const tLine of targetLines) {
+          const out = applyKoreTool(
+            ctx.order,
+            ctx.menu,
+            'update_item',
+            { line_id: tLine.lineId, add_modifiers: salsaMods },
+            ctx.buildToolOpts(customerText)
+          )
+          if (out.result.ok) {
+            ctx.order = out.state
+            updatedCount++
+            toolsExecuted.push(`update_item(${tLine.lineId}:${salsaMods.join('+')})`)
+          }
+        }
+        if (updatedCount > 0) {
+          const shouldAutoConfirm = Boolean(p.confirmAfterResolve)
+          ctx.pending = null
+          if (shouldAutoConfirm && ctx.order.lines.every((l) => !l.needsSalsaChoice)) {
+            const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
+            ctx.order = conf.state
+            const cRes = conf.result as Record<string, unknown>
+            toolsExecuted.push(`confirm_order:${cRes.ok === true ? 'ok' : String(cRes.error_code || 'err')}`)
+            if (cRes.ok === true && ctx.order.status === 'confirmed') {
+              return {
+                reply: ctx.buildConsolidatedConfirmScript(false),
+                shouldCloseSession: true,
+                closeReason: 'order_confirmed',
+              }
+            }
+          }
+          const ack = ctx.nextAck(ctx.lang)
+          const salsaLabel = wantsNone
+            ? ctx.lang === 'en'
+              ? 'no salsa'
+              : 'sin salsa'
+            : salsaMods.length === 2
+              ? ctx.lang === 'en'
+                ? 'green and red salsa'
+                : 'salsa verde y roja'
+              : salsaMods[0] === 'Salsa Verde'
+                ? ctx.lang === 'en'
+                  ? 'green salsa'
+                  : 'salsa verde'
+                : ctx.lang === 'en'
+                  ? 'red salsa'
+                  : 'salsa roja'
+          return { reply: `${ack}, ${salsaLabel}. ${ctx.nextTailPrompt()}` }
+        }
+      }
+      return null
+    }
+
+    // Si el cliente además de aclarar agrega otros platillos/bebidas -> delegar al LLM completo
+    if (EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
+      return null
+    }
+    // Para aclaraciones que NO son `tier`, si incluye modificadores complejos delegar al LLM
+    if (p.kind !== 'tier' && MODIFIER_IN_REPLY_RE.test(customerText)) {
+      return null
+    }
+
+    // A) Confirmación de Sopes ("Sí" / "Sí, por favor")
+    if (p.kind === 'sopes_confirm') {
+      if (CONFIRM_YES_RE.test(norm)) {
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          { item_name: p.rawDishName, quantity: p.quantity },
+          ctx.buildToolOpts(customerText)
+        )
+        ctx.pending = null
+        if (out.result.ok) {
+          ctx.order = out.state
+          toolsExecuted.push(`add_item(${p.quantity}x ${p.rawDishName})`)
+          const ack = ctx.nextAck(ctx.lang)
+          const reply =
+            ctx.lang === 'en'
+              ? `${ack}, ${p.quantity} asada ${p.quantity === 1 ? 'sope' : 'sopes'}. Anything else?`
+              : `${ack}, ${p.quantity === 1 ? 'un sope' : `${p.quantity} sopes`} de asada. ¿Algo más?`
+          return { reply }
+        }
+      }
+      return null
+    }
+
+    // A2) Confirmación fonética de Burrito ("un poquito de cabeza" -> "Sí, regular" / "Super" / "Sí")
+    if (p.kind === 'burrito_confirm') {
+      const wantsSuper = /\b(?:super|supreme|grande|large)\b/i.test(norm)
+      const wantsRegular = /\b(?:regular|normal|sencillo|chico|small)\b/i.test(norm) || CONFIRM_YES_RE.test(norm)
+      if (wantsSuper || wantsRegular) {
+        const chosenTier: 'super' | 'regular' = wantsSuper ? 'super' : 'regular'
+        const targetName = chosenTier === 'super' ? `Super ${p.rawDishName}` : p.rawDishName
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          { item_name: targetName, quantity: p.quantity },
+          ctx.buildToolOpts(`${targetName} ${chosenTier}`)
+        )
+        ctx.pending = null
+        if (out.result.ok) {
+          ctx.order = out.state
+          ctx.recordTierPreferenceIfMeat(targetName)
+          toolsExecuted.push(`add_item(${p.quantity}x ${targetName})`)
+          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const ack = ctx.nextAck(ctx.lang)
+          const alsoDone =
+            /\b(?:ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|solamente(?:\s+eso)?|nada\s+m[aá]s|that'?s\s+(?:it|all|everything)|nothing\s+else)\b/i.test(
+              customerText
+            )
+          if (alsoDone) {
+            const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
+            if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
+              ctx.order = conf.state
+              toolsExecuted.push('confirm_order:ok')
+              return {
+                reply: ctx.buildConsolidatedConfirmScript(askedTotal),
+                shouldCloseSession: true,
+                closeReason: 'order_confirmed',
+              }
+            }
+          }
+          if (askedTotal) {
+            const totalsNow = computeKoreTotals(ctx.order, ctx.taxRatePct, { applyTacoTuesday: true, now: ctx.getSessionNow() })
+            const totalClause =
+              ctx.lang === 'en'
+                ? `Your total with tax is ${formatKoreUsd(totalsNow.totalCents)}. Would you like anything else, or is that everything?`
+                : `Su total con impuesto es de ${formatKoreSpokenUsdEs(totalsNow.totalCents)}. ¿Le gustaría agregar algo más o sería todo?`
+            return { reply: `${ack}, ${spoken}. ${totalClause}` }
+          }
+          return {
+            reply: `${ack}, ${spoken}. ${ctx.nextTailPrompt()}`,
+          }
+        }
+      }
+      return null
+    }
+
+    // A3) Confirmación de tipo de café pendiente ("regular" / "de la olla") -> agrega el café en 0 ms para que el siguiente turno ("cuatro y cuatro") lo actualice!
+    if (p.kind === 'coffee_type' || p.kind === 'coffee_type_and_condiments') {
+      const wantsOlla = /\b(?:de\s+la\s+olla|olla|cinnamon|canela)\b/i.test(norm)
+      const wantsReg = /\b(?:regular|normal|americano|black|negro)\b/i.test(norm)
+      if (wantsOlla !== wantsReg) {
+        const targetCoffee = wantsOlla ? 'Café de olla' : 'Coffee'
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          { item_name: targetCoffee, quantity: p.quantity || 1 },
+          ctx.buildToolOpts(`${targetCoffee} ${customerText}`)
+        )
+        if (out.result.ok) {
+          ctx.order = out.state
+          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          ctx.pending = {
+            kind: 'coffee_condiments',
+            rawDishName: targetCoffee,
+            quantity: p.quantity || 1,
+            lineId: addedLine?.lineId,
+            askedAtMs: Date.now(),
+          }
+          toolsExecuted.push(`add_item(${p.quantity || 1}x ${targetCoffee})`)
+          const ack = ctx.nextAck(ctx.lang)
+          const reply =
+            ctx.lang === 'en'
+              ? `${ack}, ${wantsOlla ? 'Café de Olla' : 'regular coffee'}. How many creamers and sugars would you like?`
+              : `${ack}, café ${wantsOlla ? 'de la olla' : 'regular'}. ¿Cuántas cremas y sobres de azúcar va a querer?`
+          return { reply }
+        }
+      }
+      return null
+    }
+
+    // A4) Café negro / sin crema ni azúcar tras preguntar cremas y azúcar (#1401) -> 0 ms!
+    if (p.kind === 'coffee_condiments') {
+      if (
+        /^(?:(?:no|nada|solo|just|por\s+favor|please)\s*,?\s*)*(?:negro|black|plain|sin\s+nada|nada|sin\s+crema(?:\s+(?:ni|y)\s+az[uú]car)?|no\s+cream(?:\s+(?:or|and)\s+sugar)?|as[ií]\s+solo|as[ií]\s+est[aá]\s+bien)(?:\s*,?\s*(?:gracias|thanks|por\s+favor|please))*[.!?]*$/i.test(
+          norm
+        )
+      ) {
+        ctx.pending = null
+        const reply =
+          ctx.lang === 'en'
+            ? `${ctx.nextAck('en')}, black coffee. ${ctx.nextTailPrompt()}`
+            : `${ctx.nextAck('es')}, café negro. ${ctx.nextTailPrompt()}`
+        return { reply }
+      }
+      return null
+    }
+
+    // B) Regular vs Super — negaciones ("No super, regular"), `Meat Only Super Burrito`, y modificadores explícitos ("Super, sin crema y con salsa verde")
+    if (p.kind === 'tier') {
+      let extraMods: string[] = []
+      if (MODIFIER_IN_REPLY_RE.test(customerText)) {
+        const extracted = extractExplicitModifiers(customerText)
+        // Si hay modificadores complejos no reconocidos (ej. "tortilla dorada", "mitad pastor", "aparte"), delegar al LLM
+        if (extracted.mods.length === 0 || extracted.remaining.length > 0) {
+          return null
+        }
+        extraMods = extracted.mods
+      }
+
+      const negatedSuper = /\b(?:no|not|sin|ni)\s+(?:super|supreme|supremo|suprema|grande|large)\b/i.test(norm)
+      const negatedRegular = /\b(?:no|not|sin|ni)\s+(?:regular|normal|sencill[ao]|chico|chica|small)\b/i.test(norm)
+      const cleanedNegs = norm
+        .replace(/\b(?:no|not|sin|ni)\s+(?:super|supreme|supremo|suprema|grande|large|regular|normal|sencill[ao]|chico|chica|small)\b/gi, ' ')
+        .trim()
+
+      const hasPositiveSuper = !negatedSuper && /\b(?:super|supreme|supremo|suprema|grande|large)\b/i.test(cleanedNegs)
+      const hasPositiveRegular = !negatedRegular && /\b(?:regular|normal|sencill[ao]|chico|chica|pequen[ao]|small)\b/i.test(cleanedNegs)
+
+      // Fix 5:35 PM ("Super Regular."): si el cliente dijo ambas palabras sin negar ninguna, confirmar en 0 ms sin adivinar Super!
+      if (hasPositiveSuper && hasPositiveRegular) {
+        ctx.pending = { ...p, askedAtMs: Date.now() }
+        return {
+          reply:
+            ctx.lang === 'en'
+              ? 'Sorry, did you want that Regular or Super?'
+              : 'Disculpe, ¿entonces lo prefiere Regular o Super?',
+        }
+      }
+
+      if (hasPositiveSuper !== hasPositiveRegular) {
+        const chosenTier: 'super' | 'regular' = hasPositiveSuper ? 'super' : 'regular'
+        if (p.partialSelectedMeats && p.partialSelectedMeats.length >= 2) {
+          const cleanBase = p.rawDishName.replace(/\bsuper\s+/gi, '').replace(/\s{2,}/g, ' ').trim()
+          const mergedMods = mergeModifiersUnique(p.modifiers || [], extraMods)
+          const addedLines = []
+          let allOk = true
+          for (const entry of p.partialSelectedMeats) {
+            const targetName = chosenTier === 'super' ? `Super ${cleanBase} ${entry.meat}` : `${cleanBase} ${entry.meat}`
+            const out = applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'add_item',
+              { item_name: targetName, quantity: entry.qty, modifiers: mergedMods, notes: p.notes || '' },
+              ctx.buildToolOpts(`${targetName} ${chosenTier} ${customerText}`)
+            )
+            if (out.result.ok) {
+              ctx.order = out.state
+              ctx.recordTierPreferenceIfMeat(targetName)
+              toolsExecuted.push(`add_item(${entry.qty}x ${targetName})`)
+              const last = ctx.order.lines[ctx.order.lines.length - 1]
+              if (last) addedLines.push(last)
+            } else {
+              allOk = false
+            }
+          }
+          if (allOk && addedLines.length > 0) {
+            ctx.pending = null
+            const spoken = formatKoreSpokenOrderReadback(
+              { ...ctx.order, lines: addedLines },
+              { lang: ctx.lang, includeTotal: false }
+            ).itemsReadback
+            return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+          }
+        }
+        let targetName: string
+        if (chosenTier === 'regular') {
+          // Quitar "Super" en cualquier posición ("Meat Only Super Burrito Asada" -> "Meat Only Burrito Asada")
+          targetName = p.rawDishName.replace(/\bsuper\s+/gi, '').replace(/\s{2,}/g, ' ').trim()
+        } else {
+          if (/\bsuper\b/i.test(p.rawDishName)) {
+            targetName = p.rawDishName
+          } else if (/^meat\s+only\s+/i.test(p.rawDishName)) {
+            targetName = p.rawDishName.replace(/^meat\s+only\s+/i, 'Meat Only Super ')
+          } else {
+            targetName = `Super ${p.rawDishName}`
+          }
+        }
+
+        const mergedMods = mergeModifiersUnique(p.modifiers || [], extraMods)
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          {
+            item_name: targetName,
+            quantity: p.quantity,
+            modifiers: mergedMods,
+            notes: p.notes || '',
+          },
+          ctx.buildToolOpts(`${targetName} ${chosenTier} ${customerText}`)
+        )
+        if (out.result.ok) {
+          ctx.order = out.state
+          ctx.pending = null
+          ctx.recordTierPreferenceIfMeat(targetName)
+          toolsExecuted.push(`add_item(${p.quantity}x ${targetName})`)
+          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const ack = ctx.nextAck(ctx.lang)
+          const alsoDone =
+            /\b(?:ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|solamente(?:\s+eso)?|nada\s+m[aá]s|that'?s\s+(?:it|all|everything)|nothing\s+else)\b/i.test(
+              customerText
+            )
+          if (alsoDone) {
+            const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
+            if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
+              ctx.order = conf.state
+              toolsExecuted.push('confirm_order:ok')
+              return {
+                reply: ctx.buildConsolidatedConfirmScript(askedTotal),
+                shouldCloseSession: true,
+                closeReason: 'order_confirmed',
+              }
+            }
+          }
+          if (askedTotal) {
+            const totalsNow = computeKoreTotals(ctx.order, ctx.taxRatePct, { applyTacoTuesday: true, now: ctx.getSessionNow() })
+            const totalClause =
+              ctx.lang === 'en'
+                ? `Your total with tax is ${formatKoreUsd(totalsNow.totalCents)}. Would you like anything else, or is that everything?`
+                : `Su total con impuesto es de ${formatKoreSpokenUsdEs(totalsNow.totalCents)}. ¿Le gustaría agregar algo más o sería todo?`
+            return { reply: `${ack}, ${spoken}. ${totalClause}` }
+          }
+          return {
+            reply: `${ack}, ${spoken}. ${ctx.nextTailPrompt()}`,
+          }
+        }
+      }
+      return null
+    }
+
+    // C) Confirmación de cantidad alta (>=15): soporta "Sí" (confirma p.quantity), dígitos y palabras numéricas, y respeta lineId si vino de update_item
+    if (p.kind === 'high_qty') {
+      let confirmedQty: number | null = null
+      const numMatch =
+        /\b(\d+|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|veinticinco|treinta|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\b/i.exec(
+          norm
+        )
+      if (numMatch) {
+        const rawN = numMatch[1].toLowerCase()
+        confirmedQty = NUMBER_WORD_MAP[rawN] ?? Number.parseInt(rawN, 10)
+      } else if (CONFIRM_YES_RE.test(norm)) {
+        confirmedQty = p.quantity
+      }
+
+      if (confirmedQty && confirmedQty > 0 && confirmedQty <= 200) {
+        ctx.pending = null
+        const toolName = p.lineId ? 'update_item' : 'add_item'
+        const toolArgs = p.lineId
+          ? { line_id: p.lineId, quantity: confirmedQty }
+          : { item_name: p.rawDishName, quantity: confirmedQty, modifiers: p.modifiers || [], notes: p.notes || '' }
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          toolName,
+          toolArgs,
+          ctx.buildToolOpts(`${confirmedQty} ${p.rawDishName}`)
+        )
+        if (out.result.ok) {
+          ctx.order = out.state
+          toolsExecuted.push(`${toolName}(${confirmedQty}x ${p.rawDishName})`)
+          const targetLine = p.lineId
+            ? ctx.order.lines.find((l) => l.lineId === p.lineId)
+            : ctx.order.lines[ctx.order.lines.length - 1]
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: targetLine ? [targetLine] : [] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const ack = ctx.nextAck(ctx.lang)
+          return {
+            reply: ctx.lang === 'en' ? `${ack}, ${spoken}. Anything else?` : `${ack}, ${spoken}. ¿Algo más?`,
+          }
+        }
+      }
+      return null
+    }
+
+    return null
+  }

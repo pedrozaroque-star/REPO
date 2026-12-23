@@ -1,0 +1,635 @@
+/**
+ * @module services/kore-native/engine/modifier-extractor
+ * @description Extracción determinista de modificadores, notas de hielo, cantidades por platillo,
+ *   carnes canónicas, reglas de queso redundante y mapeo de bebidas para `TEG-KoreNative` (Tacos Gavilan).
+ *
+ * @businessRules
+ * - `Regular vs Super`: `getTierFamily` e `inferBurritoTierFromRecipe` protegen SKUs sin carne o sin contraparte Super.
+ * - `extractExplicitQuantityNearDish` acota cantidades por platillo (`#816`).
+ * - `stripRedundantCheeseModifier` evita cobrar `Jack Cheese` extra en platillos que ya incluyen queso.
+ * - Depende únicamente de `asr-normalizer.ts` (`ANY_DRINK_LINE_RE`) dentro del motor nativo.
+ *
+ * @dataFlow
+ * - Extraído de `order-brain.ts` (`v1.5.9` Parte B); importado por `pending-resolver.ts`, `fast-paths.ts` y `order-brain.ts`.
+ *
+ * @notes
+ * - Refactor puro y verbatim; cero cambios de reglas de negocio.
+ */
+
+import { type KoreMenuItem, normalizeKoreText } from '../../../lib/drive-thru-kore-order'
+import { ANY_DRINK_LINE_RE } from './asr-normalizer'
+
+/** Extrae preferencias de hielo evaluando `poco/light/easy` ANTES de `sin/no` (Orden #714). */
+export function extractIceNote(text: string): string | null {
+  const norm = normalizeKoreText(text)
+  if (!norm) return null
+  if (
+    /\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less)\s+(?:de\s+)?(?:hielo|ice)\b/i.test(
+      norm
+    ) ||
+    /\b(?:hielo|ice)\s+(?:poco|poquito|light|easy)\b/i.test(norm)
+  ) {
+    return 'Poco hielo'
+  }
+  if (/\b(?:hielo\s+aparte|ice\s+on\s+the\s+side|hielo\s+al\s+lado)\b/i.test(norm)) {
+    return 'Hielo aparte'
+  }
+  if (/\b(?:sin|no|without|cero|zero|nada\s+de)\s+(?:hielo|ice)\b/i.test(norm)) {
+    return 'Sin hielo'
+  }
+  if (/\b(?:extra|mucho|mas|more|plenty\s+of)\s+(?:hielo|ice)\b/i.test(norm)) {
+    return 'Extra hielo'
+  }
+  return null
+}
+
+export function appendNoteUnique(existingNotes: unknown, extraNote: string | null): string {
+  const base = typeof existingNotes === 'string' ? existingNotes.trim() : ''
+  const extra = (extraNote || '').trim()
+  if (!extra) return base
+  if (!base) return extra
+  if (normalizeKoreText(base).includes(normalizeKoreText(extra))) return base
+  return `${base}, ${extra}`
+}
+
+export function getTierFamily(itemName: string): 'burrito' | 'quesadilla' | 'mulita' | null {
+  const n = normalizeKoreText(itemName)
+  if (!n || /\b(?:breakfast|huevos?|chilaquiles|side|taco|torta|sope|nachos?|plato)\b/i.test(n)) return null
+  if (/\bburritos?\b/i.test(n)) return 'burrito'
+  if (/\bquesadillas?\b/i.test(n)) return 'quesadilla'
+  if (/\bmulitas?\b/i.test(n)) return 'mulita'
+  return null
+}
+
+export const ALREADY_HAS_CHEESE_ITEM_RE =
+  /\b(?:beans?\s+(?:and\s+|&\s+)?cheese|cheese\s+(?:and\s+|&\s+)?rice|bean\s+rice\s+and\s+cheese|super\s+burrito|quesadilla|mulita|super\s+nachos?)\b/i
+
+export const EXPLICIT_EXTRA_CHEESE_RE = /\b(?:extra|doble|double|more|m[aá]s)\s+(?:jack\s+)?(?:cheese|queso)\b/i
+
+export const EXPLICIT_EXTRA_CREAM_RE = /\b(?:extra|doble|double|more|m[aá]s)\s+(?:sour\s*cream|crema)\b/i
+
+export const EXPLICIT_EXTRA_GUAC_RE = /\b(?:extra|doble|double|more|m[aá]s)\s+(?:guacamole|guac|aguacate|avocado)\b/i
+
+/** Evita cobrar extras duplicados (`Jack Cheese`, `Sour Cream`, `Guacamole`) en platillos que ya los incluyen según `recipeMeta`. */
+export function stripRedundantCheeseModifier(
+  itemName: string,
+  modifiers: string[],
+  customerText: string,
+  menuItem?: KoreMenuItem | null
+): string[] {
+  const inc = menuItem?.recipeMeta?.included
+  const hasAnyIncludedCheese = Boolean(
+    inc?.jackCheese || inc?.quesoFresco || inc?.cotija || inc?.nachoCheese || ALREADY_HAS_CHEESE_ITEM_RE.test(normalizeKoreText(itemName))
+  )
+  const hasIncludedCream = Boolean(inc?.sourCream)
+  const hasIncludedGuac = Boolean(inc?.guacamole)
+  if (!hasAnyIncludedCheese && !hasIncludedCream && !hasIncludedGuac) return modifiers
+
+  const wantsExtraCheese = EXPLICIT_EXTRA_CHEESE_RE.test(customerText)
+  const wantsExtraCream = EXPLICIT_EXTRA_CREAM_RE.test(customerText)
+  const wantsExtraGuac = EXPLICIT_EXTRA_GUAC_RE.test(customerText)
+  const explicitJackCheeseInTurn = /\b(?:jack|monterey|derretido|melted)\b/i.test(customerText)
+  const explicitQuesoFrescoInTurn = /\b(?:queso\s+fresco|fresh\s+cheese)\b/i.test(customerText)
+  const isSopeItem = /\bsopes?\b/i.test(normalizeKoreText(itemName))
+
+  return modifiers.filter((m) => {
+    const nm = normalizeKoreText(m)
+    if (isSopeItem && (nm === 'queso fresco' || nm === 'con queso fresco') && !explicitQuesoFrescoInTurn) {
+      return false
+    }
+    if (
+      hasAnyIncludedCheese &&
+      !wantsExtraCheese &&
+      (nm === 'jack cheese' || nm === 'cheese' || nm === 'queso' || nm === 'queso jack')
+    ) {
+      // En Tortas/Sopes que ya incluyen queso fresco/cotija, SOLO cobrar Jack Cheese (+$1.99)
+      // cuando el cliente pide explícitamente "jack" / "derretido" / "extra queso" (NUNCA por "con queso" genérico, #25!).
+      if (inc && !inc.jackCheese && explicitJackCheeseInTurn && !ALREADY_HAS_CHEESE_ITEM_RE.test(normalizeKoreText(itemName))) {
+        return true
+      }
+      return false
+    }
+    if (hasIncludedCream && !wantsExtraCream && (nm === 'sour cream' || nm === 'crema')) return false
+    if (hasIncludedGuac && !wantsExtraGuac && (nm === 'guacamole' || nm === 'guac')) return false
+    return true
+  })
+}
+
+export const DISH_OR_DRINK_NOUN_RE =
+  /\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|plates?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|pinas?|cocas?|cokes?|sprites?|fantas?|lemonades?|iced\s*teas?|teas?|aguas?|waters?|sodas?|drinks?|champurrados?|caf[eé]s?|cafes?|coffees?|flans?|cheesecakes?|chips|fries|otro|otra|another|more|m[aá]s)\b/i
+
+export const MODIFIER_FOLLOWUP_SIGNAL_RE =
+  /\b(?:salsa|sauce|onions?|cebollas?|cebollitas?|cilantro|crema|sour\s*cream|cheese|queso|guacamole|guac|aguacate|avocado|inside|adentro|on\s+the\s+side|aparte|side|limes?|limon(?:es)?|jalape[ñn]os?|carrots?|zanahorias?|chiles?|tomate|tomato|lechuga|lettuce|mayo|mayonesa|hielo|ice|dorad[ao]s?|grill(?:ed)?|toast(?:ed)?|preparad[oa]s?|sin\s+grasa|no\s+grasa|extra\s+carne|doble\s+carne|double\s+meat|frijol(?:es)?\s+de\s+(?:la\s+)?olla|sin\s+\w+|no\s+\w+|without\s+\w+|extra\s+\w+)\b/i
+
+/** Detecta turnos que SOLO agregan/ajustan modificadores al último platillo (ej. "onions and cilantro inside, please.", "avocado.", "y cebolla asada"). */
+export function isModifierOnlyTurn(customerText: string): boolean {
+  const norm = normalizeKoreText(customerText)
+  if (!norm) return false
+  if (/\b(?:side\s+(?:of|de)|orden\s+de|un\s+side|una\s+orden|un\s+guacamole|una\s+guacamole)\b/i.test(norm)) return false
+  if (DISH_OR_DRINK_NOUN_RE.test(norm)) return false
+  return MODIFIER_FOLLOWUP_SIGNAL_RE.test(norm)
+}
+
+export const CANONICAL_MEAT_LABEL: Record<string, string> = {
+  asada: 'Asada',
+  'carne asada': 'Asada',
+  steak: 'Asada',
+  pastor: 'Pastor',
+  'al pastor': 'Pastor',
+  pollo: 'Pollo',
+  chicken: 'Pollo',
+  cabeza: 'Cabeza',
+  lengua: 'Lengua',
+  buche: 'Buche',
+  chorizo: 'Chorizo',
+  carnitas: 'Carnitas',
+}
+
+/** Extrae las carnes canónicas presentes en un texto o nombre de platillo (ej. "chicken burrito" -> ["Pollo"]). */
+export function extractCanonicalMeats(raw: string): string[] {
+  const norm = normalizeKoreText(raw)
+  if (!norm) return []
+  const found: string[] = []
+  for (const [k, label] of Object.entries(CANONICAL_MEAT_LABEL)) {
+    const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(norm) && !found.includes(label)) {
+      found.push(label)
+    }
+  }
+  return found
+}
+
+/**
+ * Normaliza nombres de bebidas con tamaño en español/Spanglish ("Coca mediana" -> "Medium Coke",
+ * "agua de piña regular" -> "Medium Piña").
+ * REGLA CRÍTICA: "regular" cuenta como Medium SOLO en bebidas no-cola (aguas frescas, Sprite, Fanta, Lemonade, Iced Tea)
+ * o cuando `allowColaRegular: true` (respuesta explícita a "¿mediana o grande?"). En Turno 1, "Coca regular"
+ * significa Coca normal (no de dieta) y DEBE seguir preguntando tamaño!
+ */
+export function normalizeDrinkItemName(rawName: string, opts?: { allowColaRegular?: boolean }): string {
+  const s = String(rawName || '').trim()
+  if (!s) return s
+  const norm = normalizeKoreText(s)
+  // Nunca tocar bebidas de tamaño único o cajas/galones
+  if (/\b(?:mexican\s+coke|jarritos?|bottled\s+water|champurrado|olla|box|caja|gallon|galon|coffee|cafe)\b/i.test(norm)) {
+    return s
+  }
+  const hasMed = /\b(?:mediana?s?|medium|med|22\s*oz)\b/i.test(norm)
+  const hasLg = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(norm)
+  const hasRegular = /\b(?:regular|normal)\b/i.test(norm)
+  const isColaFlavor = /\b(?:coca(?:\s*cola)?s?|cokes?)\b/i.test(norm)
+  const wantsMed = hasMed || (hasRegular && (!isColaFlavor || Boolean(opts?.allowColaRegular)))
+  if (wantsMed === hasLg) return s
+  const prefix = hasLg ? 'Large' : 'Medium'
+
+  const flavorMap: ReadonlyArray<{ re: RegExp; canonical: string }> = [
+    { re: /\bhorchatas?\b/i, canonical: 'Horchata' },
+    { re: /\bjamaicas?\b/i, canonical: 'Jamaica' },
+    { re: /\btamarindos?\b/i, canonical: 'Tamarindo' },
+    { re: /\b(?:pinas?|pineapple)\b/i, canonical: 'Piña' },
+    { re: /\b(?:coca\s*zero|coke\s*zero)\b/i, canonical: 'Coke Zero' },
+    { re: /\b(?:diet\s*coke|coca\s+(?:de\s+)?dieta|coca\s+light)\b/i, canonical: 'Diet Coke' },
+    { re: /\b(?:coca(?:\s*cola)?s?|cokes?)\b/i, canonical: 'Coke' },
+    { re: /\bsprites?\b/i, canonical: 'Sprite' },
+    { re: /\b(?:lemonades?|limonadas?)\b/i, canonical: 'Lemonade' },
+    { re: /\b(?:iced\s*teas?|te\s+helado)\b/i, canonical: 'Iced Tea' },
+    { re: /\b(?:strawberry\s*fanta|fanta\s+(?:de\s+)?fresa)\b/i, canonical: 'Strawberry Fanta' },
+    { re: /\b(?:orange\s*fanta|fanta\s+(?:de\s+)?naranja|fantas?)\b/i, canonical: 'Orange Fanta' },
+  ]
+  for (const f of flavorMap) {
+    if (f.re.test(norm)) {
+      return `${prefix} ${f.canonical}`
+    }
+  }
+  return s
+}
+
+/** Auto-expande "chicken taco plate" / "taco plate de asada" -> item_name="Taco Plate", modifiers=["3x Taco Pollo"]. */
+export function normalizeTacoPlateItemArgs(args: Record<string, unknown>, customerText = ''): void {
+  const raw = String(args.item_name || args.name || '').trim()
+  if (!/taco\s+plate/i.test(raw)) return
+  const existingMods = Array.isArray(args.modifiers) ? args.modifiers.map(String) : []
+  const alreadyHasTacoMod = existingMods.some((m) => /\btaco\b/i.test(m))
+  args.item_name = 'Taco Plate'
+  if (alreadyHasTacoMod) return
+
+  const sources = [normalizeKoreText(raw)]
+  if (customerText) {
+    // Extraer solo la cláusula cercana a "taco plate" del turno del cliente (ej. "chicken taco plate" o "taco plate de asada")
+    const clauseMatch =
+      /(?:[a-z]+\s+){0,2}taco\s+plates?(?:\s+(?:de|with|of)\s+[a-z]+(?:\s+[a-z]+)?)?/i.exec(
+        normalizeKoreText(customerText)
+      )
+    if (clauseMatch) sources.push(clauseMatch[0])
+  }
+
+  for (const src of sources) {
+    for (const [k, label] of Object.entries(CANONICAL_MEAT_LABEL)) {
+      const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      if (new RegExp(`\\b${escaped}\\b`, 'i').test(src)) {
+        args.modifiers = mergeModifiersUnique(existingMods, [`3x Taco ${label}`])
+        return
+      }
+    }
+  }
+}
+
+/**
+ * Infiere el tier (Regular vs Super) cuando el cliente enumera explícitamente la receta de un burrito
+ * (ej. "rice, beans, cheese, green salsa" sin guacamole ni crema -> Regular + Jack Cheese) para evitar
+ * bucles infinitos preguntando "Regular or Super?".
+ */
+export function inferBurritoTierFromRecipe(
+  itemName: string,
+  modifiers: string[],
+  customerText: string,
+  prevTierAskCount: number
+): { tier: 'regular' | 'super' | null; extraMods: string[] } {
+  const normName = normalizeKoreText(itemName)
+  if (!/\bburrito\b/i.test(normName) || /\b(?:huevos?|breakfast|meat\s+only)\b/i.test(normName)) {
+    return { tier: null, extraMods: [] }
+  }
+  const alreadyHasCheese = ALREADY_HAS_CHEESE_ITEM_RE.test(normName)
+  const combined = normalizeKoreText(`${customerText} ${modifiers.join(' ')}`)
+  const asksGuac = /\b(?:guacamole|guac|aguacate|avocado)\b/i.test(combined) && !/\b(?:no|sin|without)\s+(?:guacamole|guac|aguacate|avocado)\b/i.test(combined)
+  const asksCream = /\b(?:sour\s*cream|crema)\b/i.test(combined) && !/\b(?:no|sin|without)\s+(?:sour\s*cream|crema)\b/i.test(combined)
+  const asksCheese = /\b(?:cheese|queso)\b/i.test(combined) && !/\b(?:no|sin|without)\s+(?:cheese|queso)\b/i.test(combined)
+
+  if (asksGuac && asksCream) {
+    return { tier: 'super', extraMods: [] }
+  }
+
+  const mentionsRice = /\b(?:rice|arroz)\b/i.test(combined)
+  const mentionsBeans = /\b(?:beans?|frijol(?:es)?)\b/i.test(combined)
+  const mentionsSalsaOrCond = /\b(?:salsa|onions?|cebolla|cilantro)\b/i.test(combined)
+  const explicitFillingCount =
+    (mentionsRice ? 1 : 0) + (mentionsBeans ? 1 : 0) + (asksCheese ? 1 : 0) + (mentionsSalsaOrCond ? 1 : 0)
+
+  const isMeatlessBurrito =
+    /\b(?:rice\s*\/?\s*beans?|beans?\s*\/?\s*(?:cheese\s*\/?\s*)?rice|beans?\s*\/?\s*cheese|vegetariano|veggie)\b/i.test(
+      normName
+    ) && !/\b(?:asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.test(normName)
+  const askedSuperExplicit = /\b(?:super|supreme|suprem[ao])\b/i.test(combined)
+
+  // Orden #724: burrito sin carne (o >=2 ingredientes explícitos) + SOLO 1 extra pagado (crema O guac, NO ambos y NO super)
+  // Ej. "arroz, frijol, queso y crema" -> Burrito Beans/Cheese/Rice ($6.59) + Sour Cream ($1.99) = $8.58 (ahorra $0.91 vs Super $9.49)
+  if (!askedSuperExplicit && (isMeatlessBurrito || explicitFillingCount >= 2) && asksCream !== asksGuac) {
+    const extraMods: string[] = []
+    if (asksCheese && !alreadyHasCheese) extraMods.push('Jack Cheese')
+    extraMods.push(asksCream ? 'Sour Cream' : 'Guacamole')
+    return { tier: 'regular', extraMods }
+  }
+
+  // Si enumeró >=2 ingredientes propios de Regular (o es burrito sin carne) sin pedir guacamole ni crema -> Regular
+  if (!askedSuperExplicit && !asksGuac && !asksCream && (isMeatlessBurrito || explicitFillingCount >= 2)) {
+    return { tier: 'regular', extraMods: asksCheese && !alreadyHasCheese ? ['Jack Cheese'] : [] }
+  }
+
+  // Si YA preguntamos Regular o Super antes y el cliente contestó confirmando modificaciones ("no beans and everything else") -> Regular
+  if (
+    prevTierAskCount >= 1 &&
+    !asksGuac &&
+    !asksCream &&
+    /\b(?:no\s+beans|sin\s+frijol|no\s+rice|sin\s+arroz|everything\s+else|beans\s+and\s+everything|todo\s+lo\s+demas)\b/i.test(combined)
+  ) {
+    return { tier: 'regular', extraMods: asksCheese && !alreadyHasCheese ? ['Jack Cheese'] : [] }
+  }
+
+  return { tier: null, extraMods: [] }
+}
+
+export const EXPLICIT_MODIFIER_RULES: ReadonlyArray<{ re: RegExp; mod: string }> = [
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:sour\s*cream|crema)\b/gi, mod: 'No Sour Cream' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:queso|cheese)\b/gi, mod: 'No Cheese' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:guacamole|guac|aguacate|avocado)\b/gi, mod: 'No Guacamole' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:arroz|rice)\b/gi, mod: 'No Rice' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:frijol(?:es)?|beans?)\b/gi, mod: 'No Beans' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:cebollas?|onions?)\b/gi, mod: 'No Onions' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:cilantro)\b/gi, mod: 'No Cilantro' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:tomates?|jitomates?|tomato(?:es)?)\b/gi, mod: 'No Tomato' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:mayonesa|mayo|mayonnaise)\b/gi, mod: 'No Mayo' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:lechuga|lettuce)\b/gi, mod: 'No Lettuce' },
+  { re: /\b(?:(?:con|with)\s+)?(?:salsa\s+verde|green\s+(?:salsa|sauce))\b/gi, mod: 'Salsa Verde' },
+  { re: /\b(?:(?:con|with)\s+)?(?:salsa\s+roja|red\s+(?:salsa|sauce))\b/gi, mod: 'Salsa Roja' },
+  { re: /\b(?:(?:con|with)\s+)?(?:onions?\s*(?:and|&|y|,)\s*cilantro|cebollas?\s*(?:y|e|&|,)\s*cilantro)\b/gi, mod: 'Onions & Cilantro' },
+]
+
+/**
+ * Extrae modificadores explícitos (exclusiones "sin crema/no sour cream", salsas verde/roja, cebolla y cilantro) de texto libre.
+ * Devuelve también el residuo no consumido para saber si hubo otros modificadores complejos que ameriten LLM.
+ */
+export function extractExplicitModifiers(text: string): { mods: string[]; remaining: string } {
+  const mods: string[] = []
+  let work = normalizeKoreText(text)
+  // Quitar primero negaciones explícitas para no agregarlas como positivas
+  const negGreenSalsa = /\b(?:sin|no|without)\s+(?:salsa\s+verde|green\s+(?:salsa|sauce))\b/i.test(work)
+  const negRedSalsa = /\b(?:sin|no|without)\s+(?:salsa\s+roja|red\s+(?:salsa|sauce))\b/i.test(work)
+  const negOnionsCilantro = /\b(?:sin|no|without)\s+(?:(?:onions?|cebollas?)(?:\s*(?:and|&|y|,)\s*cilantro)?|cilantro)\b/i.test(work)
+
+  for (const rule of EXPLICIT_MODIFIER_RULES) {
+    if (rule.mod === 'Salsa Verde' && negGreenSalsa) continue
+    if (rule.mod === 'Salsa Roja' && negRedSalsa) continue
+    if (rule.mod === 'Onions & Cilantro' && negOnionsCilantro) continue
+    rule.re.lastIndex = 0
+    if (rule.re.test(work)) {
+      if (!mods.includes(rule.mod)) mods.push(rule.mod)
+      rule.re.lastIndex = 0
+      work = work.replace(rule.re, ' ')
+    }
+  }
+
+  const remaining = work
+    .replace(
+      /\b(?:no|not|sin|ni)?\s*(?:super|supreme|supremo|suprema|grande|large|regular|normal|sencill[ao]|chico|chica|pequen[ao]|small)\b/gi,
+      ' '
+    )
+    .replace(/\b(?:y|e|and|con|with|pero|but|el|la|lo|los|las|un|una|por\s+favor|please|gracias|thanks|si|yes|yeah|make\s+it|hazlo|ponlo|ponle|que\s+sea)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/gi, ' ')
+    .trim()
+
+  return { mods, remaining }
+}
+
+export function mergeModifiersUnique(existing: unknown, extras: string[]): string[] {
+  const out: string[] = Array.isArray(existing) ? existing.map(String).filter((s) => s.trim().length > 0) : []
+  const seen = new Set(out.map((s) => normalizeKoreText(s)))
+  for (const m of extras) {
+    const k = normalizeKoreText(m)
+    if (!seen.has(k)) {
+      seen.add(k)
+      out.push(m)
+    }
+  }
+  return out
+}
+
+export const PAID_ADDON_MOD_RE = /^(?:double\s+(?:meat|carne)|jack\s+cheese|guacamole|sour\s+cream)$/i
+
+export const EXPLICIT_MULTI_ADDON_RE =
+  /\b(?:triple|dos\s+porciones|two\s+(?:orders|sides|portions)|2\s*x|otra\s+porci[oó]n|otro\s+extra|m[aá]s\s+extra)\b/i
+
+/** Extrae una cantidad explícita (2..999) junto al sustantivo del platillo (acotada a `targetDishName` si se pasa, evitando robar cantidades de otro ítem en turnos multi-ítem como "Una mulita de asada y dos tacos de asada" — Fix Orden #816!). */
+export function extractExplicitQuantityNearDish(customerText: string, targetDishName?: string): number {
+  const norm = normalizeKoreText(customerText)
+  const qtyNumPat =
+    '\\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|veinte|veinticinco|treinta|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty'
+  const modAdjPat = '(?:(?:super|regular|meat\\s+only|medium|large|mediana?s?|grandes?)\\s+){0,2}'
+  let targetNounPat: string | null = null
+  if (targetDishName) {
+    const td = normalizeKoreText(targetDishName)
+    if (/\btaco\s+plate\b/.test(td)) targetNounPat = 'taco\\s+plates?|platos?\\s+de\\s+(?:tres\\s+|3\\s+)?tacos?'
+    else if (/\bmulita\b/.test(td)) targetNounPat = 'mulitas?'
+    else if (/\bquesadilla\b/.test(td)) targetNounPat = 'quesadillas?'
+    else if (/\bburrito\b/.test(td)) targetNounPat = 'burritos?'
+    else if (/\btorta\b/.test(td)) targetNounPat = 'tortas?'
+    else if (/\bsope\b/.test(td)) targetNounPat = 'sopes?'
+    else if (/\bnachos?\b/.test(td)) targetNounPat = 'nachos?'
+    else if (/\bplato\b/.test(td)) targetNounPat = 'platos?|plates?'
+    else if (/\btaco\b/.test(td)) targetNounPat = 'tacos?|taquitos?'
+    else if (/\bflan\b/.test(td)) targetNounPat = 'flans?|flanes?'
+    else if (/\bcheesecake\b/.test(td)) targetNounPat = 'cheesecakes?'
+    else if (/\bhorchata\b/.test(td)) targetNounPat = 'horchatas?'
+    else if (/\bjamaica\b/.test(td)) targetNounPat = 'jamaicas?'
+    else if (/\btamarindo\b/.test(td)) targetNounPat = 'tamarindos?'
+    else if (/\bpina\b/.test(td)) targetNounPat = 'pinas?|pineapples?'
+    else if (/\b(?:coke|coca)\b/.test(td)) targetNounPat = 'cocas?|cokes?'
+    else if (/\bsprite\b/.test(td)) targetNounPat = 'sprites?'
+    else if (/\bfanta\b/.test(td)) targetNounPat = 'fantas?'
+    else if (/\blemonade\b/.test(td)) targetNounPat = 'lemonades?|limonadas?'
+    else if (/\biced\s*tea\b/.test(td)) targetNounPat = 'iced\\s*teas?|te\\s+helados?'
+    else if (/\bchampurrado\b/.test(td)) targetNounPat = 'champurrados?'
+    else if (/\b(?:coffee|cafe)\b/.test(td)) targetNounPat = 'cafes?|coffees?'
+    else if (/\bagua\b/.test(td)) targetNounPat = 'aguas?(?:\\s+frescas?)?'
+  }
+  if (targetNounPat) {
+    // Si este platillo específico tiene cantidad explícita >= 2 ("dos mulitas"), devolverla
+    const targetedRe = new RegExp(`\\b(${qtyNumPat})\\s+${modAdjPat}(?:${targetNounPat})\\b`, 'i')
+    const mt = targetedRe.exec(norm)
+    if (mt) {
+      const raw = mt[1].toLowerCase()
+      const parsed = NUMBER_WORD_MAP[raw] ?? Number.parseInt(raw, 10)
+      return Number.isFinite(parsed) && parsed >= 2 && parsed <= 999 ? parsed : 1
+    }
+    // Si el platillo específico fue pedido en singular ("una mulita de asada y dos tacos de asada") o no tiene número >=2 propio, JAMÁS robar el número de otro platillo!
+    return 1
+  }
+  const genericRe = new RegExp(
+    `\\b(${qtyNumPat})\\s+${modAdjPat}(?:tacos?|taquitos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|taco\\s+plates?|horchatas?|jamaicas?|tamarindos?|pinas?|cocas?|cokes?|sprites?|fantas?|lemonades?|iced\\s*teas?|aguas?|champurrados?|cafes?|coffees?|flans?|cheesecakes?)\\b`,
+    'i'
+  )
+  const m = genericRe.exec(norm)
+  if (!m) return 1
+  const raw = m[1].toLowerCase()
+  const parsed = NUMBER_WORD_MAP[raw] ?? Number.parseInt(raw, 10)
+  return Number.isFinite(parsed) && parsed >= 2 && parsed <= 999 ? parsed : 1
+}
+
+/**
+ * Rescate determinista v1.4.4 de TODOS los modificadores explícitos (exclusiones, add-ons pagados, preparación Toast $0.00 y cortesías)
+ * mencionados en `customerText` para un platillo salado específico — elimina el 100% de confirmaciones fantasma donde el LLM dice
+ * "añadido doble carne / jack cheese / guacamole / cebolla asada / tortilla dorada / tortilla sin grasa" omitiéndolo en `actions[]`.
+ */
+export function extractTurnExplicitModifiersForItem(
+  customerText: string,
+  itemName: string,
+  menuItem?: KoreMenuItem | null
+): string[] {
+  const normItem = normalizeKoreText(itemName)
+  if (!normItem) return []
+  // Jamás inyectar modificadores de comida en bebidas, postres o guarniciones sueltas (Guacamole, Chips, Rice, Beans)
+  if (
+    ANY_DRINK_LINE_RE.test(normItem) ||
+    /^(?:flan|cheesecake|guacamole|chips|rice|beans|side\s+order|1\s*lb\s+guacamole|20\s*oz)/i.test(normItem)
+  ) {
+    return []
+  }
+
+  const work = normalizeKoreText(customerText)
+  if (!work) return []
+  const out: string[] = [...extractExplicitModifiers(customerText).mods]
+  const pushMod = (m: string) => {
+    if (!out.some((x) => normalizeKoreText(x) === normalizeKoreText(m))) out.push(m)
+  }
+
+  // 1) Double Meat / Extra Carne (#36 Toast #1331)
+  if (
+    !/\b(?:sin|no|without)\s+(?:extra|doble|double)?\s*(?:carne|meat)\b/i.test(work) &&
+    /\b(?:(?:mucha\s+)?extra|doble|double)\s+(?:carne|meat|asada|pollo|chicken|pastor|cabeza|lengua|buche|chorizo|carnitas)\b/i.test(work)
+  ) {
+    pushMod('Double Meat')
+  }
+
+  // 2) Jack Cheese (#9 Toast #1080) — stripRedundantCheeseModifier al final evita sobrecobro en Sope/Torta/Super (#25)
+  const negCheese = /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:jack\s+)?(?:queso|cheese)\b/i.test(work)
+  if (!negCheese) {
+    if (/\b(?:jack\s+cheese|queso\s+jack|monterey\s+jack)\b/i.test(work)) {
+      pushMod('Jack Cheese')
+    } else if (/\b(?:con|with|add|extra)\s+(?:queso|cheese)\b/i.test(work) && !/\b(?:queso\s+fresco|cotija|nacho|amarillo)\b/i.test(work)) {
+      pushMod('Jack Cheese')
+    }
+  }
+
+  // 3) Guacamole / Avocado (#34 Toast #1312) — JAMÁS en "orden de guacamole" / "side of guacamole" (#21)
+  const negGuac = /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:guacamole|guac|aguacate|avocado)\b/i.test(work)
+  const standaloneGuacSide = /\b(?:orden\s+de\s+guacamole|side\s+of\s+guacamole|un\s+guacamole|una\s+guacamole|guacamole\s+no\s+agregado)\b/i.test(work)
+  if (!negGuac && !standaloneGuacSide && /\b(?:guacamole|guac|aguacate|avocado)\b/i.test(work)) {
+    pushMod('Guacamole')
+  }
+
+  // 4) Sour Cream
+  const negCream = /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:sour\s*cream|crema)\b/i.test(work)
+  if (!negCream && /\b(?:sour\s*cream|crema)\b/i.test(work)) {
+    pushMod('Sour Cream')
+  }
+
+  // 5) Cortesías: Cebolla Asada (#10 Toast #1090), Frijol de la Olla, Limes, Pickled Jalapeños
+  if (
+    !/\b(?:sin|no|without)\s+(?:ceboll|grilled\s+onion|chile)/i.test(work) &&
+    /\b(?:ceboll(?:a|as|ita|itas)\s+asad(?:a|as)|cebollitas?|grilled\s+onions?|chiles?\s+(?:asad[oa]s?|toread[oa]s?))\b/i.test(work)
+  ) {
+    pushMod('Cebolla Asada')
+  }
+  if (
+    !/\b(?:sin|no|without)\s+(?:frijol|whole\s+beans?)/i.test(work) &&
+    /\b(?:frijol(?:es)?\s+(?:de\s+(?:la\s+)?olla|enteros?)|whole\s+beans?)\b/i.test(work)
+  ) {
+    pushMod('Frijol de la Olla')
+  }
+  if (
+    !/\b(?:sin|no|without)\s+(?:limon|lime)/i.test(work) &&
+    !/\b(?:limonada|lemonade)\b/i.test(work) &&
+    /\b(?:limon(?:es)?|limes?)\b/i.test(work)
+  ) {
+    pushMod('Limes')
+  }
+  if (
+    !/\b(?:sin|no|without)\s+(?:pickled|jalapeno|chile|carrot|zanahoria)/i.test(work) &&
+    /\b(?:pickled\s+jalapenos?|jalapenos?\s+(?:en\s+vinagre|curtidos?|en\s+escabeche)|chiles?\s+(?:en\s+vinagre|curtidos?|en\s+escabeche)|(?:(?:hot|spicy|pickled|extra)\s+)?carrots?|zanahorias?(?:\s+(?:en\s+vinagre|curtidas?|picantes?|en\s+escabeche))?)\b/i.test(work)
+  ) {
+    pushMod('Pickled Jalapeños')
+  }
+
+  // 6) Prep Options Toast $0.00 (#8 Tortilla Dorada, #21 Tortilla No Grasa, Carne Dorada, Partido en Dos, En Aluminio, 1 Tortilla)
+  if (
+    /\b(?:tortillas?\s+(?:sin|no|without)\s+(?:grasa|aceite|oil|grease)|(?:sin|no|without)\s+(?:grasa|aceite|oil|grease)\s+(?:(?:en|de)\s+)?(?:la\s+|las\s+)?tortillas?|dry\s+tortillas?|no[\s-]*oil\s+tortillas?)\b/i.test(
+      work
+    )
+  ) {
+    pushMod('Tortilla No Grasa')
+  } else if (
+    /\b(?:tortillas?\s+(?:bien\s+)?dorad[ao]s?|crispy\s+tortillas?|(?:grill(?:ed)?|toast(?:ed)?)\s+(?:that\s+|the\s+|my\s+)?(?:burritos?|quesadillas?|mulitas?|tortillas?)|(?:burritos?|quesadillas?|mulitas?)\s+(?:bien\s+)?(?:dorad[ao]s?|grilled|toasted)|dorar\s+(?:el\s+|la\s+|ese\s+|esa\s+)?(?:burrito|quesadilla|mulita|tortilla))\b/i.test(
+      work
+    )
+  ) {
+    pushMod('Tortilla Dorada')
+  }
+  if (/\b(?:(?:carne|meat)\s+(?:sin|no|without)\s+(?:grasa|aceite|oil|grease)|lean\s+meat)\b/i.test(work)) {
+    pushMod('Carne No Grasa')
+  } else if (/\b(?:carne\s+(?:bien\s+)?dorad[ao]s?|bien\s+dorad[ao]\s+la\s+carne|(?:crispy|well\s+done)\s+meat)\b/i.test(work)) {
+    pushMod('Carne Dorada')
+  }
+  if (/\b(?:pan\s+(?:bien\s+)?dorad[ao]|toasted\s+(?:bun|roll|bread))\b/i.test(work) && /\btorta\b/i.test(normItem)) {
+    pushMod('Pan Dorado')
+  }
+  if (/\bsopes?\s+(?:bien\s+)?dorad[ao]s?\b/i.test(work) && /\bsope\b/i.test(normItem)) {
+    pushMod('Sope Dorado')
+  }
+  if (/\b(?:partid[oa]s?\s+en\s+(?:dos|2)|a\s+la\s+mitad|por\s+la\s+mitad|cut\s+in\s+(?:half|two|2))\b/i.test(work)) {
+    pushMod('Partido en Dos')
+  } else if (/\b(?:partid[oa]s?\s+en\s+(?:cuatro|4)|cut\s+in\s+(?:four|4|quarters))\b/i.test(work)) {
+    pushMod('Partido 4')
+  }
+
+  // 7) Mitad y Mitad (Half <Carne>, 42x reales en #6 LA Central — ej. "mitad asada y mitad pollo" sobre Burrito Asada -> "Half Pollo")
+  const halfRe =
+    /\b(?:mitad|half)\s+(?:de\s+)?(carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/gi
+  let hm: RegExpExecArray | null
+  const itemPrimaryMeats = extractCanonicalMeats(normItem)
+  while ((hm = halfRe.exec(work)) !== null) {
+    const halfMeat = CANONICAL_MEAT_LABEL[normalizeKoreText(hm[1])]
+    if (halfMeat && !itemPrimaryMeats.includes(halfMeat)) {
+      pushMod(`Half ${halfMeat}`)
+    }
+  }
+  if (/\b(?:en\s+(?:papel\s+)?aluminio|wrapped\s+in\s+foil|in\s+foil)\b/i.test(work)) {
+    pushMod('En Aluminio')
+  }
+
+  // 8) "con todo" / "with everything" (Opción 1 confirmada por Carlos: Onions & Cilantro adentro + preguntar salsa verde/roja 1 sola vez)
+  if (
+    !/\bnachos?\b/i.test(normItem) &&
+    !/\b(?:sin|no|without)\s+todo\b/i.test(work) &&
+    /\b(?:con\s+todo|with\s+everything|everything\s+on\s+it|all\s+the\s+way|todo\s+incluido)\b/i.test(work)
+  ) {
+    pushMod('Con Todo')
+  }
+  if (/\b(?:(?:1|una\s+sola|single)\s+tortilla|sin\s+doble\s+tortilla)\b/i.test(work) && !/\bplato\b/i.test(normItem)) {
+    pushMod('1 Tortilla')
+  }
+
+  // 7) Tacos "ya preparados" (#12 Toast #1108): incluye Onions & Cilantro adentro (salvo exclusión explícita)
+  if (
+    /\b(?:ya\s+preparad[oa]s?|preparad[oa]s?)\b/i.test(work) &&
+    !/\b(?:sin|no|without)\s+(?:cebollas?|onions?|cilantro|verdura)\b/i.test(work)
+  ) {
+    pushMod('Onions & Cilantro')
+  }
+
+  return stripRedundantCheeseModifier(itemName, out, customerText, menuItem)
+}
+
+export const NUMBER_WORD_MAP: Record<string, number> = {
+  un: 1,
+  una: 1,
+  uno: 1,
+  one: 1,
+  dos: 2,
+  two: 2,
+  tres: 3,
+  three: 3,
+  cuatro: 4,
+  four: 4,
+  cinco: 5,
+  five: 5,
+  seis: 6,
+  six: 6,
+  siete: 7,
+  seven: 7,
+  ocho: 8,
+  eight: 8,
+  nueve: 9,
+  nine: 9,
+  diez: 10,
+  ten: 10,
+  once: 11,
+  eleven: 11,
+  doce: 12,
+  twelve: 12,
+  quince: 15,
+  fifteen: 15,
+  veinte: 20,
+  twenty: 20,
+  veinticinco: 25,
+  thirty: 30,
+  treinta: 30,
+}
+
+/** Sinónimos bilingües por clave canónica de producto/proteína para `86'd` sin colisiones (`beef tongue` != `asada`). */
+export const OOS_SYNONYMS: Record<string, readonly string[]> = {
+  asada: ['asada', 'carne asada', 'steak'],
+  pollo: ['pollo', 'chicken'],
+  pastor: ['pastor', 'al pastor', 'adobada'],
+  carnitas: ['carnitas', 'pork'],
+  cabeza: ['cabeza', 'beef head'],
+  lengua: ['lengua', 'tongue', 'beef tongue'],
+  buche: ['buche'],
+  chorizo: ['chorizo', 'mexican sausage'],
+  milanesa: ['milanesa', 'breaded beef'],
+  champurrado: ['champurrado', 'champurrados'],
+  horchata: ['horchata'],
+  jamaica: ['jamaica', 'hibiscus'],
+  tamarindo: ['tamarindo', 'tamarind'],
+  pina: ['pina', 'pineapple'],
+  flan: ['flan'],
+  cheesecake: ['cheesecake'],
+}
