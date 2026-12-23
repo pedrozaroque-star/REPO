@@ -167,8 +167,8 @@ export default function PilotComparisonModal({
     const diffLabel = stats.orderDiff > 0 ? `+${stats.orderDiff}` : String(stats.orderDiff)
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-slate-950/70 backdrop-blur-sm overflow-y-auto animate-in fade-in duration-200">
-            <div className="relative bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] overflow-hidden shadow-2xl border border-slate-200 flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-slate-950/70 dark:bg-black/80 backdrop-blur-sm overflow-y-auto animate-in fade-in duration-200">
+            <div className="relative bg-white dark:bg-slate-900 rounded-2xl max-w-5xl w-full max-h-[92vh] overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-700 flex flex-col">
                 
                 {/* Header */}
                 <div className="sticky top-0 bg-gradient-to-r from-emerald-600 via-teal-700 to-slate-800 text-white px-6 py-4 flex items-center justify-between z-10 shadow-sm">
@@ -212,12 +212,12 @@ export default function PilotComparisonModal({
                 </div>
 
                 {/* KPI Summary Cards */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-slate-50 border-b border-slate-200">
-                    <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-xs">
-                        <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700">
+                    <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs">
+                        <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                             {t('bodegaOrders.pilotEvaluatedItems')}
                         </div>
-                        <div className="text-2xl font-black text-slate-800 mt-1">
+                        <div className="text-2xl font-black text-slate-800 dark:text-white mt-1">
                             {stats.evaluatedCount} <span className="text-xs font-semibold text-slate-400">/ {stats.total}</span>
                         </div>
                         <div className="text-[10px] text-slate-400 mt-0.5">
@@ -225,49 +225,49 @@ export default function PilotComparisonModal({
                         </div>
                     </div>
 
-                    <div className="bg-emerald-50/60 p-3 rounded-xl border border-emerald-200 shadow-xs">
-                        <div className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider flex items-center gap-1">
+                    <div className="bg-emerald-50/60 dark:bg-emerald-950/35 p-3 rounded-xl border border-emerald-200 dark:border-emerald-800/70 shadow-xs">
+                        <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wider flex items-center gap-1">
                             <CheckCircle2 size={13} />
                             {t('bodegaOrders.pilotWithinTolerance')}
                         </div>
-                        <div className="text-2xl font-black text-emerald-700 mt-1">
-                            {stats.withinCount} <span className="text-sm font-semibold text-emerald-600">({stats.accuracyRate}%)</span>
+                        <div className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
+                            {stats.withinCount} <span className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">({stats.accuracyRate}%)</span>
                         </div>
-                        <div className="text-[10px] text-emerald-600 mt-0.5">
+                        <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">
                             {t('bodegaOrders.pilotDirectMatch')}
                         </div>
                     </div>
 
-                    <div className="bg-amber-50/60 p-3 rounded-xl border border-amber-200 shadow-xs">
-                        <div className="text-[11px] font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1">
+                    <div className="bg-amber-50/60 dark:bg-amber-950/35 p-3 rounded-xl border border-amber-200 dark:border-amber-800/70 shadow-xs">
+                        <div className="text-[11px] font-bold text-amber-800 dark:text-amber-300 uppercase tracking-wider flex items-center gap-1">
                             <AlertTriangle size={13} />
                             {t('bodegaOrders.pilotOutsideTolerance')}
                         </div>
-                        <div className="text-2xl font-black text-amber-800 mt-1">
-                            {stats.outsideCount} <span className="text-sm font-semibold text-amber-700">({stats.outsideRate}%)</span>
+                        <div className="text-2xl font-black text-amber-800 dark:text-amber-300 mt-1">
+                            {stats.outsideCount} <span className="text-sm font-semibold text-amber-700 dark:text-amber-400">({stats.outsideRate}%)</span>
                         </div>
-                        <div className="text-[10px] text-amber-700 mt-0.5">
+                        <div className="text-[10px] text-amber-700 dark:text-amber-400 mt-0.5">
                             {t('bodegaOrders.pilotShrinkReview')}
                         </div>
                     </div>
 
-                    <div className="bg-blue-50/60 p-3 rounded-xl border border-blue-200 shadow-xs">
-                        <div className="text-[11px] font-bold text-blue-700 uppercase tracking-wider">
+                    <div className="bg-blue-50/60 dark:bg-blue-950/35 p-3 rounded-xl border border-blue-200 dark:border-blue-800/70 shadow-xs">
+                        <div className="text-[11px] font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
                             {t('bodegaOrders.pilotOfficialOrder')}
                         </div>
-                        <div className="text-xl font-black text-blue-800 mt-1 flex items-baseline gap-1.5">
+                        <div className="text-xl font-black text-blue-800 dark:text-blue-200 mt-1 flex items-baseline gap-1.5">
                             <span>{stats.totalOfficialOrder}</span>
-                            <span className="text-xs font-normal text-slate-500">vs</span>
-                            <span className="text-sm font-bold text-indigo-600">{stats.totalTheoreticalOrder} {t('bodegaOrders.pilotTheoreticalShort')}</span>
+                            <span className="text-xs font-normal text-slate-500 dark:text-slate-400">vs</span>
+                            <span className="text-sm font-bold text-indigo-600 dark:text-indigo-300">{stats.totalTheoreticalOrder} {t('bodegaOrders.pilotTheoreticalShort')}</span>
                         </div>
-                        <div className="text-[10px] text-blue-600 mt-0.5">
+                        <div className="text-[10px] text-blue-600 dark:text-blue-400 mt-0.5">
                             {t('bodegaOrders.pilotImpactUnits', { diff: diffLabel })}
                         </div>
                     </div>
                 </div>
 
                 {/* Filter & Search Bar */}
-                <div className="px-5 py-3 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                <div className="px-5 py-3 bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                     <div className="relative flex-1 min-w-[220px] max-w-md">
                         <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                         <input
@@ -275,7 +275,7 @@ export default function PilotComparisonModal({
                             placeholder={t('bodegaOrders.pilotSearchPlaceholder')}
                             value={searchTerm}
                             onChange={e => setSearchTerm(e.target.value)}
-                            className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-slate-50/50"
+                            className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-slate-50/50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
                         />
                     </div>
 
@@ -286,8 +286,8 @@ export default function PilotComparisonModal({
                             onClick={() => setFilterType('all')}
                             className={`px-2.5 py-1 text-xs rounded-lg font-bold transition-all ${
                                 filterType === 'all'
-                                    ? 'bg-slate-800 text-white shadow-xs'
-                                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                    ? 'bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 shadow-xs'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                             }`}
                         >
                             {t('bodegaOrders.pilotFilterAll')} ({lines.length})
@@ -298,7 +298,7 @@ export default function PilotComparisonModal({
                             className={`px-2.5 py-1 text-xs rounded-lg font-bold transition-all ${
                                 filterType === 'within'
                                     ? 'bg-emerald-700 text-white shadow-xs'
-                                    : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200'
+                                    : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800'
                             }`}
                         >
                             ✅ {t('bodegaOrders.pilotFilterWithin')} ({stats.withinCount})
@@ -309,7 +309,7 @@ export default function PilotComparisonModal({
                             className={`px-2.5 py-1 text-xs rounded-lg font-bold transition-all ${
                                 filterType === 'outside'
                                     ? 'bg-amber-700 text-white shadow-xs'
-                                    : 'bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200'
+                                    : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/80 border border-amber-200 dark:border-amber-800'
                             }`}
                         >
                             ⚠️ {t('bodegaOrders.pilotFilterOutside')} ({stats.outsideCount})
@@ -320,21 +320,21 @@ export default function PilotComparisonModal({
                 {/* Table Content */}
                 <div className="flex-1 overflow-y-auto max-h-[55vh]">
                     <table className="w-full border-collapse text-left text-xs">
-                        <thead className="sticky top-0 bg-slate-100 text-slate-600 uppercase text-[10px] font-black tracking-wider border-b border-slate-200 shadow-2xs z-10">
+                        <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase text-[10px] font-black tracking-wider border-b border-slate-200 dark:border-slate-700 shadow-2xs z-10">
                             <tr>
                                 <th className="p-2.5 pl-4">{t('bodegaOrders.pilotItemCol')}</th>
-                                <th className="p-2.5 text-center bg-orange-50/60 text-orange-950">{t('bodegaOrders.pilotPhysicalLeftover')}</th>
-                                <th className="p-2.5 text-center bg-amber-50/60 text-amber-950">{t('bodegaOrders.pilotTheoreticalLeftover')}</th>
+                                <th className="p-2.5 text-center bg-orange-50/60 dark:bg-orange-950/35 text-orange-950 dark:text-orange-200">{t('bodegaOrders.pilotPhysicalLeftover')}</th>
+                                <th className="p-2.5 text-center bg-amber-50/60 dark:bg-amber-950/35 text-amber-950 dark:text-amber-200">{t('bodegaOrders.pilotTheoreticalLeftover')}</th>
                                 <th className="p-2.5 text-center">{t('bodegaOrders.pilotVariance')}</th>
                                 <th className="p-2.5 text-center">{t('bodegaOrders.pilotTolerance')}</th>
                                 <th className="p-2.5 text-center">{t('bodegaOrders.pilotPrecision')}</th>
-                                <th className="p-2.5 text-center bg-slate-50 font-bold">PAR</th>
-                                <th className="p-2.5 text-center bg-blue-50/60 text-blue-900 font-black">{t('bodegaOrders.pilotOfficialOrder')}</th>
-                                <th className="p-2.5 text-center bg-indigo-50/60 text-indigo-900 font-black">{t('bodegaOrders.pilotTheoreticalOrder')}</th>
+                                <th className="p-2.5 text-center bg-slate-50 dark:bg-slate-800/80 font-bold">PAR</th>
+                                <th className="p-2.5 text-center bg-blue-50/60 dark:bg-blue-950/35 text-blue-900 dark:text-blue-200 font-black">{t('bodegaOrders.pilotOfficialOrder')}</th>
+                                <th className="p-2.5 text-center bg-indigo-50/60 dark:bg-indigo-950/35 text-indigo-900 dark:text-indigo-200 font-black">{t('bodegaOrders.pilotTheoreticalOrder')}</th>
                                 <th className="p-2.5 text-center pr-4">{t('bodegaOrders.pilotOrderDiff')}</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100 font-medium">
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
                             {filteredLines.length === 0 ? (
                                 <tr>
                                     <td colSpan={10} className="p-8 text-center text-slate-400 text-xs">
@@ -354,11 +354,11 @@ export default function PilotComparisonModal({
                                     return (
                                         <tr
                                             key={line.inventory_item_id || idx}
-                                            className={`hover:bg-slate-50/80 transition-colors ${
-                                                isOutside ? 'bg-amber-50/20' : ''
+                                            className={`hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors ${
+                                                isOutside ? 'bg-amber-50/20 dark:bg-amber-950/20' : ''
                                             }`}
                                         >
-                                            <td className="p-2.5 pl-4 font-bold text-slate-900">
+                                            <td className="p-2.5 pl-4 font-bold text-slate-900 dark:text-slate-100">
                                                 <div>{line.item_name}</div>
                                                 {line.unit_description && (
                                                     <span className="text-[10px] text-slate-400 font-normal">
@@ -368,12 +368,12 @@ export default function PilotComparisonModal({
                                             </td>
 
                                             {/* Sobrante Físico */}
-                                            <td className="p-2.5 text-center font-black text-orange-950 bg-orange-50/30">
+                                            <td className="p-2.5 text-center font-black text-orange-950 dark:text-orange-200 bg-orange-50/30 dark:bg-orange-950/20">
                                                 {line.physical_leftover ?? '-'}
                                             </td>
 
                                             {/* Sobrante Teórico */}
-                                            <td className="p-2.5 text-center font-black text-amber-900 bg-amber-50/30">
+                                            <td className="p-2.5 text-center font-black text-amber-900 dark:text-amber-200 bg-amber-50/30 dark:bg-amber-950/20">
                                                 {line.automatic_leftover ?? '-'}
                                             </td>
 
@@ -382,12 +382,12 @@ export default function PilotComparisonModal({
                                                 {line.variance !== null && line.variance !== undefined ? (
                                                     <span className={`inline-block font-black px-1.5 py-0.5 rounded text-[11px] ${
                                                         diff === 0
-                                                            ? 'bg-slate-100 text-slate-700'
+                                                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
                                                             : isWithin
-                                                            ? 'bg-emerald-100 text-emerald-800'
+                                                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
                                                             : Math.abs(diff) <= 2
-                                                            ? 'bg-amber-100 text-amber-800'
-                                                            : 'bg-red-100 text-red-800'
+                                                            ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                                            : 'bg-red-100 dark:bg-red-950/60 text-red-800 dark:text-red-300'
                                                     }`}>
                                                         {diff > 0 ? `+${diff}` : diff}
                                                     </span>
@@ -395,52 +395,52 @@ export default function PilotComparisonModal({
                                             </td>
 
                                             {/* Tolerancia */}
-                                            <td className="p-2.5 text-center text-slate-500 font-semibold text-[11px]">
+                                            <td className="p-2.5 text-center text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
                                                 {line.tolerance_value !== null ? `±${line.tolerance_value}` : '-'}
                                             </td>
 
                                             {/* Precisión */}
                                             <td className="p-2.5 text-center">
                                                 {isWithin ? (
-                                                    <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
+                                                    <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-800 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full">
                                                         <CheckCircle2 size={11} /> {t('bodegaOrders.pilotStatusWithin')}
                                                     </span>
                                                 ) : isOutside ? (
-                                                    <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                                                    <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 rounded-full">
                                                         <AlertTriangle size={11} /> {t('bodegaOrders.pilotStatusDeviation')}
                                                     </span>
                                                 ) : (
-                                                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+                                                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full">
                                                         {t('bodegaOrders.pilotStatusPending')}
                                                     </span>
                                                 )}
                                             </td>
 
                                             {/* PAR */}
-                                            <td className="p-2.5 text-center font-bold text-slate-700 bg-slate-50/50">
+                                            <td className="p-2.5 text-center font-bold text-slate-700 dark:text-slate-200 bg-slate-50/50 dark:bg-slate-800/40">
                                                 {line.par_value}
                                             </td>
 
                                             {/* Pedido Oficial */}
-                                            <td className="p-2.5 text-center font-black text-blue-900 bg-blue-50/30 text-sm">
+                                            <td className="p-2.5 text-center font-black text-blue-900 dark:text-blue-200 bg-blue-50/30 dark:bg-blue-950/20 text-sm">
                                                 {line.official_order_qty ?? '-'}
                                             </td>
 
                                             {/* Pedido Teórico */}
-                                            <td className="p-2.5 text-center font-black text-indigo-900 bg-indigo-50/30 text-sm">
+                                            <td className="p-2.5 text-center font-black text-indigo-900 dark:text-indigo-200 bg-indigo-50/30 dark:bg-indigo-950/20 text-sm">
                                                 {line.automatic_order_qty ?? '-'}
                                             </td>
 
                                             {/* Diferencia en Pedido */}
                                             <td className="p-2.5 text-center pr-4 font-bold">
                                                 {orderDiff === null ? (
-                                                    <span className="text-slate-300 font-normal">-</span>
+                                                    <span className="text-slate-300 dark:text-slate-600 font-normal">-</span>
                                                 ) : orderDiff === 0 ? (
                                                     <span className="text-slate-400 font-normal">{t('bodegaOrders.pilotExact')}</span>
                                                 ) : orderDiff > 0 ? (
-                                                    <span className="text-amber-700 font-black">{t('bodegaOrders.pilotMore', { diff: orderDiff })}</span>
+                                                    <span className="text-amber-700 dark:text-amber-400 font-black">{t('bodegaOrders.pilotMore', { diff: orderDiff })}</span>
                                                 ) : (
-                                                    <span className="text-blue-700 font-black">{t('bodegaOrders.pilotLess', { diff: orderDiff })}</span>
+                                                    <span className="text-blue-700 dark:text-blue-400 font-black">{t('bodegaOrders.pilotLess', { diff: orderDiff })}</span>
                                                 )}
                                             </td>
                                         </tr>
@@ -452,14 +452,14 @@ export default function PilotComparisonModal({
                 </div>
 
                 {/* Footer */}
-                <div className="sticky bottom-0 bg-slate-50 px-6 py-3 border-t border-slate-200 flex items-center justify-between z-10">
-                    <div className="text-[11px] text-slate-500">
+                <div className="sticky bottom-0 bg-slate-50 dark:bg-slate-800/80 px-6 py-3 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between z-10">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
                         {t('bodegaOrders.pilotShowingCount', { shown: filteredLines.length, total: lines.length })}
                     </div>
                     <button
                         type="button"
                         onClick={onClose}
-                        className="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
+                        className="px-5 py-2 rounded-xl bg-slate-800 dark:bg-slate-100 hover:bg-slate-900 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-bold transition-all shadow-xs cursor-pointer"
                     >
                         {t('bodegaOrders.pilotClose')}
                     </button>

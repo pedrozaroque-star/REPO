@@ -80,6 +80,11 @@
  *   * UI transparente para filas `AUTO_CYCLE_V2`: excluidas de `capturedToday`/`capturedSunday`, diferenciadas en azul celeste con badge `AUTO` y botón `✓` para verificación física en 1 clic.
  *   * Guardrail anti-"Ceros Masivos" (`>= 3` proteínas críticas o `>= 10` insumos en 0) con checkbox de confirmación explícita en el modal de anomalías y confirmación en Modal de Edición.
  * - [2026-11-23] Corrección `60x` de costo unitario en `Papelito Para Torta` (pedido por piezas frente a caja de 60) y Banner de Balance de Control de Porciones para Carne Asada y las 8 proteínas críticas.
+ * - [2026-12-23] Rediseño visual oficial Tacos Gavilan (regla 90/8/2: #DA291C, #FFC72C, neutros slate + dark mode):
+ *   * Escritorio (`md+`): Split Cockpit (Propuesta 5) con tabla limpia 70% + Ticket de Orden USD en vivo sticky 30%.
+ *   * Móvil/Tablet (`<768px`): Modo Cuarto Frío (Propuesta 6) con steppers táctiles `−`/`+` de 44px y barra inferior flotante.
+ *   * Pestañas Config Semanal, Historial y Sobrantes modularizadas en `components/inventory/orders/`.
+ *   * Lógica de negocio, estado, `actions.ts`, `utils.ts`, auto-guardado, anomalías y QuickBooks intactos al 100%.
  */
 'use client'
 
@@ -87,10 +92,14 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import {
-    Package, ClipboardList, ShoppingCart, BarChart3,
-    ArrowLeft, ArrowRight, ArrowRightLeft, Copy, Save, Send, RefreshCcw,
-    Check, X, Link, AlertTriangle, ChevronDown, Download, Info, Trash2, Printer, Eye, EyeOff
+    Package, ArrowLeft, ArrowRight, Droplet, Shirt, Save, Send,
+    RefreshCcw, X, AlertTriangle, Info, Trash2, FileText, Settings, ClipboardList
 } from 'lucide-react'
+import DailyOrderSplitCockpit from '@/components/inventory/orders/DailyOrderSplitCockpit'
+import DailyOrderMobileCooler from '@/components/inventory/orders/DailyOrderMobileCooler'
+import WeeklyConfigPanel from '@/components/inventory/orders/WeeklyConfigPanel'
+import OrdersHistoryPanel from '@/components/inventory/orders/OrdersHistoryPanel'
+import LeftoversMatrixPanel from '@/components/inventory/orders/LeftoversMatrixPanel'
 import {
     fetchOrderableItems, fetchAllInventoryItems, fetchWeeklyData,
     calculateDailyOrder, updateWeeklyBase, updateDailyLeftover,
@@ -2373,45 +2382,45 @@ export default function InventoryOrdersPage() {
     // RENDER
     // ============================================================================
     return (
-        <div className="p-4 md:p-6 max-w-[100vw] min-h-screen bg-slate-50 text-slate-800">
+        <div className="p-3 sm:p-4 md:p-6 max-w-[100vw] min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
             {/* ============ LINK MODAL ============ */}
             {linkModal.open && (
                 <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-lg border border-blue-100">
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl p-6 w-full max-w-lg border border-blue-100 dark:border-slate-700">
                         <div className="flex justify-between items-center mb-4">
-                            <h2 className="text-xl font-bold text-blue-900">{t('bodegaOrders.linkProduct')}</h2>
-                            <button onClick={() => setLinkModal({ open: false, excelName: '' })} className="text-slate-400 hover:text-slate-700 transition-colors">
+                            <h2 className="text-xl font-bold text-blue-900 dark:text-blue-300">{t('bodegaOrders.linkProduct')}</h2>
+                            <button onClick={() => setLinkModal({ open: false, excelName: '' })} className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors">
                                 <X size={20} />
                             </button>
                         </div>
-                        <p className="mb-4 text-slate-600">
-                            {t('bodegaOrders.linkProductDesc')}: <strong className="text-blue-600">&quot;{linkModal.excelName}&quot;</strong>
+                        <p className="mb-4 text-slate-600 dark:text-slate-300">
+                            {t('bodegaOrders.linkProductDesc')}: <strong className="text-blue-600 dark:text-blue-400">&quot;{linkModal.excelName}&quot;</strong>
                         </p>
                         <input
                             type="text"
                             placeholder={`🔍 ${t('bodegaOrders.searchItem')}`}
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
-                            className="w-full border-2 border-slate-300 p-3 rounded-t-xl font-medium text-slate-700 outline-none focus:border-blue-500"
+                            className="w-full border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 rounded-t-xl font-medium text-slate-700 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-blue-500"
                         />
-                        <div className="w-full border-2 border-t-0 border-slate-300 rounded-b-xl mb-5 max-h-48 overflow-y-auto bg-white">
+                        <div className="w-full border-2 border-t-0 border-slate-300 dark:border-slate-700 rounded-b-xl mb-5 max-h-48 overflow-y-auto bg-white dark:bg-slate-950">
                             {allItems.filter(i => (!i.excel_reference || i.excel_reference === linkModal.excelName) && i.name.toLowerCase().includes(searchTerm.toLowerCase())).map(i => (
                                 <div
                                     key={i.id}
                                     onClick={() => setSelectedItemId(i.id)}
-                                    className={`p-3 border-b border-slate-100 cursor-pointer transition-colors ${selectedItemId === i.id ? 'bg-blue-600 text-white' : 'hover:bg-blue-50'}`}
+                                    className={`p-3 border-b border-slate-100 dark:border-slate-800 cursor-pointer transition-colors ${selectedItemId === i.id ? 'bg-blue-600 text-white' : 'text-slate-800 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-slate-800'}`}
                                 >
                                     {i.name} ({i.unit_type})
                                 </div>
                             ))}
                             {allItems.filter(i => (!i.excel_reference || i.excel_reference === linkModal.excelName) && i.name.toLowerCase().includes(searchTerm.toLowerCase())).length === 0 && (
-                                <div className="p-4 text-center text-slate-400">{t('bodegaOrders.noResults')}</div>
+                                <div className="p-4 text-center text-slate-400 dark:text-slate-500">{t('bodegaOrders.noResults')}</div>
                             )}
                         </div>
                         <button
                             disabled={!selectedItemId}
                             onClick={handleSaveLink}
-                            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold p-3 rounded-xl disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors"
+                            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold p-3 rounded-xl disabled:bg-slate-300 dark:disabled:bg-slate-700 dark:disabled:text-slate-400 disabled:cursor-not-allowed transition-colors"
                         >
                             {t('bodegaOrders.saveLink')}
                         </button>
@@ -2422,20 +2431,20 @@ export default function InventoryOrdersPage() {
             {/* ============ IDEAL PAR INFO MODAL ============ */}
             {showIdealInfo && (
                 <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-xl border border-violet-100 relative">
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl p-6 w-full max-w-xl border border-violet-100 dark:border-slate-700 relative">
                         <button 
                             onClick={() => setShowIdealInfo(false)} 
-                            className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 transition-colors"
+                            className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
                         >
                             <X size={20} />
                         </button>
                         
-                        <div className="flex items-center gap-3 mb-4 border-b border-slate-100 pb-3">
-                            <div className="p-2 bg-violet-100 text-violet-700 rounded-lg">
+                        <div className="flex items-center gap-3 mb-4 border-b border-slate-100 dark:border-slate-800 pb-3">
+                            <div className="p-2 bg-violet-100 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 rounded-lg">
                                 <Info className="w-6 h-6" />
                             </div>
                             <div>
-                                <h2 className="text-lg font-black text-slate-800">
+                                <h2 className="text-lg font-black text-slate-800 dark:text-white">
                                     {language === 'es' ? '¿Cómo se calcula el PAR Ideal?' : 'How is Ideal PAR Calculated?'}
                                 </h2>
                                 <p className="text-xs text-slate-400">
@@ -2444,7 +2453,7 @@ export default function InventoryOrdersPage() {
                             </div>
                         </div>
 
-                        <div className="space-y-4 text-sm text-slate-600 max-h-[60vh] overflow-y-auto pr-1">
+                        <div className="space-y-4 text-sm text-slate-600 dark:text-slate-300 max-h-[60vh] overflow-y-auto pr-1">
                             {language === 'es' ? (
                                 <>
                                     <p className="leading-relaxed">
@@ -2452,27 +2461,27 @@ export default function InventoryOrdersPage() {
                                         por el sistema promediando las bases reales de las últimas <strong>4 semanas</strong> y aplicando ajustes inteligentes basados en los sobrantes diarios.
                                     </p>
 
-                                    <div className="bg-slate-50 p-4 rounded-xl space-y-2 border border-slate-150">
-                                        <h3 className="font-bold text-slate-800 text-xs uppercase tracking-wider text-emerald-700">📅 Lunes a Viernes:</h3>
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl space-y-2 border border-slate-200 dark:border-slate-700">
+                                        <h3 className="font-bold text-xs uppercase tracking-wider text-emerald-700 dark:text-emerald-400">📅 Lunes a Viernes:</h3>
                                         <p className="text-xs leading-relaxed">
                                             Se calcula el porcentaje de sobrante al final del día respecto a la base del día: <code>(Sobrante / PAR) × 100</code>.
                                         </p>
-                                        <ul className="list-disc list-inside text-xs space-y-1.5 pl-1 text-slate-500">
-                                            <li><strong className="text-amber-600">Exceso (&gt; 60% sobrante):</strong> Sobró demasiado producto. El PAR se reduce entre un <strong>10% y 15%</strong>.</li>
-                                            <li><strong className="text-red-500">Escasez (&lt; 20% sobrante):</strong> Quedó muy poco o se agotó. El PAR se incrementa entre un <strong>10% y 20%</strong>.</li>
-                                            <li><strong className="text-emerald-600">Rango Ideal (20% a 60%):</strong> El PAR se mantiene intacto.</li>
+                                        <ul className="list-disc list-inside text-xs space-y-1.5 pl-1 text-slate-500 dark:text-slate-400">
+                                            <li><strong className="text-amber-600 dark:text-amber-400">Exceso (&gt; 60% sobrante):</strong> Sobró demasiado producto. El PAR se reduce entre un <strong>10% y 15%</strong>.</li>
+                                            <li><strong className="text-red-500 dark:text-red-400">Escasez (&lt; 20% sobrante):</strong> Quedó muy poco o se agotó. El PAR se incrementa entre un <strong>10% y 20%</strong>.</li>
+                                            <li><strong className="text-emerald-600 dark:text-emerald-400">Rango Ideal (20% a 60%):</strong> El PAR se mantiene intacto.</li>
                                         </ul>
                                     </div>
 
-                                    <div className="bg-slate-50 p-4 rounded-xl space-y-2 border border-slate-150">
-                                        <h3 className="font-bold text-slate-800 text-xs uppercase tracking-wider text-indigo-700">📅 Sábado (Pedido de Fin de Semana):</h3>
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl space-y-2 border border-slate-200 dark:border-slate-700">
+                                        <h3 className="font-bold text-xs uppercase tracking-wider text-indigo-700 dark:text-indigo-400">📅 Sábado (Pedido de Fin de Semana):</h3>
                                         <p className="text-xs leading-relaxed">
-                                            Dado que el pedido del sábado cubre tanto sábado como domingo, el sobrante se valida con el conteo físico del **Domingo por la noche**:
+                                            Dado que el pedido del sábado cubre tanto sábado como domingo, el sobrante se valida con el conteo físico del <strong>Domingo por la noche</strong>:
                                         </p>
-                                        <ul className="list-disc list-inside text-xs space-y-1.5 pl-1 text-slate-500">
-                                            <li><strong className="text-amber-600">Exceso (&gt; 40% sobrante el Domingo):</strong> El PAR del sábado se reduce un <strong>10% o 15%</strong>.</li>
-                                            <li><strong className="text-red-500">Escasez (&lt; 15% sobrante el Domingo):</strong> El PAR del sábado se incrementa un <strong>10% o 20%</strong>.</li>
-                                            <li><strong className="text-emerald-600">Rango Ideal (15% a 40%):</strong> El PAR del sábado se mantiene intacto.</li>
+                                        <ul className="list-disc list-inside text-xs space-y-1.5 pl-1 text-slate-500 dark:text-slate-400">
+                                            <li><strong className="text-amber-600 dark:text-amber-400">Exceso (&gt; 40% sobrante el Domingo):</strong> El PAR del sábado se reduce un <strong>10% o 15%</strong>.</li>
+                                            <li><strong className="text-red-500 dark:text-red-400">Escasez (&lt; 15% sobrante el Domingo):</strong> El PAR del sábado se incrementa un <strong>10% o 20%</strong>.</li>
+                                            <li><strong className="text-emerald-600 dark:text-emerald-400">Rango Ideal (15% a 40%):</strong> El PAR del sábado se mantiene intacto.</li>
                                         </ul>
                                     </div>
 
@@ -2487,27 +2496,27 @@ export default function InventoryOrdersPage() {
                                         by the system by averaging the real bases of the last <strong>4 weeks</strong> and applying smart adjustments based on daily leftovers.
                                     </p>
 
-                                    <div className="bg-slate-50 p-4 rounded-xl space-y-2 border border-slate-150">
-                                        <h3 className="font-bold text-slate-800 text-xs uppercase tracking-wider text-emerald-700">📅 Monday to Friday:</h3>
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl space-y-2 border border-slate-200 dark:border-slate-700">
+                                        <h3 className="font-bold text-xs uppercase tracking-wider text-emerald-700 dark:text-emerald-400">📅 Monday to Friday:</h3>
                                         <p className="text-xs leading-relaxed">
                                             The leftover percentage at the end of the day relative to the daily base is calculated: <code>(Leftover / PAR) × 100</code>.
                                         </p>
-                                        <ul className="list-disc list-inside text-xs space-y-1.5 pl-1 text-slate-500">
-                                            <li><strong className="text-amber-600">Excess (&gt; 60% leftover):</strong> Too much leftover product. The PAR is reduced by <strong>10% to 15%</strong>.</li>
-                                            <li><strong className="text-red-500">Shortage (&lt; 20% leftover):</strong> Too little or ran out. The PAR is increased by <strong>10% to 20%</strong>.</li>
-                                            <li><strong className="text-emerald-600">Ideal Range (20% to 60%):</strong> The PAR remains unchanged.</li>
+                                        <ul className="list-disc list-inside text-xs space-y-1.5 pl-1 text-slate-500 dark:text-slate-400">
+                                            <li><strong className="text-amber-600 dark:text-amber-400">Excess (&gt; 60% leftover):</strong> Too much leftover product. The PAR is reduced by <strong>10% to 15%</strong>.</li>
+                                            <li><strong className="text-red-500 dark:text-red-400">Shortage (&lt; 20% leftover):</strong> Too little or ran out. The PAR is increased by <strong>10% to 20%</strong>.</li>
+                                            <li><strong className="text-emerald-600 dark:text-emerald-400">Ideal Range (20% to 60%):</strong> The PAR remains unchanged.</li>
                                         </ul>
                                     </div>
 
-                                    <div className="bg-slate-50 p-4 rounded-xl space-y-2 border border-slate-150">
-                                        <h3 className="font-bold text-slate-800 text-xs uppercase tracking-wider text-indigo-700">📅 Saturday (Weekend Order):</h3>
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl space-y-2 border border-slate-200 dark:border-slate-700">
+                                        <h3 className="font-bold text-xs uppercase tracking-wider text-indigo-700 dark:text-indigo-400">📅 Saturday (Weekend Order):</h3>
                                         <p className="text-xs leading-relaxed">
-                                            Since Saturday's order covers both Saturday and Sunday, leftovers are verified with **Sunday night's** physical count:
+                                            Since Saturday's order covers both Saturday and Sunday, leftovers are verified with <strong>Sunday night's</strong> physical count:
                                         </p>
-                                        <ul className="list-disc list-inside text-xs space-y-1.5 pl-1 text-slate-500">
-                                            <li><strong className="text-amber-600">Excess (&gt; 40% leftover on Sunday):</strong> Saturday's PAR is reduced by <strong>10% or 15%</strong>.</li>
-                                            <li><strong className="text-red-500">Shortage (&lt; 15% leftover on Sunday):</strong> Saturday's PAR is increased by <strong>10% or 20%</strong>.</li>
-                                            <li><strong className="text-emerald-600">Ideal Range (15% to 40%):</strong> Saturday's PAR remains unchanged.</li>
+                                        <ul className="list-disc list-inside text-xs space-y-1.5 pl-1 text-slate-500 dark:text-slate-400">
+                                            <li><strong className="text-amber-600 dark:text-amber-400">Excess (&gt; 40% leftover on Sunday):</strong> Saturday's PAR is reduced by <strong>10% or 15%</strong>.</li>
+                                            <li><strong className="text-red-500 dark:text-red-400">Shortage (&lt; 15% leftover on Sunday):</strong> Saturday's PAR is increased by <strong>10% or 20%</strong>.</li>
+                                            <li><strong className="text-emerald-600 dark:text-emerald-400">Ideal Range (15% to 40%):</strong> Saturday's PAR remains unchanged.</li>
                                         </ul>
                                     </div>
 
@@ -2518,12 +2527,13 @@ export default function InventoryOrdersPage() {
                             )}
                         </div>
                         
-                        <div className="mt-5 border-t border-slate-100 pt-4 flex justify-end">
+                        <div className="mt-5 border-t border-slate-200 dark:border-slate-800 pt-4 flex justify-end">
                             <button
+                                type="button"
                                 onClick={() => setShowIdealInfo(false)}
-                                className="bg-violet-600 hover:bg-violet-700 text-white font-bold px-6 py-2.5 rounded-xl text-sm transition-colors shadow-sm"
+                                className="bg-[#DA291C] hover:bg-[#B81D13] text-white font-bold px-6 py-2.5 rounded-xl text-sm transition-colors shadow-xs cursor-pointer"
                             >
-                                Entendido
+                                {t('bodegaOrders.understood')}
                             </button>
                         </div>
                     </div>
@@ -2532,26 +2542,26 @@ export default function InventoryOrdersPage() {
 
             {/* ============ EDIT ESTIMATE MODAL ============ */}
             {editModal.open && editModal.order && (
-                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-                    <div className="bg-white rounded-3xl shadow-2xl max-w-3xl w-full max-h-[95vh] sm:max-h-[90vh] flex flex-col overflow-hidden transform transition-all border border-slate-100">
+                <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+                    <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl max-w-3xl w-full max-h-[95vh] sm:max-h-[90vh] flex flex-col overflow-hidden transform transition-all border border-slate-100 dark:border-slate-700">
                         {/* Header */}
-                        <div className="px-5 py-4 bg-slate-50 border-b border-slate-200/60 flex items-center justify-between">
+                        <div className="px-5 py-4 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200/60 dark:border-slate-700 flex items-center justify-between">
                             <div>
-                                <h2 className="text-base sm:text-lg font-black text-slate-800 flex items-center gap-1.5">
+                                <h2 className="text-base sm:text-lg font-black text-slate-800 dark:text-white flex items-center gap-1.5">
                                     {modalReadOnly ? '📋 Consultar Pedido' : '✏️ Editar Pedido'}
                                     {modalReadOnly && (
-                                        <span className="text-[10px] font-bold bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full ml-1">
+                                        <span className="text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded-full ml-1">
                                             {language === 'es' ? 'Solo lectura' : 'Read-only'}
                                         </span>
                                     )}
                                 </h2>
-                                <p className="text-xs text-slate-500 mt-0.5">
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                                     Pedido del {editModal.order.order_date} ({formatStoreDisplayName(stores.find(s => String(s.id) === String(storeId))?.name || storeId)}) {editModal.order.qb_estimate_number && `| Estimate QB #${editModal.order.qb_estimate_number}`}
                                 </p>
                             </div>
                             <button 
                                 onClick={() => setEditModal({ open: false, order: null })} 
-                                className="text-slate-400 hover:text-slate-700 bg-slate-100 hover:bg-slate-200 p-2 rounded-xl transition-all"
+                                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 p-2 rounded-xl transition-all"
                             >
                                 <X size={18} />
                             </button>
@@ -2561,7 +2571,7 @@ export default function InventoryOrdersPage() {
                         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
                             {/* Observations */}
                             <div className="flex flex-col gap-1">
-                                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                                <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                                     Observaciones / Notas
                                 </label>
                                 <textarea
@@ -2570,16 +2580,16 @@ export default function InventoryOrdersPage() {
                                     placeholder="Notas opcionales para este pedido..."
                                     rows={2}
                                     disabled={modalReadOnly}
-                                    className={`w-full px-4 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-blue-400 focus:border-blue-400 resize-none placeholder:text-slate-400 ${modalReadOnly ? 'bg-slate-50 text-slate-500 cursor-not-allowed' : 'bg-white'}`}
+                                    className={`w-full px-4 py-2 border border-slate-300 dark:border-slate-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-400 focus:border-blue-400 resize-none placeholder:text-slate-400 ${modalReadOnly ? 'bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 cursor-not-allowed' : 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100'}`}
                                 />
                             </div>
 
                             {/* Table of items */}
-                            <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+                            <div className="border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden shadow-sm">
                                 <div className="max-h-[50vh] overflow-y-auto">
                                     <table className="w-full text-xs sm:text-sm text-left border-collapse">
                                         <thead>
-                                            <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200 text-[11px] sm:text-xs">
+                                            <tr className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700 text-[11px] sm:text-xs">
                                                 <th className="p-2 sm:p-3">{t('bodegaOrders.item')}</th>
                                                 <th className="p-2 sm:p-3 text-center">{t('bodegaOrders.packagingCol')}</th>
                                                 <th className="p-2 sm:p-3 text-center">{t('bodegaOrders.costCol')}</th>
@@ -2611,17 +2621,17 @@ export default function InventoryOrdersPage() {
                                                 const hideFinal = !line.is_extraordinary && !hasEffectiveLeftover && !hasAdj && modalOrderType === 'daily';
 
                                                 return (
-                                                    <tr key={line.id || index} className="border-b border-slate-100 hover:bg-slate-50/50 transition-colors">
+                                                    <tr key={line.id || index} className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
                                                         {/* Producto */}
                                                         <td className="p-2 sm:p-3">
-                                                            {renderItemName(line.item_name, "font-semibold text-slate-800 leading-tight text-[11px] sm:text-[13px]")}
+                                                            {renderItemName(line.item_name, "font-semibold text-slate-800 dark:text-slate-100 leading-tight text-[11px] sm:text-[13px]")}
                                                         </td>
                                                         {/* Empaque (QB) */}
-                                                        <td className="p-2 text-center text-slate-600 font-medium text-xs">
+                                                        <td className="p-2 text-center text-slate-600 dark:text-slate-400 font-medium text-xs">
                                                             {line.unit_description || '-'}
                                                         </td>
                                                         {/* Costo (QB) */}
-                                                        <td className="p-2 text-center text-slate-700 font-bold text-xs">
+                                                        <td className="p-2 text-center text-slate-700 dark:text-slate-200 font-bold text-xs">
                                                             {line.purchase_unit_cost !== undefined && line.purchase_unit_cost !== null ? (
                                                                 `$${resolveEffectiveOrderUnitCost(line).toFixed(2)}`
                                                             ) : (
@@ -2634,15 +2644,15 @@ export default function InventoryOrdersPage() {
                                                             )}
                                                         </td>
                                                         {/* PAR */}
-                                                        <td className="p-2 sm:p-3 text-center font-medium bg-emerald-50/30 text-emerald-800">
+                                                        <td className="p-2 sm:p-3 text-center font-medium bg-emerald-50/30 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-300">
                                                             {parVal}
                                                         </td>
                                                         {/* Sobrante / En Existencia */}
-                                                        <td className={`p-1 sm:p-1.5 text-center ${modalOrderType === 'uniforms' ? 'bg-emerald-50/40' : 'bg-orange-50/20'}`}>
+                                                        <td className={`p-1 sm:p-1.5 text-center ${modalOrderType === 'uniforms' ? 'bg-emerald-50/40 dark:bg-emerald-950/30' : 'bg-orange-50/20 dark:bg-orange-950/20'}`}>
                                                             {modalOrderType === 'uniforms' ? (
-                                                                <span className="font-bold text-emerald-800 text-[11px] sm:text-xs">🎽 {leftoverVal !== null && leftoverVal !== undefined ? leftoverVal : 0}</span>
+                                                                <span className="font-bold text-emerald-800 dark:text-emerald-300 text-[11px] sm:text-xs">🎽 {leftoverVal !== null && leftoverVal !== undefined ? leftoverVal : 0}</span>
                                                             ) : modalReadOnly ? (
-                                                                <span className="font-bold text-orange-800 text-[11px] sm:text-xs">{effectiveLeftVal !== null && effectiveLeftVal !== undefined ? effectiveLeftVal : '-'}</span>
+                                                                <span className="font-bold text-orange-800 dark:text-orange-300 text-[11px] sm:text-xs">{effectiveLeftVal !== null && effectiveLeftVal !== undefined ? effectiveLeftVal : '-'}</span>
                                                             ) : (
                                                                 <input
                                                                     type="text"
@@ -2651,18 +2661,18 @@ export default function InventoryOrdersPage() {
                                                                     onChange={e => handleModalLeftoverChange(line.inventory_item_id, e.target.value)}
                                                                     onFocus={e => e.target.select()}
                                                                     placeholder={effectiveLeftVal !== null && effectiveLeftVal !== undefined ? t('bodegaOrders.autoPlaceholder', { val: effectiveLeftVal }) : t('bodegaOrders.leftover')}
-                                                                    className="w-full p-1.5 text-center bg-white border border-orange-200 rounded-lg outline-none focus:ring-2 focus:ring-orange-400 font-bold text-orange-800 placeholder:text-cyan-700 placeholder:font-semibold text-[11px] sm:text-xs"
+                                                                    className="w-full p-1.5 text-center bg-white dark:bg-slate-950 border border-orange-200 dark:border-orange-800/70 rounded-lg outline-none focus:ring-2 focus:ring-orange-400 font-bold text-orange-800 dark:text-orange-300 placeholder:text-cyan-700 dark:placeholder:text-cyan-400 placeholder:font-semibold text-[11px] sm:text-xs"
                                                                 />
                                                             )}
                                                         </td>
                                                         {/* Pedir */}
-                                                        <td className={`p-2 sm:p-3 text-center font-bold ${isNegative ? 'text-red-500 bg-red-50/20' : 'text-blue-700 bg-blue-50/10'}`}>
+                                                        <td className={`p-2 sm:p-3 text-center font-bold ${isNegative ? 'text-red-500 dark:text-red-400 bg-red-50/20 dark:bg-red-950/25' : 'text-blue-700 dark:text-blue-300 bg-blue-50/10 dark:bg-blue-950/20'}`}>
                                                             {hideCalculated ? '-' : calculatedQty}
                                                         </td>
                                                         {/* Ajuste */}
-                                                        <td className="p-1 sm:p-1.5 text-center bg-indigo-50/10">
+                                                        <td className="p-1 sm:p-1.5 text-center bg-indigo-50/10 dark:bg-indigo-950/20">
                                                             {modalReadOnly ? (
-                                                                <span className="font-bold text-indigo-700 text-[11px] sm:text-xs">{hasAdj ? adj : '-'}</span>
+                                                                <span className="font-bold text-indigo-700 dark:text-indigo-300 text-[11px] sm:text-xs">{hasAdj ? adj : '-'}</span>
                                                             ) : (
                                                                 <input
                                                                     type="text"
@@ -2672,12 +2682,12 @@ export default function InventoryOrdersPage() {
                                                                     onChange={e => handleModalAdjustmentChange(line.inventory_item_id, e.target.value)}
                                                                     onFocus={e => e.target.select()}
                                                                     placeholder="-"
-                                                                    className="w-full p-1.5 text-center bg-white border border-indigo-100 rounded-lg outline-none focus:ring-2 focus:ring-indigo-400 font-bold text-indigo-700 text-[11px] sm:text-xs"
+                                                                    className="w-full p-1.5 text-center bg-white dark:bg-slate-950 border border-indigo-100 dark:border-indigo-800/70 rounded-lg outline-none focus:ring-2 focus:ring-indigo-400 font-bold text-indigo-700 dark:text-indigo-300 text-[11px] sm:text-xs"
                                                                 />
                                                             )}
                                                         </td>
                                                         {/* Final */}
-                                                        <td className={`p-2 sm:p-3 text-center font-black text-[12px] sm:text-sm ${finalQty > 0 ? 'text-slate-800 bg-slate-50/50' : 'text-slate-300'}`}>
+                                                        <td className={`p-2 sm:p-3 text-center font-black text-[12px] sm:text-sm ${finalQty > 0 ? 'text-slate-800 dark:text-slate-100 bg-slate-50/50 dark:bg-slate-800/40' : 'text-slate-300 dark:text-slate-600'}`}>
                                                             {hideFinal ? '-' : finalQty}
                                                         </td>
                                                     </tr>
@@ -2690,8 +2700,8 @@ export default function InventoryOrdersPage() {
 
                             {/* ---- Combo de insumos extraordinarios (solo en modo edición) ---- */}
                             {!modalReadOnly && (
-                                <div className="p-4 border-t border-slate-200 bg-indigo-50/10 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                                    <span className="text-xs font-bold text-indigo-700 uppercase tracking-wider whitespace-nowrap flex items-center gap-1.5">
+                                <div className="p-4 border-t border-slate-200 dark:border-slate-700 bg-indigo-50/10 dark:bg-indigo-950/20 rounded-xl flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                                    <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 uppercase tracking-wider whitespace-nowrap flex items-center gap-1.5">
                                         🚨 {language === 'es' ? 'Agregar insumo extra:' : 'Add extra item:'}
                                     </span>
                                     <div className="relative flex-1 z-25">
@@ -2704,11 +2714,11 @@ export default function InventoryOrdersPage() {
                                                 setShowModalExtraDropdown(true)
                                             }}
                                             onFocus={() => setShowModalExtraDropdown(true)}
-                                            className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 font-medium"
+                                            className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 border border-slate-300 dark:border-slate-700 rounded-xl outline-none focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 font-medium"
                                         />
                                         
                                         {showModalExtraDropdown && modalExtraSearch.trim().length > 0 && (
-                                            <div className="absolute left-0 right-0 bottom-full mb-1 z-30 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto">
+                                            <div className="absolute left-0 right-0 bottom-full mb-1 z-30 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl max-h-60 overflow-y-auto">
                                                 {mappedItems
                                                     .filter(item => {
                                                         const isAlreadyAdded = modalLines.some((l: any) => l.inventory_item_id === item.id)
@@ -2739,9 +2749,9 @@ export default function InventoryOrdersPage() {
                                                                 setModalExtraSearch('')
                                                                 setShowModalExtraDropdown(false)
                                                             }}
-                                                            className="w-full px-4 py-2.5 text-left text-sm hover:bg-slate-50 transition-colors flex items-center justify-between border-b border-slate-100 last:border-0"
+                                                            className="w-full px-4 py-2.5 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center justify-between border-b border-slate-100 dark:border-slate-800 last:border-0"
                                                         >
-                                                            {renderItemName(item.name, "font-semibold text-slate-800")}
+                                                            {renderItemName(item.name, "font-semibold text-slate-800 dark:text-slate-100")}
                                                             <span className="text-xs text-slate-400 font-medium">({item.unit_type})</span>
                                                         </button>
                                                     ))
@@ -2769,11 +2779,11 @@ export default function InventoryOrdersPage() {
                         </div>
 
                         {/* Footer */}
-                        <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap gap-2 justify-end">
+                        <div className="px-5 py-4 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 flex flex-wrap gap-2 justify-end">
                             <button
                                 onClick={() => setEditModal({ open: false, order: null })}
                                 disabled={savingModal || sendingModal}
-                                className="px-4 py-2 border border-slate-300 text-slate-700 rounded-xl font-bold text-xs sm:text-sm hover:bg-slate-100 transition-colors disabled:opacity-50"
+                                className="px-4 py-2 border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 rounded-xl font-bold text-xs sm:text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
                             >
                                 {modalReadOnly ? (language === 'es' ? 'Cerrar' : 'Close') : 'Cancelar'}
                             </button>
@@ -2800,61 +2810,75 @@ export default function InventoryOrdersPage() {
                 </div>
             )}
 
-            {/* ============ HEADER BAR ============ */}
-            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-5 gap-4">
-                <div>
-                    <h1 className="text-2xl font-black text-slate-800 flex items-center gap-2">
-                        📦 {orderType === 'daily' ? t('bodegaOrders.title') : orderType === 'liquids' ? t('bodegaOrders.liquidsTitle') : t('bodegaOrders.uniformsTitle')}
-                        <button
-                            onClick={() => setShowInfoModal(true)}
-                            className="p-1 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-full transition-all"
-                            title="Guía de uso / User guide"
-                        >
-                            <Info size={18} />
-                        </button>
-                    </h1>
-                    <p className="text-slate-500 text-sm mt-0.5">{t('bodegaOrders.subtitle')}</p>
+            {/* ============ HEADER BAR (Tacos Gavilan Brand 90/8/2) ============ */}
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-4 gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70 text-[#DA291C] dark:text-red-400 flex items-center justify-center shrink-0">
+                        {orderType === 'liquids' ? <Droplet size={19} /> : orderType === 'uniforms' ? <Shirt size={19} /> : <Package size={19} />}
+                    </div>
+                    <div className="min-w-0">
+                        <h1 className="text-xl md:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
+                            <span className="truncate">
+                                {orderType === 'daily' ? t('bodegaOrders.title') : orderType === 'liquids' ? t('bodegaOrders.liquidsTitle') : t('bodegaOrders.uniformsTitle')}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setShowInfoModal(true)}
+                                className="p-1 text-slate-400 hover:text-[#DA291C] hover:bg-slate-200/60 dark:hover:bg-slate-800 rounded-full transition-colors cursor-pointer shrink-0"
+                                title={language === 'es' ? 'Guía de uso' : 'User guide'}
+                            >
+                                <Info size={17} />
+                            </button>
+                        </h1>
+                        <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5 truncate">{t('bodegaOrders.subtitle')}</p>
+                    </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3">
-                    {/* Order Type Toggle */}
-                    <div className="flex bg-slate-100 p-0.5 rounded-xl border border-slate-200 shadow-sm">
+                <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+                    {/* Order Type Segmented Toggle */}
+                    <div className="inline-flex bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
                         <button
+                            type="button"
                             onClick={() => setOrderType('daily')}
-                            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-bold text-xs transition-all ${
+                            className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg font-bold text-xs transition-all whitespace-nowrap cursor-pointer ${
                                 orderType === 'daily'
-                                    ? 'bg-white text-slate-800 shadow-sm'
-                                    : 'text-slate-500 hover:text-slate-700'
+                                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-2xs'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                             }`}
                         >
-                            📦 {t('bodegaOrders.title')}
+                            <Package size={13} />
+                            <span>{t('bodegaOrders.orderTypeDailyShort')}</span>
                         </button>
                         <button
+                            type="button"
                             onClick={() => setOrderType('liquids')}
-                            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-bold text-xs transition-all ${
+                            className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg font-bold text-xs transition-all whitespace-nowrap cursor-pointer ${
                                 orderType === 'liquids'
-                                    ? 'bg-white text-slate-800 shadow-sm'
-                                    : 'text-slate-500 hover:text-slate-700'
+                                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-2xs'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                             }`}
                         >
-                            🧴 {t('bodegaOrders.liquidsTitle')}
+                            <Droplet size={13} />
+                            <span>{t('bodegaOrders.orderTypeLiquidsShort')}</span>
                         </button>
                         <button
+                            type="button"
                             onClick={() => setOrderType('uniforms')}
-                            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-bold text-xs transition-all ${
+                            className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg font-bold text-xs transition-all whitespace-nowrap cursor-pointer ${
                                 orderType === 'uniforms'
-                                    ? 'bg-white text-slate-800 shadow-sm'
-                                    : 'text-slate-500 hover:text-slate-700'
+                                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-2xs'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                             }`}
                         >
-                            🎽 {t('bodegaOrders.uniformsTitle')}
+                            <Shirt size={13} />
+                            <span>{t('bodegaOrders.orderTypeUniformsShort')}</span>
                         </button>
                     </div>
 
-                    {/* Store selector — hidden for single-store managers, visible for admins/supervisors */}
+                    {/* Store Selector */}
                     {stores.length <= 1 ? (
-                        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-2.5 font-bold text-sm shadow-sm flex items-center gap-2">
-                            <span className="text-base">📍</span>
+                        <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-3.5 py-1.5 font-bold text-xs shadow-2xs flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-[#DA291C]" />
                             {stores[0]?.name || '...'}
                         </div>
                     ) : (
@@ -2864,1944 +2888,313 @@ export default function InventoryOrdersPage() {
                                 setStoreId(e.target.value)
                                 localStorage.setItem('teg_preparador_store', e.target.value)
                             }}
-                            className="bg-white border border-slate-200 text-slate-700 rounded-xl px-4 py-2.5 font-bold focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none shadow-sm text-sm"
+                            className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-1.5 font-bold focus:border-[#DA291C] focus:ring-2 focus:ring-[#DA291C]/20 outline-none shadow-2xs text-base sm:text-xs cursor-pointer"
                         >
                             {stores.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
                         </select>
                     )}
 
-                    {/* Week navigator — only visible on weekly_config tab */}
+                    {/* Week Navigator — visible on weekly_config */}
                     {activeTab === 'weekly_config' && (
-                        <div className="flex items-center gap-0 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-                            <button className="px-3 py-2.5 hover:bg-slate-100 transition-colors" onClick={() => setActiveMonday(addDays(activeMonday, -7))}>
-                                <ArrowLeft className="w-4 h-4 text-slate-500" />
+                        <div className="inline-flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs overflow-hidden">
+                            <button
+                                type="button"
+                                className="px-2.5 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                onClick={() => setActiveMonday(addDays(activeMonday, -7))}
+                            >
+                                <ArrowLeft className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                             </button>
-                            <div className="px-3 py-2 font-bold text-sm border-x border-slate-200 min-w-[120px] text-center">
-                                {isCurrentWeek && <span className="text-xs text-emerald-600 block font-medium">{t('bodegaOrders.currentWeek')}</span>}
+                            <div className="px-3 py-1 font-bold text-xs border-x border-slate-200 dark:border-slate-800 min-w-[110px] text-center tabular-nums">
+                                {isCurrentWeek && <span className="text-[9.5px] text-[#DA291C] dark:text-red-400 block font-bold uppercase tracking-wider">{t('bodegaOrders.currentWeek')}</span>}
                                 {activeMonday}
                             </div>
-                            <button className="px-3 py-2.5 hover:bg-slate-100 transition-colors" onClick={() => setActiveMonday(addDays(activeMonday, 7))}>
-                                <ArrowRight className="w-4 h-4 text-slate-500" />
+                            <button
+                                type="button"
+                                className="px-2.5 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                onClick={() => setActiveMonday(addDays(activeMonday, 7))}
+                            >
+                                <ArrowRight className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                             </button>
                         </div>
                     )}
-
                 </div>
             </div>
 
             {/* QB Re-auth Alert Banner */}
             {qbAuthRequired && (
-                <div className="mb-4 p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-center justify-between text-amber-800 text-sm shadow-2xs animate-fade-in max-w-5xl">
+                <div className="mb-3 px-4 py-3 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 rounded-xl flex flex-wrap items-center justify-between gap-2 text-amber-900 dark:text-amber-200 text-xs shadow-2xs">
                     <div className="flex items-center gap-2 font-semibold">
-                        <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0" />
+                        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                         <span>
-                            {language === 'es' 
-                                ? 'La sesión de QuickBooks ha expirado. Sincronización en vivo pausada.' 
+                            {language === 'es'
+                                ? 'La sesión de QuickBooks ha expirado. Sincronización en vivo pausada.'
                                 : 'QuickBooks session expired. Live synchronization paused.'}
                         </span>
                     </div>
                     <button
+                        type="button"
                         onClick={handleForceQbSync}
                         disabled={syncingQb}
-                        className="bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-xl text-xs transition-colors shadow-2xs flex items-center gap-1.5"
+                        className="bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 disabled:opacity-50 text-white dark:text-slate-900 font-bold px-3.5 py-1.5 rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
                     >
                         <RefreshCcw size={12} className={syncingQb ? 'animate-spin' : ''} />
-                        {syncingQb 
-                            ? (language === 'es' ? 'Autorizando...' : 'Authorizing...') 
+                        {syncingQb
+                            ? (language === 'es' ? 'Autorizando...' : 'Authorizing...')
                             : (language === 'es' ? 'Iniciar Sesión en QB' : 'Log In to QB')}
                     </button>
                 </div>
             )}
 
-            {/* ============ TAB BAR ============ */}
-            <div className="flex gap-2 mb-0">
-                {/* Tab: Pedido del Día */}
-                <button
-                    onClick={() => setActiveTab('daily_order')}
-                    className={`flex items-center gap-2 px-6 py-3 rounded-t-2xl font-bold text-sm transition-all duration-200 border-t-[3px] ${
-                        activeTab === 'daily_order'
-                            ? 'bg-white border-t-blue-600 text-blue-800 shadow-sm'
-                            : 'bg-slate-100 border-t-transparent text-slate-500 hover:bg-slate-200 hover:text-slate-700'
-                    }`}
-                >
-                    📋 {t('bodegaOrders.dailyOrderTab')}
-                    {itemsToOrder > 0 && (
-                        <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-                            activeTab === 'daily_order' ? 'bg-blue-100 text-blue-700' : 'bg-slate-200 text-slate-600'
-                        }`}>
-                            {itemsToOrder}
-                        </span>
-                    )}
-                </button>
+            {/* ============ MAIN SHEET WITH SINGLE #DA291C BRAND ACCENT RULE ============ */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#DA291C] shadow-xs rounded-2xl min-h-[520px]">
+                {/* Unified Single-Line Scrollable Tab Bar (zero mobile clipping!) */}
+                <div className="flex items-center gap-1 px-3 sm:px-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 rounded-t-[13px] overflow-x-auto no-scrollbar">
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('daily_order')}
+                        className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-bold border-b-2 -mb-px transition-colors cursor-pointer ${
+                            activeTab === 'daily_order'
+                                ? 'border-[#DA291C] text-[#DA291C] dark:text-red-400 bg-white dark:bg-slate-900'
+                                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                    >
+                        <ClipboardList size={14} />
+                        <span>{t('bodegaOrders.dailyOrderTab')}</span>
+                        {itemsToOrder > 0 && (
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold tabular-nums ${
+                                activeTab === 'daily_order' ? 'bg-[#DA291C] text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}>
+                                {itemsToOrder}
+                            </span>
+                        )}
+                    </button>
 
-                {/* Tab: Config Semanal */}
-                <button
-                    onClick={() => setActiveTab('weekly_config')}
-                    className={`flex items-center gap-2 px-6 py-3 rounded-t-2xl font-bold text-sm transition-all duration-200 border-t-[3px] ${
-                        activeTab === 'weekly_config'
-                            ? 'bg-white border-t-indigo-600 text-indigo-800 shadow-sm'
-                            : 'bg-slate-100 border-t-transparent text-slate-500 hover:bg-slate-200 hover:text-slate-700'
-                    }`}
-                >
-                    ⚙️ {t('bodegaOrders.weeklyConfigTab')}
-                </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('weekly_config')}
+                        className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-bold border-b-2 -mb-px transition-colors cursor-pointer ${
+                            activeTab === 'weekly_config'
+                                ? 'border-[#DA291C] text-[#DA291C] dark:text-red-400 bg-white dark:bg-slate-900'
+                                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                    >
+                        <Settings size={14} />
+                        <span>{t('bodegaOrders.weeklyConfigTab')}</span>
+                    </button>
 
-                {/* Tab: Historial */}
-                <button
-                    onClick={() => setActiveTab('history')}
-                    className={`flex items-center gap-2 px-6 py-3 rounded-t-2xl font-bold text-sm transition-all duration-200 border-t-[3px] ${
-                        activeTab === 'history'
-                            ? 'bg-white border-t-amber-500 text-amber-800 shadow-sm'
-                            : 'bg-slate-100 border-t-transparent text-slate-500 hover:bg-slate-200 hover:text-slate-700'
-                    }`}
-                >
-                    📄 {t('bodegaOrders.historyTab')}
-                    {orders && orders.length > 0 && (
-                        <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-                            activeTab === 'history' ? 'bg-amber-100 text-amber-700' : 'bg-slate-200 text-slate-600'
-                        }`}>
-                            {orders.length}
-                        </span>
-                    )}
-                </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('history')}
+                        className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-bold border-b-2 -mb-px transition-colors cursor-pointer ${
+                            activeTab === 'history'
+                                ? 'border-[#DA291C] text-[#DA291C] dark:text-red-400 bg-white dark:bg-slate-900'
+                                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                    >
+                        <FileText size={14} />
+                        <span>{t('bodegaOrders.historyTab')}</span>
+                        {orders && orders.length > 0 && (
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold tabular-nums ${
+                                activeTab === 'history' ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900' : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}>
+                                {orders.length}
+                            </span>
+                        )}
+                    </button>
 
-                {/* Tab: Sobrantes */}
-                <button
-                    onClick={() => setActiveTab('leftovers')}
-                    className={`flex items-center gap-2 px-6 py-3 rounded-t-2xl font-bold text-sm transition-all duration-200 border-t-[3px] ${
-                        activeTab === 'leftovers'
-                            ? 'bg-white border-t-orange-500 text-orange-800 shadow-sm'
-                            : 'bg-slate-100 border-t-transparent text-slate-500 hover:bg-slate-200 hover:text-slate-700'
-                    }`}
-                >
-                    📦 {t('bodegaOrders.leftoversTab')}
-                </button>
-            </div>
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('leftovers')}
+                        className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-bold border-b-2 -mb-px transition-colors cursor-pointer ${
+                            activeTab === 'leftovers'
+                                ? 'border-[#DA291C] text-[#DA291C] dark:text-red-400 bg-white dark:bg-slate-900'
+                                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                    >
+                        <Package size={14} />
+                        <span>{t('bodegaOrders.leftoversTab')}</span>
+                    </button>
+                </div>
 
-            {/* ============ CONTENT ============ */}
-            <div className="bg-white border border-slate-200 shadow-sm rounded-b-2xl rounded-tr-2xl min-h-[500px]">
+                {/* ============ TAB CONTENT ============ */}
                 {loading ? (
                     <SurpriseLoader size="lg" message={t('bodegaOrders.loading')} />
                 ) : (
                     <>
-                        {/* ======================================================== */}
-                        {/* TAB 1: DAILY ORDER                                       */}
-                        {/* ======================================================== */}
                         {activeTab === 'daily_order' && (() => {
                             const existingOrder = orders.find((o: any) => o.order_date === selectedOrderDate)
-
-                            if (!isCurrentWeek) {
-                                return (
-                                    <div className="p-16 text-center text-slate-400 flex flex-col items-center gap-4">
-                                        <AlertTriangle className="w-10 h-10 text-amber-400" />
-                                        <span className="text-lg font-bold text-slate-500">{t('bodegaOrders.notCurrentWeek')}</span>
-                                        <button
-                                            type="button"
-                                            onClick={() => handleOrderDateChange(todayStr)}
-                                            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-sm transition-all active:scale-95"
-                                        >
-                                            {t('bodegaOrders.backToToday')}
-                                        </button>
-                                    </div>
-                                )
+                            const activeStoreName = stores.find(s => String(s.id) === String(storeId))?.name || ''
+                            const dailyProps = {
+                                storeId,
+                                storeName: activeStoreName,
+                                activeMonday,
+                                todayStr,
+                                isCurrentWeek,
+                                orderType,
+                                selectedOrderDate,
+                                tomorrowDayLabel: language === 'es' ? (tomorrowDayName?.es || '') : (tomorrowDayName?.en || ''),
+                                tomorrowFormatted,
+                                overrideDayField,
+                                setOverrideDayField,
+                                parBoostPercent,
+                                setParBoostPercent,
+                                handleOrderDateChange,
+                                items,
+                                orderLines,
+                                orderableLines,
+                                extraordinaryLines,
+                                trackingLines,
+                                counts,
+                                countSources,
+                                adjustments,
+                                setAdjustments,
+                                setOrderLines,
+                                handleInlineLeftoverChange,
+                                handleInlineLeftoverBlur,
+                                handleGridKeyDown,
+                                handleAcceptSingleSuggested,
+                                showParIdealCol,
+                                toggleParIdealCol,
+                                showSuggestedCol,
+                                setShowIdealInfo,
+                                isLiveSaving,
+                                hasUnsavedAdjustments,
+                                leftoverSyncError,
+                                setLeftoverSyncError,
+                                isAutoOrderVisible,
+                                isPilotBlind,
+                                pilotCanClose,
+                                closingPilotCount,
+                                pilotSession,
+                                handleClosePilotCount,
+                                existingOrder,
+                                capturedToday,
+                                readyTodayCount,
+                                itemsToOrder,
+                                excessItems,
+                                estimatedOrderCost,
+                                mappedItems,
+                                extraordinarySearch,
+                                setExtraordinarySearch,
+                                showExtraordinaryDropdown,
+                                setShowExtraordinaryDropdown,
+                                orderNotes,
+                                setOrderNotes,
+                                saving,
+                                sendingToQb,
+                                handleGenerateOrder: () => handleGenerateOrder(),
+                                handleSendToQb: () => handleSendToQb(),
+                                setShowTransferModal,
+                                resolveEffectiveOrderUnitCost,
+                                resolveEffectiveOrderLineQty,
+                                renderItemName,
                             }
-
                             return (
-                                <div>
-                                    {/* ---- Header: Pedido para [TOMORROW] ---- */}
-                                    <div className="px-5 pt-5 pb-3 flex flex-wrap items-center justify-between gap-4">
-                                        <h2 className="text-xl font-black text-slate-800">
-                                            📦 {t('bodegaOrders.orderForDate')} {tomorrowDayName?.es || ''} ({tomorrowFormatted})
-                                        </h2>
-                                        
-                                        <div className="flex flex-wrap items-center gap-3">
-                                            {/* Selector de fecha de conteo con botones de navegación rápida */}
-                                            <div className="flex items-center gap-1.5 bg-blue-50 border border-blue-200 rounded-xl p-1 shadow-sm text-xs">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleOrderDateChange(addDays(selectedOrderDate, -1))}
-                                                    className="px-2 py-1 bg-white hover:bg-blue-100 text-blue-800 font-bold rounded-lg border border-blue-200 shadow-2xs transition-all active:scale-95"
-                                                    title="Ver fecha anterior (ej. Ayer)"
-                                                >
-                                                    ◀ Ayer
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleOrderDateChange(todayStr)}
-                                                    className={`px-2 py-1 font-bold rounded-lg transition-all ${
-                                                        selectedOrderDate === todayStr 
-                                                            ? 'bg-blue-600 text-white shadow-2xs' 
-                                                            : 'bg-white text-blue-700 hover:bg-blue-50 border border-blue-200'
-                                                    }`}
-                                                >
-                                                    Hoy
-                                                </button>
-                                                <input
-                                                    type="date"
-                                                    value={selectedOrderDate}
-                                                    onChange={e => handleOrderDateChange(e.target.value)}
-                                                    className="bg-white text-blue-900 font-black outline-none cursor-pointer focus:ring-2 focus:ring-blue-500 rounded-lg px-2 py-1 border border-blue-300 font-sans"
-                                                />
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleOrderDateChange(addDays(selectedOrderDate, 1))}
-                                                    className="px-2 py-1 bg-white hover:bg-blue-100 text-blue-800 font-bold rounded-lg border border-blue-200 shadow-2xs transition-all active:scale-95"
-                                                    title="Ver fecha siguiente"
-                                                >
-                                                    Mañana ▶
-                                                </button>
-                                            </div>
-
-                                            {/* Dropdown to override PAR base day field (only applicable to Daily Order) */}
-                                            {orderType === 'daily' && (
-                                                <div className="flex items-center gap-2 bg-slate-100 border border-slate-200 rounded-xl px-3 py-1.5 shadow-sm text-xs">
-                                                    <span className="font-bold text-slate-500">📅 Usar PAR de:</span>
-                                                    <select
-                                                        value={overrideDayField}
-                                                        onChange={e => setOverrideDayField(e.target.value)}
-                                                        className="bg-transparent text-slate-700 font-bold outline-none cursor-pointer focus:text-blue-600 font-sans"
-                                                    >
-                                                        <option value="auto">Automático ({tomorrowDayName?.es || ''})</option>
-                                                        <option value="mon_par">Lunes / Monday</option>
-                                                        <option value="tue_par">Martes / Tuesday</option>
-                                                        <option value="wed_par">Miércoles / Wednesday</option>
-                                                        <option value="thu_par">Jueves / Thursday</option>
-                                                        <option value="fri_par">Viernes / Friday</option>
-                                                        <option value="sat_par">Sábado / Saturday</option>
-                                                        <option value="sun_par">Domingo / Sunday</option>
-                                                    </select>
-                                                </div>
-                                            )}
-
-                                            {/* Selector de Incremento de PAR (Emergencia) */}
-                                            <div className="flex items-center gap-2 bg-indigo-50 border border-indigo-200 rounded-xl px-3 py-1.5 shadow-sm text-xs text-indigo-800">
-                                                <span className="font-bold text-indigo-700">{t('bodegaOrders.parBoost')}:</span>
-                                                <select
-                                                    value={parBoostPercent}
-                                                    onChange={e => setParBoostPercent(Number(e.target.value))}
-                                                    className="bg-transparent font-bold outline-none cursor-pointer text-indigo-900"
-                                                >
-                                                    <option value="0">{t('bodegaOrders.noBoost')}</option>
-                                                    <option value="10">{t('bodegaOrders.boost10')}</option>
-                                                    <option value="15">{t('bodegaOrders.boost15')}</option>
-                                                    <option value="20">{t('bodegaOrders.boost20')}</option>
-                                                    <option value="25">{t('bodegaOrders.boost25')}</option>
-                                                </select>
-                                            </div>
-                                        </div>
+                                <>
+                                    <div className="hidden md:block">
+                                        <DailyOrderSplitCockpit {...dailyProps} />
                                     </div>
-
-                                    {/* ---- Banner Explicativo de Cálculo ---- */}
-                                    {orderType === 'uniforms' ? (
-                                        <div className="mx-5 mb-3 p-3 bg-emerald-50/90 border border-emerald-200 rounded-xl flex items-center justify-between gap-3 text-xs text-emerald-900 shadow-2xs">
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-base">🎽</span>
-                                                <div>
-                                                    <span className="font-bold text-emerald-950">Sincronización en Vivo con Módulo de Uniformes: </span>
-                                                    <span className="font-medium bg-white px-2 py-0.5 rounded border border-emerald-200 text-emerald-900">
-                                                        PAR = Stock Mínimo | Sobrante = En Existencia Real | Pedir = PAR − Sobrante
-                                                    </span>
-                                                </div>
-                                            </div>
-                                            <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-100 px-2 py-1 rounded-lg border border-emerald-300">
-                                                ✨ Captura automática activa. No requiere ingresar sobrantes manualmente.
-                                            </span>
-                                        </div>
-                                    ) : (
-                                        <div className="mx-5 mb-3 p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-slate-800 shadow-2xs">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <span className="text-base">📋</span>
-                                                <span className="font-bold text-slate-900">{t('bodegaOrders.manualOnlyBannerTitle')}</span>
-                                                <span className="font-medium bg-white px-2.5 py-0.5 rounded-lg border border-slate-200 text-slate-700">
-                                                    {t('bodegaOrders.manualOnlyBannerDesc')}
-                                                </span>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
-                                                    ✓ {t('bodegaOrders.manualOnlyBadge')}
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setShowTransferModal(true)}
-                                                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 text-xs font-bold shadow-2xs flex items-center gap-1.5 cursor-pointer transition-all"
-                                                >
-                                                    <ArrowRightLeft size={13} />
-                                                    <span>{t('food_cost.store_transfers.open_btn')}</span>
-                                                </button>
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    {/* ---- Success banner if already sent to QB ---- */}
-                                    {existingOrder?.qb_estimate_number && (
-                                        <div className="mx-5 mb-4 bg-emerald-50 border border-emerald-200 p-4 rounded-xl flex flex-wrap gap-4 items-center justify-between shadow-sm">
-                                            <div className="flex items-center gap-3">
-                                                <div className="p-2 bg-emerald-100 text-emerald-700 rounded-lg">
-                                                    <Check className="w-5 h-5" />
-                                                </div>
-                                                <div>
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <h4 className="font-bold text-slate-800 text-sm">
-                                                            {t('bodegaOrders.orderSent')}
-                                                        </h4>
-                                                        {existingOrder?.qb_invoice_number && (
-                                                            <span className="text-[11px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200 px-2.5 py-0.5 rounded-full">
-                                                                {t('bodegaOrders.qbInvoiceReconciledBadge', { number: existingOrder.qb_invoice_number })}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                    <p className="text-xs text-slate-500">
-                                                        {t('bodegaOrders.orderSentDesc', { number: existingOrder.qb_estimate_number })}
-                                                    </p>
-                                                </div>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <button 
-                                                    onClick={() => window.open(`/api/inventory/orders/estimate-pdf?estimateId=${existingOrder.qb_estimate_id}`, '_blank')}
-                                                    className="flex items-center gap-1.5 bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-50 px-3.5 py-2 rounded-xl font-bold text-xs shadow-sm transition-all"
-                                                >
-                                                    <Download size={14} /> {t('bodegaOrders.printPdf')}
-                                                </button>
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    {/* ---- Summary cards ---- */}
-                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 px-5 pb-4">
-                                        <div className="bg-blue-50 rounded-xl p-4 border border-blue-100">
-                                            <div className="text-xs text-blue-500 font-bold uppercase tracking-wider">{t('bodegaOrders.totalItemsToOrder')}</div>
-                                            <div className="flex items-baseline justify-between gap-2 mt-1">
-                                                <span className="text-3xl font-black text-blue-700">{isPilotBlind ? '🔒' : itemsToOrder}</span>
-                                                {!isPilotBlind && estimatedOrderCost > 0 && (
-                                                    <span className="text-xs font-bold text-blue-800 bg-blue-100/80 border border-blue-200 px-2 py-0.5 rounded-lg">
-                                                        {t('bodegaOrders.estimatedOrderTotal')}: ${estimatedOrderCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                                    </span>
-                                                )}
-                                            </div>
-                                        </div>
-                                        <div className="bg-amber-50 rounded-xl p-4 border border-amber-100">
-                                            <div className="text-xs text-amber-500 font-bold uppercase tracking-wider">{t('bodegaOrders.excessItems')}</div>
-                                            <div className="text-3xl font-black text-amber-600 mt-1">{isPilotBlind ? '🔒' : excessItems}</div>
-                                        </div>
-                                        <div className="bg-emerald-50 rounded-xl p-4 border border-emerald-100">
-                                            <div className="text-xs text-emerald-500 font-bold uppercase tracking-wider">{t('bodegaOrders.qbEstimate')}</div>
-                                            <div className="text-lg font-black text-emerald-700 mt-1">
-                                                {existingOrder?.qb_estimate_number
-                                                    ? `#${existingOrder.qb_estimate_number}`
-                                                    : '—'}
-                                            </div>
-                                            {existingOrder?.qb_invoice_number && (
-                                                <div className="text-[11px] font-bold text-indigo-700 mt-0.5">
-                                                    {t('bodegaOrders.qbInvoiceReconciledBadge', { number: existingOrder.qb_invoice_number })}
-                                                </div>
-                                            )}
-                                        </div>
+                                    <div className="md:hidden">
+                                        <DailyOrderMobileCooler {...dailyProps} />
                                     </div>
-
-                                    {/* ---- Progress bar ---- */}
-                                    <div className="px-5 pb-3">
-                                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                                            <span className="text-xs font-bold text-slate-500">
-                                                {t('bodegaOrders.itemsCaptured', { count: capturedToday, total: items.length })}
-                                            </span>
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                {isAutoOrderVisible && readyTodayCount > 0 && (
-                                                    <span className="text-xs font-bold text-sky-800 bg-sky-100 border border-sky-200 px-3 py-0.5 rounded-full flex items-center gap-1">
-                                                        🤖 {t('bodegaOrders.readyForQbStatus', { ready: readyTodayCount, total: items.length })}
-                                                    </span>
-                                                )}
-                                                {capturedToday === items.length && items.length > 0 && (
-                                                    <span className="text-xs font-bold text-emerald-600 bg-emerald-100 px-3 py-0.5 rounded-full flex items-center gap-1">
-                                                        <Check size={12} /> {t('bodegaOrders.allItemsCaptured')}
-                                                    </span>
-                                                )}
-                                            </div>
-                                        </div>
-                                        <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden flex">
-                                            <div
-                                                className="bg-emerald-500 h-1.5 transition-all duration-500"
-                                                style={{ width: `${items.length ? (capturedToday / items.length) * 100 : 0}%` }}
-                                            />
-                                            {isAutoOrderVisible && readyTodayCount > capturedToday && (
-                                                <div
-                                                    className="bg-sky-400 h-1.5 transition-all duration-500"
-                                                    style={{ width: `${items.length ? ((readyTodayCount - capturedToday) / items.length) * 100 : 0}%` }}
-                                                />
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {leftoverSyncError && (
-                                        <div className="mx-5 mb-3 p-3 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between text-xs text-red-800 font-semibold shadow-2xs">
-                                            <div className="flex items-center gap-2">
-                                                <span>⚠️</span>
-                                                <span>{leftoverSyncError}</span>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setLeftoverSyncError(null)}
-                                                className="text-red-500 hover:text-red-700 text-xs px-2 py-0.5 rounded font-bold cursor-pointer"
-                                            >
-                                                ✕
-                                            </button>
-                                        </div>
-                                    )}
-
-                                    {/* ---- Action buttons (Top duplicate for easy access) ---- */}
-                                    <div className="mx-5 mb-4 p-4 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap gap-3 justify-end items-center">
-                                        <span className="text-xs font-black text-slate-500 uppercase tracking-wider mr-auto">
-                                            ⚡ Acciones Rápidas
-                                        </span>
-
-                                        {/* Column Visibility Toggles */}
-                                        <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl p-1 shadow-2xs text-xs font-semibold select-none">
-                                            <span className="text-slate-400 font-bold text-[11px] uppercase px-1.5 flex items-center gap-1">
-                                                <Eye size={12} /> {t('bodegaOrders.toggleColumns')}:
-                                            </span>
-                                            <button
-                                                type="button"
-                                                onClick={toggleParIdealCol}
-                                                className={`px-2.5 py-1 rounded-lg transition-all text-xs font-bold flex items-center gap-1 cursor-pointer ${
-                                                    showParIdealCol
-                                                        ? 'bg-violet-100 text-violet-800 border border-violet-300 shadow-2xs'
-                                                        : 'bg-slate-100 text-slate-400 border border-slate-200 hover:bg-slate-200 line-through opacity-70'
-                                                }`}
-                                                title="Mostrar u ocultar la columna PAR Ideal"
-                                            >
-                                                {showParIdealCol ? <Eye size={12} /> : <EyeOff size={12} />} {t('bodegaOrders.toggleParIdeal')}
-                                            </button>
-                                        </div>
-
-                                        {/* Live Sync Indicator */}
-                                        <div className={`flex items-center gap-1.5 px-3 py-2 border rounded-xl shadow-2xs select-none ${hasUnsavedAdjustments && !isLiveSaving ? 'bg-amber-50 border-amber-200' : 'bg-white border-slate-200'}`}>
-                                            <span className={`w-2.5 h-2.5 rounded-full transition-all ${isLiveSaving ? 'bg-amber-500 animate-ping' : hasUnsavedAdjustments ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-                                            <span className={`text-[11px] font-bold ${hasUnsavedAdjustments && !isLiveSaving ? 'text-amber-800' : 'text-slate-600'}`}>
-                                                {isLiveSaving 
-                                                    ? (language === 'es' ? 'Guardando en la nube...' : 'Saving to cloud...') 
-                                                    : hasUnsavedAdjustments
-                                                        ? t('bodegaOrders.unsavedAdjustmentsBadge')
-                                                        : (language === 'es' ? 'Sincronizado' : 'Synced')}
-                                            </span>
-                                        </div>
-
-                                        {orderType === 'uniforms' && (
-                                            <button
-                                                type="button"
-                                                onClick={() => setShowTransferModal(true)}
-                                                className="flex items-center gap-1.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-2xs transition-colors cursor-pointer"
-                                            >
-                                                <ArrowRightLeft size={14} />
-                                                {t('food_cost.store_transfers.open_btn')}
-                                            </button>
-                                        )}
-                                        <button
-                                            onClick={() => {
-                                                const url = `/inventory/orders/print-sheet?storeId=${storeId}&orderType=${orderType}&week=${activeMonday}`
-                                                window.open(url, '_blank')
-                                            }}
-                                            className="flex items-center gap-2 bg-slate-600 hover:bg-slate-700 text-white px-4 py-2.5 rounded-xl font-bold text-xs shadow-sm transition-colors"
-                                        >
-                                            <Printer size={14} /> {t('bodegaOrders.printSheet')}
-                                        </button>
-                                        {isPilotBlind && (
-                                            <button onClick={handleClosePilotCount} disabled={!pilotCanClose || closingPilotCount}
-                                                className="flex items-center gap-2 bg-violet-700 hover:bg-violet-800 text-white px-5 py-2.5 rounded-xl font-bold text-xs shadow-sm disabled:opacity-40">
-                                                <Check size={14} /> {closingPilotCount ? 'Cerrando...' : 'Cerrar conteo y comparar'}
-                                            </button>
-                                        )}
-                                        <button onClick={() => handleGenerateOrder()} disabled={saving || isPilotBlind}
-                                            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-xs shadow-sm transition-colors disabled:opacity-50">
-                                            <Save size={14} /> {saving ? t('bodegaOrders.saving') : t('bodegaOrders.generateOrder')}
-                                        </button>
-                                        <button onClick={() => handleSendToQb()} disabled={sendingToQb || !isCurrentWeek || isPilotBlind}
-                                            className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-xs shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed">
-                                            <Send size={14} /> {sendingToQb ? t('bodegaOrders.sendingToQb') : t('bodegaOrders.sendToQb')}
-                                        </button>
-                                    </div>
-
-                                    {/* ---- Unified order table ---- */}
-                                    <div className="overflow-x-auto border border-slate-200 rounded-xl shadow-sm bg-white">
-                                        <table className="w-full text-sm border-collapse whitespace-nowrap">
-                                            <thead>
-                                                <tr className="bg-slate-50 text-slate-600 font-bold border-b-2 border-slate-300 text-xs">
-                                                    <th className="sticky left-0 bg-slate-50 border-b-2 border-slate-300 p-3 text-left w-72 min-w-[220px] max-w-[300px] z-10 shadow-[2px_0_5px_rgba(0,0,0,0.05)]">
-                                                        {t('bodegaOrders.item')}
-                                                    </th>
-                                                    <th className="p-3 text-left w-52 min-w-[160px] bg-slate-50 text-slate-600 border-b-2 border-slate-300">
-                                                        {t('bodegaOrders.packagingCol')}
-                                                    </th>
-                                                    <th className="p-3 text-center w-28 min-w-[90px] bg-slate-50 text-slate-600 border-b-2 border-slate-300">
-                                                        {t('bodegaOrders.costCol')}
-                                                    </th>
-                                                    {showParIdealCol && (
-                                                         <th className="p-3 text-center w-24 bg-violet-50 text-violet-700 border-b-2 border-violet-200">
-                                                             <div className="flex items-center justify-center gap-1">
-                                                                 <span>{t('bodegaOrders.parIdeal')}</span>
-                                                                 <button
-                                                                     type="button"
-                                                                     onClick={() => setShowIdealInfo(true)}
-                                                                     className="text-violet-400 hover:text-violet-600 transition-colors"
-                                                                     title="¿Cómo se calcula?"
-                                                                 >
-                                                                     <Info size={13} />
-                                                                 </button>
-                                                             </div>
-                                                         </th>
-                                                     )}
-                                                     <th className="p-3 text-center w-20 bg-emerald-50 text-emerald-700 border-b-2 border-emerald-200">
-                                                         {orderType === 'daily' ? t('bodegaOrders.parTomorrow') : 'PAR'}
-                                                     </th>
-                                                     {showSuggestedCol && (
-                                                         <th className="p-3 text-center w-32 min-w-[125px] bg-cyan-50 text-cyan-800 border-b-2 border-cyan-200">
-                                                             <div className="flex items-center justify-center gap-1" title={t('bodegaOrders.theoreticalColTooltip')}>
-                                                                 <span>🤖 {t('bodegaOrders.suggested')}</span>
-                                                             </div>
-                                                         </th>
-                                                     )}
-                                                    <th className={`p-3 text-center w-24 border-b-2 ${orderType === 'uniforms' ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-orange-50 text-orange-700 border-orange-200'}`}>
-                                                        {orderType === 'uniforms' ? `🎽 ${t('bodegaOrders.inStock')}` : t('bodegaOrders.leftover')}
-                                                    </th>
-                                                    <th className="p-3 text-center w-20 bg-blue-50 text-blue-700 border-b-2 border-blue-200">
-                                                        {t('bodegaOrders.orderCol')}
-                                                    </th>
-                                                    <th className="p-3 text-center w-24 bg-indigo-50 text-indigo-700 border-b-2 border-indigo-200" title={t('bodegaOrders.adjustColTooltip')}>
-                                                        {t('bodegaOrders.adjustCol')}
-                                                    </th>
-                                                    <th className="p-3 text-center w-20 bg-slate-100 text-slate-800 border-b-2 border-slate-300 font-black">
-                                                        {t('bodegaOrders.finalQty')}
-                                                    </th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {/* ---- Orderable items ---- */}
-                                                {orderableLines.map((line, rowIndex) => {
-                                                    const rawAdj = adjustments[line.inventory_item_id]
-                                                    const adjNum = rawAdj !== undefined && rawAdj !== '' ? Number(rawAdj) : undefined
-                                                    const hasManualAdj = adjNum !== undefined && !isNaN(adjNum)
-                                                    const finalQty = hasManualAdj ? adjNum : line.calculated_qty
-                                                    const isNegative = line.calculated_qty < 0
-                                                    const hasEffectiveLeftover =
-                                                        (line.leftover_value !== null && line.leftover_value !== undefined) ||
-                                                        (line.effective_leftover !== null && line.effective_leftover !== undefined)
-                                                    const hideFinalCell = !hasEffectiveLeftover && !(orderType !== 'daily' && hasManualAdj)
-                                                    const currentLeftover = counts[line.inventory_item_id]?.[selectedOrderDate]
-                                                    const currentCountSource =
-                                                        countSources[line.inventory_item_id]?.[selectedOrderDate] ?? line.count_source ?? null
-                                                    const isPersistedAutoCycle =
-                                                        orderType === 'daily' &&
-                                                        currentLeftover !== undefined &&
-                                                        currentCountSource === 'auto_cycle_v2'
-                                                    const isAutoBackedRow =
-                                                        orderType === 'daily' &&
-                                                        (
-                                                            isPersistedAutoCycle ||
-                                                            (
-                                                                currentLeftover === undefined &&
-                                                                line.effective_leftover !== null &&
-                                                                line.effective_leftover !== undefined
-                                                            )
-                                                        )
-                                                    const isManualSource =
-                                                        currentLeftover !== undefined
-                                                            ? currentCountSource !== 'auto_cycle_v2'
-                                                            : line.effective_source === 'manual'
-                                                    const par = line.par_value || 0
-                                                    const isTrackOnlyDaily = !line.is_extraordinary && orderType === 'daily' && isTrackOnlyOrderItem(line)
-                                                    const isHighLeftover = orderType !== 'uniforms' && !line.is_extraordinary && !isTrackOnlyDaily && currentLeftover !== undefined && currentLeftover !== null && par > 0 &&
-                                                        ((par >= 3 && currentLeftover >= par * 1.5 && (currentLeftover - par >= 4)) || (par < 3 && currentLeftover >= 8))
-                                                    const isNegativeAdjust = hasManualAdj && adjNum < 0
-                                                    const isHighAdjust = !isTrackOnlyDaily && hasManualAdj && adjNum >= 0 && (
-                                                        (par >= 4 && adjNum >= par * 2.5 && (adjNum - par >= 8)) ||
-                                                        (par < 4 && par > 0 && adjNum >= 25) ||
-                                                        (par === 0 && adjNum >= 50)
-                                                    )
-                                                    const isHighFinal = !isTrackOnlyDaily && par > 0 && finalQty > Math.max(par * 2.5, 30)
-                                                    const isMultiPiecePack =
-                                                        !isPapelitoPieceOrderLine(line) &&
-                                                        line.unit_measure === 'pza' &&
-                                                        /pack|paq|bag|bolsa|case|caja/i.test(line.unit_description || '')
-                                                    const meatBalance = undefined as ReturnType<typeof meatPortionByItemId.get>
-
-                                                    return (
-                                                        <tr key={line.inventory_item_id}
-                                                            className={`transition-colors border-b border-slate-100 ${isNegative ? 'bg-red-50/30' : finalQty > 0 ? 'hover:bg-blue-50/20' : 'hover:bg-slate-50/50'}`}>
-                                                            {/* Producto */}
-                                                            <td className="sticky left-0 bg-white border-b border-slate-100 p-2.5 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.03)] w-72 min-w-[220px] max-w-[300px]">
-                                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                                    {renderItemName(line.item_name, "font-semibold text-slate-800")}
-                                                                    {orderType === 'daily' && pilotSession.automationMode === 'assisted_2tier' && line.sku_tier === 'critical_daily' && (
-                                                                        <span className="text-[9px] font-black bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.5 rounded">
-                                                                            {t('bodegaOrders.tierCriticalBadge')}
-                                                                        </span>
-                                                                    )}
-                                                                    {orderType === 'daily' && isPersistedAutoCycle && (
-                                                                        <span
-                                                                            title={t('bodegaOrders.autoCycleUnverifiedTooltip')}
-                                                                            className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${
-                                                                                isAutoOrderVisible
-                                                                                    ? 'bg-sky-100 text-sky-800 border-sky-200'
-                                                                                    : 'bg-amber-100 text-amber-800 border-amber-200'
-                                                                            }`}
-                                                                        >
-                                                                            {t('bodegaOrders.tierCycleAutoBadge')}
-                                                                        </span>
-                                                                    )}
-                                                                    {meatBalance && meatBalance.excessConsumedBags !== null && (
-                                                                        <span
-                                                                            title={`${language === 'en' ? 'Opening' : 'Inicial'} ${meatBalance.openingBags ?? '-'} + ${language === 'en' ? 'Arrivals' : 'Llegadas'} ${meatBalance.arrivedBags} - POS ${meatBalance.posUsageBags ?? '-'} = ${language === 'en' ? 'Exp' : 'Esp'} ${meatBalance.expectedLeftoverBags ?? '-'} vs ${language === 'en' ? 'Phys' : 'Fís'} ${meatBalance.physicalLeftoverBags}`}
-                                                                            className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${
-                                                                                meatBalance.excessConsumedBags >= 1.5
-                                                                                    ? 'bg-rose-100 text-rose-800 border-rose-300'
-                                                                                    : meatBalance.excessConsumedBags > 0.5
-                                                                                    ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                                                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                                                            }`}
-                                                                        >
-                                                                            {meatBalance.excessConsumedBags > 0
-                                                                                ? `+${meatBalance.excessConsumedBags}b (+$${Math.abs(meatBalance.dollarImpact || 0).toFixed(0)})`
-                                                                                : `✓ ${meatBalance.excessConsumedBags}b`}
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                            </td>
-                                                            {/* Empaque (QB) */}
-                                                            <td className="p-2.5 text-left text-slate-600 border-b border-slate-100 font-medium text-xs w-52 min-w-[160px]">
-                                                                <div>{line.unit_description || '-'}</div>
-                                                                {isMultiPiecePack && (
-                                                                    <span className="inline-block mt-0.5 text-[9px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 rounded">
-                                                                        {t('bodegaOrders.countPacksHint')}
-                                                                    </span>
-                                                                )}
-                                                            </td>
-                                                            {/* Costo (QB) */}
-                                                            <td className="p-2.5 text-center text-slate-700 border-b border-slate-100 font-bold text-xs w-28 min-w-[90px]">
-                                                                {line.purchase_unit_cost !== undefined && line.purchase_unit_cost !== null ? (
-                                                                    `$${resolveEffectiveOrderUnitCost(line).toFixed(2)}`
-                                                                ) : (
-                                                                    '-'
-                                                                )}
-                                                                {line.purchase_unit_cost !== undefined && line.purchase_unit_cost !== null && (
-                                                                    <span className="text-[9px] text-slate-400 font-normal block">
-                                                                        {isPapelitoPieceOrderLine(line) ? '/ pza' : t('bodegaOrders.perPackCostSuffix')}
-                                                                    </span>
-                                                                )}
-                                                            </td>
-                                                            {/* PAR Ideal (readonly) */}
-                                                            {showParIdealCol && (
-                                                                <td className="p-2 text-center text-violet-600 border-b border-slate-100 font-semibold text-xs bg-violet-50/20">
-                                                                    {(line.par_ideal_value ?? line.par_ideal) !== null && (line.par_ideal_value ?? line.par_ideal) !== undefined ? (line.par_ideal_value ?? line.par_ideal) : '-'}
-                                                                </td>
-                                                            )}
-                                                            {/* PAR (actual) */}
-                                                            <td className="p-2 text-center text-slate-700 border-b border-slate-100 font-bold text-sm bg-slate-50/30">
-                                                                {line.par_value}
-                                                            </td>
-                                                            {/* Sugerido (theoretical leftover) */}
-                                                            {showSuggestedCol && (
-                                                                <td className="p-2 text-center border-b border-slate-100 font-medium text-xs bg-cyan-50/25 text-cyan-900">
-                                                                    {isPilotBlind ? (
-                                                                        <span className="text-violet-500" title="Se revela al cerrar el conteo">🔒</span>
-                                                                    ) : line.suggested_leftover !== null && line.suggested_leftover !== undefined ? (
-                                                                        <div className="inline-flex items-center justify-center gap-1">
-                                                                            <span
-                                                                                className="font-bold"
-                                                                                title={`${line.is_burn_rate ? 'Balance de masas histórico causal' : 'Recetas deterministas Toast POS'} | Consumo estimado: ${line.theoretical_consumption ?? '-'} | Órdenes recibidas: ${line.yesterday_order_qty ?? '-'} | ${line.theoretical_source_reason || ''}`}
-                                                                            >
-                                                                                {line.suggested_leftover}
-                                                                            </span>
-                                                                            {orderType === 'daily' && (currentLeftover === undefined || isPersistedAutoCycle) && (
-                                                                                <button
-                                                                                    type="button"
-                                                                                    tabIndex={-1}
-                                                                                    onClick={() => handleAcceptSingleSuggested(line.inventory_item_id, Number(line.suggested_leftover))}
-                                                                                    title={t('bodegaOrders.stampSuggestedTooltip', { val: line.suggested_leftover })}
-                                                                                    className="text-[10px] font-black text-emerald-700 bg-emerald-100 hover:bg-emerald-200 border border-emerald-200 px-1 py-0.2 rounded transition-colors cursor-pointer"
-                                                                                >
-                                                                                    ✓
-                                                                                </button>
-                                                                            )}
-                                                                        </div>
-                                                                    ) : (
-                                                                        <span className="text-slate-300" title={line.theoretical_source_reason || 'Sobrante teórico no certificado'}>-</span>
-                                                                    )}
-                                                                </td>
-                                                            )}
-                                                            {/* Sobrante (daily count) */}
-                                                            <td className={`p-0 border-b ${isHighLeftover ? 'bg-amber-100/30 border-amber-300' : isAutoBackedRow ? 'border-sky-100 bg-sky-50/25' : 'border-orange-100 bg-orange-50/20'}`}>
-                                                                {orderType === 'uniforms' ? (
-                                                                    <div className="w-full p-2.5 text-center font-bold text-emerald-800 text-xs bg-emerald-50/60 border-l-[3px] border-l-emerald-500">
-                                                                        🎽 {currentLeftover !== undefined ? currentLeftover : '-'}
-                                                                    </div>
-                                                                ) : (
-                                                                    <div className="relative flex items-center">
-                                                                        {isHighLeftover ? (
-                                                                            <span className="absolute left-1 bg-amber-500 text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-2xs z-1" title={t('bodegaOrders.anomalyReasonHighLeftover').replace('{leftover}', String(currentLeftover)).replace('{par}', String(line.par_value)).replace('{percent}', String(Math.round(((currentLeftover - line.par_value)/line.par_value)*100)))}>
-                                                                                {t('bodegaOrders.anomalyWarningLeftoverChip')}
-                                                                            </span>
-                                                                        ) : isPersistedAutoCycle ? (
-                                                                            <span
-                                                                                title={t('bodegaOrders.autoCycleUnverifiedTooltip')}
-                                                                                className="absolute left-1 bg-sky-100 text-sky-800 border border-sky-300 text-[9px] font-black px-1.5 py-0.5 rounded z-1 pointer-events-none"
-                                                                            >
-                                                                                {t('bodegaOrders.autoCycleUnverifiedChip')}
-                                                                            </span>
-                                                                        ) : null}
-                                                                        <input
-                                                                            id={`input_${rowIndex}_0`}
-                                                                            type="number"
-                                                                            min="0"
-                                                                            placeholder={isAutoBackedRow ? t('bodegaOrders.autoPlaceholder', { val: line.effective_leftover }) : t('bodegaOrders.enterLeftover')}
-                                                                            className={`w-full p-2.5 text-center outline-none font-bold text-sm placeholder:text-xs border-l-[4px] transition-all ${
-                                                                                isHighLeftover
-                                                                                    ? 'bg-amber-100/70 focus:bg-white focus:ring-2 focus:ring-amber-500 text-amber-950 border-l-amber-500 placeholder:font-normal'
-                                                                                    : isPersistedAutoCycle
-                                                                                    ? 'bg-sky-50/40 focus:bg-white focus:ring-2 focus:ring-sky-500 text-sky-800 italic border-l-sky-400 placeholder:text-sky-700 placeholder:font-bold'
-                                                                                    : isAutoBackedRow
-                                                                                    ? 'bg-transparent focus:bg-white focus:ring-2 focus:ring-orange-400 text-orange-800 placeholder:text-sky-700 placeholder:font-bold border-l-sky-400'
-                                                                                    : 'bg-transparent focus:bg-white focus:ring-2 focus:ring-orange-400 text-orange-800 placeholder:text-orange-300 placeholder:font-normal border-l-orange-400'
-                                                                            }`}
-                                                                            value={currentLeftover !== undefined ? currentLeftover : ''}
-                                                                            onChange={e => handleInlineLeftoverChange(line.inventory_item_id, e.target.value)}
-                                                                            onBlur={() => handleInlineLeftoverBlur(line.inventory_item_id)}
-                                                                            onKeyDown={e => handleGridKeyDown(e, rowIndex, 0)}
-                                                                            onFocus={e => e.target.select()}
-                                                                        />
-                                                                        {!isPilotBlind && line.variance !== null && line.variance !== undefined && currentLeftover !== undefined && (
-                                                                            <span className={`absolute right-1 text-[9px] px-1 py-0.5 rounded font-black ${
-                                                                                (line as any).within_tolerance === true || line.variance === 0
-                                                                                    ? 'bg-emerald-100 text-emerald-800'
-                                                                                    : Math.abs(line.variance) <= 2
-                                                                                    ? 'bg-amber-100 text-amber-800'
-                                                                                    : 'bg-red-100 text-red-800'
-                                                                            }`} title={`Varianza: ${line.variance > 0 ? '+' : ''}${line.variance}${(line as any).tolerance_value !== undefined ? ` (Tol: ±${(line as any).tolerance_value})` : ''}`}>
-                                                                                {line.variance > 0 ? `+${line.variance}` : line.variance}
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                )}
-                                                            </td>
-                                                            {/* Pedir (calculated) */}
-                                                            <td className={`p-2 text-center font-bold border-b ${
-                                                                isNegative ? 'text-red-600 bg-red-50/40 border-red-100'
-                                                                : !hasEffectiveLeftover ? 'text-slate-400 bg-slate-50 border-slate-100'
-                                                                : 'text-blue-700 bg-blue-50/30 border-blue-100'
-                                                            }`}>
-                                                                {isPilotBlind ? '🔒' : !hasEffectiveLeftover ? '-' : (
-                                                                    <div className="flex flex-col items-center justify-center leading-tight">
-                                                                        <span>{line.calculated_qty}</span>
-                                                                        {orderType === 'daily' && isAutoOrderVisible && (
-                                                                            <span className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded mt-0.5 ${
-                                                                                isManualSource
-                                                                                    ? 'bg-emerald-100 text-emerald-800'
-                                                                                    : 'bg-sky-100 text-sky-800'
-                                                                            }`}>
-                                                                                {isManualSource ? t('bodegaOrders.sourceManualShort') : t('bodegaOrders.sourceAutoShort')}
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                )}
-                                                            </td>
-                                                            {/* Ajuste (optional override) */}
-                                                            <td className={`p-0 border-b ${isNegativeAdjust ? 'bg-red-100/30 border-red-300' : isHighAdjust ? 'bg-purple-100/30 border-purple-300' : 'border-indigo-100 bg-indigo-50/20'}`}>
-                                                                <div className="relative flex items-center">
-                                                                    {(isNegativeAdjust || isHighAdjust) && (
-                                                                        <span className={`absolute left-1 ${isNegativeAdjust ? 'bg-red-600' : 'bg-purple-600'} text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-2xs z-1`} title={isNegativeAdjust ? t('bodegaOrders.anomalyReasonNegative').replace('{final}', String(adjNum)) : t('bodegaOrders.anomalyReasonHighAdjust').replace('{adjust}', String(adjNum)).replace('{par}', String(line.par_value))}>
-                                                                            {isNegativeAdjust ? '⚠️ Inválido' : t('bodegaOrders.anomalyWarningAdjustChip')}
-                                                                        </span>
-                                                                    )}
-                                                                    <input
-                                                                        id={`input_${rowIndex}_1`}
-                                                                        type="text"
-                                                                        inputMode="decimal"
-                                                                        placeholder="-"
-                                                                        title={t('bodegaOrders.adjustColTooltip')}
-                                                                        disabled={isPilotBlind}
-                                                                        className={`w-full p-2.5 text-center outline-none font-bold text-sm placeholder:text-indigo-200 border-l-[4px] transition-all ${
-                                                                            isNegativeAdjust
-                                                                                ? 'bg-red-100/70 focus:bg-white focus:ring-2 focus:ring-red-500 text-red-900 border-l-red-500'
-                                                                                : isHighAdjust
-                                                                                ? 'bg-purple-100/70 focus:bg-white focus:ring-2 focus:ring-purple-500 text-purple-900 border-l-purple-500'
-                                                                                : 'bg-transparent focus:bg-white focus:ring-2 focus:ring-indigo-400 text-indigo-700 border-l-transparent'
-                                                                        }`}
-                                                                        value={rawAdj !== undefined ? rawAdj : ''}
-                                                                        onChange={e => {
-                                                                            const v = e.target.value
-                                                                            if (v === '') {
-                                                                                setAdjustments(prev => {
-                                                                                    const newAdj = { ...prev }
-                                                                                    delete newAdj[line.inventory_item_id]
-                                                                                    return newAdj
-                                                                                })
-                                                                            } else if (/^\d*\.?\d*$/.test(v)) {
-                                                                                setAdjustments(prev => ({ ...prev, [line.inventory_item_id]: v }))
-                                                                            }
-                                                                        }}
-                                                                        onKeyDown={e => handleGridKeyDown(e, rowIndex, 1)}
-                                                                        onFocus={e => e.target.select()}
-                                                                    />
-                                                                    {rawAdj !== undefined && !isPilotBlind && (
-                                                                        <button
-                                                                            type="button"
-                                                                            tabIndex={-1}
-                                                                            onClick={() => {
-                                                                                setAdjustments(prev => {
-                                                                                    const newAdj = { ...prev }
-                                                                                    delete newAdj[line.inventory_item_id]
-                                                                                    return newAdj
-                                                                                })
-                                                                            }}
-                                                                            title={t('bodegaOrders.clearAdjustmentTitle')}
-                                                                            className="absolute right-1 text-slate-300 hover:text-slate-600 text-[10px] font-bold px-1 py-0.5 rounded transition-colors"
-                                                                        >
-                                                                            ✕
-                                                                        </button>
-                                                                    )}
-                                                                </div>
-                                                            </td>
-                                                            {/* Final */}
-                                                            <td className={`p-2 text-center font-black text-base border-b border-indigo-100 ${
-                                                                isHighFinal ? 'bg-purple-100/40 text-purple-950 font-black' : hideFinalCell ? 'text-slate-300 bg-indigo-50/20' : 'text-indigo-800 bg-indigo-50/20'
-                                                            }`}>
-                                                                {isPilotBlind ? '🔒' : hideFinalCell ? '-' : (
-                                                                    <div className="flex flex-col items-center justify-center">
-                                                                        <span>{finalQty}</span>
-                                                                        {isHighFinal && (
-                                                                            <span className="text-[9px] font-bold text-purple-700 bg-purple-100 px-1 py-0.2 rounded mt-0.5">
-                                                                                ⚠️ {t('bodegaOrders.anomalyHighFinalBadge')}
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                )}
-                                                            </td>
-                                                        </tr>
-                                                    )
-                                                })}
-
-                                                {/* ---- Extraordinary items ---- */}
-                                                {extraordinaryLines.length > 0 && (
-                                                    <tr>
-                                                        <td colSpan={8 + (showParIdealCol ? 1 : 0) + (showSuggestedCol ? 1 : 0)} className="p-3 text-center bg-indigo-50/50 border-y-2 border-indigo-200">
-                                                            <span className="text-xs font-black text-indigo-700 uppercase tracking-widest">
-                                                                ── Insumos Extraordinarios / Emergency Items ──
-                                                            </span>
-                                                        </td>
-                                                    </tr>
-                                                )}
-
-                                                {extraordinaryLines.map((line, idx) => {
-                                                    const rowIndex = orderableLines.length + idx + 1
-                                                    const rawAdj = adjustments[line.inventory_item_id]
-                                                    const adjNum = rawAdj !== undefined && rawAdj !== '' ? Number(rawAdj) : undefined
-                                                    const finalQty = adjNum !== undefined && !isNaN(adjNum) ? adjNum : line.calculated_qty
-                                                    const isNegativeAdjust = adjNum !== undefined && !isNaN(adjNum) && adjNum < 0
-                                                    const isHighAdjust = adjNum !== undefined && !isNaN(adjNum) && adjNum >= 50
-                                                    const isHighFinal = finalQty > 50
-
-                                                    return (
-                                                        <tr key={line.inventory_item_id} className="transition-colors border-b border-indigo-100/50 hover:bg-indigo-50/10">
-                                                            {/* Producto */}
-                                                            <td className="sticky left-0 bg-white border-b border-indigo-100 p-2.5 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.03)]">
-                                                                <div className="flex items-center gap-2">
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => {
-                                                                            setOrderLines(prev => prev.filter(l => l.inventory_item_id !== line.inventory_item_id))
-                                                                            setAdjustments(prev => {
-                                                                                const copy = { ...prev }
-                                                                                delete copy[line.inventory_item_id]
-                                                                                return copy
-                                                                            })
-                                                                        }}
-                                                                        className="text-red-500 hover:text-red-700 transition-colors p-1"
-                                                                        title="Eliminar insumo extraordinario"
-                                                                    >
-                                                                        <Trash2 size={15} />
-                                                                    </button>
-                                                                    <div className="flex flex-col">
-                                                                        {line.unit_description && (
-                                                                            <span className="text-[10px] text-slate-400 font-medium leading-tight">{line.unit_description}</span>
-                                                                        )}
-                                                                        {renderItemName(line.item_name, "font-semibold text-indigo-900")}
-                                                                    </div>
-                                                                </div>
-                                                            </td>
-                                                            {/* Empaque (QB) */}
-                                                            <td className="p-2 text-center text-slate-600 border-b border-indigo-100 font-medium text-xs font-mono">{line.unit_description || '-'}</td>
-                                                            {/* Costo (QB) */}
-                                                            <td className="p-2 text-center text-slate-700 border-b border-indigo-100 font-bold text-xs">
-                                                                {line.purchase_unit_cost !== undefined && line.purchase_unit_cost !== null ? `$${resolveEffectiveOrderUnitCost(line).toFixed(2)}` : '-'}
-                                                            </td>
-                                                            {/* PAR Ideal — dash */}
-                                                            {showParIdealCol && (
-                                                                <td className="p-2 text-center text-slate-300 border-b border-indigo-100 bg-indigo-50/5">—</td>
-                                                            )}
-                                                            {/* PAR — dash */}
-                                                            <td className="p-2 text-center text-slate-300 border-b border-indigo-100 bg-indigo-50/5">—</td>
-                                                            {/* Sugerido — dash */}
-                                                            {showSuggestedCol && (
-                                                                <td className="p-2 text-center text-slate-300 border-b border-indigo-100 bg-indigo-50/5">—</td>
-                                                            )}
-                                                            {/* Sobrante — dash */}
-                                                            <td className="p-2 text-center text-slate-300 border-b border-indigo-100 bg-indigo-50/5">—</td>
-                                                            {/* Pedir — dash */}
-                                                            <td className="p-2 text-center text-slate-300 border-b border-indigo-100 bg-indigo-50/5">—</td>
-                                                            {/* Ajuste (optional override) */}
-                                                            <td className={`p-0 border-b ${isNegativeAdjust ? 'bg-red-100/30 border-red-300' : isHighAdjust ? 'bg-purple-100/30 border-purple-300' : 'border-indigo-250 bg-indigo-50/20'}`}>
-                                                                <div className="relative flex items-center">
-                                                                    {(isNegativeAdjust || isHighAdjust) && (
-                                                                        <span className={`absolute left-1 ${isNegativeAdjust ? 'bg-red-600' : 'bg-purple-600'} text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-2xs z-1`}>
-                                                                            {isNegativeAdjust ? '⚠️ Inválido' : t('bodegaOrders.anomalyWarningAdjustChip')}
-                                                                        </span>
-                                                                    )}
-                                                                    <input
-                                                                        id={`input_${rowIndex}_1`}
-                                                                        type="text"
-                                                                        inputMode="decimal"
-                                                                        placeholder="-"
-                                                                        title={t('bodegaOrders.adjustColTooltip')}
-                                                                        className={`w-full p-2.5 text-center outline-none font-bold text-sm placeholder:text-indigo-200 border-l-[4px] transition-all ${
-                                                                            isNegativeAdjust
-                                                                                ? 'bg-red-100/70 focus:bg-white focus:ring-2 focus:ring-red-500 text-red-900 border-l-red-500'
-                                                                                : isHighAdjust
-                                                                                ? 'bg-purple-100/70 focus:bg-white focus:ring-2 focus:ring-purple-500 text-purple-900 border-l-purple-500'
-                                                                                : 'bg-transparent focus:bg-white focus:ring-2 focus:ring-indigo-400 text-indigo-700 border-l-transparent'
-                                                                        }`}
-                                                                        value={rawAdj !== undefined ? rawAdj : ''}
-                                                                        onChange={e => {
-                                                                            const v = e.target.value
-                                                                            if (v === '') {
-                                                                                setAdjustments(prev => {
-                                                                                    const newAdj = { ...prev }
-                                                                                    delete newAdj[line.inventory_item_id]
-                                                                                    return newAdj
-                                                                                })
-                                                                            } else if (/^\d*\.?\d*$/.test(v)) {
-                                                                                setAdjustments(prev => ({ ...prev, [line.inventory_item_id]: v }))
-                                                                            }
-                                                                        }}
-                                                                        onKeyDown={e => handleGridKeyDown(e, rowIndex, 1)}
-                                                                        onFocus={e => e.target.select()}
-                                                                    />
-                                                                </div>
-                                                            </td>
-                                                            {/* Final */}
-                                                            <td className={`p-2 text-center font-black text-base border-b border-indigo-100 ${
-                                                                isHighFinal ? 'bg-purple-100/40 text-purple-950 font-black' : 'text-indigo-800 bg-indigo-50/20'
-                                                            }`}>
-                                                                <div className="flex flex-col items-center justify-center">
-                                                                    <span>{finalQty}</span>
-                                                                    {isHighFinal && (
-                                                                        <span className="text-[9px] font-bold text-purple-700 bg-purple-100 px-1 py-0.2 rounded mt-0.5">
-                                                                            ⚠️ {t('bodegaOrders.anomalyHighFinalBadge')}
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                            </td>
-                                                        </tr>
-                                                    )
-                                                })}
-
-                                                {/* ---- Tracking Only separator ---- */}
-                                                {trackingLines.length > 0 && (
-                                                    <tr>
-                                                        <td colSpan={8 + (showParIdealCol ? 1 : 0) + (showSuggestedCol ? 1 : 0)} className="p-3 text-center bg-slate-100 border-y-2 border-slate-300">
-                                                            <span className="text-xs font-black text-slate-500 uppercase tracking-widest">
-                                                                ── {t('bodegaOrders.trackingOnly')} / Tracking Only ──
-                                                            </span>
-                                                        </td>
-                                                    </tr>
-                                                )}
-
-                                                {/* ---- Tracking-only items ---- */}
-                                                {trackingLines.map((line, idx) => {
-                                                    const rowIndex = orderableLines.length + (extraordinaryLines.length > 0 ? extraordinaryLines.length + 1 : 0) + idx
-                                                    const currentLeftover = counts[line.inventory_item_id]?.[selectedOrderDate]
-                                                    const currentTrackSource =
-                                                        countSources[line.inventory_item_id]?.[selectedOrderDate] ?? line.count_source ?? null
-                                                    const isPersistedAutoTrack =
-                                                        orderType === 'daily' &&
-                                                        currentLeftover !== undefined &&
-                                                        currentTrackSource === 'auto_cycle_v2'
-                                                    const isAutoBackedTrackRow =
-                                                        orderType === 'daily' &&
-                                                        (
-                                                            isPersistedAutoTrack ||
-                                                            (
-                                                                currentLeftover === undefined &&
-                                                                line.effective_leftover !== null &&
-                                                                line.effective_leftover !== undefined
-                                                            )
-                                                        )
-
-                                                    return (
-                                                        <tr key={line.inventory_item_id} className="transition-colors border-b border-slate-100 hover:bg-slate-50/50">
-                                                            {/* Producto */}
-                                                            <td className="sticky left-0 bg-white border-b border-slate-100 p-2.5 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.03)]">
-                                                                <div className="flex flex-col">
-                                                                    {line.unit_description && (
-                                                                        <span className="text-[10px] text-slate-400 font-medium leading-tight">{line.unit_description}</span>
-                                                                    )}
-                                                                    <div className="flex flex-wrap items-center gap-1.5">
-                                                                        {renderItemName(line.item_name, "font-semibold text-slate-500")}
-                                                                        {orderType === 'daily' && pilotSession.automationMode === 'assisted_2tier' && line.sku_tier === 'critical_daily' && (
-                                                                            <span className="text-[9px] font-black bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.5 rounded">
-                                                                                {t('bodegaOrders.tierCriticalBadge')}
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                </div>
-                                                            </td>
-                                                            {/* Empaque (QB) */}
-                                                            <td className="p-2 text-center text-slate-600 border-b border-slate-100 font-medium text-xs">{line.unit_description || '-'}</td>
-                                                            {/* Costo (QB) */}
-                                                            <td className="p-2 text-center text-slate-700 border-b border-slate-100 font-bold text-xs">
-                                                                {line.purchase_unit_cost !== undefined && line.purchase_unit_cost !== null ? `$${resolveEffectiveOrderUnitCost(line).toFixed(2)}` : '-'}
-                                                            </td>
-                                                            {/* PAR Ideal */}
-                                                            {showParIdealCol && (
-                                                                <td className="p-2 text-center font-medium text-violet-500 bg-violet-50/20 border-b border-violet-100">
-                                                                    {line.par_ideal_value || '-'}
-                                                                </td>
-                                                            )}
-                                                            {/* PAR */}
-                                                            <td className="p-2 text-center font-bold text-emerald-600 bg-emerald-50/30 border-b border-emerald-100">
-                                                                {line.par_value || '-'}
-                                                            </td>
-                                                            {/* Sugerido (theoretical leftover for external vendor items) */}
-                                                            {showSuggestedCol && (
-                                                                <td className="p-2 text-center border-b border-slate-100 font-medium text-xs bg-cyan-50/25 text-cyan-900">
-                                                                    {isPilotBlind ? (
-                                                                        <span className="text-violet-500" title="Se revela al cerrar el conteo">🔒</span>
-                                                                    ) : line.suggested_leftover !== null && line.suggested_leftover !== undefined ? (
-                                                                        <div className="inline-flex items-center justify-center gap-1">
-                                                                            <span
-                                                                                className="font-bold"
-                                                                                title={`Recetas deterministas Toast POS (Proveedor Externo) | Consumo estimado: ${line.theoretical_consumption ?? '-'} | Llegada Bodega: 0`}
-                                                                            >
-                                                                                {line.suggested_leftover}
-                                                                            </span>
-                                                                            {orderType === 'daily' && (currentLeftover === undefined || isPersistedAutoTrack) && (
-                                                                                <button
-                                                                                    type="button"
-                                                                                    tabIndex={-1}
-                                                                                    onClick={() => handleAcceptSingleSuggested(line.inventory_item_id, Number(line.suggested_leftover))}
-                                                                                    title={t('bodegaOrders.stampSuggestedTooltip', { val: line.suggested_leftover })}
-                                                                                    className="text-[10px] font-black text-emerald-700 bg-emerald-100 hover:bg-emerald-200 border border-emerald-200 px-1 py-0.2 rounded transition-colors cursor-pointer"
-                                                                                >
-                                                                                    ✓
-                                                                                </button>
-                                                                            )}
-                                                                        </div>
-                                                                    ) : (
-                                                                        <span className="text-slate-300">—</span>
-                                                                    )}
-                                                                </td>
-                                                            )}
-                                                            {/* Sobrante (EDITABLE for tracking too) */}
-                                                            <td className={`p-0 border-b ${isAutoBackedTrackRow ? 'border-sky-200 bg-sky-50/25' : 'border-orange-200 bg-orange-50/20'}`}>
-                                                                <div className="relative flex items-center">
-                                                                    {isPersistedAutoTrack && (
-                                                                        <span
-                                                                            title={t('bodegaOrders.autoCycleUnverifiedTooltip')}
-                                                                            className="absolute left-1 bg-sky-100 text-sky-800 border border-sky-300 text-[9px] font-black px-1 py-0.5 rounded z-1 pointer-events-none"
-                                                                        >
-                                                                            {t('bodegaOrders.autoCycleUnverifiedChip')}
-                                                                        </span>
-                                                                    )}
-                                                                    <input
-                                                                        id={`input_${rowIndex}_0`}
-                                                                        type="number"
-                                                                        min="0"
-                                                                        placeholder={isAutoBackedTrackRow ? t('bodegaOrders.autoPlaceholder', { val: line.effective_leftover }) : t('bodegaOrders.enterLeftover')}
-                                                                        className={`w-full py-2.5 ${isPersistedAutoTrack ? 'pl-12 pr-14 text-left text-sky-800 italic bg-sky-50/40' : currentLeftover !== undefined ? 'pl-3 pr-14 text-left text-orange-700 bg-transparent' : 'px-2.5 text-center text-orange-700 bg-transparent'} outline-none focus:bg-white focus:ring-2 focus:ring-orange-400 font-bold text-sm placeholder:text-xs border-l-[3px] ${
-                                                                            isAutoBackedTrackRow
-                                                                                ? 'placeholder:text-sky-700 placeholder:font-bold border-l-sky-400'
-                                                                                : 'placeholder:text-orange-300 placeholder:font-normal border-l-orange-300'
-                                                                        }`}
-                                                                        value={currentLeftover !== undefined ? currentLeftover : ''}
-                                                                        onChange={e => handleInlineLeftoverChange(line.inventory_item_id, e.target.value)}
-                                                                        onBlur={() => handleInlineLeftoverBlur(line.inventory_item_id)}
-                                                                        onKeyDown={e => handleGridKeyDown(e, rowIndex, 0)}
-                                                                        onFocus={e => e.target.select()}
-                                                                    />
-                                                                    {!isPilotBlind && line.variance !== null && line.variance !== undefined && currentLeftover !== undefined && (
-                                                                        <span className={`absolute right-1 text-[9px] px-1 py-0.5 rounded font-black ${
-                                                                            (line as any).within_tolerance === true || line.variance === 0
-                                                                                ? 'bg-emerald-100 text-emerald-800'
-                                                                                : line.variance >= 10
-                                                                                ? 'bg-sky-100 text-sky-800'
-                                                                                : Math.abs(line.variance) <= 2
-                                                                                ? 'bg-amber-100 text-amber-800'
-                                                                                : 'bg-red-100 text-red-800'
-                                                                        }`} title={line.variance >= 10 ? `Resurtido de proveedor externo (+${line.variance})` : `Varianza: ${line.variance > 0 ? '+' : ''}${line.variance}`}>
-                                                                            {line.variance >= 10 ? `📦 +${line.variance}` : line.variance > 0 ? `+${line.variance}` : line.variance}
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                            </td>
-                                                            {/* Pedir — dash */}
-                                                            <td className="p-2 text-center text-slate-300 border-b border-slate-100">—</td>
-                                                            {/* Ajuste — dash */}
-                                                            <td className="p-2 text-center text-slate-300 border-b border-slate-100">—</td>
-                                                            {/* Final — dash */}
-                                                            <td className="p-2 text-center text-slate-300 border-b border-slate-100">—</td>
-                                                        </tr>
-                                                    )
-                                                })}
-                                            </tbody>
-                                        </table>
-                                    </div>
-
-                                    {/* ---- Search bar for emergency items (Outside the table) ---- */}
-                                    <div className="p-4 border-t border-slate-200 bg-indigo-50/10 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                                        <span className="text-xs font-bold text-indigo-700 uppercase tracking-wider whitespace-nowrap flex items-center gap-1.5">
-                                            🚨 ¿Pedir insumo extraordinario de emergencia?:
-                                        </span>
-                                        <div className="relative flex-1 z-25">
-                                            <input
-                                                type="text"
-                                                placeholder="Escribe el nombre del insumo para buscar..."
-                                                value={extraordinarySearch}
-                                                onChange={e => {
-                                                    setExtraordinarySearch(e.target.value)
-                                                    setShowExtraordinaryDropdown(true)
-                                                }}
-                                                onFocus={() => setShowExtraordinaryDropdown(true)}
-                                                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 font-medium"
-                                            />
-                                            
-                                            {showExtraordinaryDropdown && extraordinarySearch.trim().length > 0 && (
-                                                <div className="absolute left-0 right-0 bottom-full mb-1 z-30 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto">
-                                                    {mappedItems
-                                                        .filter(item => {
-                                                            const isAlreadyAdded = orderLines.some(l => l.inventory_item_id === item.id)
-                                                            const matchesSearch = item.name.toLowerCase().includes(extraordinarySearch.toLowerCase())
-                                                            return !isAlreadyAdded && matchesSearch
-                                                        })
-                                                        .map(item => (
-                                                            <button
-                                                                key={item.id}
-                                                                type="button"
-                                                                onClick={() => {
-                                                                    const newLine = {
-                                                                        inventory_item_id: item.id,
-                                                                        item_name: item.name,
-                                                                        unit_description: item.order_unit_description || item.unit_type,
-                                                                        par_value: 0,
-                                                                        par_ideal_value: 0,
-                                                                        leftover_value: null,
-                                                                        calculated_qty: 0,
-                                                                        rounding_rule: 'none',
-                                                                        qb_item_id: item.qb_item_id,
-                                                                        is_extraordinary: true
-                                                                    }
-                                                                    setOrderLines(prev => [...prev, newLine])
-                                                                    setAdjustments(prev => ({ ...prev, [item.id]: 1 }))
-                                                                    setExtraordinarySearch('')
-                                                                    setShowExtraordinaryDropdown(false)
-                                                                }}
-                                                                className="w-full px-4 py-2.5 text-left text-sm hover:bg-slate-50 transition-colors flex items-center justify-between border-b border-slate-100 last:border-0"
-                                                            >
-                                                                {renderItemName(item.name, "font-semibold text-slate-800")}
-                                                                <span className="text-xs text-slate-400 font-medium">({item.unit_type})</span>
-                                                            </button>
-                                                        ))
-                                                    }
-                                                    {mappedItems.filter(item => {
-                                                        const isAlreadyAdded = orderLines.some(l => l.inventory_item_id === item.id)
-                                                        const matchesSearch = item.name.toLowerCase().includes(extraordinarySearch.toLowerCase())
-                                                        return !isAlreadyAdded && matchesSearch
-                                                    }).length === 0 && (
-                                                        <div className="p-4 text-center text-xs text-slate-400">
-                                                            No se encontraron insumos mapeados
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            )}
-                                        </div>
-                                        {/* Click outside backdrop */}
-                                        {showExtraordinaryDropdown && (
-                                            <div 
-                                                className="fixed inset-0 z-10 bg-transparent"
-                                                onClick={() => setShowExtraordinaryDropdown(false)}
-                                            />
-                                        )}
-                                    </div>
-
-                                    {/* ---- Observations textarea ---- */}
-                                    <div className="p-5 border-t border-slate-200 bg-slate-50/30">
-                                        <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
-                                            📝 {t('bodegaOrders.observations')}
-                                        </label>
-                                        <textarea
-                                            value={orderNotes}
-                                            onChange={e => setOrderNotes(e.target.value)}
-                                            placeholder={t('bodegaOrders.observationsPlaceholder')}
-                                            rows={2}
-                                            className="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-blue-400 focus:border-blue-400 resize-none bg-white placeholder:text-slate-400"
-                                        />
-                                    </div>
-
-                                    {/* ---- Action buttons ---- */}
-                                    <div className="p-5 border-t border-slate-200 bg-slate-50/50 flex flex-wrap gap-3 justify-end">
-                                        <button
-                                            onClick={() => {
-                                                const url = `/inventory/orders/print-sheet?storeId=${storeId}&orderType=${orderType}&week=${activeMonday}`
-                                                window.open(url, '_blank')
-                                            }}
-                                            className="flex items-center gap-2 bg-slate-600 hover:bg-slate-700 text-white px-5 py-3 rounded-xl font-bold shadow-sm transition-colors"
-                                        >
-                                            <Printer size={16} /> {t('bodegaOrders.printSheet')}
-                                        </button>
-                                        {isPilotBlind && (
-                                            <button onClick={handleClosePilotCount} disabled={!pilotCanClose || closingPilotCount}
-                                                className="flex items-center gap-2 bg-violet-700 hover:bg-violet-800 text-white px-6 py-3 rounded-xl font-bold shadow-sm disabled:opacity-40">
-                                                <Check size={16} /> {closingPilotCount ? 'Cerrando...' : 'Cerrar conteo y comparar'}
-                                            </button>
-                                        )}
-                                        <button onClick={() => handleGenerateOrder()} disabled={saving || isPilotBlind}
-                                            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-xl font-bold shadow-sm transition-colors disabled:opacity-50">
-                                            <Save size={16} /> {saving ? t('bodegaOrders.saving') : t('bodegaOrders.generateOrder')}
-                                        </button>
-                                        <button onClick={() => handleSendToQb()} disabled={sendingToQb || !isCurrentWeek || isPilotBlind}
-                                            className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3 rounded-xl font-bold shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed">
-                                            <Send size={16} /> {sendingToQb ? t('bodegaOrders.sendingToQb') : t('bodegaOrders.sendToQb')}
-                                        </button>
-                                    </div>
-
-                                </div>
+                                </>
                             )
                         })()}
 
-                        {/* ======================================================== */}
-                        {/* TAB 2: WEEKLY CONFIG                                     */}
-                        {/* ======================================================== */}
                         {activeTab === 'weekly_config' && (
-                            <div>
-                                {/* ---- Header ---- */}
-                                <div className="px-5 pt-5 pb-3 border-b border-slate-200">
-                                    <h2 className="text-xl font-black text-slate-800">
-                                        ⚙️ {t('bodegaOrders.weeklyConfigTitle')}
-                                    </h2>
-                                    <p className="text-sm text-slate-500 mt-0.5">{t('bodegaOrders.weeklyConfigSubtitle')}</p>
-                                </div>
-
-                                {/* ---- Action buttons bar ---- */}
-                                <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/50 flex flex-wrap items-center gap-2">
-                                    <button onClick={handleSavePar} disabled={savingPar || !hasBaseChanges}
-                                        className={`flex items-center gap-1.5 px-4 py-2 rounded-xl font-bold text-xs shadow-sm transition-all duration-200 ${
-                                            hasBaseChanges 
-                                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer ring-2 ring-emerald-400 ring-offset-1' 
-                                                : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                                        }`}>
-                                        <Save size={14} /> {savingPar ? t('bodegaOrders.savingPar') : t('bodegaOrders.savePar')}
-                                    </button>
-
-                                    {/* Live Auto-Save Badge */}
-                                    <span className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 text-emerald-700 px-2.5 py-1.5 rounded-xl font-bold text-[11px] shadow-2xs">
-                                        <span className={`w-2 h-2 rounded-full ${isLiveSaving ? 'bg-amber-500 animate-ping' : 'bg-emerald-500'}`} />
-                                        {isLiveSaving 
-                                            ? (language === 'es' ? 'Guardando en vivo...' : 'Saving live...') 
-                                            : (language === 'es' ? '⚡ Guardado en vivo activo' : '⚡ Live Auto-Save Active')
-                                        }
-                                    </span>
-                                    {hasBaseChanges && (
-                                        <button onClick={handleUndoBases}
-                                            className="flex items-center gap-1.5 bg-red-50 border border-red-200 hover:bg-red-100 text-red-700 px-3 py-2 rounded-xl font-semibold text-xs shadow-sm transition-colors cursor-pointer"
-                                        >
-                                            <X size={14} /> Deshacer / Descartar
-                                        </button>
-                                    )}
-                                    <button onClick={handleCopyPreviousWeek} disabled={loading}
-                                        className="flex items-center gap-1.5 bg-white border border-slate-200 hover:bg-slate-50 px-3 py-2 rounded-xl font-semibold text-xs shadow-sm transition-colors disabled:opacity-50">
-                                        <Copy size={14} /> {t('bodegaOrders.copyPrevWeek')}
-                                    </button>
-                                    <button onClick={handleCopyParIdeal} disabled={loading}
-                                        className="flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 px-3 py-2 rounded-xl font-semibold text-xs shadow-sm transition-colors disabled:opacity-50">
-                                        <RefreshCcw size={14} /> {t('bodegaOrders.copyFromParIdeal')}
-                                    </button>
-                                    {orderType === 'daily' && (
-                                        <button
-                                            type="button"
-                                            onClick={handleRecalcParIdeal}
-                                            disabled={loading || recalculatingParIdeal}
-                                            className="flex items-center gap-1.5 bg-violet-50 border border-violet-200 hover:bg-violet-100 text-violet-700 px-3 py-2 rounded-xl font-semibold text-xs shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
-                                        >
-                                            <RefreshCcw size={14} className={recalculatingParIdeal ? 'animate-spin' : ''} />
-                                            {recalculatingParIdeal ? t('bodegaOrders.recalculatingParIdeal') : t('bodegaOrders.recalcParIdealBtn')}
-                                        </button>
-                                    )}
-
-                                    {orderType === 'daily' && (
-                                         <div className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-xl px-3 py-1.5 shadow-sm text-xs select-none">
-                                             <span className="font-bold text-slate-500">{t('bodegaOrders.copyParLabel')}</span>
-                                             <select 
-                                                 value={copySrcDay} 
-                                                 onChange={(e) => setCopySrcDay(e.target.value)} 
-                                                 className="bg-transparent text-slate-700 font-bold outline-none cursor-pointer focus:text-blue-600 font-sans border-0 p-0"
-                                             >
-                                                 <option value="mon_par">{t('bodegaOrders.dayLabels.mon_par')}</option>
-                                                 <option value="tue_par">{t('bodegaOrders.dayLabels.tue_par')}</option>
-                                                 <option value="wed_par">{t('bodegaOrders.dayLabels.wed_par')}</option>
-                                                 <option value="thu_par">{t('bodegaOrders.dayLabels.thu_par')}</option>
-                                                 <option value="fri_par">{t('bodegaOrders.dayLabels.fri_par')}</option>
-                                                 <option value="sat_par">{t('bodegaOrders.dayLabels.sat_par')}</option>
-                                             </select>
-                                             <span className="font-bold text-slate-400">{t('bodegaOrders.copyParTo')}</span>
-                                             <select 
-                                                 value={copyTgtDay} 
-                                                 onChange={(e) => setCopyTgtDay(e.target.value)} 
-                                                 className="bg-transparent text-slate-700 font-bold outline-none cursor-pointer focus:text-blue-600 font-sans border-0 p-0"
-                                             >
-                                                 <option value="">{t('bodegaOrders.copyParSelectTarget')}</option>
-                                                 <option value="weekdays">{t('bodegaOrders.dayLabels.weekdays')}</option>
-                                                 <option value="mon_par">{t('bodegaOrders.dayLabels.mon_par')}</option>
-                                                 <option value="tue_par">{t('bodegaOrders.dayLabels.tue_par')}</option>
-                                                 <option value="wed_par">{t('bodegaOrders.dayLabels.wed_par')}</option>
-                                                 <option value="thu_par">{t('bodegaOrders.dayLabels.thu_par')}</option>
-                                                 <option value="fri_par">{t('bodegaOrders.dayLabels.fri_par')}</option>
-                                                 <option value="sat_par">{t('bodegaOrders.dayLabels.sat_par')}</option>
-                                             </select>
-                                             <button 
-                                                 type="button"
-                                                 disabled={!copyTgtDay || copySrcDay === copyTgtDay}
-                                                 onClick={() => handleCopyDayPar(copySrcDay, copyTgtDay)}
-                                                 className="ml-1 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-black px-2.5 py-1 rounded-lg transition-all text-xs cursor-pointer"
-                                             >
-                                                 {t('bodegaOrders.copyParBtn')}
-                                             </button>
-                                         </div>
-                                    )}
-
-                                    {orderType === 'daily' && (
-                                         <div className="flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-xl p-1 shadow-sm text-xs select-none ml-auto sm:ml-2">
-                                             <button
-                                                 type="button"
-                                                 onClick={() => setWeeklyRightView('leftovers')}
-                                                 className={`px-3 py-1 font-bold rounded-lg transition-all ${
-                                                     weeklyRightView === 'leftovers'
-                                                         ? 'bg-orange-600 text-white shadow-2xs'
-                                                         : 'hover:bg-slate-200 text-slate-700'
-                                                 }`}
-                                             >
-                                                 📦 {t('bodegaOrders.showLeftovers')}
-                                             </button>
-                                             <button
-                                                 type="button"
-                                                 onClick={() => setWeeklyRightView('par_ideal')}
-                                                 className={`px-3 py-1 font-bold rounded-lg transition-all ${
-                                                     weeklyRightView === 'par_ideal'
-                                                         ? 'bg-indigo-600 text-white shadow-2xs'
-                                                         : 'hover:bg-slate-200 text-slate-700'
-                                                 }`}
-                                             >
-                                                 ✨ {t('bodegaOrders.showParIdeal')}
-                                             </button>
-                                         </div>
-                                    )}
-
-                                    <div className="flex-1" />
-
-                                    {/* Close Week button */}
-                                    {isCurrentWeek && capturedSunday === items.length && items.length > 0 && (
-                                        <button onClick={handleCloseWeek} disabled={loading}
-                                            className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl font-bold text-xs shadow-sm transition-colors">
-                                            <Check size={14} /> {t('bodegaOrders.closeWeek')}
-                                        </button>
-                                    )}
-                                </div>
-
-                                {/* ---- BASE PAR table (editable grid) ---- */}
-                                <div className="overflow-auto max-h-[calc(100vh-280px)] border border-slate-200 rounded-xl shadow-sm bg-white">
-                                    <table className="w-full text-sm text-left border-collapse whitespace-nowrap">
-                                        <thead>
-                                            {/* Primera Fila: Encabezados de grupo */}
-                                            <tr>
-                                                <th rowSpan={2} className="bg-slate-100 border-b-2 border-slate-300 p-3 sticky left-0 top-0 z-30 font-black min-w-[200px] shadow-[2px_0_5px_rgba(0,0,0,0.05)] align-middle text-slate-700">
-                                                    {t('bodegaOrders.item')}
-                                                </th>
-                                                {orderType === 'daily' ? (
-                                                    <>
-                                                        <th colSpan={7} className="bg-emerald-100/80 text-emerald-800 text-center font-black text-xs uppercase tracking-wider py-1.5 border-b-2 border-emerald-300 sticky top-0 z-20">
-                                                            {t('bodegaOrders.parActualHeader')}
-                                                        </th>
-                                                        <th rowSpan={2} className="bg-slate-300 border-b-2 border-slate-300 p-0 w-[2px] sticky top-0 z-20"></th>
-                                                        <th colSpan={7} className={`text-center font-black text-xs uppercase tracking-wider py-1.5 border-b-2 sticky top-0 z-20 ${
-                                                            weeklyRightView === 'leftovers'
-                                                                ? 'bg-orange-100/80 text-orange-800 border-orange-300'
-                                                                : 'bg-violet-100/80 text-violet-800 border-violet-300'
-                                                        }`}>
-                                                            {weeklyRightView === 'leftovers' ? t('bodegaOrders.showLeftovers') : t('bodegaOrders.parIdealHeader')}
-                                                        </th>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <th className="bg-emerald-100/80 text-emerald-800 text-center font-black text-xs uppercase tracking-wider py-1.5 border-b-2 border-emerald-300 w-32 sticky top-0 z-20">
-                                                            {t('bodegaOrders.parActualHeader')}
-                                                        </th>
-                                                        <th rowSpan={2} className="bg-slate-300 border-b-2 border-slate-300 p-0 w-[2px] sticky top-0 z-20"></th>
-                                                        <th className="bg-violet-100/80 text-violet-800 text-center font-black text-xs uppercase tracking-wider py-1.5 border-b-2 border-violet-300 w-24 sticky top-0 z-20">
-                                                            {t('bodegaOrders.parIdealHeader')}
-                                                        </th>
-                                                    </>
-                                                )}
-                                            </tr>
-                                            {/* Segunda Fila: Detalles de los días */}
-                                            <tr>
-                                                {orderType === 'daily' ? (
-                                                    <>
-                                                        {weekDays.map(d => (
-                                                            <th key={`bh_${d.key}`} className="bg-emerald-50 border-b border-emerald-200 p-2 text-center w-20 text-xs text-emerald-700 font-bold sticky top-[36px] z-20">
-                                                                {d.label}<br/>
-                                                                <span className="font-normal text-emerald-500">{d.dateStr.slice(5)}</span>
-                                                            </th>
-                                                        ))}
-                                                        {weekDays.map(d => (
-                                                            <th key={`pih_${d.key}`} className={`border-b p-2 text-center w-16 text-[10px] font-bold sticky top-[36px] z-20 ${
-                                                                weeklyRightView === 'leftovers'
-                                                                    ? 'bg-orange-50 border-orange-200 text-orange-700'
-                                                                    : 'bg-violet-50/60 border-violet-200 text-violet-600'
-                                                            }`}>
-                                                                {d.label}<br/>
-                                                                <span className="font-normal">{weeklyRightView === 'leftovers' ? d.dateStr.slice(5) : 'Ideal'}</span>
-                                                            </th>
-                                                        ))}
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <th className="bg-emerald-50 border-b border-emerald-200 p-1.5 text-center text-xs text-emerald-700 font-bold sticky top-[36px] z-20">
-                                                            PAR
-                                                        </th>
-                                                        <th className="bg-violet-50/60 border-b border-violet-200 p-1.5 text-center text-[10px] text-violet-600 font-bold sticky top-[36px] z-20">
-                                                            Ideal
-                                                        </th>
-                                                    </>
-                                                )}
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {items.map((item, rowIndex) => {
-                                                const b = bases[item.id]
-
-                                                return (
-                                                    <tr key={item.id} className="hover:bg-emerald-50/20 transition-colors border-b border-slate-100">
-                                                        <td className="sticky left-0 bg-white border-b border-slate-100 p-2.5 font-semibold text-slate-800 shadow-[2px_0_5px_rgba(0,0,0,0.03)] z-10">
-                                                            <div className="flex flex-col">
-                                                                <span className="text-[10px] text-slate-400 font-medium leading-tight">{item.order_unit_description || ''}</span>
-                                                                {renderItemName(item.excel_reference || item.name, "")}
-                                                            </div>
-                                                        </td>
-                                                        {orderType === 'daily' ? (
-                                                            <>
-                                                            {weekDays.map((d, colIndex) => {
-                                                                const val = b ? (b as any)[d.baseField] : undefined
-                                                                const piVal = parIdeal[item.id] ? (parIdeal[item.id] as any)[d.baseField] : undefined
-                                                                const isOver = val !== undefined && piVal !== undefined && piVal !== null && val > piVal
-                                                                const isUnder = val !== undefined && piVal !== undefined && piVal !== null && val < piVal
-
-                                                                const dayOffset = fieldIndexMap[d.baseField] ?? 0
-                                                                const fieldDateStr = addDays(activeMonday, dayOffset)
-                                                                const hasLeftover = counts[item.id]?.[fieldDateStr] !== undefined && counts[item.id]?.[fieldDateStr] !== null
-                                                                const isPastDay = fieldDateStr < todayStr
-                                                                const isLocked = hasLeftover || isPastDay
-                                                                const nextWeekVal = nextWeekBases[item.id] ? (nextWeekBases[item.id] as any)[d.baseField] : undefined
-
-                                                                return (
-                                                                    <td key={`bc_${item.id}_${d.key}`} className="p-1 border-b border-emerald-100/50 text-center">
-                                                                        <input
-                                                                            id={`input_${rowIndex}_${colIndex}`}
-                                                                            type="number"
-                                                                            placeholder=""
-                                                                            className={`w-full p-2 text-center outline-none focus:bg-white focus:ring-2 text-sm transition-all rounded-lg ${
-                                                                                isOver
-                                                                                ? 'bg-indigo-50/50 text-indigo-700 font-bold border-b-2 border-b-indigo-400 focus:ring-indigo-400'
-                                                                                : isUnder
-                                                                                ? 'bg-amber-50/50 text-amber-700 font-bold border-b-2 border-b-amber-400 focus:ring-amber-400'
-                                                                                : 'bg-transparent text-slate-800 font-medium border-b border-b-transparent focus:ring-emerald-400'
-                                                                            }`}
-                                                                            value={val !== undefined && val !== null ? val : ''}
-                                                                            onChange={e => handleBaseChange(item.id, d.baseField, e.target.value)}
-                                                                            onBlur={() => handleBaseBlur(item.id, d.baseField)}
-                                                                            onKeyDown={e => handleGridKeyDown(e, rowIndex, colIndex)}
-                                                                            onFocus={e => e.target.select()}
-                                                                        />
-                                                                        {isLocked && nextWeekVal !== undefined && nextWeekVal !== val && (
-                                                                            <div className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded px-1 py-0.5 mt-0.5 text-center shadow-2xs" title="Este valor está guardado y se aplicará automáticamente a partir de la PRÓXIMA SEMANA">
-                                                                                ➡️ Próx: {nextWeekVal}
-                                                                            </div>
-                                                                        )}
-                                                                    </td>
-                                                                )
-                                                            })}
-                                                            {/* PAR Ideal values (violet, readonly) */}
-                                                            <td className="bg-slate-200 p-0 w-[2px] border-b border-slate-200"></td>
-                                                            {weekDays.map(d => {
-                                                                if (weeklyRightView === 'leftovers') {
-                                                                    const itemCounts = counts[item.id] || {}
-                                                                    const leftover = itemCounts[d.dateStr]
-                                                                    const hasVal = leftover !== undefined && leftover !== null
-                                                                    const origB = originalBases[item.id] || b
-                                                                    const parVal = origB ? Number((origB as any)[d.baseField]) || 0 : (b ? Number((b as any)[d.baseField]) || 0 : 0)
-                                                                    const isSaturday = d.key === 'sat'
-
-                                                                    let pct: number | null = null
-                                                                    let traffic = { bg: '', text: 'text-slate-300', border: '', label: '' }
-
-                                                                    if (hasVal && parVal >= 8) {
-                                                                        pct = Math.round((leftover / parVal) * 100)
-                                                                        traffic = getTrafficLight(pct, isSaturday)
-                                                                    } else if (hasVal && leftover === 0) {
-                                                                        pct = 0
-                                                                        traffic = { bg: 'bg-red-50', text: 'text-red-600', border: 'border-red-200', label: '🔴' }
-                                                                    }
-
-                                                                    if (!hasVal) {
-                                                                        return (
-                                                                            <td key={`cnt_${item.id}_${d.key}`} className="border-b border-slate-100 text-slate-200 p-1.5 text-center bg-slate-50/10">
-                                                                                -
-                                                                            </td>
-                                                                        )
-                                                                    }
-
-                                                                    return (
-                                                                        <td key={`cnt_${item.id}_${d.key}`} className={`border-b border-slate-100 p-1 text-center font-bold ${traffic.bg} transition-all`}>
-                                                                            <div className="flex items-center justify-center gap-1.5 min-h-[32px]">
-                                                                                <span className={`text-sm font-black ${leftover === 0 ? 'text-red-600' : 'text-slate-800'}`}>
-                                                                                    {leftover}
-                                                                                </span>
-                                                                                {pct !== null ? (
-                                                                                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${traffic.text} ${
-                                                                                        traffic.bg === 'bg-red-50' ? 'bg-red-100' 
-                                                                                        : traffic.bg === 'bg-emerald-50' ? 'bg-emerald-100' 
-                                                                                        : traffic.bg === 'bg-amber-50' ? 'bg-amber-100' 
-                                                                                        : 'bg-slate-100'
-                                                                                    }`}>
-                                                                                        {pct}%
-                                                                                    </span>
-                                                                                ) : null}
-                                                                            </div>
-                                                                        </td>
-                                                                    )
-                                                                } else {
-                                                                    const piVal = parIdeal[item.id] ? (parIdeal[item.id] as any)[d.baseField] : null
-                                                                    return (
-                                                                        <td key={`pi_${item.id}_${d.key}`} className="border-b border-violet-100/50 p-1.5 text-center text-violet-500 font-medium text-xs bg-violet-50/20">
-                                                                            {piVal || '-'}
-                                                                        </td>
-                                                                    )
-                                                                }
-                                                            })}
-                                                            </>
-                                                        ) : (
-                                                            <>
-                                                            {(() => {
-                                                                const val = b ? b.mon_par : undefined
-                                                                const piVal = parIdeal[item.id] ? parIdeal[item.id].mon_par : undefined
-                                                                const isOver = val !== undefined && (val || 0) > (piVal || 0)
-                                                                const isUnder = val !== undefined && (val || 0) < (piVal || 0)
-
-                                                                return (
-                                                                    <td className="p-0 border-b border-emerald-100/50">
-                                                                        <input
-                                                                            id={`input_${rowIndex}_0`}
-                                                                            type="number"
-                                                                            placeholder=""
-                                                                            className={`w-full h-full p-2.5 text-center outline-none focus:bg-white focus:ring-2 text-sm transition-all ${
-                                                                                isOver
-                                                                                ? 'bg-indigo-50/50 text-indigo-700 font-bold border-b-2 border-b-indigo-400 focus:ring-indigo-400'
-                                                                                : isUnder
-                                                                                ? 'bg-amber-50/50 text-amber-700 font-bold border-b-2 border-b-amber-400 focus:ring-amber-400'
-                                                                                : 'bg-transparent text-slate-800 font-medium border-b border-b-transparent focus:ring-emerald-400'
-                                                                            }`}
-                                                                            value={val !== undefined && val !== null ? val : ''}
-                                                                            onChange={e => handleLiquidsParChange(item.id, e.target.value)}
-                                                                            onBlur={() => handleLiquidsParBlur(item.id)}
-                                                                            onKeyDown={e => handleGridKeyDown(e, rowIndex, 0)}
-                                                                            onFocus={e => e.target.select()}
-                                                                        />
-                                                                    </td>
-                                                                )
-                                                            })()}
-                                                            {/* PAR Ideal value (violet, readonly) */}
-                                                            <td className="bg-slate-200 p-0 w-[2px] border-b border-slate-200"></td>
-                                                            <td className="border-b border-violet-100/50 p-1.5 text-center text-violet-500 font-medium text-xs bg-violet-50/20">
-                                                                {parIdeal[item.id]?.mon_par || '-'}
-                                                            </td>
-                                                            </>
-                                                        )}
-                                                    </tr>
-                                                )
-                                            })}
-                                        </tbody>
-                                    </table>
-                                </div>
-
-
-                            </div>
+                            <WeeklyConfigPanel
+                                orderType={orderType}
+                                activeMonday={activeMonday}
+                                todayStr={todayStr}
+                                isCurrentWeek={isCurrentWeek}
+                                loading={loading}
+                                savingPar={savingPar}
+                                recalculatingParIdeal={recalculatingParIdeal}
+                                isLiveSaving={isLiveSaving}
+                                hasBaseChanges={hasBaseChanges}
+                                items={items}
+                                bases={bases}
+                                originalBases={originalBases}
+                                nextWeekBases={nextWeekBases}
+                                parIdeal={parIdeal}
+                                counts={counts}
+                                weekDays={weekDays}
+                                fieldIndexMap={fieldIndexMap}
+                                capturedSunday={capturedSunday}
+                                weeklyRightView={weeklyRightView}
+                                setWeeklyRightView={setWeeklyRightView}
+                                copySrcDay={copySrcDay}
+                                setCopySrcDay={setCopySrcDay}
+                                copyTgtDay={copyTgtDay}
+                                setCopyTgtDay={setCopyTgtDay}
+                                handleSavePar={handleSavePar}
+                                handleUndoBases={handleUndoBases}
+                                handleCopyPreviousWeek={handleCopyPreviousWeek}
+                                handleCopyParIdeal={handleCopyParIdeal}
+                                handleRecalcParIdeal={handleRecalcParIdeal}
+                                handleCopyDayPar={handleCopyDayPar}
+                                handleCloseWeek={handleCloseWeek}
+                                handleBaseChange={handleBaseChange}
+                                handleBaseBlur={handleBaseBlur}
+                                handleLiquidsParChange={handleLiquidsParChange}
+                                handleLiquidsParBlur={handleLiquidsParBlur}
+                                handleGridKeyDown={handleGridKeyDown}
+                                renderItemName={renderItemName}
+                            />
                         )}
 
-                        {/* ======================================================== */}
-                        {/* TAB 3: HISTORY                                            */}
-                        {/* ======================================================== */}
                         {activeTab === 'history' && (
-                            <div className="p-6">
-                                {/* Header + Week Navigator */}
-                                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-5 gap-3">
-                                    <div>
-                                        <h2 className="text-xl font-black text-slate-800 flex items-center gap-2">
-                                            📄 {t('bodegaOrders.historyTab')}
-                                        </h2>
-                                        <p className="text-sm text-slate-500 mt-0.5">
-                                            {language === 'es' 
-                                                ? `Pedidos registrados de la semana` 
-                                                : `Registered orders for the week`}
-                                        </p>
-                                    </div>
-                                    {/* Week navigator */}
-                                    <div className="flex items-center gap-0 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-                                        <button className="px-3 py-2.5 hover:bg-slate-100 transition-colors" onClick={() => setHistoryMonday(addDays(historyMonday, -7))}>
-                                            <ArrowLeft className="w-4 h-4 text-slate-500" />
-                                        </button>
-                                        <div className="px-3 py-2 font-bold text-sm border-x border-slate-200 min-w-[140px] text-center">
-                                            {historyMonday === getMonday(new Date()) && <span className="text-xs text-emerald-600 block font-medium">{language === 'es' ? 'Semana Actual' : 'Current Week'}</span>}
-                                            {historyMonday} → {addDays(historyMonday, 6)}
-                                        </div>
-                                        <button className="px-3 py-2.5 hover:bg-slate-100 transition-colors" onClick={() => setHistoryMonday(addDays(historyMonday, 7))}>
-                                            <ArrowRight className="w-4 h-4 text-slate-500" />
-                                        </button>
-                                    </div>
-                                </div>
-
-                                {/* Advertencia */}
-                                <div className="mb-5 bg-amber-50 border border-amber-200 p-4 rounded-xl flex gap-3 text-xs text-amber-800 leading-relaxed shadow-sm">
-                                    <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-                                    <div>
-                                        <strong className="block font-bold mb-0.5 text-amber-900">⚠️ {language === 'es' ? 'ADVERTENCIA OPERATIVA' : 'OPERATIONAL WARNING'}</strong>
-                                        {language === 'es' 
-                                            ? 'Desde aquí puedes editar cantidades de pedidos anteriores con el botón ✏️ Editar, lo cual actualizará el Estimate en QuickBooks automáticamente. Al eliminar un pedido, también se eliminará de forma definitiva el Estimate en QuickBooks.'
-                                            : 'From here you can edit quantities of previous orders using the ✏️ Edit button, which will automatically update the QuickBooks Estimate. Deleting an order will also permanently delete the QuickBooks Estimate.'}
-                                    </div>
-                                </div>
-
-                                {historyLoading ? (
-                                    <SurpriseLoader
-                                        size="md"
-                                        message={language === 'es' ? 'Cargando historial...' : 'Loading history...'}
-                                    />
-                                ) : historyOrders.length > 0 ? (
-                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                        {historyOrders.map((order: any) => {
-                                            const isDeleting = deletingOrderId === order.id
-                                            const orderedItemsCount = Array.isArray(order.inventory_order_lines)
-                                                ? order.inventory_order_lines.filter((l: any) => Number(l.final_qty ?? l.adjusted_qty ?? l.calculated_qty ?? 0) > 0).length
-                                                : 0
-                                            const orderTypeBadge = order.order_type === 'uniforms'
-                                                ? t('bodegaOrders.orderTypeUniformsBadge')
-                                                : order.order_type === 'liquids'
-                                                    ? t('bodegaOrders.orderTypeLiquidsBadge')
-                                                    : t('bodegaOrders.orderTypeDailyBadge')
-                                            const orderTypeBadgeClass = order.order_type === 'uniforms'
-                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                                : order.order_type === 'liquids'
-                                                    ? 'bg-purple-50 text-purple-700 border-purple-200'
-                                                    : 'bg-blue-50 text-blue-700 border-blue-200'
-                                            return (
-                                                <div key={order.id} className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow relative flex flex-col justify-between min-h-[160px]">
-                                                    <div>
-                                                        <div className="flex justify-between items-start gap-2 mb-2">
-                                                            <div className="flex flex-col gap-1">
-                                                                <span className="font-black text-slate-800 text-sm">📅 {language === 'es' ? 'Pedido del' : 'Order from'} {order.order_date}</span>
-                                                                <span className={`self-start text-[10px] px-2 py-0.5 rounded-md font-bold border ${orderTypeBadgeClass}`}>
-                                                                    {orderTypeBadge}
-                                                                </span>
-                                                            </div>
-                                                            <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider ${
-                                                                order.status === 'sent' ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' :
-                                                                order.status === 'draft' ? 'bg-slate-100 text-slate-600 border border-slate-200' :
-                                                                'bg-blue-100 text-blue-800 border border-blue-200'
-                                                            }`}>
-                                                                {t(`bodegaOrders.status.${order.status}`)}
-                                                            </span>
-                                                        </div>
-
-                                                        {order.qb_estimate_number && (
-                                                            <div className="text-xs text-emerald-600 font-bold mb-1 flex items-center gap-1">
-                                                                <span>Estimate QB: #{order.qb_estimate_number}</span>
-                                                            </div>
-                                                        )}
-
-                                                        <div className="text-[11px] text-slate-400 mt-1">
-                                                            {language === 'es' ? 'Creado por' : 'Created by'}: {order.created_by || 'Sistema'}
-                                                        </div>
-
-                                                        {order.notes && (
-                                                            <p className="text-xs text-slate-500 bg-slate-50 p-2 rounded-lg mt-2 border border-slate-100 italic truncate max-h-[50px]">
-                                                                &quot;{order.notes}&quot;
-                                                            </p>
-                                                        )}
-
-                                                        {order.inventory_order_lines && (
-                                                            <div className="text-[11px] text-blue-500 mt-2 font-medium">
-                                                                📦 {orderedItemsCount} {language === 'es' ? 'items' : 'items'}
-                                                            </div>
-                                                        )}
-                                                    </div>
-
-                                                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                                                        <div className="flex gap-2">
-                                                            {order.qb_estimate_number ? (
-                                                                <button 
-                                                                    onClick={() => window.open(`/api/inventory/orders/estimate-pdf?estimateId=${order.qb_estimate_id}`, '_blank')}
-                                                                    className="text-xs text-blue-600 hover:text-blue-800 font-bold transition-colors flex items-center gap-1"
-                                                                >
-                                                                    🖨️ PDF
-                                                                </button>
-                                                            ) : (
-                                                                <span className="text-[11px] text-slate-400">{language === 'es' ? 'Sin QB' : 'No QB'}</span>
-                                                            )}
-
-                                                            <button
-                                                                onClick={() => handleOpenEditModal(order)}
-                                                                className={`text-xs px-2.5 py-1 rounded-lg font-black transition-all flex items-center gap-0.5 ${order.order_date === todayStr ? 'text-amber-600 hover:text-amber-800 hover:bg-amber-50' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'}`}
-                                                            >
-                                                                {order.order_date === todayStr
-                                                                    ? `✏️ ${language === 'es' ? 'Editar' : 'Edit'}`
-                                                                    : `👁️ ${language === 'es' ? 'Ver' : 'View'}`
-                                                                }
-                                                            </button>
-                                                        </div>
-
-                                                        <button
-                                                            onClick={() => handleDeleteOrder(order.id, order.qb_estimate_number)}
-                                                            disabled={isDeleting || loading}
-                                                            className="text-xs text-red-600 hover:text-red-800 hover:bg-red-50 p-1.5 rounded-lg font-bold flex items-center gap-1 transition-all disabled:opacity-50"
-                                                        >
-                                                            <Trash2 size={13} className={isDeleting ? 'animate-pulse' : ''} />
-                                                            {isDeleting 
-                                                                ? (language === 'es' ? 'Eliminando...' : 'Deleting...') 
-                                                                : (language === 'es' ? 'Eliminar' : 'Delete')}
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            )
-                                        })}
-                                    </div>
-                                ) : (
-                                    <div className="text-center py-16 text-slate-400">
-                                        <div className="text-5xl mb-3">📭</div>
-                                        <p className="text-lg font-bold text-slate-500">
-                                            {language === 'es' ? 'No hay pedidos esta semana' : 'No orders this week'}
-                                        </p>
-                                        <p className="text-sm mt-1">
-                                            {language === 'es' 
-                                                ? 'Los pedidos que generes aparecerán aquí' 
-                                                : 'Orders you create will appear here'}
-                                        </p>
-                                    </div>
-                                )}
-                            </div>
+                            <OrdersHistoryPanel
+                                historyMonday={historyMonday}
+                                setHistoryMonday={setHistoryMonday}
+                                historyLoading={historyLoading}
+                                historyOrders={historyOrders}
+                                todayStr={todayStr}
+                                deletingOrderId={deletingOrderId}
+                                loading={loading}
+                                handleOpenEditModal={handleOpenEditModal}
+                                handleDeleteOrder={handleDeleteOrder}
+                            />
                         )}
 
-                        {/* ======================================================== */}
-                        {activeTab === 'leftovers' && (() => {
-                            const historyWeekDays = WEEK_DAYS.map(d => ({
-                                ...d,
-                                dateStr: addDays(historyMonday, d.offset),
-                                label: t(`bodegaOrders.${d.key}`),
-                            }))
-                            const itemsWithCounts = items.filter(item => {
-                                const itemCounts = historyCounts[item.id]
-                                return itemCounts && Object.keys(itemCounts).length > 0
-                            })
-                            const allOrderableItems = items
-
-                            return (
-                                <div className="p-6">
-                                    {/* Header + Week Navigator */}
-                                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-5 gap-3">
-                                        <div>
-                                            <h2 className="text-xl font-black text-slate-800 flex items-center gap-2">
-                                                📦 {t('bodegaOrders.leftoversTab')}
-                                            </h2>
-                                            <p className="text-sm text-slate-500 mt-0.5">
-                                                {language === 'es' 
-                                                    ? `Sobrantes capturados por día — ${itemsWithCounts.length} de ${allOrderableItems.length} items con datos` 
-                                                    : `Captured leftovers by day — ${itemsWithCounts.length} of ${allOrderableItems.length} items with data`}
-                                            </p>
-                                        </div>
-                                        {/* Week navigator */}
-                                        <div className="flex items-center gap-0 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-                                            <button className="px-3 py-2.5 hover:bg-slate-100 transition-colors" onClick={() => setHistoryMonday(addDays(historyMonday, -7))}>
-                                                <ArrowLeft className="w-4 h-4 text-slate-500" />
-                                            </button>
-                                            <div className="px-3 py-2 font-bold text-sm border-x border-slate-200 min-w-[140px] text-center">
-                                                {historyMonday === getMonday(new Date()) && <span className="text-xs text-emerald-600 block font-medium">{language === 'es' ? 'Semana Actual' : 'Current Week'}</span>}
-                                                {historyMonday} → {addDays(historyMonday, 6)}
-                                            </div>
-                                            <button className="px-3 py-2.5 hover:bg-slate-100 transition-colors" onClick={() => setHistoryMonday(addDays(historyMonday, 7))}>
-                                                <ArrowRight className="w-4 h-4 text-slate-500" />
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {/* Legend - Clean pill design */}
-                                    <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
-                                        <span className="font-bold text-slate-500 mr-1">% =</span>
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold">
-                                            ✅ 20–60% {language === 'es' ? 'Ideal' : 'Ideal'}
-                                        </span>
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-700 font-bold">
-                                            ⬆️ &lt;20% {language === 'es' ? 'Riesgo' : 'Risk'}
-                                        </span>
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-100 text-red-700 font-bold">
-                                            ⬇️ ≥60% {language === 'es' ? 'Exceso' : 'Excess'}
-                                        </span>
-                                        <span className="text-slate-400 ml-1">
-                                            {language === 'es' ? '(Sáb: <15% riesgo, 15-40% ideal, ≥40% exceso)' : '(Sat: <15% risk, 15-40% ideal, ≥40% excess)'}
-                                        </span>
-                                    </div>
-
-                                    {historyLoading ? (
-                                        <SurpriseLoader
-                                            size="md"
-                                            message={language === 'es' ? 'Cargando sobrantes...' : 'Loading leftovers...'}
-                                        />
-                                    ) : allOrderableItems.length > 0 ? (
-                                        <div className="overflow-x-auto border border-slate-200 rounded-2xl">
-                                            <table className="w-full text-sm border-collapse">
-                                                <thead>
-                                                    <tr className="bg-slate-100">
-                                                        <th className="sticky left-0 bg-slate-100 p-3 text-left font-black text-slate-700 min-w-[200px] z-10 border-b-2 border-slate-300 shadow-[2px_0_5px_rgba(0,0,0,0.06)]">
-                                                            {language === 'es' ? 'Producto' : 'Product'}
-                                                        </th>
-                                                        {historyWeekDays.map(d => (
-                                                            <th key={d.key} className="p-2.5 text-center font-bold text-slate-600 min-w-[90px] border-b-2 border-slate-300">
-                                                                <div className="text-xs font-black">{d.label}</div>
-                                                                <div className="text-[10px] text-slate-400 font-normal">{d.dateStr.slice(5)}</div>
-                                                            </th>
-                                                        ))}
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    {allOrderableItems.map((item) => {
-                                                        const itemCounts = historyCounts[item.id] || {}
-                                                        const itemBases = historyBases[item.id]
-                                                        const hasAnyCounts = Object.keys(itemCounts).length > 0
-                                                        
-                                                        return (
-                                                            <tr key={item.id} className={`transition-colors ${hasAnyCounts ? '' : 'opacity-30'}`}>
-                                                                <td className="sticky left-0 bg-white p-2.5 z-10 border-b border-slate-100 shadow-[2px_0_5px_rgba(0,0,0,0.04)]">
-                                                                    <div className="flex flex-col">
-                                                                        {item.order_unit_description && (
-                                                                            <span className="text-[10px] text-slate-400 font-medium leading-tight">{item.order_unit_description}</span>
-                                                                        )}
-                                                                        {renderItemName(item.excel_reference || item.name, "font-semibold text-slate-800 text-xs")}
-                                                                    </div>
-                                                                </td>
-                                                                {historyWeekDays.map(d => {
-                                                                    const leftover = itemCounts[d.dateStr]
-                                                                    const hasVal = leftover !== undefined && leftover !== null
-                                                                    const parVal = itemBases ? Number((itemBases as any)[d.baseField]) || 0 : 0
-                                                                    const isSaturday = d.key === 'sat'
-                                                                    
-                                                                    // Calculate percentage
-                                                                    let pct: number | null = null
-                                                                    let traffic = { bg: '', text: 'text-slate-300', border: '', label: '' }
-                                                                    
-                                                                    if (hasVal && parVal >= 8) {
-                                                                        pct = Math.round((leftover / parVal) * 100)
-                                                                        traffic = getTrafficLight(pct, isSaturday)
-                                                                    } else if (hasVal && leftover === 0) {
-                                                                        pct = 0
-                                                                        traffic = { bg: 'bg-red-50', text: 'text-red-600', border: 'border-red-200', label: '🔴' }
-                                                                    }
-
-                                                                    if (!hasVal) {
-                                                                        return (
-                                                                            <td key={d.key} className="text-center border-b border-slate-100 text-slate-200 p-2">
-                                                                                -
-                                                                            </td>
-                                                                        )
-                                                                    }
-
-                                                                    return (
-                                                                        <td key={d.key} className={`border-b border-slate-100 p-0`}>
-                                                                            <div className={`flex flex-col items-center justify-center py-2 px-1 ${traffic.bg} min-h-[56px]`}>
-                                                                                {/* PAR reference - subtle top label */}
-                                                                                {parVal > 0 && (
-                                                                                    <span className="text-[9px] text-slate-400 font-medium leading-none">
-                                                                                        PAR {parVal}
-                                                                                    </span>
-                                                                                )}
-                                                                                {/* Leftover - protagonist number */}
-                                                                                <span className={`text-base font-black leading-tight ${leftover === 0 ? 'text-red-600' : 'text-slate-800'}`}>
-                                                                                    {leftover}
-                                                                                </span>
-                                                                                {/* Percentage pill */}
-                                                                                {pct !== null ? (
-                                                                                    <span className={`text-[10px] font-bold px-1.5 rounded-full mt-0.5 ${traffic.text} ${
-                                                                                        traffic.bg === 'bg-red-50' ? 'bg-red-100' 
-                                                                                        : traffic.bg === 'bg-emerald-50' ? 'bg-emerald-100' 
-                                                                                        : traffic.bg === 'bg-amber-50' ? 'bg-amber-100' 
-                                                                                        : 'bg-slate-100'
-                                                                                    }`}>
-                                                                                        {pct}%
-                                                                                    </span>
-                                                                                ) : parVal > 0 && parVal < 8 ? (
-                                                                                    <span className="text-[9px] text-slate-300 mt-0.5">—</span>
-                                                                                ) : null}
-                                                                            </div>
-                                                                        </td>
-                                                                    )
-                                                                })}
-                                                            </tr>
-                                                        )
-                                                    })}
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    ) : (
-                                        <div className="text-center py-16 text-slate-400">
-                                            <div className="text-5xl mb-3">📦</div>
-                                            <p className="text-lg font-bold text-slate-500">
-                                                {language === 'es' ? 'No hay sobrantes registrados esta semana' : 'No leftovers recorded this week'}
-                                            </p>
-                                            <p className="text-sm mt-1">
-                                                {language === 'es' 
-                                                    ? 'Los sobrantes capturados aparecerán aquí' 
-                                                    : 'Captured leftovers will appear here'}
-                                            </p>
-                                        </div>
-                                    )}
-                                </div>
-                            )
-                        })()}
+                        {activeTab === 'leftovers' && (
+                            <LeftoversMatrixPanel
+                                historyMonday={historyMonday}
+                                setHistoryMonday={setHistoryMonday}
+                                historyLoading={historyLoading}
+                                historyCounts={historyCounts}
+                                historyBases={historyBases}
+                                items={items}
+                                weekDaysTemplate={WEEK_DAYS}
+                                renderItemName={renderItemName}
+                            />
+                        )}
                     </>
                 )}
             </div>
 
             {/* ============ ANOMALY REVIEW MODAL (CAPA 2 PRE-FLIGHT SAFEGUARD) ============ */}
             {anomalyModal.open && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
-                    <div className="relative bg-white rounded-2xl max-w-3xl w-full max-h-[85vh] overflow-hidden shadow-2xl border border-slate-100 flex flex-col">
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm overflow-y-auto">
+                    <div className="relative bg-white dark:bg-slate-900 rounded-2xl max-w-3xl w-full max-h-[85vh] overflow-hidden shadow-2xl border border-slate-100 dark:border-slate-700 flex flex-col">
                         {/* Header */}
-                        <div className="sticky top-0 bg-gradient-to-r from-amber-50 to-orange-50 px-6 py-4 border-b border-amber-200 flex items-center justify-between z-10">
+                        <div className="sticky top-0 bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/60 dark:to-orange-950/50 px-6 py-4 border-b border-amber-200 dark:border-amber-800/60 flex items-center justify-between z-10">
                             <div className="flex items-center gap-3">
                                 <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-sm text-xl font-bold">
                                     ⚠️
                                 </div>
                                 <div>
-                                    <h3 className="text-base font-black text-slate-800 tracking-wide">
+                                    <h3 className="text-base font-black text-slate-800 dark:text-white tracking-wide">
                                         {t('bodegaOrders.anomalyModalTitle')}
                                     </h3>
-                                    <p className="text-xs text-slate-600 mt-0.5">
+                                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                                         {t('bodegaOrders.anomalyModalSubtitle')}
                                     </p>
                                 </div>
                             </div>
                             <button
                                 onClick={() => setAnomalyModal({ open: false, anomalies: [], pendingAction: null })}
-                                className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-white/80 rounded-full transition-all"
+                                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80 rounded-full transition-all"
                             >
                                 <X size={20} />
                             </button>
@@ -4813,27 +3206,27 @@ export default function InventoryOrdersPage() {
                                 const badgeConfig = {
                                     high_leftover: {
                                         badge: t('bodegaOrders.anomalyHighLeftoverBadge'),
-                                        style: 'bg-amber-100 text-amber-900 border-amber-300',
+                                        style: 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700',
                                         border: 'border-l-amber-500'
                                     },
                                     high_adjust: {
                                         badge: t('bodegaOrders.anomalyHighAdjustBadge'),
-                                        style: 'bg-purple-100 text-purple-900 border-purple-300',
+                                        style: 'bg-purple-100 dark:bg-purple-950/60 text-purple-900 dark:text-purple-300 border-purple-300 dark:border-purple-700',
                                         border: 'border-l-purple-500'
                                     },
                                     high_final: {
                                         badge: t('bodegaOrders.anomalyHighFinalBadge'),
-                                        style: 'bg-indigo-100 text-indigo-900 border-indigo-300',
+                                        style: 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700',
                                         border: 'border-l-indigo-500'
                                     },
                                     zero_critical: {
                                         badge: t('bodegaOrders.anomalyZeroCriticalBadge'),
-                                        style: 'bg-rose-100 text-rose-900 border-rose-300',
+                                        style: 'bg-rose-100 dark:bg-rose-950/60 text-rose-900 dark:text-rose-300 border-rose-300 dark:border-rose-700',
                                         border: 'border-l-rose-500'
                                     },
                                     negative_final: {
                                         badge: t('bodegaOrders.anomalyNegativeBadge'),
-                                        style: 'bg-red-100 text-red-900 border-red-300',
+                                        style: 'bg-red-100 dark:bg-red-950/60 text-red-900 dark:text-red-300 border-red-300 dark:border-red-700',
                                         border: 'border-l-red-500'
                                     },
                                     mass_zero_leftovers: {
@@ -4843,49 +3236,49 @@ export default function InventoryOrdersPage() {
                                     }
                                 }[ano.type] || {
                                     badge: 'Alerta',
-                                    style: 'bg-slate-100 text-slate-800 border-slate-300',
+                                    style: 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-600',
                                     border: 'border-l-slate-400'
                                 }
 
                                 return (
                                     <div
                                         key={`${ano.itemId}-${idx}`}
-                                        className={`p-4 rounded-xl border border-slate-200 bg-slate-50/50 border-l-[5px] ${badgeConfig.border} flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-slate-50 transition-colors`}
+                                        className={`p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/50 border-l-[5px] ${badgeConfig.border} flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors`}
                                     >
                                         <div className="flex-1">
                                             <div className="flex items-center gap-2 mb-1 flex-wrap">
-                                                <span className="font-bold text-slate-900 text-sm">
+                                                <span className="font-bold text-slate-900 dark:text-white text-sm">
                                                     {ano.itemName}
                                                 </span>
                                                 <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${badgeConfig.style}`}>
                                                     {badgeConfig.badge}
                                                 </span>
                                             </div>
-                                            <p className="text-xs text-slate-600 font-medium">
+                                            <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
                                                 {ano.message}
                                             </p>
                                         </div>
 
                                         {/* Metrics pill */}
-                                        <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-slate-200 shadow-2xs text-xs font-mono self-start md:self-auto">
+                                        <div className="flex items-center gap-2 bg-white dark:bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 shadow-2xs text-xs font-mono self-start md:self-auto">
                                             <div className="text-center px-1">
                                                 <span className="text-[10px] text-slate-400 block font-sans">PAR</span>
-                                                <span className="font-bold text-slate-700">{ano.parValue}</span>
+                                                <span className="font-bold text-slate-700 dark:text-slate-200">{ano.parValue}</span>
                                             </div>
-                                            <div className="h-5 w-[1px] bg-slate-200" />
+                                            <div className="h-5 w-[1px] bg-slate-200 dark:bg-slate-700" />
                                             <div className="text-center px-1">
                                                 <span className="text-[10px] text-slate-400 block font-sans">Sobrante</span>
-                                                <span className="font-bold text-orange-600">{ano.leftoverValue ?? '-'}</span>
+                                                <span className="font-bold text-orange-600 dark:text-orange-400">{ano.leftoverValue ?? '-'}</span>
                                             </div>
-                                            <div className="h-5 w-[1px] bg-slate-200" />
+                                            <div className="h-5 w-[1px] bg-slate-200 dark:bg-slate-700" />
                                             <div className="text-center px-1">
                                                 <span className="text-[10px] text-slate-400 block font-sans">Ajuste</span>
-                                                <span className="font-bold text-indigo-600">{ano.adjustedQty !== undefined ? ano.adjustedQty : '-'}</span>
+                                                <span className="font-bold text-indigo-600 dark:text-indigo-400">{ano.adjustedQty !== undefined ? ano.adjustedQty : '-'}</span>
                                             </div>
-                                            <div className="h-5 w-[1px] bg-slate-200" />
+                                            <div className="h-5 w-[1px] bg-slate-200 dark:bg-slate-700" />
                                             <div className="text-center px-1">
                                                 <span className="text-[10px] text-slate-400 block font-sans">Final</span>
-                                                <span className="font-black text-slate-900">{ano.finalQty}</span>
+                                                <span className="font-black text-slate-900 dark:text-white">{ano.finalQty}</span>
                                             </div>
                                         </div>
                                     </div>
@@ -4898,16 +3291,16 @@ export default function InventoryOrdersPage() {
                             const hasMassZero = anomalyModal.anomalies.some(a => a.type === 'mass_zero_leftovers')
                             const confirmDisabled = hasMassZero && !massZeroConfirmed
                             return (
-                                <div className="sticky bottom-0 bg-slate-50 px-6 py-4 border-t border-slate-200 space-y-3 z-10">
+                                <div className="sticky bottom-0 bg-slate-50 dark:bg-slate-800/80 px-6 py-4 border-t border-slate-200 dark:border-slate-700 space-y-3 z-10">
                                     {hasMassZero && (
-                                        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 cursor-pointer select-none">
+                                        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 cursor-pointer select-none">
                                             <input
                                                 type="checkbox"
                                                 checked={massZeroConfirmed}
                                                 onChange={(e) => setMassZeroConfirmed(e.target.checked)}
                                                 className="mt-0.5 h-4 w-4 rounded border-rose-400 text-rose-600 focus:ring-rose-500 shrink-0"
                                             />
-                                            <span className="text-xs font-bold text-rose-900 leading-snug">
+                                            <span className="text-xs font-bold text-rose-900 dark:text-rose-200 leading-snug">
                                                 {t('bodegaOrders.anomalyMassZeroCheckLabel')}
                                             </span>
                                         </label>
@@ -4919,7 +3312,7 @@ export default function InventoryOrdersPage() {
                                                 setMassZeroConfirmed(false)
                                                 setAnomalyModal({ open: false, anomalies: [], pendingAction: null })
                                             }}
-                                            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs shadow-2xs transition-all flex items-center justify-center gap-2"
+                                            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-xs shadow-2xs transition-all flex items-center justify-center gap-2"
                                         >
                                             {t('bodegaOrders.anomalyCorrectBtn')}
                                         </button>
@@ -4938,8 +3331,8 @@ export default function InventoryOrdersPage() {
                                             }}
                                             className={`w-full sm:w-auto px-5 py-2.5 rounded-xl font-bold text-xs shadow-md transition-all flex items-center justify-center gap-2 ${
                                                 confirmDisabled
-                                                    ? 'bg-slate-300 text-slate-500 cursor-not-allowed shadow-none'
-                                                    : 'bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white'
+                                                    ? 'bg-slate-300 dark:bg-slate-700 text-slate-500 dark:text-slate-400 cursor-not-allowed shadow-none'
+                                                    : 'bg-[#DA291C] hover:bg-[#B81D13] text-white cursor-pointer'
                                             }`}
                                         >
                                             {t('bodegaOrders.anomalyConfirmBtn')}
@@ -4991,87 +3384,87 @@ export default function InventoryOrdersPage() {
 
             {/* ============ INFORMATION MODAL (i) ============ */}
             {showInfoModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
-                    <div className="relative bg-white rounded-2xl max-w-3xl w-full max-h-[85vh] overflow-y-auto shadow-2xl border border-slate-100 flex flex-col">
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm overflow-y-auto">
+                    <div className="relative bg-white dark:bg-slate-900 rounded-2xl max-w-3xl w-full max-h-[85vh] overflow-y-auto shadow-2xl border border-slate-100 dark:border-slate-700 flex flex-col">
                         {/* Header */}
-                        <div className="sticky top-0 bg-white px-6 py-4 border-b border-slate-200 flex items-center justify-between z-10">
+                        <div className="sticky top-0 bg-white dark:bg-slate-900 px-6 py-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between z-10">
                             <div className="flex items-center gap-2">
                                 <span className="text-xl">ℹ️</span>
-                                <h3 className="text-lg font-black text-slate-800 uppercase tracking-wider font-sans">
+                                <h3 className="text-lg font-black text-slate-800 dark:text-white uppercase tracking-wider font-sans">
                                     {language === 'es' ? 'Guía del Módulo de Pedidos a Bodega' : 'Warehouse Orders Module Guide'}
                                 </h3>
                             </div>
                             <button
                                 onClick={() => setShowInfoModal(false)}
-                                className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-all"
+                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-all"
                             >
                                 <X size={20} />
                             </button>
                         </div>
 
                         {/* Content */}
-                        <div className="p-6 space-y-6 text-sm text-slate-600 leading-relaxed font-sans max-h-[60vh] overflow-y-auto">
+                        <div className="p-6 space-y-6 text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-sans max-h-[60vh] overflow-y-auto">
                             {language === 'es' ? (
                                 <>
                                     {/* PESTAÑAS DEL MÓDULO */}
                                     <div>
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             📂 Pestañas del Módulo (¿Qué hace cada una?)
                                         </h4>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                                            <div className="border border-slate-200 p-3 rounded-lg bg-slate-50/50">
-                                                <span className="font-bold text-slate-800 block mb-0.5">📝 Pedido del Día</span>
+                                            <div className="border border-slate-200 dark:border-slate-700 p-3 rounded-lg bg-slate-50/50 dark:bg-slate-800/60">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block mb-0.5">📝 Pedido del Día</span>
                                                 Pantalla principal para capturar sobrantes del cierre del restaurante, ver el cálculo automático del pedido diario, hacer ajustes y enviarlo a QuickBooks.
                                             </div>
-                                            <div className="border border-slate-200 p-3 rounded-lg bg-slate-50/50">
-                                                <span className="font-bold text-slate-800 block mb-0.5">⚙️ Config Semanal</span>
+                                            <div className="border border-slate-200 dark:border-slate-700 p-3 rounded-lg bg-slate-50/50 dark:bg-slate-800/60">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block mb-0.5">⚙️ Config Semanal</span>
                                                 Permite configurar el PAR diario (base de inventario) de Lunes a Domingo, y compararlo contra el PAR Ideal sugerido por estadísticas.
                                             </div>
-                                            <div className="border border-slate-200 p-3 rounded-lg bg-slate-50/50">
-                                                <span className="font-bold text-slate-800 block mb-0.5">📋 Historial</span>
+                                            <div className="border border-slate-200 dark:border-slate-700 p-3 rounded-lg bg-slate-50/50 dark:bg-slate-800/60">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block mb-0.5">📋 Historial</span>
                                                 Permite buscar, auditar y consultar todos los pedidos pasados que ya fueron generados y enviados a QuickBooks.
                                             </div>
-                                            <div className="border border-slate-200 p-3 rounded-lg bg-slate-50/50">
-                                                <span className="font-bold text-slate-800 block mb-0.5">📊 Sobrantes</span>
+                                            <div className="border border-slate-200 dark:border-slate-700 p-3 rounded-lg bg-slate-50/50 dark:bg-slate-800/60">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block mb-0.5">📊 Sobrantes</span>
                                                 Reporte de auditoría para verificar y comparar los sobrantes físicos reportados en semanas anteriores y analizar tendencias de consumo.
                                             </div>
                                         </div>
                                     </div>
 
                                     {/* PASO A PASO */}
-                                    <div className="bg-blue-50/50 border border-blue-100 p-4 rounded-xl">
-                                        <h4 className="font-bold text-blue-900 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="bg-blue-50/50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/60 p-4 rounded-xl">
+                                        <h4 className="font-bold text-blue-900 dark:text-blue-300 text-sm flex items-center gap-1.5 mb-2">
                                             🚀 ¿Cómo hacer el Pedido Diario? (Paso a Paso)
                                         </h4>
-                                        <ol className="list-decimal pl-5 space-y-1.5 text-blue-900/80">
+                                        <ol className="list-decimal pl-5 space-y-1.5 text-blue-900/80 dark:text-blue-200/80">
                                             <li><strong>Selecciona la Sucursal:</strong> Elige tu tienda en el selector arriba a la derecha.</li>
-                                            <li><strong>Verifica la Fecha de Conteo:</strong> Selecciona el día en el que estás contando los productos físicos (por defecto hoy). El pedido se programará para entregarse el **día siguiente**.</li>
+                                            <li><strong>Verifica la Fecha de Conteo:</strong> Selecciona el día en el que estás contando los productos físicos (por defecto hoy). El pedido se programará para entregarse el <strong>día siguiente</strong>.</li>
                                             <li><strong>Ingresa los Sobrantes (Conteo Físico):</strong> En la columna naranja <strong>"Sobrante"</strong>, escribe la cantidad de producto que quedó en tu restaurante al cierre. Si ya se habían capturado sobrantes para esta fecha, se cargarán solos de inmediato.</li>
-                                            <li><strong>Revisa la Cantidad Calculada:</strong> El sistema calculará automáticamente cuánto pedir en la columna <strong>"Pedir"</strong> utilizando la fórmula: <code className="bg-white px-1.5 py-0.5 rounded border font-bold text-blue-700">PAR de Mañana − Sobrante</code>. Si tienes suficiente stock, te marcará "Exceso".</li>
+                                            <li><strong>Revisa la Cantidad Calculada:</strong> El sistema calculará automáticamente cuánto pedir en la columna <strong>"Pedir"</strong> utilizando la fórmula: <code className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-bold text-blue-700 dark:text-blue-300">PAR de Mañana − Sobrante</code>. Si tienes suficiente stock, te marcará "Exceso".</li>
                                             <li><strong>Haz Ajustes Manuales (Opcional):</strong> Si por algún evento especial quieres pedir una cantidad distinta al cálculo del sistema, escribe la cantidad deseada en la columna <strong>"Ajuste"</strong>. La columna <strong>"Final"</strong> tomará ese valor ajustado.</li>
                                             <li><strong>Guarda y Sincroniza:</strong> Haz clic en <strong>"Generar Orden"</strong> para guardar localmente y luego en <strong>"Enviar a QuickBooks"</strong> para crear el Estimate oficial.</li>
                                         </ol>
                                     </div>
 
                                     {/* HORARIO LABORAL DE NEGOCIO */}
-                                    <div className="bg-slate-50 border border-slate-200 p-4 rounded-xl">
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 rounded-xl">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             ⏰ Día Laboral Operativo (Transición Nocturna)
                                         </h4>
-                                        <p className="text-xs text-slate-600">
+                                        <p className="text-xs text-slate-600 dark:text-slate-300">
                                             El sistema se rige bajo el horario operativo oficial de la empresa: <strong>el día laboral inicia a las 6:00 AM y termina a las 5:59 AM del siguiente día</strong> (el turno PM inicia a las 5:00 PM).
                                         </p>
-                                        <ul className="list-disc pl-5 mt-1.5 text-xs space-y-1 text-slate-500">
+                                        <ul className="list-disc pl-5 mt-1.5 text-xs space-y-1 text-slate-500 dark:text-slate-400">
                                             <li>Si capturas sobrantes a las 11:30 PM de un Domingo o a la 1:00 AM de un Lunes calendario, el sistema sabe que operativamente sigue siendo el día de negocio <strong>Domingo</strong> y guardará tus datos de forma correcta.</li>
                                         </ul>
                                     </div>
 
                                     {/* ORDEN DE LÍQUIDOS */}
-                                    <div className="bg-amber-50/50 border border-amber-100 p-4 rounded-xl">
-                                        <h4 className="font-bold text-amber-900 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="bg-amber-50/50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-900/60 p-4 rounded-xl">
+                                        <h4 className="font-bold text-amber-900 dark:text-amber-300 text-sm flex items-center gap-1.5 mb-2">
                                             🧴 ¿Cómo hacer la Orden de Líquidos? (Semanal)
                                         </h4>
-                                        <ol className="list-decimal pl-5 space-y-1.5 text-amber-900/80">
+                                        <ol className="list-decimal pl-5 space-y-1.5 text-amber-900/80 dark:text-amber-200/80">
                                             <li><strong>Cambia el Selector de Arriba:</strong> Selecciona el botón de <strong>"🧴 Orden Líquidos"</strong> en el header.</li>
                                             <li><strong>Día de Pedido:</strong> Recuerda que esta orden se solicita los <strong>Domingos</strong> para recibirse los <strong>Lunes</strong>.</li>
                                             <li><strong>Carga y Conteo:</strong> La tabla se filtrará automáticamente con los insumos del template oficial de QB. Captura los sobrantes en la columna naranja.</li>
@@ -5080,14 +3473,14 @@ export default function InventoryOrdersPage() {
                                     </div>
 
                                     {/* ORDEN DE UNIFORMES */}
-                                    <div className="bg-violet-50/50 border border-violet-100 p-4 rounded-xl">
-                                        <h4 className="font-bold text-violet-900 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="bg-violet-50/50 dark:bg-violet-950/30 border border-violet-100 dark:border-violet-900/60 p-4 rounded-xl">
+                                        <h4 className="font-bold text-violet-900 dark:text-violet-300 text-sm flex items-center gap-1.5 mb-2">
                                             🎽 ¿Cómo hacer la Orden de Uniformes?
                                         </h4>
-                                        <ol className="list-decimal pl-5 space-y-1.5 text-violet-900/80">
+                                        <ol className="list-decimal pl-5 space-y-1.5 text-violet-900/80 dark:text-violet-200/80">
                                             <li><strong>Cambia el Selector de Arriba:</strong> Selecciona el botón de <strong>"🎽 Orden Uniformes"</strong> en el header.</li>
                                             <li><strong>Template Único:</strong> A diferencia de la orden diaria (que tiene un template diferente por tienda), la orden de uniformes usa <strong>un solo template maestro</strong> de QuickBooks que aplica a todas las tiendas.</li>
-                                            <li><strong>Misma Mecánica:</strong> Funciona igual que las otras órdenes. Captura sobrantes → el sistema calcula <code className="bg-white px-1.5 py-0.5 rounded border font-bold text-violet-700">PAR − Sobrante</code> → Genera Orden → Envía a QB.</li>
+                                            <li><strong>Misma Mecánica:</strong> Funciona igual que las otras órdenes. Captura sobrantes → el sistema calcula <code className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-bold text-violet-700 dark:text-violet-300">PAR − Sobrante</code> → Genera Orden → Envía a QB.</li>
                                             <li><strong>Identificación:</strong> Al enviarse a QuickBooks, el Estimate se crea con el Customer de tu tienda (nombre, correo, domicilio) y el prefijo <code>[UNIFORMES]</code> en el memo para control administrativo.</li>
                                             <li><strong>Productos:</strong> Incluye playeras (Team Members, Shift Leader, Assistant Manager, Store Manager), chamarras (rojas y negras) y gorras en todas las tallas disponibles.</li>
                                         </ol>
@@ -5095,28 +3488,28 @@ export default function InventoryOrdersPage() {
 
                                     {/* SIGNIFICA CADA COSA */}
                                     <div>
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             📋 ¿Qué significa cada columna de la Tabla?
                                         </h4>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <div className="border border-slate-100 p-3 rounded-lg">
-                                                <span className="font-bold text-emerald-600 block text-xs uppercase">PAR Mañana</span>
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg dark:bg-slate-800/40">
+                                                <span className="font-bold text-emerald-600 dark:text-emerald-400 block text-xs uppercase">PAR Mañana</span>
                                                 La cantidad óptima del producto que debe tener el restaurante al inicio del día siguiente.
                                             </div>
-                                            <div className="border border-slate-100 p-3 rounded-lg bg-orange-50/10">
-                                                <span className="font-bold text-orange-600 block text-xs uppercase">Sobrante (Naranja)</span>
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg bg-orange-50/10 dark:bg-orange-950/20">
+                                                <span className="font-bold text-orange-600 dark:text-orange-400 block text-xs uppercase">Sobrante (Naranja)</span>
                                                 El inventario físico actual (lo que te queda en el restaurante hoy).
                                             </div>
-                                            <div className="border border-slate-100 p-3 rounded-lg bg-blue-50/10">
-                                                <span className="font-bold text-blue-600 block text-xs uppercase">Pedir (Azul)</span>
-                                                La cantidad sugerida por el sistema (<code className="bg-slate-50 px-1 py-0.5 rounded text-[10px]">PAR − Sobrante</code>).
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg bg-blue-50/10 dark:bg-blue-950/20">
+                                                <span className="font-bold text-blue-600 dark:text-blue-400 block text-xs uppercase">Pedir (Azul)</span>
+                                                La cantidad sugerida por el sistema (<code className="bg-slate-50 dark:bg-slate-800 px-1 py-0.5 rounded text-[10px] text-slate-700 dark:text-slate-200">PAR − Sobrante</code>).
                                             </div>
-                                            <div className="border border-slate-100 p-3 rounded-lg bg-indigo-50/10">
-                                                <span className="font-bold text-indigo-600 block text-xs uppercase">Ajuste (Índigo)</span>
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg bg-indigo-50/10 dark:bg-indigo-950/20">
+                                                <span className="font-bold text-indigo-600 dark:text-indigo-400 block text-xs uppercase">Ajuste (Índigo)</span>
                                                 Sobrescribe el pedido automático en caso de emergencias, eventos especiales o redondeos.
                                             </div>
-                                            <div className="border border-slate-100 p-3 rounded-lg col-span-1 md:col-span-2">
-                                                <span className="font-bold text-slate-800 block text-xs uppercase">Final</span>
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg col-span-1 md:col-span-2 dark:bg-slate-800/40">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block text-xs uppercase">Final</span>
                                                 La cantidad real que se enviará en la orden final (toma el valor de Ajuste si existe, sino toma el de Pedir).
                                             </div>
                                         </div>
@@ -5124,7 +3517,7 @@ export default function InventoryOrdersPage() {
 
                                     {/* CONFIGURACIÓN SEMANAL */}
                                     <div>
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             ⚙️ Pestaña: Configuración Semanal (PAR)
                                         </h4>
                                         <p className="mb-2">Aquí es donde los administradores configuran el PAR ideal diario de cada día de la semana (Lunes a Domingo):</p>
@@ -5134,9 +3527,9 @@ export default function InventoryOrdersPage() {
                                             <li><strong>↩️ Deshacer / Descartar:</strong> Si cometes un error durante la edición y no has presionado "Guardar", haz clic en este botón rojo para revertir la tabla completa a su estado inicial.</li>
                                             <li><strong>PAR Ideal (Referencia):</strong> Muestra una sugerencia matemática basada en el historial de las últimas 4 semanas y ajustada automáticamente según el porcentaje de sobrantes.</li>
                                             <li><strong>🎨 Resaltado Semántico de Alertas:</strong> Al editar valores, se te alertará visualmente en comparación con la recomendación ideal:
-                                                <ul className="list-disc pl-5 mt-1 space-y-0.5 text-xs text-slate-500">
-                                                    <li><span className="text-indigo-600 font-bold">Color Azul/Índigo:</span> Tu PAR actual es <strong>mayor (exceso)</strong> que el ideal sugerido.</li>
-                                                    <li><span className="text-amber-600 font-bold">Color Naranja/Ámbar:</span> Tu PAR actual es <strong>menor (faltante)</strong> que el ideal sugerido (riesgo de desabasto).</li>
+                                                <ul className="list-disc pl-5 mt-1 space-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                                    <li><span className="text-indigo-600 dark:text-indigo-400 font-bold">Color Azul/Índigo:</span> Tu PAR actual es <strong>mayor (exceso)</strong> que el ideal sugerido.</li>
+                                                    <li><span className="text-amber-600 dark:text-amber-400 font-bold">Color Naranja/Ámbar:</span> Tu PAR actual es <strong>menor (faltante)</strong> que el ideal sugerido (riesgo de desabasto).</li>
                                                     <li>Las semanas futuras que no han sido configuradas o clonadas se muestran limpias en blanco con una guía del ideal en gris claro.</li>
                                                 </ul>
                                             </li>
@@ -5144,11 +3537,11 @@ export default function InventoryOrdersPage() {
                                     </div>
 
                                     {/* QUICKBOOKS */}
-                                    <div className="border-t border-slate-100 pt-4">
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="border-t border-slate-100 dark:border-slate-800 pt-4">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             💼 Integración con QuickBooks (Estimates)
                                         </h4>
-                                        <ul className="list-disc pl-5 space-y-1 text-xs text-slate-500">
+                                        <ul className="list-disc pl-5 space-y-1 text-xs text-slate-500 dark:text-slate-400">
                                             <li>El envío a QuickBooks crea automáticamente un Estimate para la tienda en cuestión.</li>
                                             <li><strong>Clase y Ubicación:</strong> El sistema preconfigura automáticamente el Class y Department/Location en "Warehouse" (Bodega) en QuickBooks para asegurar el flujo correcto en contabilidad.</li>
                                             <li><strong>Seguridad Antierrores:</strong> Si el Estimate anterior de la base de datos fue eliminado en QuickBooks o contiene productos que ya fueron desactivados, el sistema lo detectará solo y creará un Estimate nuevo limpio con tus productos activos actuales.</li>
@@ -5161,63 +3554,63 @@ export default function InventoryOrdersPage() {
                                 <>
                                     {/* MODULE TABS */}
                                     <div>
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             📂 Module Tabs (What does each one do?)
                                         </h4>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                                            <div className="border border-slate-200 p-3 rounded-lg bg-slate-50/50">
-                                                <span className="font-bold text-slate-800 block mb-0.5">📝 Daily Order</span>
+                                            <div className="border border-slate-200 dark:border-slate-700 p-3 rounded-lg bg-slate-50/50 dark:bg-slate-800/60">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block mb-0.5">📝 Daily Order</span>
                                                 Main screen to count leftovers, view the system-calculated daily warehouse order, apply manual adjustments, and send it to QuickBooks.
                                             </div>
-                                            <div className="border border-slate-200 p-3 rounded-lg bg-slate-50/50">
-                                                <span className="font-bold text-slate-800 block mb-0.5">⚙️ Weekly Config</span>
+                                            <div className="border border-slate-200 dark:border-slate-700 p-3 rounded-lg bg-slate-50/50 dark:bg-slate-800/60">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block mb-0.5">⚙️ Weekly Config</span>
                                                 Set the daily baseline PAR (inventory levels) from Monday to Sunday, and compare it against the statistically generated Ideal PAR.
                                             </div>
-                                            <div className="border border-slate-200 p-3 rounded-lg bg-slate-50/50">
-                                                <span className="font-bold text-slate-800 block mb-0.5">📋 History</span>
+                                            <div className="border border-slate-200 dark:border-slate-700 p-3 rounded-lg bg-slate-50/50 dark:bg-slate-800/60">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block mb-0.5">📋 History</span>
                                                 Search, audit, and inspect all past orders that have been successfully finalized and sent to QuickBooks.
                                             </div>
-                                            <div className="border border-slate-200 p-3 rounded-lg bg-slate-50/50">
-                                                <span className="font-bold text-slate-800 block mb-0.5">📊 Leftovers</span>
+                                            <div className="border border-slate-200 dark:border-slate-700 p-3 rounded-lg bg-slate-50/50 dark:bg-slate-800/60">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block mb-0.5">📊 Leftovers</span>
                                                 Audit log to verify and track physical leftovers logged in previous weeks to analyze usage patterns.
                                             </div>
                                         </div>
                                     </div>
 
                                     {/* STEP BY STEP */}
-                                    <div className="bg-blue-50/50 border border-blue-100 p-4 rounded-xl">
-                                        <h4 className="font-bold text-blue-900 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="bg-blue-50/50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/60 p-4 rounded-xl">
+                                        <h4 className="font-bold text-blue-900 dark:text-blue-300 text-sm flex items-center gap-1.5 mb-2">
                                             🚀 How to place the Daily Order? (Step by Step)
                                         </h4>
-                                        <ol className="list-decimal pl-5 space-y-1.5 text-blue-900/80">
+                                        <ol className="list-decimal pl-5 space-y-1.5 text-blue-900/80 dark:text-blue-200/80">
                                             <li><strong>Select Store:</strong> Choose your store in the selector on the top right.</li>
-                                            <li><strong>Verify Count Date:</strong> Select the day you are counting physical products (today by default). The order is scheduled for delivery on the **next day**.</li>
+                                            <li><strong>Verify Count Date:</strong> Select the day you are counting physical products (today by default). The order is scheduled for delivery on the <strong>next day</strong>.</li>
                                             <li><strong>Enter Leftovers (Physical Count):</strong> In the orange <strong>"Leftover"</strong> column, type the quantity of product left in your restaurant at closing. If leftovers were already counted for this date, they will load automatically.</li>
-                                            <li><strong>Check Calculated Qty:</strong> The system automatically calculates how much to order in the <strong>"Order"</strong> column using the formula: <code className="bg-white px-1.5 py-0.5 rounded border font-bold text-blue-700">Tomorrow's PAR − Leftover</code>. If you have enough stock, it will show "Excess".</li>
+                                            <li><strong>Check Calculated Qty:</strong> The system automatically calculates how much to order in the <strong>"Order"</strong> column using the formula: <code className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-bold text-blue-700 dark:text-blue-300">Tomorrow's PAR − Leftover</code>. If you have enough stock, it will show "Excess".</li>
                                             <li><strong>Make Manual Adjustments (Optional):</strong> If you want to order a different quantity due to a special event, type the desired quantity in the <strong>"Adjustment"</strong> column. The <strong>"Final"</strong> column will use this value.</li>
                                             <li><strong>Save and Sync:</strong> Click <strong>"Generate Order"</strong> to save locally and then <strong>"Send to QuickBooks"</strong> to create the official Estimate.</li>
                                         </ol>
                                     </div>
 
                                     {/* BUSINESS HOURS / OPERATING DAY */}
-                                    <div className="bg-slate-50 border border-slate-200 p-4 rounded-xl">
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 rounded-xl">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             ⏰ Operating Business Day (Night Shift Transition)
                                         </h4>
-                                        <p className="text-xs text-slate-600">
+                                        <p className="text-xs text-slate-600 dark:text-slate-300">
                                             The system functions according to the company's official operating hours: <strong>the business day begins at 6:00 AM and ends at 5:59 AM of the following day</strong> (the PM shift starts at 5:00 PM).
                                         </p>
-                                        <ul className="list-disc pl-5 mt-1.5 text-xs space-y-1 text-slate-500">
+                                        <ul className="list-disc pl-5 mt-1.5 text-xs space-y-1 text-slate-500 dark:text-slate-400">
                                             <li>If you register leftovers at 11:30 PM on a Sunday or at 1:00 AM on a calendar Monday, the system understands it is operatively still <strong>Sunday</strong> and will route the count correctly.</li>
                                         </ul>
                                     </div>
 
                                     {/* LIQUIDS ORDER */}
-                                    <div className="bg-amber-50/50 border border-amber-100 p-4 rounded-xl">
-                                        <h4 className="font-bold text-amber-900 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="bg-amber-50/50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-900/60 p-4 rounded-xl">
+                                        <h4 className="font-bold text-amber-900 dark:text-amber-300 text-sm flex items-center gap-1.5 mb-2">
                                             🧴 How to make the Liquids Order? (Weekly)
                                         </h4>
-                                        <ol className="list-decimal pl-5 space-y-1.5 text-amber-900/80">
+                                        <ol className="list-decimal pl-5 space-y-1.5 text-amber-900/80 dark:text-amber-200/80">
                                             <li><strong>Switch the Selector Above:</strong> Select the <strong>"🧴 Liquids Order"</strong> button in the header.</li>
                                             <li><strong>Order Day:</strong> Remember this order is requested on <strong>Sundays</strong> for delivery on <strong>Mondays</strong>.</li>
                                             <li><strong>Load and Count:</strong> The table will filter automatically with items from the official QB template. Capture leftovers in the orange column.</li>
@@ -5226,14 +3619,14 @@ export default function InventoryOrdersPage() {
                                     </div>
 
                                     {/* UNIFORMS ORDER */}
-                                    <div className="bg-violet-50/50 border border-violet-100 p-4 rounded-xl">
-                                        <h4 className="font-bold text-violet-900 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="bg-violet-50/50 dark:bg-violet-950/30 border border-violet-100 dark:border-violet-900/60 p-4 rounded-xl">
+                                        <h4 className="font-bold text-violet-900 dark:text-violet-300 text-sm flex items-center gap-1.5 mb-2">
                                             🎽 How to make the Uniforms Order?
                                         </h4>
-                                        <ol className="list-decimal pl-5 space-y-1.5 text-violet-900/80">
+                                        <ol className="list-decimal pl-5 space-y-1.5 text-violet-900/80 dark:text-violet-200/80">
                                             <li><strong>Switch the Selector Above:</strong> Select the <strong>"🎽 Uniforms Order"</strong> button in the header.</li>
                                             <li><strong>Single Template:</strong> Unlike the daily order (which has a different template per store), the uniforms order uses <strong>a single master template</strong> from QuickBooks that applies to all stores.</li>
-                                            <li><strong>Same Mechanics:</strong> Works exactly like other orders. Capture leftovers → system calculates <code className="bg-white px-1.5 py-0.5 rounded border font-bold text-violet-700">PAR − Leftover</code> → Generate Order → Send to QB.</li>
+                                            <li><strong>Same Mechanics:</strong> Works exactly like other orders. Capture leftovers → system calculates <code className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-bold text-violet-700 dark:text-violet-300">PAR − Leftover</code> → Generate Order → Send to QB.</li>
                                             <li><strong>Identification:</strong> When sent to QuickBooks, the Estimate is created with your store's Customer (name, email, address) and the prefix <code>[UNIFORMES]</code> in the memo.</li>
                                             <li><strong>Products:</strong> Includes shirts (Team Members, Shift Leader, Assistant Manager, Store Manager), jackets (red and black), and caps in all available sizes.</li>
                                         </ol>
@@ -5241,28 +3634,28 @@ export default function InventoryOrdersPage() {
 
                                     {/* WHAT COLUMNS MEAN */}
                                     <div>
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             📋 What does each table column mean?
                                         </h4>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <div className="border border-slate-100 p-3 rounded-lg">
-                                                <span className="font-bold text-emerald-600 block text-xs uppercase">Tomorrow's PAR</span>
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg dark:bg-slate-800/40">
+                                                <span className="font-bold text-emerald-600 dark:text-emerald-400 block text-xs uppercase">Tomorrow's PAR</span>
                                                 The optimal product quantity the restaurant should have at the start of the next day.
                                             </div>
-                                            <div className="border border-slate-100 p-3 rounded-lg bg-orange-50/10">
-                                                <span className="font-bold text-orange-600 block text-xs uppercase">Leftover (Orange)</span>
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg bg-orange-50/10 dark:bg-orange-950/20">
+                                                <span className="font-bold text-orange-600 dark:text-orange-400 block text-xs uppercase">Leftover (Orange)</span>
                                                 Current physical inventory (what you have left in the restaurant today).
                                             </div>
-                                            <div className="border border-slate-100 p-3 rounded-lg bg-blue-50/10">
-                                                <span className="font-bold text-blue-600 block text-xs uppercase">Order (Blue)</span>
-                                                The system-suggested quantity (<code className="bg-slate-50 px-1 py-0.5 rounded text-[10px]">PAR − Leftover</code>).
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg bg-blue-50/10 dark:bg-blue-950/20">
+                                                <span className="font-bold text-blue-600 dark:text-blue-400 block text-xs uppercase">Order (Blue)</span>
+                                                The system-suggested quantity (<code className="bg-slate-50 dark:bg-slate-800 px-1 py-0.5 rounded text-[10px] text-slate-700 dark:text-slate-200">PAR − Leftover</code>).
                                             </div>
-                                            <div className="border border-slate-100 p-3 rounded-lg bg-indigo-50/10">
-                                                <span className="font-bold text-indigo-600 block text-xs uppercase">Adjustment (Indigo)</span>
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg bg-indigo-50/10 dark:bg-indigo-950/20">
+                                                <span className="font-bold text-indigo-600 dark:text-indigo-400 block text-xs uppercase">Adjustment (Indigo)</span>
                                                 Overrides the automatic calculation for emergencies, special events, or packaging rounding rules.
                                             </div>
-                                            <div className="border border-slate-100 p-3 rounded-lg col-span-1 md:col-span-2">
-                                                <span className="font-bold text-slate-800 block text-xs uppercase">Final</span>
+                                            <div className="border border-slate-100 dark:border-slate-700 p-3 rounded-lg col-span-1 md:col-span-2 dark:bg-slate-800/40">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 block text-xs uppercase">Final</span>
                                                 The actual quantity that will be sent in the final order (uses the Adjustment value if it exists, otherwise uses the Order value).
                                             </div>
                                         </div>
@@ -5270,7 +3663,7 @@ export default function InventoryOrdersPage() {
 
                                     {/* WEEKLY CONFIG */}
                                     <div>
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             ⚙️ Tab: Weekly Config (PAR)
                                         </h4>
                                         <p className="mb-2">Here administrators configure the daily Ideal PAR for each day of the week (Monday to Sunday):</p>
@@ -5280,9 +3673,9 @@ export default function InventoryOrdersPage() {
                                             <li><strong>↩️ Undo / Discard:</strong> If you make a mistake and haven't clicked "Save", click this red button to revert the entire grid to its initial state.</li>
                                             <li><strong>Ideal PAR (Reference):</strong> Shows a mathematical suggestion based on the last 4 weeks' history adjusted automatically by leftover percentages.</li>
                                             <li><strong>🎨 Semantical Color Highlights:</strong> When editing values, cells are color-coded to compare your PAR with the Ideal baseline:
-                                                <ul className="list-disc pl-5 mt-1 space-y-0.5 text-xs text-slate-500">
-                                                    <li><span className="text-indigo-600 font-bold">Blue/Indigo Highlight:</span> Your active PAR is <strong>greater (excess)</strong> than the suggested ideal.</li>
-                                                    <li><span className="text-amber-600 font-bold">Orange/Amber Highlight:</span> Your active PAR is <strong>less (deficit)</strong> than the suggested ideal (risk of stockout).</li>
+                                                <ul className="list-disc pl-5 mt-1 space-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                                    <li><span className="text-indigo-600 dark:text-indigo-400 font-bold">Blue/Indigo Highlight:</span> Your active PAR is <strong>greater (excess)</strong> than the suggested ideal.</li>
+                                                    <li><span className="text-amber-600 dark:text-amber-400 font-bold">Orange/Amber Highlight:</span> Your active PAR is <strong>less (deficit)</strong> than the suggested ideal (risk of stockout).</li>
                                                     <li>Future weeks that have not been manually set or cloned will remain clean and white with the ideal value shown as a gray placeholder.</li>
                                                 </ul>
                                             </li>
@@ -5290,11 +3683,11 @@ export default function InventoryOrdersPage() {
                                     </div>
 
                                     {/* QUICKBOOKS */}
-                                    <div className="border-t border-slate-100 pt-4">
-                                        <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
+                                    <div className="border-t border-slate-100 dark:border-slate-800 pt-4">
+                                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm flex items-center gap-1.5 mb-2">
                                             💼 QuickBooks Integration (Estimates)
                                         </h4>
-                                        <ul className="list-disc pl-5 space-y-1 text-xs text-slate-500">
+                                        <ul className="list-disc pl-5 space-y-1 text-xs text-slate-500 dark:text-slate-400">
                                             <li>Sending to QuickBooks automatically creates an Estimate for the respective store.</li>
                                             <li><strong>Class and Location:</strong> The system automatically preconfigures Class and Department/Location to "Warehouse" in QuickBooks to ensure correct accounting flows.</li>
                                             <li><strong>Error Prevention:</strong> If the previous Estimate from the database was deleted in QuickBooks or contains discontinued products, the system will detect it and create a new clean Estimate with your active products.</li>
@@ -5307,7 +3700,7 @@ export default function InventoryOrdersPage() {
                         </div>
 
                         {/* Footer */}
-                        <div className="bg-slate-50 px-6 py-4 border-t border-slate-200 flex justify-end">
+                        <div className="bg-slate-50 dark:bg-slate-800/80 px-6 py-4 border-t border-slate-200 dark:border-slate-700 flex justify-end">
                             <button
                                 onClick={() => setShowInfoModal(false)}
                                 className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-5 py-2.5 rounded-xl shadow-sm transition-all"
