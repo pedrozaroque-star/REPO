@@ -230,10 +230,13 @@ export class KoreLaneRunner {
   private koreSpeaking = false
   private activeUtteranceId: string | null = null
   private speakingWatchdog: ReturnType<typeof setTimeout> | null = null
+  private speakingDrainResolvers: Array<() => void> = []
   private pendingClose: { epoch: number; utteranceId: string | null; outcome: 'confirmed' | 'cancelled' } | null = null
   private postConfirmGraceTimer: ReturnType<typeof setTimeout> | null = null
   private silenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
   private silenceNudgeSent = false
+  private pendingSilenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
+  private lastPendingNudgedAskedAtMs = 0
   private hardwareTakeover = false
   private carTakeoverLatchedUntilDeparture = false
   private remoteTakeover = false
@@ -456,6 +459,109 @@ export class KoreLaneRunner {
       clearTimeout(this.silenceNudgeTimer)
       this.silenceNudgeTimer = null
     }
+    if (this.pendingSilenceNudgeTimer) {
+      clearTimeout(this.pendingSilenceNudgeTimer)
+      this.pendingSilenceNudgeTimer = null
+    }
+  }
+
+  /**
+   * Recuperación anti-silencio en aclaración pendiente (v1.5.5, Orden #863):
+   * Si Kora preguntó Regular/Super, carne, tamaño o tortilla y pasan 10 s sin recibir respuesta
+   * (ej. ruido exterior o voz muy suave), re-pregunta amablemente UNA sola vez en lugar de quedar muda 30 s.
+   */
+  private armPendingSilenceNudge(expectedEpoch: number): void {
+    if (this.pendingSilenceNudgeTimer) {
+      clearTimeout(this.pendingSilenceNudgeTimer)
+      this.pendingSilenceNudgeTimer = null
+    }
+    const pendingNow = this.brain.pending
+    if (!pendingNow || this.cfg.mode !== 'live' || !this.voice || this.isCashierTakeoverActive() || this.pendingClose) {
+      return
+    }
+    const askedAt = pendingNow.askedAtMs
+    if (askedAt === this.lastPendingNudgedAskedAtMs) return
+    this.pendingSilenceNudgeTimer = setTimeout(() => {
+      this.pendingSilenceNudgeTimer = null
+      const curPending = this.brain.pending
+      if (
+        !this.sessionActive ||
+        this.sessionEpoch !== expectedEpoch ||
+        this.isCashierTakeoverActive() ||
+        this.koreSpeaking ||
+        this.pendingClose ||
+        !curPending ||
+        curPending.askedAtMs !== askedAt ||
+        this.lastPendingNudgedAskedAtMs === askedAt ||
+        this.transcriber.isSpeechActiveRecently(2_500) ||
+        !this.voice
+      ) {
+        return
+      }
+      this.lastPendingNudgedAskedAtMs = askedAt
+      const isEn = this.brain.lang === 'en'
+      const reprompt =
+        curPending.kind === 'tier'
+          ? isEn
+            ? 'Sorry, would you like that Regular or Super?'
+            : 'Disculpe, ¿entonces lo prefiere Regular o Super?'
+          : curPending.kind === 'meat'
+            ? isEn
+              ? 'Sorry, which meat would you like?'
+              : 'Disculpe, ¿de qué carne le gustaría?'
+            : curPending.kind === 'drink_size'
+              ? isEn
+                ? 'Sorry, would you like that medium or large?'
+                : 'Disculpe, ¿la prefiere mediana o grande?'
+              : curPending.kind === 'tortilla'
+                ? isEn
+                  ? 'Sorry, corn or flour tortillas?'
+                  : 'Disculpe, ¿con tortillas de maíz o de harina?'
+                : curPending.kind === 'salsa_color'
+                  ? isEn
+                    ? 'Sorry, green or red salsa?'
+                    : 'Disculpe, ¿salsa verde o salsa roja?'
+                  : isEn
+                    ? 'Sorry, I missed that — could you repeat your choice please?'
+                    : 'Disculpe, no le escuché bien — ¿me lo podría repetir por favor?'
+      log(`[Lane ${this.lane}] Pending silence recovery (10s, kind=${curPending.kind}) -> "${reprompt}"`)
+      this.processingQueue = this.processingQueue
+        .then(async () => {
+          if (
+            !this.sessionActive ||
+            this.sessionEpoch !== expectedEpoch ||
+            this.isCashierTakeoverActive() ||
+            this.koreSpeaking ||
+            this.transcriber.isSpeechActiveRecently(2_500) ||
+            !this.brain.pending ||
+            this.brain.pending.askedAtMs !== askedAt ||
+            !this.voice
+          ) {
+            return
+          }
+          const uttId = this.nextUtteranceId('pending-nudge')
+          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(reprompt))
+          this.brain.history.push({
+            id: `k-pnudge-${Date.now()}`,
+            role: 'kore',
+            text: reprompt,
+            final: true,
+            at: new Date().toISOString(),
+            lang: this.brain.lang,
+          })
+          this.emitSnapshot('live')
+          const sp = await this.voice.speak(this.lane, reprompt, {
+            utteranceId: uttId,
+            lang: this.brain.lang,
+          })
+          if (this.sessionEpoch !== expectedEpoch) return
+          if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
+            this.clearSpeakingAndUnmute('pending_nudge_done')
+            this.emitSnapshot('live')
+          }
+        })
+        .catch(() => this.clearSpeakingAndUnmute('pending_nudge_err'))
+    }, 10_000)
   }
 
   private armSilenceNudge(expectedEpoch: number): void {
@@ -565,6 +671,22 @@ export class KoreLaneRunner {
     }, watchdogMs)
   }
 
+  private waitForCurrentPlaybackDrain(maxWaitMs = 2_800): Promise<void> {
+    if (!this.koreSpeaking) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        this.speakingDrainResolvers = this.speakingDrainResolvers.filter((fn) => fn !== finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, maxWaitMs)
+      this.speakingDrainResolvers.push(finish)
+    })
+  }
+
   private clearSpeakingAndUnmute(reason: string): void {
     if (this.speakingWatchdog) {
       clearTimeout(this.speakingWatchdog)
@@ -574,6 +696,10 @@ export class KoreLaneRunner {
     this.koreSpeaking = false
     this.activeUtteranceId = null
     this.transcriber.setMuted(false)
+    if (this.speakingDrainResolvers.length > 0) {
+      const resolvers = this.speakingDrainResolvers.splice(0)
+      for (const fn of resolvers) fn()
+    }
     if (wasSpeaking) {
       this.lastKoreSpeakEndedMs = Date.now()
       log(`[Lane ${this.lane}] Mic unmuted & speaking=false (${reason})`)
@@ -732,6 +858,9 @@ export class KoreLaneRunner {
     this.clearSpeakingAndUnmute(`playback_done:${ev.utteranceId}`)
     this.emitSnapshot()
     this.maybeScheduleDeferredClose(this.sessionEpoch, ev.utteranceId)
+    if (this.sessionActive && !this.pendingClose && this.brain.pending && !this.isCashierTakeoverActive()) {
+      this.armPendingSilenceNudge(this.sessionEpoch)
+    }
   }
 
   public handlePlaybackAborted(ev: PlaybackAbortedEvent): void {
@@ -751,6 +880,7 @@ export class KoreLaneRunner {
   public async onCarArrived(): Promise<void> {
     this.clearSilenceNudge()
     this.silenceNudgeSent = false
+    this.lastPendingNudgedAskedAtMs = 0
     this.cancelPendingClose()
     const myEpoch = ++this.sessionEpoch
     log(`[Lane ${this.lane}] === CAR ARRIVED (${this.cfg.mode}, epoch=${myEpoch}) ===`)
@@ -880,6 +1010,18 @@ export class KoreLaneRunner {
     const res = await this.brain.processCustomerTurn(text, langHint)
     if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
 
+    // Fix Orden #883 (v1.5.5): si el cerebro ignoró en silencio una muletilla pura ("Oh", "Ah", "Eh", "Mmm"),
+    // NO hablar, NO mutear el micrófono y NO pisar el último prompt de Kora.
+    if (!res.replyText) {
+      log(
+        `[Lane ${this.lane}] SILENT IGNORE (${res.toolsExecuted.join(',') || 'empty'}) for "${text}" -> keeping mic wide open`
+      )
+      if (this.brain.pending) {
+        this.armPendingSilenceNudge(turnEpoch)
+      }
+      return
+    }
+
     const latency = Date.now() - receivedAtMs
     this.latenciesMs.push(latency)
     log(
@@ -892,10 +1034,16 @@ export class KoreLaneRunner {
     let waitingForSpeakerDrain = false
 
     if (this.cfg.mode === 'live' && this.voice && !this.isCashierTakeoverActive() && res.replyText) {
-      // Anti-colisión 2 TTS (#727): si todavía sonaba una respuesta anterior obsoleta, cortarla antes de hablar la nueva
+      // Fix Orden #867 (v1.5.5): si Kora todavía está terminando de confirmar los platillos del turno anterior
+      // (ej. "...and 1 al pastor taco"), esperar su drenaje natural hasta 2.8 s antes de hablar la siguiente respuesta
+      // para no auto-cortarse a media frase (y mantener 0 colisiones de audio #727!).
       if (this.koreSpeaking) {
-        this.voice.cancelCurrent()
-        this.audioIo?.flushOut(this.lane)
+        await this.waitForCurrentPlaybackDrain(2_800)
+        if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
+        if (this.koreSpeaking) {
+          this.voice.cancelCurrent()
+          this.audioIo?.flushOut(this.lane)
+        }
       }
       const replyUttId = this.nextUtteranceId('reply')
       this.markSpeakingStarted(replyUttId, computeSpeakingWatchdogMs(res.replyText))
@@ -957,6 +1105,7 @@ export class KoreLaneRunner {
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
+    this.lastPendingNudgedAskedAtMs = 0
     this.clearSilenceNudge()
     this.cancelPendingClose()
     this.voice?.cancelCurrent()
@@ -1186,8 +1335,22 @@ async function main(): Promise<void> {
     return
   }
 
-  // Consultar modo persistido en Supabase (`remote_fleet_devices.desired_config.koreNativeMode`)
-  const readPersistedNativeMode = async (): Promise<'live' | 'shadow-only' | null> => {
+/** Atenúa PCM16 mono 24 kHz en software (`0.15..1.0`) para calibrar el volumen exterior de Kora sin afectar a la cajera ni el HME. */
+function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
+  if (!Number.isFinite(gain) || gain >= 0.995) return pcm
+  const safeGain = Math.max(0.15, Math.min(1.0, gain))
+  const out = Buffer.allocUnsafe(pcm.length)
+  const samples = Math.floor(pcm.length / 2)
+  for (let i = 0; i < samples; i++) {
+    const s = Math.round(pcm.readInt16LE(i * 2) * safeGain)
+    out.writeInt16LE(s > 32767 ? 32767 : s < -32768 ? -32768 : s, i * 2)
+  }
+  if (pcm.length % 2 === 1) out[pcm.length - 1] = pcm[pcm.length - 1]
+  return out
+}
+
+  // Consultar modo y volumen persistidos en Supabase (`remote_fleet_devices.desired_config.{koreNativeMode,koreOutputGain}`)
+  const readPersistedNativeConfig = async (): Promise<{ mode: 'live' | 'shadow-only' | null; outputGain: number | null }> => {
     try {
       const { data } = await sharedSupabase
         .from('remote_fleet_devices')
@@ -1200,18 +1363,29 @@ async function main(): Promise<void> {
       const dc = (data?.desired_config && typeof data.desired_config === 'object'
         ? data.desired_config
         : null) as Record<string, unknown> | null
-      if (dc?.koreNativeMode === 'live') return 'live'
-      if (dc?.koreNativeMode === 'shadow-only') return 'shadow-only'
-      return null
+      const mode: 'live' | 'shadow-only' | null =
+        dc?.koreNativeMode === 'live' ? 'live' : dc?.koreNativeMode === 'shadow-only' ? 'shadow-only' : null
+      const rawGain = Number(dc?.koreOutputGain)
+      const outputGain = Number.isFinite(rawGain) && rawGain >= 0.15 && rawGain <= 1.0 ? rawGain : null
+      return { mode, outputGain }
     } catch {
-      return null
+      return { mode: null, outputGain: null }
     }
   }
 
-  const persistedMode = await readPersistedNativeMode()
-  if (persistedMode && persistedMode !== cfg.mode) {
-    log(`[KoreNative] Synced initial mode from remote_fleet_devices: '${persistedMode}' (was '${cfg.mode}')`)
-    cfg.mode = persistedMode
+  let currentOutputGain = (() => {
+    const envG = Number(process.env.KORE_OUTPUT_GAIN)
+    return Number.isFinite(envG) && envG >= 0.15 && envG <= 1.0 ? envG : 1.0
+  })()
+
+  const persistedCfg = await readPersistedNativeConfig()
+  if (persistedCfg.mode && persistedCfg.mode !== cfg.mode) {
+    log(`[KoreNative] Synced initial mode from remote_fleet_devices: '${persistedCfg.mode}' (was '${cfg.mode}')`)
+    cfg.mode = persistedCfg.mode
+  }
+  if (persistedCfg.outputGain !== null) {
+    currentOutputGain = persistedCfg.outputGain
+    log(`[KoreNative] Synced initial outputGain from remote_fleet_devices: ${currentOutputGain.toFixed(2)}`)
   }
 
   const audioIo = new AudioIoClient({
@@ -1242,7 +1416,7 @@ async function main(): Promise<void> {
       supabaseUrl: cfg.supabaseUrl,
       supabaseServiceKey: cfg.supabaseServiceKey,
       supabaseClient: sharedSupabase,
-      onAudioChunk: (lane, pcm) => audioIo.sendPcmOut(lane, pcm),
+      onAudioChunk: (lane, pcm) => audioIo.sendPcmOut(lane, scalePcm16Gain(pcm, currentOutputGain)),
       onUtteranceEnd: (lane, id) => audioIo.markUtteranceEnd(lane, id),
       onLog: log,
     })
@@ -1259,12 +1433,16 @@ async function main(): Promise<void> {
   // Bóveda Local + Sync Bidireccional Silencioso (v1.5.1): descarga los 1,679+ clips de Storage y sube nuevos solo cuando NO hay auto activo
   voiceSynths[0]?.startVaultSyncLoop(() => Array.from(runners.values()).some((r) => r.isLaneBusy()))
 
-  // Respaldo pasivo cada 20 s (1 fila escalar) por si se perdió algún Broadcast Realtime durante un micro-corte Wi-Fi
+  // Respaldo pasivo cada 20 s (1 fila escalar) para modo live/shadow y volumen de salida `koreOutputGain` en caliente
   const modeSyncTimer = setInterval(() => {
-    void readPersistedNativeMode().then((dbMode) => {
-      if (!dbMode || dbMode === cfg.mode) return
+    void readPersistedNativeConfig().then((dbCfg) => {
+      if (dbCfg.outputGain !== null && Math.abs(dbCfg.outputGain - currentOutputGain) >= 0.01) {
+        log(`[KoreNative] Synced live outputGain from remote_fleet_devices: ${currentOutputGain.toFixed(2)} -> ${dbCfg.outputGain.toFixed(2)}`)
+        currentOutputGain = dbCfg.outputGain
+      }
+      if (!dbCfg.mode || dbCfg.mode === cfg.mode) return
       for (const r of runners.values()) {
-        r.applyLiveMode(dbMode, 'db_sync')
+        r.applyLiveMode(dbCfg.mode, 'db_sync')
       }
     })
   }, 20_000)

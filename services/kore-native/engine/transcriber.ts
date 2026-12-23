@@ -39,12 +39,12 @@ const SHORT_TERMINAL_INTERIM_RE =
   /^(?:(?:y|and|so|si|sí|no|ah|eh|bueno|okay|ok|okey|yeah|yep|nope)\s*,?\s*)*(?:ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|that(?:'ll|\s+will|\s+would)\s+be\s+(?:it|all|everything)|all\s+set|nothing\s+else|regular|super|mediana|grande|medium|large|salsa\s+verde|salsa\s+roja|green\s+(?:salsa|sauce)|red\s+(?:salsa|sauce)|las\s+dos|ambas|both|ma[ií]z|harina|corn|flour|aparte|on\s+the\s+side|(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana)|solo\s+queso|puro\s+queso|(?:solo\s+)?arroz\s+y\s+frijol(?:es)?|(?:con\s+)?poco\s+hielo|sin\s+hielo|light\s+ice|no\s+ice|burrito|gracias|muchas\s+gracias|thank\s+you|thanks)(?:\s*,?\s*(?:por\s+favor|please|gracias|thank\s+you|thanks))*[.!?]*$/i
 
 const DANGLING_CLAUSE_END_RE =
-  /\b(?:a|an|the|and|or|with|without|no|for|of|to|some|uh|um|uhh|umm|do|get|have|want|need|gonna|like|take|order|give|make|one|two|three|four|y|o|e|de|del|con|sin|para|un|una|unos|unas|uno|dos|tres|cuatro|el|la|los|las|me|da|dar|dame|ponme|regala|agarrar|quiero|quisiera|puedo|este|eh|mmm|tambi[eé]n|pero)\s*[,….]*$/i
+  /\b(?:a|an|the|and|or|with|without|no|for|of|to|some|uh|um|uhh|umm|do|get|have|want|need|gonna|like|take|order|give|make|one|two|three|four|medium|large|mediana|mediano|grande|y|o|e|de|del|con|sin|para|un|una|unos|unas|uno|dos|tres|cuatro|el|la|los|las|me|da|dar|darme|dame|puede|puedes|podr[ií]a|podr[ií]as|ponme|regala|agarrar|quiero|quisiera|puedo|este|eh|mmm|tambi[eé]n|pero)\s*[,….]*$/i
 
 const OPEN_STARTER_ONLY_RE =
-  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and|then|and\s+then)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:also\s+)?(?:get|have|do)(?:\s+(?:a|an|some))?|let\s+me\s+(?:get|do)(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:also\s+)?(?:have|like|take|get|do)(?:\s+(?:a|an|some))?|i\s+(?:want|need)(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|me\s+(?:puede|puedes|da|das|regala)\s*(?:dar)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))?\s*[,….]*$/i
+  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and|then|and\s+then)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:also\s+)?(?:get|have|do)(?:\s+(?:a|an|some))?|let\s+me\s+(?:get|do)(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:also\s+)?(?:have|like|take|get|do)(?:\s+(?:a|an|some))?|i\s+(?:want|need)(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|(?:me\s+)?(?:puede|puedes|podr[ií]a|podr[ií]as|da|das|regala)\s*(?:dar|darme)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))?\s*[,….]*$/i
 
-/** Detecta un `FINAL` prematuro cortado a media frase en preposición/arranque ("I'll get a torta de", "And then I'll do", "Can I also do a taco the", "I need", "No, no, no. I want"). */
+/** Detecta un `FINAL` prematuro cortado a media frase en preposición/arranque ("I'll get a torta de", "And then I'll do", "Can I also do a taco the", "I need", "No, no, no. I want", "¿Puede dar"). */
 export function isDanglingFinalFragment(text: string): boolean {
   const clean = String(text || '').trim()
   if (!clean || clean.length > 65) return false
@@ -52,16 +52,16 @@ export function isDanglingFinalFragment(text: string): boolean {
   return DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)
 }
 
-const DANGLING_FINAL_COALESCE_MS = 1_050
-const MAX_COALESCE_WINDOW_MS = 2_400
+const DANGLING_FINAL_COALESCE_MS = 1_550
+const MAX_COALESCE_WINDOW_MS = 3_000
 
 /**
  * Calcula el silencio óptimo antes de cerrar un turno (`audioStreamEnd`):
  * - `680 ms`: respuestas cortas completas ("Es todo", "That would be it", "Mediana", "Super")
  * - `2,200 ms`: cláusula abierta o duda a media frase ("Can I get a...", "with green sauce and...", "Y una...")
- * - `1,150 ms` (base): frase normal completa
+ * - `1,450 ms` (base, fix Orden #901): frase normal con platillos/modificadores (evita cortar pausas de 1.1–1.2 s como "burrito de asada... no arroz")
  */
-export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs = 1_150): number {
+export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs = 1_450): number {
   const clean = String(lastInterim || '').trim()
   if (!clean) return baseFlushMs
   if (SHORT_TERMINAL_INTERIM_RE.test(clean)) return Math.min(baseFlushMs, 680)
@@ -424,9 +424,9 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
     } else if (!muted && prevMuted) {
       this.leveler.resetOnUnmute()
-      // 100 ms de gracia post-unmute (PLAYBACK_DONE ya incluye 60 ms HME_PLAYBACK_TAIL_MS + drenaje WASAPI);
-      // 380 ms antes devoraba respuestas rápidas de 1 palabra como "Mediana" (Orden #201).
-      this.ignoreUnheardUntilMs = Date.now() + 100
+      // 40 ms de gracia post-unmute (PLAYBACK_DONE ya incluye 60 ms HME_PLAYBACK_TAIL_MS + drenaje WASAPI);
+      // 100 ms aún podía recortar respuestas inmediatas como "Es todo." en Orden #888.
+      this.ignoreUnheardUntilMs = Date.now() + 40
       this.voiceEnergyBlocksInTurn = 0
       this.maxVoiceRawRmsInTurn = 0
       this.preRollChunks = []
@@ -657,7 +657,7 @@ export class KoreNativeTranscriber extends EventEmitter {
   public pushPcm16(rawPcm16: Buffer, opts?: { silenceFlushMs?: number }): void {
     if (!this.active || !this.session) return
     const now = Date.now()
-    const baseFlushMs = opts?.silenceFlushMs ?? 1_150
+    const baseFlushMs = opts?.silenceFlushMs ?? 1_450
     const silenceFlushMs = computeAdaptiveSilenceFlushMs(this.lastInterim, baseFlushMs)
 
     if (this.muted) {
@@ -771,11 +771,12 @@ export class KoreNativeTranscriber extends EventEmitter {
       }, 750)
     } else if (
       rescuedPcm &&
-      ((voiceBlocks >= 4 && peakVoiceRms >= 0.02 && rescuedPcm.length >= 6_400) ||
+      ((voiceBlocks >= 2 && peakVoiceRms >= 0.028 && rescuedPcm.length >= 4_800) ||
+        (voiceBlocks >= 3 && peakVoiceRms >= 0.013 && rescuedPcm.length >= 4_800) ||
         (voiceBlocks >= 10 && peakVoiceRms >= 0.011 && rescuedPcm.length >= 12_800))
     ) {
-      // Oído Dual v1.5.2: rescata tanto frases normales (>= 400 ms) como respuestas rápidas de 1 palabra
-      // ("Mediana", "Grande", "Super", "Sí", >= 160 ms con pico claro >= 0.020 — fix Orden #201).
+      // Oído Dual v1.5.5: rescata frases normales (>= 400 ms), respuestas suaves de 1 palabra (>= 120 ms, pico >= 0.013, #863/#882)
+      // y cierres instantáneos claros tras unmute ("Es todo." >= 80 ms con pico >= 0.028 >8x sobre piso 0.0035, fix Orden #888).
       const durationMs = voiceBlocks * 40
       this.unheardTurnTimer = setTimeout(() => {
         this.unheardTurnTimer = null
@@ -808,8 +809,8 @@ export class KoreNativeTranscriber extends EventEmitter {
         if (a > clipPeak) clipPeak = a
       }
       let normalizedPcm = pcm16
-      if (clipPeak > 200 && clipPeak < 24_000) {
-        const flatGain = Math.min(4.0, 26_000 / clipPeak)
+      if (clipPeak > 400 && clipPeak < 24_000) {
+        const flatGain = Math.min(6.0, 26_000 / clipPeak)
         if (flatGain > 1.12) {
           normalizedPcm = Buffer.allocUnsafe(pcm16.length)
           for (let i = 0; i < samples; i++) {
@@ -819,14 +820,13 @@ export class KoreNativeTranscriber extends EventEmitter {
         }
       }
       const wavB64 = wrapPcm16MonoToWav(normalizedPcm, 16_000).toString('base64')
-      const ctxHint = this.lastAssistantPrompt
-        ? ` Recent assistant prompt (context only — transcribe ONLY what the customer actually says in this clip, never invent words): "${this.lastAssistantPrompt}".`
-        : ''
+      // v1.5.5 (Órdenes #863 y #888 A/B verificado sobre audio real): sin ctxHint sesgado y con regla explícita
+      // anti-moto/motor para jamás alucinar "Sí" ni platillos sobre escapes fuertes, preservando "Es todo" y "Gracias".
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `You are a verbatim drive-thru speech transcriber for Tacos Gavilan (Spanish & English). Listen carefully to this clip. If a customer speaks, return ONLY the exact spoken words verbatim (menu examples: tacos, burritos, super burrito, tortas, sopes, mulitas, quesadillas, nachos, champurrado, horchata, jamaica, piña, tamarindo, asada, al pastor, pollo, cabeza, lengua, carnitas, chorizo, buche, salsa verde/roja, mediana, grande, regular, super, sí, no, maíz, harina). No timestamps, quotes, or commentary. If human speech is present but completely unintelligible due to loud noise, reply EXACTLY: [UNINTELLIGIBLE]. If there is NO human customer speech (only silence, street noise, engine, wind, music, siren, or static), reply EXACTLY: [NO_SPEECH]. Never invent words.${ctxHint}`,
+          `You are a verbatim drive-thru speech transcriber for Tacos Gavilan (Spanish & English). Listen carefully to this clip. If a customer speaks (even softly or briefly, like "Es todo", "Gracias", "Super", "Regular", "Mediana", "Grande", "Sí", "No", "También", "Flour", "Corn", "That's it"), return ONLY the exact spoken words verbatim (menu examples: tacos, burritos, super burrito, tortas, sopes, mulitas, quesadillas, nachos, champurrado, horchata, jamaica, piña, tamarindo, asada, al pastor, pollo, cabeza, lengua, carnitas, chorizo, buche, salsa verde/roja, maíz, harina). No timestamps, quotes, or commentary. CRITICAL: If you hear ONLY car engine, motorcycle revving/exhaust, horn, street traffic, wind, music, siren, or static with NO human voice at all, reply EXACTLY: [NO_SPEECH] — NEVER guess "Sí", "No", or menu items from engine/motorcycle noise. If human speech is present but completely unintelligible due to loud noise, reply EXACTLY: [UNINTELLIGIBLE].`,
         ],
         config: {
           temperature: 0,
@@ -848,7 +848,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         return
       }
       if (/\[UNINTELLIGIBLE\]/i.test(raw)) {
-        if (durationMs < 480) {
+        if (durationMs < 240) {
           this.opts.onLog?.(
             `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [UNINTELLIGIBLE] short burst -> ignored`
           )

@@ -4227,6 +4227,28 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
     const fam = regFamilyMatch[1].toLowerCase()
     const meat = regFamilyMatch[2].trim()
     const isCheeseOnly = /^(?:queso|cheese)$/i.test(meat)
+    if (fam === 'burrito' && normName === 'burrito rice beans') {
+      const hasNoRice = (line.modifiers || []).some((m) => /^no\s+rice$/i.test(normalizeKoreText(m.name)))
+      const hasNoBeans = (line.modifiers || []).some((m) => /^no\s+beans$/i.test(normalizeKoreText(m.name)))
+      if (hasNoRice && !hasNoBeans) {
+        return lang === 'en'
+          ? `${qty} bean-only ${plural ? 'burritos' : 'burrito'}`
+          : `${qty} ${plural ? 'burritos' : 'burrito'} de solo frijol`
+      }
+      if (hasNoBeans && !hasNoRice) {
+        return lang === 'en'
+          ? `${qty} rice-only ${plural ? 'burritos' : 'burrito'}`
+          : `${qty} ${plural ? 'burritos' : 'burrito'} de solo arroz`
+      }
+      return lang === 'en'
+        ? `${qty} rice and beans ${plural ? 'burritos' : 'burrito'}`
+        : `${qty} ${plural ? 'burritos' : 'burrito'} de arroz y frijol`
+    }
+    if (fam === 'burrito' && normName === 'burrito beans cheese') {
+      return lang === 'en'
+        ? `${qty} bean and cheese ${plural ? 'burritos' : 'burrito'}`
+        : `${qty} ${plural ? 'burritos' : 'burrito'} de frijol con queso`
+    }
     if (lang === 'en') {
       return isCheeseOnly
         ? `${qty} cheese ${plural ? `${fam}s` : fam}`
@@ -4413,8 +4435,17 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
       else if (/sour cream|crema/.test(mNorm)) pushUnique(withoutParts, lang === 'en' ? 'sour cream' : 'crema')
       else if (/guacamole|aguacate/.test(mNorm)) pushUnique(withoutParts, 'guacamole')
       else if (/cheese|queso/.test(mNorm)) pushUnique(withoutParts, lang === 'en' ? 'cheese' : 'queso')
-      else if (/beans|frijol/.test(mNorm)) pushUnique(withoutParts, lang === 'en' ? 'beans' : 'frijoles')
-      else if (/rice|arroz/.test(mNorm)) pushUnique(withoutParts, lang === 'en' ? 'rice' : 'arroz')
+      else if (/beans|frijol/.test(mNorm)) {
+        const isRiceOnlyBase =
+          normalizeKoreText(line.name) === 'burrito rice beans' &&
+          !(line.modifiers || []).some((x) => /^no\s+rice$/i.test(normalizeKoreText(x.name)))
+        if (!isRiceOnlyBase) pushUnique(withoutParts, lang === 'en' ? 'beans' : 'frijoles')
+      } else if (/rice|arroz/.test(mNorm)) {
+        const isBeanOnlyBase =
+          normalizeKoreText(line.name) === 'burrito rice beans' &&
+          !(line.modifiers || []).some((x) => /^no\s+beans$/i.test(normalizeKoreText(x.name)))
+        if (!isBeanOnlyBase) pushUnique(withoutParts, lang === 'en' ? 'rice' : 'arroz')
+      }
       else if (/lettuce|lechuga/.test(mNorm)) pushUnique(withoutParts, lang === 'en' ? 'lettuce' : 'lechuga')
       else if (/tomato|tomate/.test(mNorm)) pushUnique(withoutParts, lang === 'en' ? 'tomato' : 'tomate')
       else if (/mayo|mayonesa/.test(mNorm)) pushUnique(withoutParts, lang === 'en' ? 'mayo' : 'mayonesa')
@@ -4975,9 +5006,10 @@ export function customerAskedOrderTotal(text?: string | null): boolean {
     /\b(?:en\s+)?cuanto\s+(?:es|seria)(?!\s+(?:un|una|unos|unas|el|la|los|las)\s+(?!total\b|costo\b|orden\b|pedido\b|cuenta\b))\b/.test(
       norm
     ) ||
-    /\b(?:en\s+)?cuanto\s+(?:va\s+a\s+(?:ser|salir)|me\s+va\s+a\s+salir|me\s+sale|me\s+salio|salio|queda|quedo|llevo|debo|le\s+debo|te\s+debo|hay\s+que\s+pagar|tengo\s+que\s+pagar|voy\s+a\s+pagar)\b/.test(
+    /\b(?:en\s+)?cuanto\s+(?:va\s+a\s+(?:ser|salir)|viene\s+siendo|me\s+va\s+a\s+salir|me\s+sale|me\s+salio|salio|queda|quedo|llevo|debo|le\s+debo|te\s+debo|hay\s+que\s+pagar|tengo\s+que\s+pagar|voy\s+a\s+pagar)\b/.test(
       norm
     ) ||
+    /\bde\s+cuanto\s+(?:es|seria|va\s+a\s+ser)\b/.test(norm) ||
     /\b(?:en\s+)?cuanto\s+va(?:\s+(?:mi\s+orden|la\s+orden|mi\s+pedido|el\s+pedido|la\s+cuenta|el\s+total|todo|ahorita|en\s+total|con\s+(?:tax|impuesto)))?(?=\s*$|\s*[?.!,]|\s+(?:mi|la|el|todo|ahorita|en|con)\b)/.test(
       norm
     ) ||
@@ -8219,13 +8251,20 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
       return true
     })
   }
-  // v1.4 Si pidió "burrito de puro frijol" / "solo frijoles" sin mencionar arroz -> agregar No Rice automáticamente en Burrito Rice/Beans ($6.09)
+  // v1.5.5 (Orden #807): Si pidió "burrito de frijoles" / "bean burrito" / "burrito de puro frijol" / "solo frijoles" sin mencionar arroz ni queso -> agregar No Rice automáticamente en Burrito Rice/Beans ($6.09)
   if (/^burrito\s+rice\/beans$/i.test(item.name.trim())) {
-    const beanOnlyCheckNorm = normalizeKoreText(`${rawNameInput} ${opts?.sessionCustomerTurns?.[opts.sessionCustomerTurns.length - 1] || ''}`)
-    const askedPureBeans =
-      /\b(?:(?:puro|solo|solamente|nomas|no\s+mas|only|just)\s+frijol(?:es)?|(?:only|just)\s+beans?)\b/i.test(beanOnlyCheckNorm) &&
-      !/\b(?:arroz|rice)\b/i.test(beanOnlyCheckNorm)
-    if (askedPureBeans && !effectiveRawModifiers.some((m) => /^no\s+rice$/i.test(normalizeKoreText(m)))) {
+    const rawInputNorm = normalizeKoreText(rawNameInput)
+    const lastTurnNorm = normalizeKoreText(opts?.sessionCustomerTurns?.[opts.sessionCustomerTurns.length - 1] || '')
+    const askedPureBeansRaw =
+      /\b(?:frijol(?:es)?|beans?)\b/i.test(rawInputNorm) && !/\b(?:arroz|rice|queso|cheese)\b/i.test(rawInputNorm)
+    const askedPureBeansTurn =
+      Boolean(lastTurnNorm) &&
+      (/\b(?:(?:puro|pura|solo|solamente|nomas|no\s+mas|only|just)\s+frijol(?:es)?|(?:only|just)\s+beans?|beans?\s+only)\b/i.test(
+        lastTurnNorm
+      ) ||
+        (/\bburritos?\b/i.test(lastTurnNorm) && /\b(?:frijol(?:es)?|beans?)\b/i.test(lastTurnNorm))) &&
+      !/\b(?:arroz|rice|queso|cheese)\b/i.test(lastTurnNorm)
+    if ((askedPureBeansRaw || askedPureBeansTurn) && !effectiveRawModifiers.some((m) => /^no\s+rice$/i.test(normalizeKoreText(m)))) {
       effectiveRawModifiers = [...effectiveRawModifiers, 'No Rice']
     }
   }

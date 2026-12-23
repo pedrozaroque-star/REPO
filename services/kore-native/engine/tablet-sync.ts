@@ -187,7 +187,7 @@ export function buildSanitizedCompletedSessionPayload(params: SaveCompletedSessi
       ...(sanitizedCashier ? { cashierIntervention: sanitizedCashier } : {}),
       ...(params.autoConfirmedOnDeparture ? { autoConfirmedOnDeparture: true } : {}),
       nativeEngine: true,
-      engineVersion: '1.5.3',
+      engineVersion: '1.5.5',
       shadowMode: params.shadowOnly,
     },
     transcript: sanitizedTranscript,
