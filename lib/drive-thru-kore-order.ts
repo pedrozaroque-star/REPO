@@ -402,7 +402,7 @@ export const KORE_COURTESY_STANDALONE_ITEMS: Readonly<Record<string, KoreMenuIte
     name: 'Cebolla Asada (Cortesía)',
     category: 'Cortesías',
     price: 0,
-    description: 'Orden de cortesía sin costo de cebolla asada con chiles jalapeños asados (vienen juntos, $0.00).',
+    description: 'Orden de cortesía sin costo de cebolla asada con chiles jalapeños asados (vienen juntos por defecto; se pueden separar o dar solo cebolla / solo jalapeños en grill si el cliente lo pide, $0.00).',
     modifierGroups: []
   },
   'courtesy:item:frijol_de_la_olla': {
@@ -1170,9 +1170,10 @@ const PHRASE_REWRITES: Array<[RegExp, string]> = [
   [/\bcrema(?: agria)?\b/g, 'sour cream'],
   // Pickled Jalapeños SOLO cuando el cliente dice explícitamente vinagre/curtidos/escabeche/pickled o hot/pickled carrots/zanahorias (v1.5.3 #13:37).
   [/\b(?:chiles?\s+(?:jalapenos?\s+)?(?:en\s+vinagre|curtidos?|en\s+escabeche)|jalapenos?\s+(?:en\s+vinagre|curtidos?|en\s+escabeche|pickled)|pickled\s+jalapenos?|(?:(?:extra|hot|spicy|pickled|jalapeno)\s+)*carrots?|zanahorias?(?:\s+(?:en\s+vinagre|curtidas?|picantes?|en\s+escabeche))?)\b/g, 'pickled jalapenos'],
-  // "Chiles jalapeños" / "jalapeños" / "chiles toreados" / "chiles asados" = jalapeños asados que vienen JUNTO con la Cebolla Asada (cortesía $0.00), NUNCA Pickled Jalapeños.
+  // "Chiles jalapeños" / "jalapeños en grill" / "dorados" / "chiles toreados" / "chiles asados" = Cebolla Asada (cortesía $0.00), NUNCA Pickled Jalapeños.
   // v1.6.5: Emitir COURTESY_CEBOLLA_ASADA_TOKEN directo porque la regla de cebolla asada (L1054) ya corrió antes!
-  [/\b(?:chiles?\s+(?:jalapenos?|toreados?|asados?)(?:\s+asados?)?|jalapenos?\s+(?:asados?|toreados?)|(?:grilled|roasted)\s+jalapenos?|(?<!pickled\s)jalapenos?)\b(?!\s+(?:en\s+vinagre|curtid|en\s+escabeche|pickled))/g, ` ${COURTESY_CEBOLLA_ASADA_TOKEN} `],
+  // v1.6.6: Cubre "en grill", "al grill", "grill", "dorados", "fritos", "tatemados", "chiles dorados", "chilitos asados", "grilled/roasted/charred/fried/toasted jalapeños/chiles/peppers" sin dejar tokens sueltos.
+  [/(?<!\b(?:sin|no|without)\s+)\b(?:(?:chiles?|chilitos?)\s+(?:jalapenos?(?:\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|on\s+(?:the\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?))?|toreados?|asados?|dorados?|fritos?|tatemados?|(?:en\s+(?:el\s+)?|al\s+)?grill)(?:\s+asados?)?|jalapenos?\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|on\s+(?:the\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?)|(?:grilled|roasted|charred|fried|toasted)\s+(?:jalapenos?|chiles?|peppers?)|(?<!pickled\s)jalapenos?)\b(?!\s+(?:en\s+vinagre|curtid|en\s+escabeche|pickled|rellen))/g, ` ${COURTESY_CEBOLLA_ASADA_TOKEN} `],
   [/\b(?:chiles?\s+verdes?|picante\s+verde)\b/g, 'salsa verde'],
   [/\b(?:chiles?\s+roj[oa]s?|picante\s+roj[oa])\b/g, 'salsa roja'],
   [
@@ -1737,6 +1738,56 @@ const TACO_PLATE_MEAT_TOKENS = new Set([
 ])
 
 /** Resuelve un nombre hablado/escrito a un `KoreMenuItem` real (nunca inventa). */
+/**
+ * v1.6.6: Detecta peticiones de separar o dar solo una parte de la cortesía mixta Cebolla Asada + Jalapeños asados/en grill/dorados ($0.00).
+ */
+export function detectCebollaJalapenoSplitNote(
+  rawText: string,
+  opts?: { standalone?: boolean }
+): string | null {
+  const n = normalizeKoreText(rawText)
+  if (!n) return null
+  if (/\b(?:en\s+vinagre|curtid[oa]s?|escabeche|pickled)\b/.test(n) && !/\b(?:asados?|dorados?|toreados?|guisad[oa]s?|grill|grilled|roasted|charred|fried|toasted)\b/.test(n)) {
+    return null
+  }
+  const mentionsGrilledJalapeno =
+    /\b(?:jalapenos?\s+(?:(?:en\s+(?:el\s+)?|al\s+)?(?:grill|asados?|dorados?|toreados?|fritos?|tatemados?)|on\s+(?:the\s+)?grill)|(?:grilled|roasted|charred|fried|toasted)\s+(?:jalapenos?|chiles?|peppers?)|(?:chiles?|chilitos?)\s+(?:(?:en\s+(?:el\s+)?|al\s+)?(?:grill|asados?|dorados?|toreados?|fritos?|tatemados?)|jalapenos?\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?)))\b/.test(n)
+  const mentionsGrilledOnion =
+    /\b(?:ceboll(?:a|as|ita|itas)\s+(?:asad(?:a|as)|dorad(?:a|as)|toread(?:a|as)|guisad(?:a|as)|(?:en\s+(?:el\s+)?|al\s+)?grill)|(?:grilled|roasted|charred)\s+onions?|cebollitas?)\b/.test(n)
+  const hasAnyJalapenoWord =
+    /\b(?:jalapenos?|(?:chiles?|chilitos?)(?:\s+(?:toreados?|asados?|dorados?|fritos?|tatemados?|(?:en\s+(?:el\s+)?|al\s+)?grill))?|peppers?)\b/.test(n) &&
+    !/\b(?:salsa\s+(?:verde|roja)|hot\s+sauce|rellen[oa]s?)\b/.test(n)
+  const hasAnyOnionWord = /\b(?:ceboll(?:a|as|ita|itas)|onions?)\b/.test(n) && !/\bcilantro\b/.test(n)
+  const hasMixedCue = mentionsGrilledJalapeno || mentionsGrilledOnion || (Boolean(opts?.standalone) && (hasAnyJalapenoWord || hasAnyOnionWord))
+  if (!hasMixedCue) return null
+
+  const noOnion =
+    /\b(?:sin|no|without|hold|nada\s+de)\s+(?:(?:la|las)\s+)?(?:ceboll(?:a|as|ita|itas)|onions?)(?:\s+(?:asad(?:a|as)|dorad(?:a|as)|guisad(?:a|as)|grilled))?\b/.test(n)
+  const noJalapeno =
+    /\b(?:sin|no|without|hold|nada\s+de)\s+(?:(?:los|las|el|la)\s+)?(?:jalapenos?|chiles?(?:\s+(?:asados?|dorados?|toreados?|en\s+(?:el\s+)?grill|al\s+grill))?|peppers?)\b/.test(n)
+  const soloJalapeno =
+    /\b(?:solo|solamente|pur[oa]s?|nada\s+mas|nomas|only|just)\s+(?:(?:los|las|el|la|the)\s+)?(?:(?:grilled|roasted|charred|fried|toasted)\s+)?(?:jalapenos?|chiles?|chilitos?|peppers?)\b/.test(n) ||
+    /\b(?:jalapenos?|chiles?|chilitos?|peppers?)(?:\s+(?:(?:en\s+(?:el\s+)?|al\s+)?grill|on\s+(?:the\s+)?grill|asados?|dorados?|toreados?|fritos?|tatemados?))?\s+(?:solo|solos|solamente|only)\b/.test(n)
+  const soloOnion =
+    /\b(?:solo|solamente|pur[oa]s?|nada\s+mas|nomas|only|just)\s+(?:(?:la|las|el|the)\s+)?(?:(?:grilled|roasted|charred)\s+)?(?:ceboll(?:a|as|ita|itas)|onions?)\b/.test(n) ||
+    /\b(?:ceboll(?:a|as|ita|itas)|onions?)(?:\s+(?:asad(?:a|as)|dorad(?:a|as)|guisad(?:a|as)|grilled))?\s+(?:sola|solo|solamente|only)\b/.test(n)
+  const wantsSeparate =
+    /\b(?:separad[oa]s?|separa(?:r|n|los|las|do|da)?|separen(?:los|las)?|aparte\s+de\s+la\s+cebolla|aparte\s+del\s+(?:jalapeno|chile)|separate(?:d|ly)?|split|keep\s+(?:them\s+)?separate)\b/.test(n)
+
+  const allowNoOnion = Boolean(opts?.standalone) || /\b(?:sin|no|without)\s+(?:la\s+)?cebolla\s+(?:asada|dorada|guisada|grilled)\b/.test(n) || (mentionsGrilledJalapeno && !/\b(?:burrito|taco|torta|sope|quesadilla|mulita|plato|plate|nacho)\b/.test(n))
+
+  if (soloJalapeno || (allowNoOnion && noOnion && (mentionsGrilledJalapeno || (Boolean(opts?.standalone) && hasAnyJalapenoWord)))) {
+    return 'Solo jalapeños asados (sin cebolla)'
+  }
+  if (soloOnion || (noJalapeno && (mentionsGrilledOnion || (Boolean(opts?.standalone) && hasAnyOnionWord)))) {
+    return 'Solo cebolla asada (sin jalapeños)'
+  }
+  if (wantsSeparate && (mentionsGrilledJalapeno || (mentionsGrilledOnion && hasAnyJalapenoWord))) {
+    return 'Jalapeño asado separado de la cebolla'
+  }
+  return null
+}
+
 export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): KoreItemResolution {
   const safeMenu = Array.isArray(menu) ? menu : []
   const text = String(rawName ?? '').trim()
@@ -1809,6 +1860,16 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
       wantsCebollaAsada: true,
       wantsFrijolOlla,
       wantsJalapenosCourtesy: true,
+      askedSmallSize
+    }
+  }
+  if (!hasAnyPaidFoodHead && (wantsCebollaAsada || /\b(?:cebolla\s+asada|grilled\s+onions?)\b/i.test(normRawForCourtesy)) && detectCebollaJalapenoSplitNote(text, { standalone: true })) {
+    return {
+      ...empty,
+      item: KORE_COURTESY_STANDALONE_ITEMS['courtesy:item:cebolla_asada'],
+      wantsConTodo,
+      wantsCebollaAsada: true,
+      wantsFrijolOlla,
       askedSmallSize
     }
   }
@@ -4231,6 +4292,22 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
   }
 
   if (line.itemGuid === 'courtesy:item:cebolla_asada' || /^cebolla\s+asada\s*\(cortes[ií]a\)$/i.test(rawName)) {
+    const nNorm = normalizeKoreText(line.notes || '')
+    if (/solo\s+jalapenos?\s+asados?/.test(nNorm)) {
+      return lang === 'en'
+        ? plural ? `${qty} sides of grilled jalapeños only, no onions` : 'grilled jalapeños only, no onions'
+        : plural ? `${qty} porciones de solo jalapeños asados, sin cebolla` : 'solo jalapeños asados, sin cebolla'
+    }
+    if (/solo\s+cebolla\s+asada/.test(nNorm)) {
+      return lang === 'en'
+        ? plural ? `${qty} sides of grilled onions only, no jalapeños` : 'grilled onions only, no jalapeños'
+        : plural ? `${qty} porciones de solo cebolla asada, sin jalapeños` : 'solo cebolla asada, sin jalapeños'
+    }
+    if (/jalapeno\s+asado\s+separado/.test(nNorm)) {
+      return lang === 'en'
+        ? plural ? `${qty} sides of grilled onions with grilled jalapeños separated` : 'grilled onions with grilled jalapeños separated'
+        : plural ? `${qty} porciones de cebolla asada con jalapeño asado separado` : 'cebolla asada con jalapeño asado separado'
+    }
     return lang === 'en'
       ? plural ? `${qty} sides of grilled onions` : 'grilled onions'
       : plural ? `${qty} porciones de cebolla asada` : 'cebolla asada'
@@ -4655,7 +4732,9 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
       continue
     }
     if (m.guid === KORE_COURTESY_MODIFIERS.cebolla_asada.guid || /cebolla asada/.test(mNorm)) {
-      pushUnique(withParts, lang === 'en' ? 'grilled onions' : 'cebolla asada')
+      if (!/solo\s+jalape[nñ]os\s+asados|solo\s+cebolla\s+asada|jalape[nñ]o\s+asado\s+separado/i.test(noteStr)) {
+        pushUnique(withParts, lang === 'en' ? 'grilled onions' : 'cebolla asada')
+      }
       continue
     }
     if (m.guid === KORE_COURTESY_MODIFIERS.frijol_olla.guid || /frijol de la olla/.test(mNorm)) {
@@ -4786,10 +4865,12 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
 
   // Notas exactas de cremas/azúcares o notas adicionales libres del cliente:
   if (noteStr.trim()) {
+    const isStandaloneCebollaLine = line.itemGuid === 'courtesy:item:cebolla_asada' || /^cebolla\s+asada\s*\(cortes[ií]a\)$/i.test(String(line.name || '').trim())
     const cleanedCustomNote = noteStr
       .replace(/\bMITAD\s+[A-ZÁÉÍÓÚÑ]+\s*\/\s*MITAD\s+[A-ZÁÉÍÓÚÑ]+\b/gi, '')
       .replace(/\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/gi, '')
       .replace(/\bCaf[eé]\s+de\s+(?:la\s+)?olla\b/gi, '')
+      .replace(isStandaloneCebollaLine ? /Solo\s+jalape[nñ]os\s+asados\s*\(sin\s+cebolla\)|Solo\s+cebolla\s+asada\s*\(sin\s+jalape[nñ]os\)|Jalape[nñ]o\s+asado\s+separado\s+de\s+la\s+cebolla/gi : /$^/, '')
       .replace(/^[\s—;,-]+|[\s—;,-]+$/g, '')
       .trim()
     if (cleanedCustomNote) {
@@ -4828,6 +4909,9 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           if (plainNorm === 'no yolk') return lang === 'en' ? 'without yolk' : 'sin yema'
           if (/huevo\s+aparte\s+encima/.test(plainNorm)) return lang === 'en' ? 'egg separate on top, not scrambled,' : 'huevo aparte encima, sin revolver,'
           if (/huevo\s+aparte/.test(plainNorm)) return lang === 'en' ? 'egg separate, not scrambled,' : 'huevo aparte, sin revolver,'
+          if (/solo\s+jalapenos?\s+asados?/.test(plainNorm)) return lang === 'en' ? 'grilled jalapeños only, no onions' : 'solo jalapeños asados, sin cebolla'
+          if (/solo\s+cebolla\s+asada/.test(plainNorm)) return lang === 'en' ? 'grilled onions only, no jalapeños' : 'solo cebolla asada, sin jalapeños'
+          if (/jalapeno\s+asado\s+separado/.test(plainNorm)) return lang === 'en' ? 'grilled jalapeños separated from the onions' : 'jalapeño asado separado de la cebolla'
           if (/^a\s+la\s+mexicana$/.test(plainNorm)) return lang === 'en' ? 'a la mexicana' : 'a la mexicana'
           return rawSeg.trim()
         }
@@ -6510,6 +6594,7 @@ function extractPromotableCondimentsFromNotes(
     /\bMITAD\s+[A-ZÁÉÍÓÚÑ]+\s*\/\s*MITAD\b/i.test(rawNotes) ||
     /\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/i.test(rawNotes) ||
     /\bHuevo\s+aparte/i.test(rawNotes) ||
+    /\b(?:Solo\s+jalape[nñ]os\s+asados|Solo\s+cebolla\s+asada|Jalape[nñ]o\s+asado\s+separado)/i.test(rawNotes) ||
     /^Caf[eé]\s+de\s+Olla$/i.test(rawNotes.trim()) ||
     /\b\d+x\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]+/i.test(rawNotes)
   ) {
@@ -8890,6 +8975,22 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
   }
   if (poundHalfMeatNote && !/\bMITAD\s+[A-ZÁÉÍÓÚÑ]+\s*\/\s*MITAD\b/i.test(String(initialRawNotes || ''))) {
     initialRawNotes = sanitizeNotes([poundHalfMeatNote, initialRawNotes].filter(Boolean).join(' — '))
+  }
+  const hasCebollaAsadaModOnItem = modRes.modifiers.some(
+    (m) => m.guid === KORE_COURTESY_MODIFIERS.cebolla_asada.guid || /cebolla\s+asada/i.test(m.name)
+  )
+  if (item.guid === 'courtesy:item:cebolla_asada' || hasCebollaAsadaModOnItem) {
+    const isStandaloneCeb = item.guid === 'courtesy:item:cebolla_asada'
+    const splitSource = isStandaloneCeb
+      ? [rawNameInput, String(args.notes || ''), ...rawModifiersList, opts?.sessionCustomerTurns?.slice(-1)[0] || ''].join(' ')
+      : [String(args.notes || ''), ...rawModifiersList, opts?.sessionCustomerTurns?.slice(-1)[0] || ''].join(' ')
+    const cebollaSplitNote = detectCebollaJalapenoSplitNote(splitSource, { standalone: isStandaloneCeb })
+    if (
+      cebollaSplitNote &&
+      !/solo\s+jalape[nñ]os\s+asados|solo\s+cebolla\s+asada|jalape[nñ]o\s+asado\s+separado/i.test(String(initialRawNotes || ''))
+    ) {
+      initialRawNotes = sanitizeNotes([cebollaSplitNote, initialRawNotes].filter(Boolean).join(' — '))
+    }
   }
   const reconciledAdd = reconcileBurritoHalfMeatAfterModifiers({
     item,
