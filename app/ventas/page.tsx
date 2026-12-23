@@ -8,7 +8,7 @@
  * - Dynamic dining options mapping and delivery channel segregation (Uber, DoorDash, Grubhub).
  * @dataFlow
  * - Client -> /api/ventas (Toast + Supabase Cache) -> Live Projections -> Food Cost Sync -> Recharts Dashboard.
- * @notes [2026-12-23] Rediseño Gavilán Heritage 1992 (Propuesta 3): paleta cálida oficial (#FAF8F4 / #FFFFFF / #E7E2D8 / #B91C1C / #C98A1A), cabecera unificada VentasSuiteHeader (En Vivo · Reportes · Historial), fórmula IA v3.1 plegable bajo barra de filtros, y eliminación de exportación CSV manteniendo el 100% de las demás funcionalidades intactas. Self-heals historical discrepancies silently via /api/integrity/verify-day. Validates food cost cache store completeness (>= 14 stores, FC% > 0, and 0 broken stores with cost > 0 & sales <= 0) before accepting cache. [2026-11-23] Guarded against fake green 0.0% FC badges and fixed double $$ typo in mobile store cards. [2026-12-02] Eliminado el bucle secuencial de hasta 14 recálculos multi-día contra `/api/inventory/food-cost?storeId=all` (protección Supabase `ci_small` / `server-db-protection.md`): rangos multi-día leen exclusivamente caché precalculada.
+ * @notes [2026-12-23] Rediseño Gavilán Heritage 1992 (Propuesta 3): paleta cálida oficial (#FAF8F4 / #FFFFFF / #E7E2D8 / #B91C1C / #C98A1A), cabecera unificada VentasSuiteHeader (En Vivo · Reportes · Historial), fórmula Intelligence v3.1 plegable bajo barra de filtros, y eliminación de exportación CSV manteniendo el 100% de las demás funcionalidades intactas. Self-heals historical discrepancies silently via /api/integrity/verify-day. Validates food cost cache store completeness (>= 14 stores, FC% > 0, and 0 broken stores with cost > 0 & sales <= 0) before accepting cache. [2026-11-23] Guarded against fake green 0.0% FC badges and fixed double $$ typo in mobile store cards. [2026-12-02] Eliminado el bucle secuencial de hasta 14 recálculos multi-día contra `/api/inventory/food-cost?storeId=all` (protección Supabase `ci_small` / `server-db-protection.md`): rangos multi-día leen exclusivamente caché precalculada.
  */
 'use client'
 
@@ -1224,9 +1224,9 @@ function SalesPageContent() {
                                 </button>
                             </div>
 
-                            {/* Store Filter (Clean alphabetical A–Z) */}
+                            {/* Store Filter (Clean alphabetical A–Z; full width on narrow mobile to prevent truncation) */}
                             {storeList.length > 0 && (
-                                <div className="relative min-w-0 flex-1 sm:flex-none basis-[165px] sm:basis-auto">
+                                <div className="relative min-w-0 w-full sm:w-auto sm:flex-none">
                                     <select
                                         value={selectedStore}
                                         onChange={(e) => setSelectedStore(e.target.value)}
@@ -1277,7 +1277,7 @@ function SalesPageContent() {
                                     { value: '0', label: t('sales.day_filter.sunday') },
                                 ]
                                 return (
-                                    <div className="relative min-w-0 flex-1 sm:flex-none basis-[145px] sm:basis-auto">
+                                    <div className="relative min-w-0 w-full sm:w-auto sm:flex-none">
                                         <select
                                             value={dayOfWeekFilter === null ? 'all' : String(dayOfWeekFilter)}
                                             onChange={(e) => setDayOfWeekFilter(e.target.value === 'all' ? null : Number(e.target.value))}
@@ -1360,7 +1360,7 @@ function SalesPageContent() {
 
                             <div className="flex-1 hidden lg:block" />
 
-                            {/* Collapsible AI Forecast v3.1 Pill Toggle (zero clutter above title!) */}
+                            {/* Collapsible Intelligence v3.1 Pill Toggle (zero clutter above title!) */}
                             {hasProjectionMeta && (
                                 <button
                                     type="button"
