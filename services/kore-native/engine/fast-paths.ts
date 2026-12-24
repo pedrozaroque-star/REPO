@@ -60,6 +60,7 @@ export interface FastPathsCtx {
   lastAddedAtMs: number
   lastTurnAddedLineIds: Set<string>
   lastTurnAddedAtMs: number
+  lastFailedTurnAtMs: number
   activeSplitOrderIndex: 1 | 2 | 3 | 4 | null
   activeSubOrder: 1 | 2 | 3 | 4
   autoDefaultRegular: boolean
@@ -557,20 +558,33 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
           .replace(/\s+/g, ' ')
           .trim()
         if (!residue) {
-          // Fix Orden #816 (v1.5.5): si en el turno INMEDIATO anterior se agregaron >=2 piezas de este mismo platillo
-          // (ej. "2 mulitas regulares de asada") y el cliente corrige al instante sin conector aditivo con cantidad menor ("una mulita"),
-          // ajustar la cantidad existente en 0 ms (2 -> 1) en vez de abrir un pedido nuevo y sumar 3!
+          // Fix Orden #816 (v1.5.5) + Orden #679 (v1.6.8): si recientemente se agregó este mismo platillo y el cliente
+          // corrige cantidad sin conector aditivo ("una mulita" 2->1, o "cinco tacos" tras fallo "dos cinco" 4->5),
+          // ajustar la línea existente preservando carne y notas en vez de abrir otra línea y sumar 4+5=9!
           const isAdditiveBareDish =
             /^(?:y|and|plus)\s+/i.test(norm) || /\b(?:tambien|also)\b/i.test(norm) || ADDITIVE_QTY_CUE_RE.test(norm)
           const hasExplicitNumInBare = /\b(?:\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(norm)
-          if (!isAdditiveBareDish && hasExplicitNumInBare && ctx.lastTurnAddedLineIds.size > 0 && Date.now() - ctx.lastTurnAddedAtMs <= 30_000) {
-            const matchingRecentDishLines = ctx.order.lines.filter(
-              (l) =>
-                ctx.lastTurnAddedLineIds.has(l.lineId) &&
+          const nowMs = Date.now()
+          const hasRecentTurnLines = ctx.lastTurnAddedLineIds.size > 0 && nowMs - ctx.lastTurnAddedAtMs <= 30_000
+          const hasRecentFallbackLine = Boolean(ctx.lastAddedLineId && nowMs - ctx.lastAddedAtMs <= 30_000)
+          const recentFailedTurn = ctx.lastFailedTurnAtMs > 0 && nowMs - ctx.lastFailedTurnAtMs <= 15_000
+          const explicitQtyCorrectionCue =
+            /\b(?:no|mejor|son|nomas|no\s+mas|solo|solamente|only|actually|make\s+it|cambiar)\b/i.test(norm)
+          if (!isAdditiveBareDish && hasExplicitNumInBare && (hasRecentTurnLines || hasRecentFallbackLine)) {
+            const matchingRecentDishLines = ctx.order.lines.filter((l) => {
+              const isRecentLine = hasRecentTurnLines
+                ? ctx.lastTurnAddedLineIds.has(l.lineId)
+                : l.lineId === ctx.lastAddedLineId
+              const qtyMatch =
+                l.quantity > qty ||
+                (qty > l.quantity && qty <= l.quantity + 3 && (recentFailedTurn || explicitQtyCorrectionCue))
+              return (
+                isRecentLine &&
                 (l.subOrder ?? 1) === (ctx.activeSubOrder ?? 1) &&
                 bareDish.re.test(l.name) &&
-                l.quantity > qty
-            )
+                qtyMatch
+              )
+            })
             if (matchingRecentDishLines.length === 1) {
               const fixLine = matchingRecentDishLines[0]
               const updOut = applyKoreTool(
@@ -584,7 +598,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
                 ctx.order = updOut.state
                 ctx.hadCorrectionOrEditInSession = true
                 ctx.lastAddedAtMs = Date.now()
-                toolsExecuted.push(`update_item:fast_downward_qty(${fixLine.lineId}:${fixLine.quantity}->${qty}x ${fixLine.name})`)
+                toolsExecuted.push(`update_item:fast_qty_fix(${fixLine.lineId}:${fixLine.quantity}->${qty}x ${fixLine.name})`)
                 const updLine = ctx.order.lines.find((l) => l.lineId === fixLine.lineId)
                 const spoken = formatKoreSpokenOrderReadback(
                   { ...ctx.order, lines: updLine ? [updLine] : [] },
@@ -592,8 +606,8 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
                 ).itemsReadback
                 const reply =
                   ctx.lang === 'en'
-                    ? `Sorry about that, I updated it to ${spoken}. ${ctx.nextTailPrompt()}`
-                    : `Disculpe, lo ajusté a ${spoken}. ${ctx.nextTailPrompt()}`
+                    ? `Got it, I updated that to ${spoken}. ${ctx.nextTailPrompt()}`
+                    : `Muy bien, lo ajusté a ${spoken}. ${ctx.nextTailPrompt()}`
                 return { reply }
               }
             }

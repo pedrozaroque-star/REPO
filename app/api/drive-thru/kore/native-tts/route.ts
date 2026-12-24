@@ -24,7 +24,9 @@ import {
   DEFAULT_KORE_SPEECH_RATE,
   TTS_FALLBACK_MODEL,
   TTS_PRIMARY_MODEL,
+  parseWavToPcm24k,
   timeStretchWsolaPcm24k,
+  trimTrailingSilencePcm24k,
 } from '@/services/kore-native/engine/voice-synth'
 
 export const dynamic = 'force-dynamic'
@@ -111,7 +113,16 @@ async function synthesizePcm24k(text: string, lang: 'es' | 'en', apiKey: string)
           }
         }
       }
-      if (chunks.length > 0) return Buffer.concat(chunks)
+      if (chunks.length > 0) {
+        const joined = Buffer.concat(chunks)
+        // gemini-3.8-flash-tts devuelve audio/wav con chunk C2PA/SynthID al final: extraer SOLO el chunk `data` válido
+        // para jamás reproducir la metadata como estallido de ruido 0.9999 al terminar la frase!
+        if (joined.length >= 44 && joined.subarray(0, 4).toString('ascii') === 'RIFF') {
+          const parsedPcm = parseWavToPcm24k(joined)
+          if (parsedPcm.length > 0) return trimTrailingSilencePcm24k(parsedPcm)
+        }
+        return trimTrailingSilencePcm24k(joined)
+      }
       lastErr = `${model} sin datos de audio`
     } catch (err: unknown) {
       lastErr = `${model}: ${err instanceof Error ? err.message : String(err)}`

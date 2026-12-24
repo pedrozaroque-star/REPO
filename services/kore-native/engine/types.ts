@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.7'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.8'
 
 export interface KoreOrderBrainSnapshot {
   order: KoreOrderState
@@ -40,6 +40,9 @@ export interface KoreOrderBrainSnapshot {
   splitOrdersRequested: boolean
   hadCorrectionOrEditInSession: boolean
   hadConfusionOrRepeatInSession: boolean
+  explicitLangLock?: boolean
+  sessionErrorOrCorrectionCount?: number
+  lastFailedTurnAtMs?: number
   sessionStartedAt: string | null
 }
 

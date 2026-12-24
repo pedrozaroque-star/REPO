@@ -119,7 +119,7 @@ export const DISH_OR_DRINK_NOUN_RE =
   /\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|plates?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|pinas?|cocas?|cokes?|sprites?|fantas?|lemonades?|iced\s*teas?|teas?|aguas?|waters?|sodas?|drinks?|champurrados?|caf[eé]s?|cafes?|coffees?|flans?|cheesecakes?|chips|fries|otro|otra|another|more|m[aá]s)\b/i
 
 export const MODIFIER_FOLLOWUP_SIGNAL_RE =
-  /\b(?:salsa|sauce|onions?|cebollas?|cebollitas?|cilantro|crema|sour\s*cream|cheese|queso|guacamole|guac|aguacate|avocado|inside|adentro|on\s+the\s+side|aparte|side|limes?|limon(?:es)?|jalape[ñn]os?|carrots?|zanahorias?|chiles?|tomate|tomato|lechuga|lettuce|mayo|mayonesa|hielo|ice|dorad[ao]s?|grill(?:ed)?|toast(?:ed)?|preparad[oa]s?|sin\s+grasa|no\s+grasa|extra\s+carne|doble\s+carne|double\s+meat|frijol(?:es)?\s+de\s+(?:la\s+)?olla|sin\s+\w+|no\s+\w+|without\s+\w+|extra\s+\w+)\b/i
+  /\b(?:salsa|sauce|onions?|cebollas?|cebollitas?|cilantro|crema|sour\s*cream|cheese|queso|guacamole|guac|aguacate|avocado|inside|adentro|on\s+the\s+side|aparte|al\s+lado|a\s+un\s+lado|por\s+separado|side|limes?|limon(?:es)?|jalape[ñn]os?|carrots?|zanahorias?|chiles?|tomate|tomato|lechuga|lettuce|mayo|mayonesa|hielo|ice|dorad[ao]s?|grill(?:ed)?|toast(?:ed)?|preparad[oa]s?|sin\s+grasa|no\s+grasa|extra\s+carne|doble\s+carne|double\s+meat|frijol(?:es)?\s+de\s+(?:la\s+)?olla|sin\s+\w+|no\s+\w+|without\s+\w+|extra\s+\w+)\b/i
 
 /** Detecta turnos que SOLO agregan/ajustan modificadores al último platillo (ej. "onions and cilantro inside, please.", "avocado.", "y cebolla asada"). */
 export function isModifierOnlyTurn(customerText: string): boolean {
@@ -221,9 +221,9 @@ export function normalizeTacoPlateItemArgs(args: Record<string, unknown>, custom
 
   const sources = [normalizeKoreText(raw)]
   if (customerText) {
-    // Extraer solo la cláusula cercana a "taco plate" del turno del cliente (ej. "chicken taco plate" o "taco plate de asada")
+    // Extraer solo la cláusula cercana a "taco plate" del turno del cliente (ej. "chicken taco plate", "taco plate de asada" o "taco plate asada", #587)
     const clauseMatch =
-      /(?:[a-z]+\s+){0,2}taco\s+plates?(?:\s+(?:de|with|of)\s+[a-z]+(?:\s+[a-z]+)?)?/i.exec(
+      /(?:[a-z]+\s+){0,2}taco\s+plates?(?:\s+(?:de|with|of)\s+|\s+)?(?:[a-z]+(?:\s+[a-z]+)?)?/i.exec(
         normalizeKoreText(customerText)
       )
     if (clauseMatch) sources.push(clauseMatch[0])

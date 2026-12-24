@@ -38,7 +38,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import type { KoreLaneNum, KoreLang } from './types'
 
 export const PREWARMED_CLIPS: Record<string, string> = {
-  greeting: 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?',
+  greeting_v2: 'Bienvenido a Tacos Gavilan. What can I get started for you?',
   ask_tier_es: '¿Lo prefiere Regular o Super?',
   ask_tier_en: 'Would you like that Regular or Super?',
   ask_meat_es: 'Claro, ¿de qué carne le gustaría?',
@@ -98,7 +98,7 @@ export const PREWARMED_CLIPS: Record<string, string> = {
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
-  greeting: 'es',
+  greeting_v2: 'es',
   ask_tier_es: 'es',
   ask_tier_en: 'en',
   ask_meat_es: 'es',
@@ -369,7 +369,29 @@ export function isVerifiedFemalePitch(
   strictLite = false
 ): { ok: boolean; analysis: VocalPitchAnalysis } {
   const analysis = estimateVocalPitchF0(pcmOrWav, sampleRate)
-  if (analysis.voicedFrames < 8) return { ok: true, analysis }
+  if (analysis.voicedFrames < 8) {
+    // Fix v1.6.8: jamás aprobar ni cachear PCM mudo/silencioso (>= 0.33 s con RMS casi cero) como si fuera voz válida.
+    const isWav =
+      pcmOrWav.length > 44 &&
+      pcmOrWav.toString('ascii', 0, 4) === 'RIFF' &&
+      pcmOrWav.toString('ascii', 8, 12) === 'WAVE'
+    const startOff = isWav ? 44 : 0
+    const pcmLen = pcmOrWav.length - startOff
+    if (pcmLen >= 16_000) {
+      let sumSq = 0
+      let count = 0
+      for (let i = startOff; i + 1 < pcmOrWav.length; i += 4) {
+        const s = pcmOrWav.readInt16LE(i) / 32768
+        sumSq += s * s
+        count++
+      }
+      const rms = count > 0 ? Math.sqrt(sumSq / count) : 0
+      if (rms < 0.004) {
+        return { ok: false, analysis }
+      }
+    }
+    return { ok: true, analysis }
+  }
   const ok = strictLite
     ? analysis.medianHz >= 172 && analysis.p25Hz >= 145 && analysis.lowMaleRatio < 0.16
     : analysis.medianHz >= MIN_FEMALE_PITCH_HZ && analysis.p25Hz >= 120 && analysis.lowMaleRatio < 0.36
@@ -971,8 +993,10 @@ export class KoreVoiceSynth {
     fs.mkdirSync(this.vaultLangDir('en'), { recursive: true })
 
     const candidateGreetingPaths = [
-      this.opts.officialGreetingWavPath,
-      path.join(this.opts.cacheDir, 'greeting-official.wav'),
+      this.opts.officialGreetingWavPath && /v2/i.test(this.opts.officialGreetingWavPath)
+        ? this.opts.officialGreetingWavPath
+        : undefined,
+      path.join(this.opts.cacheDir, 'greeting-official-v2.wav'),
     ].filter((p): p is string => Boolean(p && p.trim()))
 
     for (const wavPath of candidateGreetingPaths) {
@@ -981,7 +1005,7 @@ export class KoreVoiceSynth {
           const wav = fs.readFileSync(wavPath)
           const pcm = parseWavToPcm24k(wav)
           if (pcm.length >= MIN_VALID_CLIP_BYTES) {
-            this.ramClips.set('greeting', pcm)
+            this.ramClips.set('greeting_v2', pcm)
             this.opts.onLog?.(`${this.laneTag} Loaded official greeting WAV '${path.basename(wavPath)}' (${pcm.length} B PCM24k)`)
             break
           }
@@ -1629,6 +1653,7 @@ export class KoreVoiceSynth {
       const decoder = new TextDecoder()
       let sseBuf = ''
       let isFirstChunk = true
+      let wavDataRemainingBytes: number | null = null
       let carryByte: Buffer | null = null
       let hasVerifiedFemale = false
       let pendingChunks: Buffer[] = []
@@ -1690,9 +1715,37 @@ export class KoreVoiceSynth {
             clearTimeout(ttfaTimer)
             ttfaTimer = null
           }
-          if (raw.length >= 44 && raw.subarray(0, 4).toString('ascii') === 'RIFF') {
-            raw = raw.subarray(44)
+          if (raw.length >= 44 && raw.subarray(0, 4).toString('ascii') === 'RIFF' && raw.subarray(8, 12).toString('ascii') === 'WAVE') {
+            let off = 12
+            let stripped = false
+            while (off + 8 <= raw.length) {
+              const id = raw.subarray(off, off + 4).toString('ascii')
+              const sz = raw.readUInt32LE(off + 4)
+              if (id === 'data') {
+                if (sz > 0 && sz < 0x10000000) wavDataRemainingBytes = sz
+                raw = raw.subarray(off + 8)
+                stripped = true
+                break
+              }
+              const adv = 8 + sz + (sz % 2)
+              if (adv <= 0 || off + adv <= off) break
+              off += adv
+            }
+            if (!stripped) raw = raw.subarray(44)
           }
+        }
+        // Defensa contra chunks C2PA/SynthID al final de stream WAV (evita estallido de ruido 0.9999)
+        if (wavDataRemainingBytes !== null) {
+          if (wavDataRemainingBytes <= 0) return true
+          if (raw.length > wavDataRemainingBytes) raw = raw.subarray(0, wavDataRemainingBytes)
+          wavDataRemainingBytes -= raw.length
+        }
+        const metaIdx = raw.indexOf('trainedAlgorithmicMedia')
+        if (metaIdx >= 0) {
+          const jumbIdx = raw.indexOf('jumb')
+          const cutAt = jumbIdx >= 0 && jumbIdx < metaIdx ? jumbIdx : Math.max(0, metaIdx - 64)
+          if (cutAt <= 0) return true
+          raw = raw.subarray(0, cutAt)
         }
         if (carryByte) {
           raw = Buffer.concat([carryByte, raw])

@@ -1580,18 +1580,19 @@ export class KoreLaneRunner {
     // Pre-generar utteranceId ANTES de markSpeakingStarted (elimina ventana activeUtteranceId === null)
     const greetUttId = this.nextUtteranceId('greet')
     this.markSpeakingStarted(greetUttId)
+    const greetingText = 'Bienvenido a Tacos Gavilan. What can I get started for you?'
     this.brain.history.push({
       id: `k-greet-${Date.now()}`,
       role: 'kore',
-      text: 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?',
+      text: greetingText,
       final: true,
       at: new Date().toISOString(),
       lang: 'es',
     })
     this.emitSnapshot('live')
     try {
-      const sp = await this.voice.speak(this.lane, 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?', {
-        clipKey: 'greeting',
+      const sp = await this.voice.speak(this.lane, greetingText, {
+        clipKey: 'greeting_v2',
         utteranceId: greetUttId,
         lang: 'es',
       })

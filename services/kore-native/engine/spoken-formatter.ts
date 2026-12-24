@@ -205,6 +205,14 @@ export function sanitizeKoreSpokenReply(
       /\b(?:con|with)\s+Solo\s+carne\s*\(plain\)/gi,
       lang === 'en' ? 'plain' : 'solo carne'
     )
+    .replace(
+      /\b(?:con|with)\s+Sin\s+condimentos\s*\(plain\)/gi,
+      lang === 'en' ? 'plain' : 'sin condimentos'
+    )
+    .replace(
+      /\b(?:con|with)\s+Plain\b/gi,
+      lang === 'en' ? 'plain' : 'sin condimentos'
+    )
 
   return text
     .replace(/\bcon\s+con\b/gi, 'con')
@@ -228,6 +236,7 @@ export function buildConsolidatedConfirmScriptPure(params: {
   turnStartLineIds: Set<string>
   hadCorrectionOrEditInSession: boolean
   hadConfusionOrRepeatInSession: boolean
+  sessionErrorOrCorrectionCount?: number
   activeSplitOrderIndex: 1 | 2 | 3 | 4 | null
 }): { order: KoreOrderState; script: string } {
   const order = consolidateIdenticalOrderLines(params.order)
@@ -256,6 +265,7 @@ export function buildConsolidatedConfirmScriptPure(params: {
     !hasModsOrNotes &&
     !params.hadCorrectionOrEditInSession &&
     !params.hadConfusionOrRepeatInSession &&
+    (params.sessionErrorOrCorrectionCount ?? 0) < 2 &&
     !hasMultiSubOrders
 
   if (canUseFastSendoff) {

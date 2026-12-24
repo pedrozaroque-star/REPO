@@ -16,7 +16,7 @@
 
 import type { KoreMenuItem } from '../../../lib/drive-thru-kore-order'
 
-/** Lista base curada (94 términos reales + hasta 6 desayunos vivos = 100/100) calibrada con 4,387 audios HME de #6 LA Central. */
+/** Lista base curada (100/100 términos reales óptimos) calibrada con audios HME de #6 LA Central. */
 export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'Tacos Gavilan',
   // Proteínas oficiales (8 carnes + milanesa + desayuno; cero Tripa)
@@ -36,6 +36,7 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   // Números críticos en bocina exterior ("dos" vs "200", "four" vs "for", "two" vs "to")
   'dos',
   'tres',
+  'cinco',
   'two',
   'four',
   // Platillos principales (énfasis en homófonos HME, sin carne y desayunos)
@@ -55,9 +56,9 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'Super Quesadilla',
   'quesadilla de queso',
   'solo queso',
-  'mulitas',
+  'mulita',
   'Super Mulita',
-  'sopes',
+  'sope',
   'tortas',
   'Torta Cubana',
   'torta de milanesa',
@@ -77,7 +78,6 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'Lemonade',
   'Iced Tea',
   'flan',
-  'flanes',
   'cheesecake',
   // Modificadores, hielo (#1 nota real), salsas y acompañamientos
   'frijoles de la olla',

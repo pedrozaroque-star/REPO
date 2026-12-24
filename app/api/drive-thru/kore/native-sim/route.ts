@@ -33,6 +33,7 @@ import {
 } from '@/services/kore-native/engine/order-brain'
 import type { KoreLang } from '@/services/kore-native/engine/types'
 import { computeKoreTotals } from '@/lib/drive-thru-kore-order'
+import { KORE_BILINGUAL_GREETING } from '@/lib/drive-thru-kore'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -152,10 +153,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         brain.resetForNewCar(now)
         brain.lang = reqLang
         brain.langLocked = false
-        const greeting =
-          body.lang === 'en'
-            ? 'Welcome to Tacos Gavilan! How can I help you today?'
-            : 'Welcome to Tacos Gavilan, ¿cómo te puedo ayudar?'
+        const greeting = KORE_BILINGUAL_GREETING
         brain.history.push({
           id: `kore-greet-${now.getTime()}`,
           role: 'kore',
