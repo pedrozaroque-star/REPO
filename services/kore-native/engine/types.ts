@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.11'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.12'
 
 export interface KoreOrderBrainSnapshot {
   order: KoreOrderState
@@ -29,6 +29,7 @@ export interface KoreOrderBrainSnapshot {
   sessionMeatTierByFamily: Array<['burrito' | 'quesadilla' | 'mulita', 'regular' | 'super']>
   askedDrinkPrompt: boolean
   askedDessertPrompt?: boolean
+  askedCondimentsPrompt?: boolean
   consecutiveFailureTurns: number
   lastAddedLineId: string | null
   lastAddedAtMs: number
