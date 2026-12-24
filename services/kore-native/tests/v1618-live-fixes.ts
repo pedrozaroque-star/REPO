@@ -30,7 +30,7 @@ if (fs.existsSync(envPath)) {
 }
 
 async function main(): Promise<void> {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.18')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(1[89]|[2-9]\d)$/)
   const phrase = 'No, eso es todo, gracias.'
   const exempt = DONE_PHRASE_RE.test(phrase) || THANKS_ONLY_RE.test(phrase) || BARE_NO_DRINK_REPLY_RE.test(phrase)
   assert.equal(exempt, true, `"${phrase}" debe quedar exenta en Dual-ear`)

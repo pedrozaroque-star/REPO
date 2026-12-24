@@ -1,6 +1,6 @@
 /**
  * @module components/drive-thru/KoreNativeSimulatorPanel
- * @description Panel del Simulador Web conectado **100 % al motor real `TEG-KoreNative v1.6.18`** (`KoreOrderBrain`
+ * @description Panel del Simulador Web conectado **100 % al motor real `TEG-KoreNative v1.6.19`** (`KoreOrderBrain`
  *   vía `/api/drive-thru/kore/native-sim` + voz verbatim `Kore 1.16×` vía `/api/drive-thru/kore/native-tts`).
  *   Permite probar exactamente lo mismo que corre en el Mini PC de `#6 LA Central`, con micrófono (Web Speech API)
  *   o texto directo, ticket en vivo (`KoreLiveTicket`), telemetría `FAST-PATH / LLM` y guardado real en
@@ -11,7 +11,7 @@
  * - Cumple `ui-design-native-teg.md` (diseño claro nativo SM TEG + `dark:*`), `mandatory-surprise-loader.md`
  *   (`<SurpriseLoader size="sm" />` en carga de datos; `Loader2` compacto solo dentro de botones) y protocolo i18n ES/EN.
  * - Barge-in instantáneo: al enviar un nuevo turno o activar el micrófono, se detiene de inmediato el audio anterior.
- * - Guarda sesiones con `model: 'kore-native-v1.6.18'` y `order.engineVersion` real en `dt_kore_sim_sessions`.
+ * - Guarda sesiones con `model: 'kore-native-v1.6.19'` y `order.engineVersion` real en `dt_kore_sim_sessions`.
  *
  * @dataFlow
  * - `POST /api/drive-thru/kore/native-sim` (`start` / `turn`) <-> `snapshot` en estado React <->
@@ -96,7 +96,7 @@ export default function KoreNativeSimulatorPanel({
 }: KoreNativeSimulatorPanelProps) {
   const { t, language } = useLanguage()
   const [phase, setPhase] = useState<'idle' | 'starting' | 'live' | 'confirmed'>('idle')
-  const [engineVersion, setEngineVersion] = useState('1.6.18')
+  const [engineVersion, setEngineVersion] = useState('1.6.19')
   const [simLang, setSimLang] = useState<'es' | 'en'>(language === 'en' ? 'en' : 'es')
   const [voiceEnabled, setVoiceEnabled] = useState(true)
   const [isSpeaking, setIsSpeaking] = useState(false)
@@ -240,7 +240,7 @@ export default function KoreNativeSimulatorPanel({
         throw new Error(data.error || t('drive_thru.kore_native_sim_error_generic'))
       }
       snapshotRef.current = data.snapshot
-      setEngineVersion(data.engineVersion || '1.6.18')
+      setEngineVersion(data.engineVersion || '1.6.19')
       setOrder(data.order)
       setTotals(data.totals)
       setStoreMeta(data.store)
@@ -250,7 +250,7 @@ export default function KoreNativeSimulatorPanel({
           id: `sys-start-${Date.now()}`,
           role: 'system',
           text: t('drive_thru.kore_native_sim_connected_badge', {
-            version: data.engineVersion || '1.6.18',
+            version: data.engineVersion || '1.6.19',
             items: String(data.store?.menuCount ?? 0),
           }),
           at: new Date().toISOString(),
@@ -306,7 +306,7 @@ export default function KoreNativeSimulatorPanel({
           throw new Error(data.error || t('drive_thru.kore_native_sim_error_generic'))
         }
         snapshotRef.current = data.snapshot
-        setEngineVersion(data.engineVersion || '1.6.18')
+        setEngineVersion(data.engineVersion || '1.6.19')
         setOrder(data.order)
         setTotals(data.totals)
         if (data.store) setStoreMeta(data.store)

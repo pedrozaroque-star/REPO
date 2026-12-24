@@ -5161,7 +5161,7 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           pushUnique(prepTrailingParts, lang === 'en' ? 'plain' : 'solo carne')
           continue
         }
-        if (/^(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|separad[oa]s?|on\s+(?:the\s+)?side)$/i.test(segNormForCleanup)) {
+        if (/^(?:extra|aparte|al\s+lado|a\s+un\s+lado|por\s+separado|separad[oa]s?|on\s+(?:the\s+)?side)$/i.test(segNormForCleanup)) {
           const placeLbl = lang === 'en' ? 'on the side' : 'aparte'
           if (withParts.length > 0) {
             const lastIdx = withParts.length - 1

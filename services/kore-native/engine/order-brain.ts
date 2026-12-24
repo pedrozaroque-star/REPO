@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.19` (2026-12-24): permite cierre directo con `"Así está bien"` / `"No, está bien así"` / `"that'll do"` (`#2e821f8a`, `#af0f6419`), bloquea `register_driver_pickup` en órdenes de comida sin señal real de delivery (`Tá Bien`), evita auto-agregar `Mulita` al corregir `pending` a `Burrito` (`#58ef79f5`), refuerza guardia anti-mentira (`both super`, `torta de huevo con queso`, `cebolla adentro` — `#0bdd7fe3`, `#cc797061`), limpia frases contradictorias con `¿Lo prefiere Regular o Super?`, localiza `EXTRA` -> `"aparte"` (`#a5011436`) y bloquea saltos accidentales ES->EN del LLM.
  * - `v1.6.18` (2026-12-24): exime cierres conocidos (`"No, eso es todo, gracias."`) en `Dual-ear` (`#634fcd2c`), rescata `"inside the frijoles"`/`"un side de frijoles"` -> `Frijol de la Olla (Cortesía)` `$0.00` sin poner nota `"Inside"` huérfana (`#4d615bd0`), rescata `"vana"` -> `Torta Cubana` (`#687d44cc`), y evita cobrar `Tortilla de Maiz` (`$1.59`) cuando piden tacos con `"una sola tortilla"` / `"con una tortilla"`.
  * - `v1.6.17` (2026-12-24): bloquea número suelto sin platillo (`"cuatro"` -> `+$9.16`, `#a10f2696`), habilita cortesías `frijol`/`salsa` a media orden (`frijol` singular -> `Frijol de la Olla (Cortesía)` `$0.00`), guardia global anti-mentira de frijol, `"Solamente, eso está bien."` fast-path y bóveda SSD `15,000` clips.
  * - `v1.6.16` (2026-12-24): fast-path y clip RAM para `champurrado to-go` / `¿tienen el champurrado to go?` preservando español; combinado con `BargeInDetector` (`off|shadow|live`) y rescate `Dual-ear` post-Kore (`600 ms` pre-roll + `flatGain 3.5x`).
@@ -2632,7 +2633,18 @@ export class KoreOrderBrain {
       const switchedToNewItem =
         EXTRA_DISH_ONLY_RE.test(customerText) &&
         (!mentionsSamePendingFamily || mentionsDifferentMeat || explicitNewItemCue)
-      if (!mentionsTierChoice && (DONE_PHRASE_RE.test(customerText) || switchedToNewItem)) {
+      const hasAdditiveConnector = /\b(?:y|and|also|tambi[eé]n|adem[aá]s|plus)\b/i.test(norm)
+      const isPendingDishCorrection =
+        switchedToNewItem &&
+        !mentionsSamePendingFamily &&
+        !explicitNewItemCue &&
+        !hasAdditiveConnector &&
+        !ANY_DRINK_LINE_RE.test(norm) &&
+        (pendingMeats.length === 0 || turnMeats.length === 0 || turnMeats.some((m) => pendingMeats.includes(m)))
+      if (!mentionsTierChoice && isPendingDishCorrection) {
+        toolsExecuted.push(`pending:tier_replaced_by_correction(${this.pending.rawDishName})`)
+        this.pending = null
+      } else if (!mentionsTierChoice && (DONE_PHRASE_RE.test(customerText) || switchedToNewItem)) {
         const autoRes = this.autoResolvePendingTierAsRegular(toolsExecuted)
         if (autoRes) {
           const addedLine = this.order.lines[this.order.lines.length - 1]
@@ -3934,7 +3946,16 @@ export class KoreOrderBrain {
     // sincronizar `this.lang` cuando la propia respuesta usa >4 palabras exclusivas de EN (ej. "What kind of meat would you like...").
     // Fix v1.5.9: respetar langLocked estrictamente — ninguna frase alucinada del LLM puede romper un bloqueo explícito de idioma!
     if (!this.langLocked && (parsed.lang === 'en' || parsed.lang === 'es')) {
-      this.lang = parsed.lang
+      const turnLooksSpanish =
+        /[¿¡ñáéíóú]|\b(?:quiero|quieres|quisiera|me\s+da|me\s+das|por\s+favor|gracias|buenas|hola|plato|torta|frijol(?:es)?|cebolla|sin|con|pero|todo|eso)\b/i.test(
+          customerText
+        ) &&
+        !/\b(?:can\s+i|could\s+i|i\s+want|i'?d\s+like|give\s+me|let\s+me|please|thank\s+you|hello|hi|would\s+you)\b/i.test(
+          customerText
+        )
+      if (!(this.lang === 'es' && parsed.lang === 'en' && turnLooksSpanish)) {
+        this.lang = parsed.lang
+      }
     }
 
     const opts = this.buildToolOpts(customerText)
@@ -4237,6 +4258,16 @@ export class KoreOrderBrain {
 
       // Normalización defensiva de register_driver_pickup v1.4.5 (rescatar nombres sueltos "Fiona"/"a Fiona" y turnos previos del historial — 01:47 AM!)
       if (toolName === 'register_driver_pickup') {
+        const driverSignalRe =
+          /\b(?:doordash|door\s*dash|uber\s*eats?|grubhub|grub\s*hub|postmates|caviar|delivery|pick\s*up|pickup|recog(?:er|iendo)|repartidor|driver|orden\s+(?:de\s+)?(?:app|entrega|delivery|para)|order\s+for)\b/i
+        const hasRealDriverSignal =
+          this.order.sessionKind === 'driver_pickup' ||
+          driverSignalRe.test(customerText) ||
+          this.history.some((h) => h.role === 'customer' && driverSignalRe.test(h.text))
+        if (this.order.lines.length > 0 && !hasRealDriverSignal) {
+          toolsExecuted.push('register_driver_pickup:blocked_food_order_no_signal')
+          continue
+        }
         const existingOrders = Array.isArray(args.orders)
           ? (args.orders as Record<string, unknown>[]).filter(
               (o) => o && (String(o.customer_name || o.customerName || '').trim() || String(o.order_code || o.orderCode || '').trim())
@@ -5444,6 +5475,16 @@ export class KoreOrderBrain {
       }
     }
 
+    // v1.6.19 (#58ef79f5): jamás confirmar "burrito regular" y re-preguntar "¿Regular o Super?" en la misma frase.
+    if (
+      this.pending?.kind === 'tier' &&
+      /\b(?:anotado|perfecto|listo|con\s+gusto|got\s+it|noted|sounds\s+good)\b[^?.!]{0,60}\b(?:regular|super)\b/i.test(reply) &&
+      /(?:¿?\s*lo\s+prefiere\s+regular\s+o\s+super\s*\?|would\s+you\s+like\s+(?:that|those)\s+regular\s+or\s+super\s*\?)\s*$/i.test(reply.trim())
+    ) {
+      toolsExecuted.push('guard:stripped_contradictory_tier_ack')
+      reply = this.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?'
+    }
+
     // Guardia anti-mentira v1.6.11 (d5166671): JAMÁS permitir que el LLM confirme "one cheese mulita" u otro cambio si order.lines NO cambió o NO tiene queso!
     if (!shouldClose && !hadToolFailure && this.order.lines.length > 0 && !customerAskedQuestion) {
       const linesSig = (lines: KoreOrderState['lines']) =>
@@ -5503,7 +5544,33 @@ export class KoreOrderBrain {
         /\b(?:cheese|queso|no\s+meat|sin\s+carne|split|half|mitad|one\s+\w+\s*,?\s*one\s+\w+|una\s+\w+\s+y\s+una\s+\w+)\b/i.test(
           customerText
         )
-      if (claimsCheeseMissingInCart || claimsSideCarneMissingMeatInCart || claimsPhantomUpdate) {
+      const claimsBothSuperMismatch =
+        /\b(?:both|ambos|los\s+dos)\s+(?:super|supreme)\b/i.test(reply) &&
+        ['burrito', 'quesadilla', 'mulita'].some((fam) => {
+          const famLines = this.order.lines.filter((l) => l.name.toLowerCase().includes(fam))
+          const hasSuper = famLines.some((l) => /\bsuper\b/i.test(l.name))
+          const hasRegular = famLines.some((l) => !/\bsuper\b/i.test(l.name))
+          return hasSuper && hasRegular
+        })
+      const claimsTortaEggCheeseMismatch =
+        /\btorta\s+(?:de\s+)?huevos?\s+con\s+queso\b|\begg\s+(?:and|&|\+)\s+cheese\s+torta\b/i.test(reply) &&
+        this.order.lines.some((l) => /\btorta\b/i.test(l.name) && /\b(?:asada|pastor|pollo|jamon|salchicha|chorizo)\b/i.test(l.name)) &&
+        !this.order.lines.some((l) => /\btorta\b/i.test(l.name) && /\bhuevo|egg\b/i.test(l.name) && !/\basada|pastor|pollo|jamon|salchicha|chorizo\b/i.test(l.name))
+      const claimsOnionInsideConflict =
+        /\b(?:la\s+)?cebolla\s+(?:va\s+)?adentro\b|\bonions?\s+inside\b/i.test(reply) &&
+        this.order.lines.some((l) => {
+          const hasNoOnion = l.modifiers.some((m) => /^no\s+onions?$/i.test(m.name.trim()))
+          const hasSideOnion = /\b(?:cebolla\s+aparte|onions?\s+on\s+the\s+side)\b/i.test(l.notes || '')
+          return hasNoOnion || hasSideOnion
+        })
+      if (
+        claimsCheeseMissingInCart ||
+        claimsSideCarneMissingMeatInCart ||
+        claimsPhantomUpdate ||
+        claimsBothSuperMismatch ||
+        claimsTortaEggCheeseMismatch ||
+        claimsOnionInsideConflict
+      ) {
         const honestSpoken = formatKoreSpokenOrderReadback(this.order, { lang: this.lang, includeTotal: false }).itemsReadback
         toolsExecuted.push('guard:anti_lie_cart_readback')
         this.sessionErrorOrCorrectionCount += 1
