@@ -128,6 +128,7 @@ import {
   NUMBER_WORD_MAP,
   OOS_SYNONYMS,
   PAID_ADDON_MOD_RE,
+  stripDrinkSizeWords,
   stripRedundantCheeseModifier,
 } from './modifier-extractor'
 import { type PendingResolverCtx, tryResolvePendingFastImpl } from './pending-resolver'
@@ -316,6 +317,7 @@ export class KoreOrderBrain {
   private ackCounter = 0
   private sessionMeatTierByFamily = new Map<'burrito' | 'quesadilla' | 'mulita', 'regular' | 'super'>()
   private askedDrinkPrompt = false
+  private askedDessertPrompt = false
   private consecutiveFailureTurns = 0
   private lastAddedLineId: string | null = null
   private lastAddedAtMs = 0
@@ -425,6 +427,7 @@ export class KoreOrderBrain {
     this.ackCounter = 0
     this.sessionMeatTierByFamily.clear()
     this.askedDrinkPrompt = false
+    this.askedDessertPrompt = false
     this.consecutiveFailureTurns = 0
     this.lastAddedLineId = null
     this.lastAddedAtMs = 0
@@ -455,6 +458,7 @@ export class KoreOrderBrain {
       ackCounter: this.ackCounter,
       sessionMeatTierByFamily: Array.from(this.sessionMeatTierByFamily.entries()),
       askedDrinkPrompt: this.askedDrinkPrompt,
+      askedDessertPrompt: this.askedDessertPrompt,
       consecutiveFailureTurns: this.consecutiveFailureTurns,
       lastAddedLineId: this.lastAddedLineId,
       lastAddedAtMs: this.lastAddedAtMs,
@@ -486,6 +490,7 @@ export class KoreOrderBrain {
     this.ackCounter = Number.isFinite(snap.ackCounter) ? snap.ackCounter : 0
     this.sessionMeatTierByFamily = new Map(Array.isArray(snap.sessionMeatTierByFamily) ? snap.sessionMeatTierByFamily : [])
     this.askedDrinkPrompt = Boolean(snap.askedDrinkPrompt)
+    this.askedDessertPrompt = Boolean(snap.askedDessertPrompt)
     this.consecutiveFailureTurns = Number.isFinite(snap.consecutiveFailureTurns) ? snap.consecutiveFailureTurns : 0
     this.lastAddedLineId = snap.lastAddedLineId || null
     this.lastAddedAtMs = Number.isFinite(snap.lastAddedAtMs) ? snap.lastAddedAtMs : 0
@@ -667,13 +672,42 @@ export class KoreOrderBrain {
   }
 
   private nextTailPrompt(): string {
+    const isDessertLine = (l: KoreOrderState['lines'][number]) =>
+      /^desserts?$/i.test(String(l.category || '').trim()) || /\b(?:flan|cheesecake)\b/i.test(l.name)
     const drinkLines = this.order.lines.filter((l) => ANY_DRINK_LINE_RE.test(l.name)).length
+    const dessertLines = this.order.lines.filter(isDessertLine).length
     const foodItemCount = this.order.lines
-      .filter((l) => !ANY_DRINK_LINE_RE.test(l.name))
+      .filter((l) => !ANY_DRINK_LINE_RE.test(l.name) && !isDessertLine(l))
       .reduce((acc, l) => acc + Math.max(1, l.quantity || 1), 0)
-    if (!this.askedDrinkPrompt && !this.pending && drinkLines === 0 && foodItemCount >= 2) {
-      this.askedDrinkPrompt = true
-      return this.lang === 'en' ? 'Anything to drink?' : '¿Algo de tomar?'
+    if (!this.pending && foodItemCount >= 1) {
+      const hasAvailableDessert =
+        !this.checkOutOfStockViolation('Flan') || !this.checkOutOfStockViolation('Cheesecake')
+      const wantsDrinkPrompt = !this.askedDrinkPrompt && drinkLines === 0
+      const wantsDessertPrompt =
+        !this.askedDessertPrompt &&
+        dessertLines === 0 &&
+        hasAvailableDessert &&
+        this.sessionErrorOrCorrectionCount < 2
+
+      if (wantsDrinkPrompt && wantsDessertPrompt) {
+        this.askedDrinkPrompt = true
+        this.askedDessertPrompt = true
+        return this.lang === 'en'
+          ? 'Any drink or dessert with your order?'
+          : '¿Alguna bebida o postre para acompañar su orden?'
+      }
+      if (wantsDrinkPrompt) {
+        this.askedDrinkPrompt = true
+        return this.lang === 'en'
+          ? 'Any drink with your order?'
+          : '¿Alguna bebida para acompañar su orden?'
+      }
+      if (wantsDessertPrompt && (drinkLines > 0 || this.askedDrinkPrompt)) {
+        this.askedDessertPrompt = true
+        return this.lang === 'en'
+          ? 'Any dessert with your order?'
+          : '¿Algún postre para acompañar su orden?'
+      }
     }
     return this.lang === 'en' ? 'Anything else?' : '¿Algo más?'
   }
@@ -1296,6 +1330,9 @@ export class KoreOrderBrain {
 
     // ─── FAST-PATH #1b: Ruido externo / sirena de ambulancia ("¿Cómo?", "No te escuché", "Huh?") ───
     if (OUTSIDE_NOISE_REPEAT_RE.test(customerText)) {
+      this.hadConfusionOrRepeatInSession = true
+      this.sessionErrorOrCorrectionCount += 1
+      this.lastFailedTurnAtMs = Date.now()
       const reply =
         this.lang === 'en'
           ? 'Sorry about the outside noise — could you repeat that for me?'
@@ -1311,6 +1348,9 @@ export class KoreOrderBrain {
 
     // ─── FAST-PATH #1d: Mishear ASR aislado "borrado" (regla ec0de376 — JAMÁS borrar ítems del carrito) ───
     if (ISOLATED_BORRADO_RE.test(customerText)) {
+      this.hadConfusionOrRepeatInSession = true
+      this.sessionErrorOrCorrectionCount += 1
+      this.lastFailedTurnAtMs = Date.now()
       const reply =
         this.lang === 'en'
           ? "Sorry, I didn't quite catch that — could you repeat it for me?"
@@ -1552,7 +1592,7 @@ export class KoreOrderBrain {
       hasBulkDrinkContainer(customerText) &&
       /\b(?:champurrados?|caf[eé]\s+de\s+olla)\b/i.test(customerText) &&
       !CUSTOMER_QUESTION_RE.test(customerText) &&
-      !/\b(?:cu[aá]nt[oa]s?|vasos?|cups?|rinde|serves?|nadie|no\s+pidi[oó])\b/i.test(customerText)
+      !/\b(?:cu[aá]nt[oa]s?|vasos?|cups?|rinde|serves?|nadie|nobody|no\s+one|no\s+pidi[oó]|no\s+ped[ií]|c[oó]mo\s+(?:cu[aá]nt|es|viene)|de\s+qu[eé]\s+tama[ñn]o|alcanza\s+para|para\s+cu[aá]nt|trae\s+|viene\s+con|does\s+it|how\s+big|what\s+size)\b/i.test(customerText)
     ) {
       const isChamp = /\bchampurrados?\b/i.test(customerText)
       // Fix v1.5.9 (C12/C16): extraer cantidad real en pedidos bulk ("dos cajas de café de olla" / "dos ollas de café de olla" -> qty=2, nunca 1!)
@@ -1596,7 +1636,7 @@ export class KoreOrderBrain {
       const isBulkReplaceCue =
         Boolean(existingBulk) &&
         !/\b(?:otr[ao]s?|m[aá]s|tambi[eé]n|adem[aá]s|also|plus|another)\b/i.test(customerText) &&
-        /\b(?:no|mejor|en\s+vez|instead|c[aá]mbi\w*|quise\s+decir|era|solo|solamente|nom[aá]s|no\s+m[aá]s|nada\s+m[aá]s|quiere|son|nadie)\b/i.test(
+        /\b(?:no|mejor|en\s+vez|instead|c[aá]mbi\w*|quise\s+decir|era|solo|solamente|nom[aá]s|no\s+m[aá]s|nada\s+m[aá]s|quiere|son)\b/i.test(
           customerText
         )
       const isReplacementCue =
@@ -2355,19 +2395,34 @@ export class KoreOrderBrain {
       }
     }
 
-    // ─── FAST-PATH #4a (#1351): "No." / "No, gracias." tras "¿Algo de tomar?" significa "sin bebida", JAMÁS cerrar toda la orden! ───
+    // ─── FAST-PATH #4a (#1351 + v1.6.9 impulso bebida/postre): "No." / "No, gracias." tras oferta de bebida/postre NO cierra la orden! ───
     const lastKoreEntry = [...this.history].reverse().find((h) => h.role === 'kore')
+    const lastAskedForBoth = Boolean(
+      lastKoreEntry &&
+        /(?:¿?\s*alguna\s+bebida\s+o\s+postre\s+para\s+acompa[ñn]ar\s+su\s+orden\s*\?|any\s+drink\s+or\s+dessert\s+with\s+your\s+order\s*\?)\s*$/i.test(
+          lastKoreEntry.text.trim()
+        )
+    )
     const lastAskedForDrink = Boolean(
-      lastKoreEntry && /(?:¿?\s*algo\s+de\s+tomar\s*\?|anything\s+to\s+drink\s*\?)\s*$/i.test(lastKoreEntry.text.trim())
+      lastKoreEntry &&
+        /(?:¿?\s*algo\s+de\s+tomar\s*\?|¿?\s*alguna\s+bebida(?:\s+o\s+postre)?\s+para\s+acompa[ñn]ar\s+su\s+orden\s*\?|anything\s+to\s+drink\s*\?|any\s+drink(?:\s+or\s+dessert)?\s+with\s+your\s+order\s*\?)\s*$/i.test(
+          lastKoreEntry.text.trim()
+        )
+    )
+    const lastAskedForDessert = Boolean(
+      lastKoreEntry &&
+        /(?:¿?\s*alg[uú]n\s+postre\s+para\s+acompa[ñn]ar\s+su\s+orden\s*\?|any\s+dessert\s+with\s+your\s+order\s*\?)\s*$/i.test(
+          lastKoreEntry.text.trim()
+        )
     )
     const lastAskedClosingFollowup = Boolean(
       lastKoreEntry &&
-        /(?:¿?\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden|\s+que\s+le\s+(?:gustar[ií]a\s+ordenar|pueda\s+servir))?\s*\?|¿?\s*qu[eé]\s+m[aá]s\s+le\s+(?:gustar[ií]a\s+ordenar|puedo\s+servir)\s*\?|¿?\s*algo\s+de\s+tomar\s*\?|anything\s+else(?:\s+for\s+your\s+order|\s+i\s+can\s+get\s+for\s+you)?\s*\?|what\s+else\s+(?:can\s+i\s+get|would\s+you\s+like)(?:\s+for\s+you|\s+to\s+order)?\s*\?|anything\s+to\s+drink\s*\?)\s*$/i.test(
+        /(?:¿?\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden|\s+que\s+le\s+(?:gustar[ií]a\s+ordenar|pueda\s+servir))?\s*\?|¿?\s*qu[eé]\s+m[aá]s\s+le\s+(?:gustar[ií]a\s+ordenar|puedo\s+servir)\s*\?|¿?\s*algo\s+de\s+tomar\s*\?|¿?\s*alguna\s+bebida(?:\s+o\s+postre)?\s+para\s+acompa[ñn]ar\s+su\s+orden\s*\?|¿?\s*alg[uú]n\s+postre\s+para\s+acompa[ñn]ar\s+su\s+orden\s*\?|anything\s+else(?:\s+for\s+your\s+order|\s+i\s+can\s+get\s+for\s+you)?\s*\?|what\s+else\s+(?:can\s+i\s+get|would\s+you\s+like)(?:\s+for\s+you|\s+to\s+order)?\s*\?|anything\s+to\s+drink\s*\?|any\s+drink(?:\s+or\s+dessert)?\s+with\s+your\s+order\s*\?|any\s+dessert\s+with\s+your\s+order\s*\?)\s*$/i.test(
           lastKoreEntry.text.trim()
         )
     )
     if (
-      lastAskedForDrink &&
+      (lastAskedForDrink || lastAskedForDessert) &&
       !this.pending &&
       this.order.lines.length > 0 &&
       !DONE_PHRASE_RE.test(customerText) &&
@@ -2377,6 +2432,40 @@ export class KoreOrderBrain {
         this.lang === 'en'
           ? 'No problem, anything else for your order?'
           : 'Muy bien, ¿algo más para su orden?'
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+    if (
+      lastAskedForBoth &&
+      !this.pending &&
+      this.order.lines.length > 0 &&
+      /^(?:s[ií]|si|yes|yeah|yep|claro|sure|por\s+favor|please|ok|okay)[.!?\s]*$/i.test(customerText.trim())
+    ) {
+      const reply =
+        this.lang === 'en'
+          ? 'Sure, what drink or dessert would you like? We have flan or cheesecake.'
+          : 'Claro, ¿qué bebida o postre le gustaría? De postre tenemos flan o cheesecake.'
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+    if (
+      lastAskedForDessert &&
+      !this.pending &&
+      this.order.lines.length > 0 &&
+      /^(?:s[ií]|si|yes|yeah|yep|claro|sure|por\s+favor|please|ok|okay|uno|una|one)[.!?\s]*$/i.test(customerText.trim())
+    ) {
+      const hasFlan = !this.checkOutOfStockViolation('Flan')
+      const hasCheese = !this.checkOutOfStockViolation('Cheesecake')
+      const reply =
+        hasFlan && hasCheese
+          ? this.lang === 'en'
+            ? 'Sure, we have flan or cheesecake. Which would you like?'
+            : 'Claro, tenemos flan o cheesecake. ¿Cuál le gustaría?'
+          : hasFlan
+            ? this.lang === 'en'
+              ? 'Sure, would you like a flan?'
+              : 'Claro, ¿le gustaría un flan?'
+            : this.lang === 'en'
+              ? 'Sure, would you like a cheesecake?'
+              : 'Claro, ¿le gustaría un cheesecake?'
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
@@ -2629,12 +2718,24 @@ export class KoreOrderBrain {
       )
     }
 
-    // ─── FAST-PATH #5d (v1.5.0): Top 15 productos no-menú reales (0 ms — inmunes al filtro anti-ruido 09:32 AM) ───
+    // ─── FAST-PATH #5d (v1.5.0 + #751): Top 15 productos no-menú reales (dedup corto si ya se dijo en el turno previo) ───
     if (!this.pending && !looksMultiItemTurn) {
-      const unavailReply = matchUnavailableNonMenuFast(customerText, this.lang)
+      const isDeclineOrDone =
+        /\b(?:never\s*mind|no\s+thanks|no\s+gracias|mejor\s+no|forget\s+it|olv[ií]dalo)\b/i.test(customerText) ||
+        DONE_PHRASE_RE.test(customerText)
+      const unavailReply = isDeclineOrDone ? null : matchUnavailableNonMenuFast(customerText, this.lang)
       if (unavailReply) {
+        const prevKoreText = [...this.history].reverse().find((h) => h.role === 'kore')?.text || ''
+        const isRepeatedIcedTeaRefusal =
+          /regular\s+iced\s+tea|iced\s+tea\s+regular/i.test(unavailReply) &&
+          /regular\s+iced\s+tea|iced\s+tea\s+regular/i.test(prevKoreText)
+        const finalUnavail = isRepeatedIcedTeaRefusal
+          ? this.lang === 'en'
+            ? 'Just regular Iced Tea — anything else?'
+            : 'Solo Iced Tea regular. ¿Algo más?'
+          : unavailReply
         toolsExecuted.push('fast:unavailable_non_menu')
-        return this.finishTurn(unavailReply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        return this.finishTurn(finalUnavail, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
     }
 
@@ -2808,7 +2909,7 @@ export class KoreOrderBrain {
       case 'clarify_drink_size': {
         this.pending = {
           kind: 'drink_size',
-          rawDishName: rawItem,
+          rawDishName: stripDrinkSizeWords(rawItem),
           quantity: Number(args.quantity ?? 1),
           modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : [],
           notes: typeof args.notes === 'string' ? args.notes : '',
@@ -2835,7 +2936,11 @@ export class KoreOrderBrain {
         return this.lang === 'en' ? 'Green or red salsa?' : '¿Salsa verde o salsa roja?'
 
       case 'incomplete_order_items':
-        if (msgLower.includes('salsa')) {
+        if (
+          msgLower.includes('salsa') &&
+          !/\b(?:sin|no|without|ninguna|none)\s+(?:la\s+|any\s+)?salsas?\b/i.test(customerText) &&
+          !/\b(?:sin|no|without)\s+salsa\b/i.test(msgLower)
+        ) {
           this.pending = {
             kind: 'salsa_color',
             rawDishName: rawItem || 'Orden',
@@ -2978,11 +3083,23 @@ export class KoreOrderBrain {
         notes: typeof args.notes === 'string' ? args.notes : '',
         askedAtMs: Date.now(),
       }
+      const oneMeatMatch = /selected 1 meat \(([^)]+)\)/i.exec(errMessage || '')
+      if (oneMeatMatch) {
+        const chosen = oneMeatMatch[1].trim()
+        return this.lang === 'en'
+          ? `The Taco Plate includes 3 tacos with rice and beans. All 3 ${chosen}, or mix the other 2?`
+          : `El Taco Plate incluye 3 tacos con arroz y frijoles. ¿Los 3 de ${chosen} o los combina?`
+      }
       return this.lang === 'en'
         ? 'The Taco Plate includes 3 tacos with rice and beans. Which meats would you like for your 3 tacos?'
         : 'El Taco Plate incluye 3 tacos con arroz y frijoles. ¿De qué carne le gustaría sus 3 tacos?'
     }
-    if (lowMsg.includes('salsa')) {
+    if (
+      code !== 'invalid_modifiers' &&
+      lowMsg.includes('salsa') &&
+      !/\b(?:sin|no|without|ninguna|none)\s+(?:la\s+|any\s+)?salsas?\b/i.test(customerText) &&
+      !/\b(?:sin|no|without)\s+salsa\b|is\s+not\s+on\s+line/i.test(lowMsg)
+    ) {
       this.pending = {
         kind: 'salsa_color',
         rawDishName: rawItem,
@@ -3012,7 +3129,7 @@ export class KoreOrderBrain {
     ) {
       this.pending = {
         kind: 'drink_size',
-        rawDishName: rawItem,
+        rawDishName: stripDrinkSizeWords(rawItem),
         quantity: Number(args.quantity ?? 1),
         modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : [],
         notes: typeof args.notes === 'string' ? args.notes : '',
@@ -3075,7 +3192,7 @@ export class KoreOrderBrain {
       .join('\n')
 
     const pendingNote = this.pending
-      ? `ACLARACIÓN PENDIENTE ACTIVA: El cliente YA pidió "${this.pending.rawDishName}" (cantidad: ${this.pending.quantity}${this.pending.meat ? `, carne: ${this.pending.meat}` : ''}${this.pending.partialSelectedMeats?.length ? `, carnes ya elegidas: ${this.pending.partialSelectedMeats.map((m) => `${m.qty}x ${m.meat}`).join(', ')}` : ''}${this.pending.modifiers?.length ? `, mods previos: ${this.pending.modifiers.join(', ')}` : ''}) y solo le faltaba aclarar "${this.pending.kind}". Si el cliente responde ahora a esa aclaración (ej. "Super, sin crema y con tortilla dorada" o "No super, regular, y una horchata grande"), USA EL PLATILLO Y CARNE YA PEDIDOS ("${this.pending.rawDishName}") sin volver a preguntar la carne, e incluye TODOS los modificadores en modifiers[] y cualquier producto adicional en actions[]!`
+      ? `ACLARACIÓN PENDIENTE ACTIVA: El cliente YA pidió "${this.pending.rawDishName}" (cantidad: ${this.pending.quantity}${this.pending.meat ? `, carne: ${this.pending.meat}` : ''}${this.pending.partialSelectedMeats?.length ? `, carnes ya elegidas: ${this.pending.partialSelectedMeats.map((m) => `${m.qty}x ${m.meat}`).join(', ')}` : ''}${this.pending.modifiers?.length ? `, mods previos: ${this.pending.modifiers.join(', ')}` : ''}) y solo le faltaba aclarar "${this.pending.kind}". Si el cliente responde ahora a esa aclaración (ej. "Super, sin crema y con tortilla dorada" o "No super, regular, y una horchata grande"), USA EL PLATILLO Y CARNE YA PEDIDOS ("${this.pending.rawDishName}") sin volver a preguntar la carne, e incluye TODOS los modificadores en modifiers[] y cualquier producto adicional en actions[]! Si el cliente PIDE CAMBIAR el platillo pendiente por otro SIN decir carne (ej. "cambiar por una quesadilla"), actualiza clarify.kind="meat" y clarify.rawDishName con el NUEVO platillo!`
       : 'Sin aclaración pendiente.'
 
     const ptClock = getPacificTimeContext(this.getSessionNow())
@@ -3275,7 +3392,7 @@ export class KoreOrderBrain {
     // Guardia Orden #201: JAMÁS ejecutar remove_item sin señal explícita de quitar/cambiar/corregir/reducir en la frase del cliente
     const hasRemoveOrOverrideCue =
       explicitCancelVerbInTurn ||
-      /\b(?:no|sin|mejor|solo|solamente|nada\s+m[aá]s|only|just|instead|c[aá]mbi(?:a|ar|o|e|alo|ala|ame|amos|amelo|amela)|change|swap|switch|replace|reemplaz(?:a|ar)|make\s+it|make\s+all|make\s+them|menos|less|actually|entonces|iguales|total|scratch|take\s+off|drop|forget|skip|dije|meant)\b/i.test(
+      /\b(?:no|sin|mejor|solo|solamente|nada\s+m[aá]s|nadie|nobody|no\s+one|ningun[oa]|no\s+pidi[oó]|no\s+ped[ií]|only|just|instead|c[aá]mbi(?:a|ar|o|e|alo|ala|ame|amos|amelo|amela)|change|swap|switch|replace|reemplaz(?:a|ar)|make\s+it|make\s+all|make\s+them|menos|less|actually|entonces|iguales|total|scratch|take\s+off|drop|forget|skip|dije|meant)\b/i.test(
         customerText
       )
     if (!hasRemoveOrOverrideCue) {
@@ -3625,7 +3742,7 @@ export class KoreOrderBrain {
           if (
             /^taco\b/i.test(itemNameStr.trim()) &&
             !/^taco\s+plate\b/i.test(itemNameStr.trim()) &&
-            /\b(?:plain|(?:solo|solamente|pur[oa]|nom[aá]s|no\s+m[aá]s|nada\s+m[aá]s|(?<!\b(?:uno|una|dos|tres|cuatro|cinco|\d+|otro|otra|un\s+poco)\s+)m[aá]s)\s+(?:con\s+)?(?:(?:la|the)\s+)?(?:carne|meat)|just\s+(?:meat|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))\b/i.test(
+            /\b(?:plain|(?:(?:solo|solamente|pur[oa]|nom[aá]s|no\s+m[aá]s|nada\s+m[aá]s)\s+(?:con\s+)?|(?<!\b(?:uno|una|dos|tres|cuatro|cinco|\d+|otro|otra|un\s+poco|con|tacos?|burritos?|tortas?|sopes?|mulitas?|quesadillas?)\s+)m[aá]s\s+con\s+)(?:(?:la|the)\s+)?(?:carne|meat)|just\s+(?:meat|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))\b/i.test(
               customerText
             )
           ) {
@@ -3808,7 +3925,7 @@ export class KoreOrderBrain {
         // (ni respondió afirmativamente justo después de que Kora ofreciera postres).
         const finalItemNormForDessert = normalizeKoreText(finalItem)
         const isDessertSku =
-          /^(?:full\s+)?(?:flan|cheesecake)\b/i.test(finalItemNormForDessert)
+          /\b(?:flan|cheesecake)\b/i.test(finalItemNormForDessert)
         if (isDessertSku) {
           const prevKoreText = [...this.history].reverse().find((h) => h.role === 'kore')?.text || ''
           const koreOfferedDessert = /\b(?:flan|cheesecake|postres?|desserts?)\b/i.test(prevKoreText)
@@ -4380,9 +4497,18 @@ export class KoreOrderBrain {
 
     // Cero preguntas fantasma tras `add_item:ok` o `update_item:post_guard` (`7:23:38` "¿cebolla y cilantro y salsa?" / `#676` "¿de qué carne?"):
     // si `newlyAddedLines.length > 0 || postGuardUpdatedLineId` y `!hadToolFailure`, JAMÁS aceptar `parsed.clarify` inventados por el LLM!
-    if (parsed.clarify && parsed.clarify.kind && !this.pending && !hadToolFailure && newlyAddedLines.length === 0 && !postGuardUpdatedLineId) {
+    let swappedPendingDishInTurn = false
+    const isPendingMeatDishSwap =
+      Boolean(
+        this.pending?.kind === 'meat' &&
+          parsed.clarify?.kind === 'meat' &&
+          parsed.clarify.rawDishName &&
+          normalizeKoreText(String(parsed.clarify.rawDishName)) !== normalizeKoreText(this.pending.rawDishName || '')
+      )
+    if (parsed.clarify && parsed.clarify.kind && (!this.pending || isPendingMeatDishSwap) && !hadToolFailure && newlyAddedLines.length === 0 && !postGuardUpdatedLineId) {
       const clarifyKind = parsed.clarify.kind
       const clarifyItem = String(parsed.clarify.rawDishName || '')
+      if (isPendingMeatDishSwap) swappedPendingDishInTurn = true
 
       // Candado Opción 2: jamás crear pending 'tier' sobre platillos sin carne o sin contraparte Super
       const blockMeatlessTier =
@@ -4410,7 +4536,7 @@ export class KoreOrderBrain {
             : undefined
         this.pending = {
           kind: clarifyKind,
-          rawDishName: clarifyItem,
+          rawDishName: clarifyKind === 'drink_size' ? stripDrinkSizeWords(clarifyItem) : clarifyItem,
           quantity: rescuedClarifyQty,
           meat: parsed.clarify.meat,
           drinkSize: inferredDrinkSize,
@@ -4595,6 +4721,8 @@ export class KoreOrderBrain {
     if (
       this.pending?.kind === 'meat' &&
       !/taco\s*plate/i.test(this.pending.rawDishName || '') &&
+      !/\b(?:taco\s*plate|incluye\s+3\s+tacos|includes\s+3\s+tacos|arroz\s+y\s+frijol|rice\s+and\s+beans)\b/i.test(reply) &&
+      !swappedPendingDishInTurn &&
       !hadSuccessfulMutation &&
       !customerAskedQuestion &&
       !shouldClose &&
