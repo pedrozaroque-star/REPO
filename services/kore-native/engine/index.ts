@@ -50,6 +50,7 @@ import { stripDrinkSizeWords } from './modifier-extractor'
 import { KoreOrderBrain } from './order-brain'
 import { NEXT_SUBORDER_RE } from './sub-order-state'
 import { createTimeoutSupabaseClient, KoreTabletSync } from './tablet-sync'
+import { resolveDefaultMenuCachePath } from './menu-disk-cache'
 import { KoreNativeTranscriber } from './transcriber'
 import {
   KORE_NATIVE_ENGINE_VERSION,
@@ -2061,6 +2062,7 @@ async function main(): Promise<void> {
   // 1 solo cliente Supabase compartido con timeout de 15 s (protección ci_small)
   const sharedSupabase = createTimeoutSupabaseClient(cfg.supabaseUrl, cfg.supabaseServiceKey, 15_000)
 
+  const menuCachePath = resolveDefaultMenuCachePath(cfg.clipsCacheDir)
   const brainByLane = new Map<KoreLaneNum, KoreOrderBrain>()
   for (const ln of cfg.lanes) {
     const b = new KoreOrderBrain({
@@ -2069,6 +2071,7 @@ async function main(): Promise<void> {
       supabaseUrl: cfg.supabaseUrl,
       supabaseServiceKey: cfg.supabaseServiceKey,
       supabaseClient: sharedSupabase,
+      menuCachePath,
       onLog: log,
     })
     await b.init()

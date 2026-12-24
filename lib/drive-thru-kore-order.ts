@@ -2177,9 +2177,22 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
       return { ...empty, ambiguous: [tortMaiz, ordenHarina], wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
     }
   }
-  // P0-O18 (Corpus P0-6): Side de carne ("Side Carne Asada", "Side Asada", "Orden de Carne Asada", "Side de Pollo") -> Side Order Carne ($5.59)
+  // v1.6.14 (#1215): "pan con frijoles" / "pan con frijoles y queso" (sin "tostado" explícito) -> Pan Tostado con Fri/Que ($3.39)
   if (
-    /\b(?:side|orden|porcion)\b/.test(norm) &&
+    /\bpan(?:\s+tostado)?\b/.test(norm) &&
+    /\b(?:frijol(?:es)?|beans?|queso|cheese)\b/.test(norm) &&
+    !/\b(?:torta|burrito|quesadilla|mulita|taco|sope|nacho|huevo|egg)\b/.test(norm)
+  ) {
+    const ptFq = safeMenu.find((m) => /^pan\s+tostado\s+con\s+fri/i.test(normalizeKoreText(m.name)))
+    if (ptFq) {
+      return { ...empty, item: ptFq, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+    }
+  }
+  // P0-O18 (Corpus P0-6) + v1.6.14 (#1215): Side/Size de carne ("Side Carne Asada", "Size de pollo", "Orden de Carne Asada") -> Side Order Carne ($5.59)
+  const hasSizeAsSideMeatCue =
+    /\bsize\s+(?:de\s+|of\s+){1,2}(?:carne|asada|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/.test(norm)
+  if (
+    (/\b(?:side|orden|porcion)\b/.test(norm) || hasSizeAsSideMeatCue) &&
     !/\b(?:taco|burrito|quesadilla|mulita|torta|sope|nacho|plato|plate|tray|charola|lb|libra|pound|huevos?|rice|arroz|bean|frijol|cheese|queso|guac|cream|crema)\b/.test(
       norm
     ) &&

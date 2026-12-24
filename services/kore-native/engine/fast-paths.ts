@@ -708,5 +708,46 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       }
     }
 
+    // 6) v1.6.14 (#1215): fast-path 0 ms para "pan con frijoles" -> Pan Tostado con Fri/Que ($3.39)
+    if (
+      /\bpan(?:\s+tostado)?\b/i.test(body) &&
+      /\b(?:frijol(?:es)?|beans?|queso|cheese)\b/i.test(body) &&
+      matchedMeats.length === 0 &&
+      !/\b(?:torta|burrito|quesadilla|mulita|taco|sope|nacho|huevo|egg|arroz|rice|y\s+un|and\s+a)\b/i.test(body)
+    ) {
+      const panResidue = body
+        .replace(
+          /\b(?:pan|tostado|con|with|frijol(?:es)?|beans?|queso|cheese|y|and|un|una|a|an|por\s+favor|please)\b/gi,
+          ' '
+        )
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!panResidue) {
+        const res = tryCommitFastItem('Pan Tostado con Fri/Que', [], '', customerText)
+        if (res) return res
+      }
+    }
+
+    // 7) v1.6.14 (#1215): fast-path 0 ms para "side/size/orden de <carne>" -> Side Order Carne con carne en notes ($5.59)
+    if (
+      matchedMeats.length === 1 &&
+      /\b(?:side|size|orden|porcion)\b/i.test(body) &&
+      !/\b(?:taco|burrito|quesadilla|mulita|torta|sope|nacho|plato|plate|arroz|rice|frijol|bean|queso|cheese|guac|crema|cream|y\s+un|and\s+a)\b/i.test(
+        body
+      )
+    ) {
+      const sideMeatResidue = body
+        .replace(
+          /\b(?:es|is|it'?s|un|una|el|la|a|an|side|size|orden|porcion|carne|de|of|with|con|carne\s+asada|al\s+pastor|asada|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|steak|por\s+favor|please)\b/gi,
+          ' '
+        )
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!sideMeatResidue) {
+        const res = tryCommitFastItem('Side Order Carne', [], matchedMeats[0], customerText)
+        if (res) return res
+      }
+    }
+
     return null
   }

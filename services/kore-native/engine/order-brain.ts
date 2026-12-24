@@ -105,6 +105,11 @@ import {
   THANKS_ONLY_RE,
 } from './asr-normalizer'
 import {
+  type KoreSpecialHourRow,
+  loadMenuDiskSnapshot,
+  saveMenuDiskSnapshot,
+} from './menu-disk-cache'
+import {
   computeProjectedTotalWithExtraItemImpl,
   type FastPathsCtx,
   tryAnswerTotalOrPendingPriceFastImpl,
@@ -283,6 +288,34 @@ const LLM_BRAIN_RESPONSE_SCHEMA = {
   required: ['lang', 'reply', 'actions'],
 }
 
+const SIDE_ORDER_CARNE_MEAT_RE =
+  /\b(?:side|size|orden|porcion)\s+(?:de\s+|of\s+){1,2}(?:carne\s+)?(carne\s+asada|al\s+pastor|asada|pastor|adobada|pollo|chicken|cabeza|lengua|tongue|buche|chorizo|carnitas|steak)\b/i
+
+function extractSideOrderCarneMeat(text: string): string | null {
+  const m = SIDE_ORDER_CARNE_MEAT_RE.exec(normalizeKoreText(text))
+  if (m) {
+    const key = m[1].toLowerCase()
+    if (CANONICAL_MEAT_LABEL[key]) return CANONICAL_MEAT_LABEL[key]
+  }
+  const meats = extractCanonicalMeats(text)
+  return meats.length === 1 ? meats[0] : null
+}
+
+function splitSideOrderMeatModifiers(mods: string[]): { meat: string | null; remaining: string[] } {
+  let meat: string | null = null
+  const remaining: string[] = []
+  for (const mod of mods) {
+    const clean = normalizeKoreText(mod).replace(/^(?:de|con|with|of)\s+/i, '').trim()
+    const mapped = CANONICAL_MEAT_LABEL[clean]
+    if (mapped) {
+      if (!meat) meat = mapped
+    } else {
+      remaining.push(mod)
+    }
+  }
+  return { meat, remaining }
+}
+
 export class KoreOrderBrain {
   private readonly ai: GoogleGenAI
   private readonly supabase: SupabaseClient
@@ -296,16 +329,7 @@ export class KoreOrderBrain {
   private lastOutOfStockLoadMs = 0
   private learnedRules: ActiveKoreLearnedRule[] = []
   private knowledgeEntries: KoreKnowledgeEntry[] = []
-  private specialHoursRows: Array<{
-    store_id: number | null
-    event_date: string
-    holiday_name: string
-    is_closed: boolean
-    open_time: string | null
-    close_time: string | null
-    notes_es: string | null
-    notes_en: string | null
-  }> = []
+  private specialHoursRows: KoreSpecialHourRow[] = []
   private lastKnowledgeRefreshMs = 0
   private meatlessSkusSummary = ''
 
@@ -344,6 +368,7 @@ export class KoreOrderBrain {
       supabaseUrl: string
       supabaseServiceKey: string
       supabaseClient?: SupabaseClient
+      menuCachePath?: string
       onLog?: (msg: string) => void
     }
   ) {
@@ -358,13 +383,51 @@ export class KoreOrderBrain {
       })
   }
 
+  private persistMenuDiskSnapshot(): boolean {
+    if (!this.params.menuCachePath || this.menu.length === 0) return false
+    return saveMenuDiskSnapshot(this.params.menuCachePath, {
+      schemaVersion: 1,
+      savedAtIso: new Date().toISOString(),
+      storeId: this.params.storeId,
+      store: this.store,
+      menu: this.menu,
+      taxRatePct: this.taxRatePct,
+      taxIsEstimate: this.taxIsEstimate,
+      learnedRules: this.learnedRules,
+      knowledgeEntries: this.knowledgeEntries,
+      specialHoursRows: this.specialHoursRows,
+    })
+  }
+
   public async init(): Promise<void> {
-    this.store = await loadKoreStore(this.params.storeId)
-    this.menu = await loadKoreMenu(this.params.storeId)
-    if (this.store) {
-      const tax = await getKoreStoreTaxRate(this.store, this.getSessionNow())
-      this.taxRatePct = tax.taxRatePct
-      this.taxIsEstimate = tax.taxIsEstimate
+    let loadedFromDisk = false
+    try {
+      this.store = await loadKoreStore(this.params.storeId)
+      this.menu = await loadKoreMenu(this.params.storeId)
+      if (this.store) {
+        const tax = await getKoreStoreTaxRate(this.store, this.getSessionNow())
+        this.taxRatePct = tax.taxRatePct
+        this.taxIsEstimate = tax.taxIsEstimate
+      }
+      if (this.menu.length === 0) {
+        throw new Error(`Empty menu returned for store ${this.params.storeId}`)
+      }
+    } catch (err) {
+      const cached = this.params.menuCachePath
+        ? loadMenuDiskSnapshot(this.params.menuCachePath, this.params.storeId)
+        : null
+      if (!cached) throw err
+      this.store = cached.store
+      this.menu = cached.menu
+      this.taxRatePct = cached.taxRatePct
+      this.taxIsEstimate = cached.taxIsEstimate
+      this.learnedRules = cached.learnedRules
+      this.knowledgeEntries = cached.knowledgeEntries
+      this.specialHoursRows = cached.specialHoursRows
+      loadedFromDisk = true
+      this.params.onLog?.(
+        `[Brain v${KORE_NATIVE_ENGINE_VERSION}] Offline SSD fallback loaded snapshot savedAt=${cached.savedAtIso} menuItems=${cached.menu.length} learned=${cached.learnedRules.length} kb=${cached.knowledgeEntries.length} reason=${err instanceof Error ? err.message : String(err)}`
+      )
     }
     const custStoreName = formatCustomerStoreName({ id: this.params.storeId, name: this.store?.name }, 'en')
     this.compactCatalog = buildCompactMenuCatalog(custStoreName, this.menu)
@@ -373,10 +436,18 @@ export class KoreOrderBrain {
       .filter((m) => this.isMeatlessMenuItem(m))
       .map((m) => `${m.name} ($${m.price.toFixed(2)})`)
     this.meatlessSkusSummary = meatlessList.slice(0, 24).join(', ')
-    await this.refreshOutOfStockIfNeeded(true)
-    await this.refreshKnowledgeAndRulesIfNeeded(true)
+    if (!loadedFromDisk) {
+      await this.refreshOutOfStockIfNeeded(true)
+      await this.refreshKnowledgeAndRulesIfNeeded(true)
+      const saved = this.persistMenuDiskSnapshot()
+      if (saved) {
+        this.params.onLog?.(
+          `[Brain v${KORE_NATIVE_ENGINE_VERSION}] Saved SSD menu/recipes snapshot -> ${this.params.menuCachePath} (items=${this.menu.length})`
+        )
+      }
+    }
     this.params.onLog?.(
-      `[Brain v${KORE_NATIVE_ENGINE_VERSION}] Loaded store='${this.store?.name || this.params.storeId}' (${custStoreName}) menuItems=${this.menu.length} tax=${this.taxRatePct}% oos=${this.outOfStock.length} learned=${this.learnedRules.length} kb=${this.knowledgeEntries.length} autoDefaultRegular=${this.autoDefaultRegular}`
+      `[Brain v${KORE_NATIVE_ENGINE_VERSION}] Loaded store='${this.store?.name || this.params.storeId}' (${custStoreName}) source=${loadedFromDisk ? 'ssd_cache' : 'supabase'} menuItems=${this.menu.length} tax=${this.taxRatePct}% oos=${this.outOfStock.length} learned=${this.learnedRules.length} kb=${this.knowledgeEntries.length} autoDefaultRegular=${this.autoDefaultRegular}`
     )
   }
 
@@ -404,7 +475,10 @@ export class KoreOrderBrain {
         .order('event_date', { ascending: true })
         .limit(40)
       if (Array.isArray(spRows)) {
-        this.specialHoursRows = spRows as typeof this.specialHoursRows
+        this.specialHoursRows = spRows as KoreSpecialHourRow[]
+      }
+      if (this.menu.length > 0 && this.params.menuCachePath && !force) {
+        this.persistMenuDiskSnapshot()
       }
     } catch {
       // Mantiene caché previa en RAM si ocurre microcorte de Supabase
@@ -1511,6 +1585,30 @@ export class KoreOrderBrain {
     // ─── FAST-PATH #2c: Seguimiento de Café en carrito ("regular", "de la olla", "cuatro y cuatro al lado") -> update_item (cero duplicación de cafés, #10!) ───
     const existingCoffeeLine = [...this.order.lines].reverse().find((l) => /\b(?:coffee|caf[eé](?:\s+de\s+olla)?)\b/i.test(l.name))
     const mentionsNewCoffeeWord = /\b(?:otro\s+caf[eé]|another\s+coffee|m[aá]s\s+caf[eé]|more\s+coffee|\d+\s+caf[eé]s?|\d+\s+coffees?)\b/i.test(customerText)
+    if (existingCoffeeLine && !mentionsNewCoffeeWord) {
+      const hasCoffeeCondimentCount =
+        /\b(?:\d+|un[ao]?|dos|tres|cuatro|cinco|one|two|three|four|five)\s+(?:cremas?|creamers?|az[uú]car(?:es)?|sugars?|sobres?|packets?)\b/i.test(
+          norm
+        )
+      const wantsPlainCoffeeFollowup =
+        !hasCoffeeCondimentCount &&
+        /^(?:(?:no|nada|solo|just|only|por\s+favor|please|gracias|thanks)\s*,?\s*)*(?:negro|black|plain|sin\s+nada|nada|sin\s+crema(?:\s+(?:ni|y)\s+az[uú]car)?|no\s+cream(?:\s+(?:or|and)\s+sugar)?|as[ií]\s+solo|as[ií]\s+est[aá]\s+bien|(?:(?:el|un|the)\s+)?(?:pur[oa]\s+)?(?:caf[eé](?:\s+de\s+(?:la\s+)?olla)?|coffee)(?:\s+only)?|solo\s+(?:el\s+)?(?:pur[oa]\s+)?caf[eé]|nom[aá]s\s+(?:el\s+)?caf[eé]|nada\s+m[aá]s\s+(?:el\s+)?caf[eé])(?:\s*,?\s*(?:solo|only|plain|negro|black|gracias|thanks|por\s+favor|please))*[.!?]*$/i.test(
+          norm
+        )
+      if (wantsPlainCoffeeFollowup) {
+        this.pending = null
+        const isOllaCoffee = /\bolla\b/i.test(existingCoffeeLine.name) || /\b(?:az[uú]car|sugar)\b/i.test(norm)
+        toolsExecuted.push('coffee_condiments:plain_fast')
+        const reply = isOllaCoffee
+          ? this.lang === 'en'
+            ? `${this.nextAck('en')}, just as it comes. ${this.nextTailPrompt()}`
+            : `${this.nextAck('es')}, así sin extras. ${this.nextTailPrompt()}`
+          : this.lang === 'en'
+            ? `${this.nextAck('en')}, black coffee. ${this.nextTailPrompt()}`
+            : `${this.nextAck('es')}, café negro. ${this.nextTailPrompt()}`
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+    }
     if (existingCoffeeLine && !mentionsNewCoffeeWord && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
       const pairMatch =
         /\b(\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(?:y|and)\s*(\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/i.exec(
@@ -1754,6 +1852,42 @@ export class KoreOrderBrain {
               ? `${ack}, ${lastMeats[0].toLowerCase()}. ${this.nextTailPrompt()}`
               : `${ack}, de ${lastMeats[0].toLowerCase()}. ${this.nextTailPrompt()}`
           return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
+        // Fix v1.6.14 (#1215): si la última línea es Side Order Carne SIN carne aún en notes/modifiers,
+        // una carne suelta ("de pollo", "asada") completa ESA orden en 0 ms en vez de preguntar qué platillo!
+        const lastIsSideCarneWithoutMeat =
+          normalizeKoreText(lastLine.name) === 'side order carne' &&
+          extractCanonicalMeats(lastLine.notes || '').length === 0 &&
+          extractCanonicalMeats(lastLine.modifiers.map((m) => m.name).join(' ')).length === 0
+        if (
+          lastIsSideCarneWithoutMeat &&
+          turnMeatsBare.length === 1 &&
+          /^(?:(?:no|si|sí|yes|de|con|of|a|an|un|una)\s*,?\s*)*(?:carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|steak)[.!?]*$/i.test(
+            norm
+          )
+        ) {
+          const bareMeat = turnMeatsBare[0]
+          const meatSpokenEs = bareMeat === 'Pastor' ? 'al pastor' : bareMeat.toLowerCase()
+          const meatSpokenEn =
+            bareMeat === 'Pollo' ? 'chicken' : bareMeat === 'Pastor' ? 'al pastor' : bareMeat.toLowerCase()
+          const out = applyKoreTool(
+            this.order,
+            this.menu,
+            'update_item',
+            { line_id: lastLine.lineId, notes: appendNoteUnique(lastLine.notes, bareMeat) },
+            this.buildToolOpts(customerText)
+          )
+          if (out.result.ok) {
+            this.order = out.state
+            this.lastAddedAtMs = Date.now()
+            toolsExecuted.push(`update_item(${lastLine.lineId}:Side Order Carne[${bareMeat}])`)
+            const ack = this.nextAck(this.lang)
+            const reply =
+              this.lang === 'en'
+                ? `${ack}, ${meatSpokenEn} for your side of meat. ${this.nextTailPrompt()}`
+                : `${ack}, su orden de carne de ${meatSpokenEs}. ${this.nextTailPrompt()}`
+            return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+          }
         }
         // Guardia Orden #222 (v1.5.2): carne distinta suelta ("carnitas", "al pastor") SIN palabra de cambio/reemplazo
         // JAMÁS debe sobrescribir la carne de la última línea confirmada -> preguntar qué platillo quiere de esa carne en 0 ms!
@@ -3349,6 +3483,21 @@ export class KoreOrderBrain {
       if (tortillaReply) return tortillaReply
     }
 
+    const targetDrinkName =
+      rawItem ||
+      (typeof args.line_id === 'string'
+        ? this.order.lines.find((l) => l.lineId === args.line_id)?.name || ''
+        : '')
+    if (/\b(?:coffee|caf[eé](?:\s+de\s+olla)?)\b/i.test(targetDrinkName)) {
+      return this.lang === 'en'
+        ? 'Got it — would you like creamers or sugar, or just the coffee as is?'
+        : '¿Lo prefiere con crema y azúcar, o así solo el café?'
+    }
+    if (targetDrinkName && ANY_DRINK_LINE_RE.test(targetDrinkName)) {
+      return this.lang === 'en'
+        ? 'Could you clarify the size or flavor for that drink?'
+        : '¿Me podría aclarar el tamaño o sabor de esa bebida?'
+    }
     return this.lang === 'en'
       ? 'Could you clarify which exact item or meat you would like for that?'
       : '¿Me podría aclarar exactamente de qué carne o qué platillo le gustaría?'
@@ -3404,7 +3553,7 @@ export class KoreOrderBrain {
       `IDIOMA ACTUAL DEL CLIENTE: "${this.lang}" (${this.lang === 'en' ? 'INGLÉS' : 'ESPAÑOL'})${this.langLocked ? ' — BLOQUEADO, responde SIEMPRE en este idioma salvo que pida explícitamente cambiar.' : ''}`,
       `HORA ACTUAL EN CALIFORNIA: ${ptClock.localTimeLabel}. DESAYUNOS: ${ptClock.breakfastOpen ? 'DISPONIBLES (hasta las 2:00 PM PT)' : 'CERRADOS por hoy (solo hasta 2:00 PM PT; ofrece menú regular; Café/Champurrado todo el día)'}. ${ebtNote}`,
       'ESQUEMA DE ARGS OBLIGATORIO EN actions[]:',
-      '- add_item: {"item_name": "SKU exacto del MENÚ OFICIAL", "quantity": number, "modifiers": string[], "notes": string} — OBLIGATORIO: TODA exclusión/condimento/extra/preparación ("No Sour Cream", "No Beans", "No Rice", "Double Meat", "Jack Cheese", "Guacamole", "Cebolla Asada", "Tortilla Dorada", "Tortilla No Grasa", "Carne Dorada", "Salsa Verde", "Salsa Roja", "Onions & Cilantro") SIEMPRE va en modifiers[], NUNCA en notes ni omitida!',
+      '- add_item: {"item_name": "SKU exacto del MENÚ OFICIAL", "quantity": number, "modifiers": string[], "notes": string} — OBLIGATORIO: TODA exclusión/condimento/extra/preparación ("No Sour Cream", "No Beans", "No Rice", "Double Meat", "Jack Cheese", "Guacamole", "Cebolla Asada", "Tortilla Dorada", "Tortilla No Grasa", "Carne Dorada", "Salsa Verde", "Salsa Roja", "Onions & Cilantro") SIEMPRE va en modifiers[], NUNCA en notes ni omitida! ÚNICA EXCEPCIÓN: "Side Order Carne" no tiene modificadores — pon la carne ("Pollo", "Asada", "Pastor", etc.) en notes.',
       '- add_items: {"items": [{"item_name": "...", "quantity": number, "modifiers": string[], "notes": string}]}',
       '- update_item: {"line_id": "L1", "quantity"?: number, "item_name"?: string, "add_modifiers"?: string[], "remove_modifiers"?: string[], "notes"?: string} — SIEMPRE pasa los modificadores nuevos en add_modifiers[] (NUNCA llames update_item vacío diciendo en reply que agregaste algo!).',
       '- remove_item: {"line_id": "L1"}',
@@ -4144,7 +4293,16 @@ export class KoreOrderBrain {
           }
         }
         const finalMenuItem = this.findMenuItem(finalItem)
-        const mods = stripRedundantCheeseModifier(finalItem, rawMods, customerText, finalMenuItem)
+        let mods = stripRedundantCheeseModifier(finalItem, rawMods, customerText, finalMenuItem)
+        const isSideOrderCarneAdd = normalizeKoreText(finalItem) === 'side order carne'
+        if (isSideOrderCarneAdd) {
+          const splitMeat = splitSideOrderMeatModifiers(mods)
+          mods = splitMeat.remaining
+          const inferredSideMeat = splitMeat.meat || extractSideOrderCarneMeat(String(args.notes || '')) || extractSideOrderCarneMeat(customerText)
+          if (inferredSideMeat && extractCanonicalMeats(String(args.notes || '')).length === 0) {
+            args.notes = appendNoteUnique(typeof args.notes === 'string' ? args.notes : undefined, inferredSideMeat)
+          }
+        }
         if (Array.isArray(args.modifiers)) args.modifiers = mods
         const guardMsg = this.guardItemArgs(finalItem, qty, mods)
         if (guardMsg) {
@@ -4165,7 +4323,31 @@ export class KoreOrderBrain {
           Boolean(prevLastAddedLine) &&
           (qty === prevLastAddedLine!.quantity ||
             (qty < prevLastAddedLine!.quantity && statedQtyNearDish === prevLastAddedLine!.quantity))
+        const sideMeatMissingOnPrev =
+          prevLastAddedLine &&
+          normalizeKoreText(prevLastAddedLine.name) === 'side order carne' &&
+          extractCanonicalMeats(prevLastAddedLine.notes || '').length === 0
+        const sideMeatForPrev = sideMeatMissingOnPrev
+          ? extractSideOrderCarneMeat(String(args.notes || '')) || extractSideOrderCarneMeat(customerText)
+          : null
         if (
+          prevLastAddedLine &&
+          Date.now() - prevLastAddedAtMsBeforeTurn <= 30_000 &&
+          !upgradedLineIdsInTurn.has(prevLastAddedLine.lineId) &&
+          normalizeKoreText(prevLastAddedLine.name) === normalizeKoreText(finalItem) &&
+          sideMeatMissingOnPrev &&
+          sideMeatForPrev &&
+          !isAdditiveMultiTurn
+        ) {
+          toolName = 'update_item'
+          args.line_id = prevLastAddedLine.lineId
+          args.notes = appendNoteUnique(prevLastAddedLine.notes, sideMeatForPrev)
+          delete args.item_name
+          delete args.name
+          delete args.modifiers
+          upgradedLineIdsInTurn.add(prevLastAddedLine.lineId)
+          toolsExecuted.push(`add_item:attach_side_carne_meat(${prevLastAddedLine.lineId}:${sideMeatForPrev})`)
+        } else if (
           prevLastAddedLine &&
           Date.now() - prevLastAddedAtMsBeforeTurn <= 30_000 &&
           !upgradedLineIdsInTurn.has(prevLastAddedLine.lineId) &&
@@ -4416,6 +4598,25 @@ export class KoreOrderBrain {
             }
           }
           args.add_modifiers = cleanedAdd
+        }
+        if (normalizeKoreText(targetCheckName) === 'side order carne') {
+          let sideMeatUpd: string | null = null
+          if (Array.isArray(args.add_modifiers) && args.add_modifiers.length > 0) {
+            const split = splitSideOrderMeatModifiers(args.add_modifiers.map(String))
+            args.add_modifiers = split.remaining
+            sideMeatUpd = split.meat
+          }
+          if (Array.isArray(args.modifiers) && args.modifiers.length > 0) {
+            const split = splitSideOrderMeatModifiers(args.modifiers.map(String))
+            args.modifiers = split.remaining
+            if (!sideMeatUpd) sideMeatUpd = split.meat
+          }
+          if (!sideMeatUpd && existingLine && extractCanonicalMeats(existingLine.notes || '').length === 0) {
+            sideMeatUpd = extractSideOrderCarneMeat(customerText)
+          }
+          if (sideMeatUpd) {
+            args.notes = appendNoteUnique(typeof args.notes === 'string' ? args.notes : existingLine?.notes, sideMeatUpd)
+          }
         }
         if (turnIceNote && COLD_DRINK_LINE_RE.test(targetCheckName)) {
           args.notes = appendNoteUnique(args.notes || existingLine?.notes, turnIceNote)
@@ -4953,6 +5154,20 @@ export class KoreOrderBrain {
           const dish = (claimsCheeseDishMatch?.[1] || claimsCheeseDishMatch?.[2] || '').toLowerCase()
           return dish && l.name.toLowerCase().includes(dish) && /\bqueso\b/i.test(l.name)
         })
+      const claimsSideCarneMeatMatch =
+        /(?:orden\s+de\s+carne\s+(?:de\s+|con\s+)|side\s+(?:order\s+)?(?:of\s+)?(?:carne\s+)?(?:de\s+)?)(carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.exec(
+          reply
+        )
+      const claimedSideMeatKey = claimsSideCarneMeatMatch ? normalizeKoreText(claimsSideCarneMeatMatch[1]) : ''
+      const claimedSideMeatLabel = claimedSideMeatKey ? CANONICAL_MEAT_LABEL[claimedSideMeatKey] || null : null
+      const claimsSideCarneMissingMeatInCart =
+        Boolean(claimedSideMeatLabel) &&
+        this.order.lines.some((l) => normalizeKoreText(l.name) === 'side order carne') &&
+        !this.order.lines.some((l) => {
+          if (normalizeKoreText(l.name) !== 'side order carne') return false
+          const combined = `${l.notes || ''} ${l.modifiers.map((m) => m.name).join(' ')}`
+          return extractCanonicalMeats(combined).includes(claimedSideMeatLabel!)
+        })
       const claimsPhantomUpdate =
         cartUnchanged &&
         totalUpdateItemActions > 0 &&
@@ -4960,7 +5175,7 @@ export class KoreOrderBrain {
         /\b(?:cheese|queso|no\s+meat|sin\s+carne|split|half|mitad|one\s+\w+\s*,?\s*one\s+\w+|una\s+\w+\s+y\s+una\s+\w+)\b/i.test(
           customerText
         )
-      if (claimsCheeseMissingInCart || claimsPhantomUpdate) {
+      if (claimsCheeseMissingInCart || claimsSideCarneMissingMeatInCart || claimsPhantomUpdate) {
         const honestSpoken = formatKoreSpokenOrderReadback(this.order, { lang: this.lang, includeTotal: false }).itemsReadback
         toolsExecuted.push('guard:anti_lie_cart_readback')
         this.sessionErrorOrCorrectionCount += 1
