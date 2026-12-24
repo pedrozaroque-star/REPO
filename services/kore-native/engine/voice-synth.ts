@@ -143,6 +143,11 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   ack_2_taco_pastor_more_en: 'Got it, 2 al pastor tacos. Anything else?',
   ack_2_taco_pollo_more_en: 'Got it, 2 chicken tacos. Anything else?',
   ack_1_torta_pollo_en: 'Got it, 1 chicken torta. Anything else?',
+  // v1.6.16 — Disculpa de barge-in + caja de champurrado para llevar (alta demanda 8-9 AM)
+  barge_in_sorry_es: 'Disculpe, ¿me dijo algo?',
+  barge_in_sorry_en: 'Sorry, did you say something?',
+  ack_1_champ_box_es: 'Muy bien, una caja de champurrado para llevar con seis vasos. ¿Algo más?',
+  ack_1_champ_box_en: 'Got it, one champurrado to-go box with six cups. Anything else?',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -248,6 +253,10 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   ack_2_taco_pastor_more_en: 'en',
   ack_2_taco_pollo_more_en: 'en',
   ack_1_torta_pollo_en: 'en',
+  barge_in_sorry_es: 'es',
+  barge_in_sorry_en: 'en',
+  ack_1_champ_box_es: 'es',
+  ack_1_champ_box_en: 'en',
 }
 
 const PREWARMED_KEY_BY_LOWER_TEXT = new Map<string, string>(

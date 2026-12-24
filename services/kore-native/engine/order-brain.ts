@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.16` (2026-12-24): fast-path y clip RAM para `champurrado to-go` / `¿tienen el champurrado to go?` preservando español; combinado con `BargeInDetector` (`off|shadow|live`) y rescate `Dual-ear` post-Kore (`600 ms` pre-roll + `flatGain 3.5x`).
  * - `v1.6.15` (2026-12-24): bloquea `cancel_order` del LLM sin intención confirmada (`#9a16c222`), actualiza línea existente en `No Sour Cream` (`#e6907d58`, pregunta si `qty > 1`), `repeat_order` determinista `0 ms` leyendo todas las líneas (`#dfe17c46`), extras de cierre compuestos con `frijoles extra` -> `Frijol de la Olla (Cortesía)` (`$0.00`) y nombres hablados naturales sin `(Cortesía)`/`Beans`.
  */
 
@@ -1689,9 +1690,49 @@ export class KoreOrderBrain {
       /\b(?:y\s+(?:un|una|uno|dos|tres|cuatro|cinco|seis|otro|otra|\d+)|and\s+(?:a|an|one|two|three|four|five|six|another|\d+))\b/i.test(
         bodyAfterLeadConj
       )
+    const isChampToGoTurn =
+      !looksMultiItemTurn &&
+      /\bchampurrados?\b/i.test(customerText) &&
+      /\b(?:to[\s-]?go(?:\s+box)?|para\s+llevar)\b/i.test(customerText) &&
+      !/\b(?:cu[aá]nt[oa]s?|vasos?|cups?|rinde|serves?|price|precio|how\s+much|cu[aá]nto\s+(?:cuesta|vale|es))\b/i.test(customerText)
+    const isChampToGoAvailQuestion =
+      isChampToGoTurn && /\b(?:tienen|tiene|tienes|hay|manejan|venden|do\s+you\s+have|have\s+(?:the|that))\b/i.test(customerText)
+    if (isChampToGoAvailQuestion) {
+      const hasEsCue = /\b(?:tienen|tiene|tienes|hay|manejan|venden|el|la|un|una|por\s+favor)\b/i.test(customerText)
+      if (hasEsCue && !this.langLocked) {
+        this.lang = 'es'
+        this.langLocked = true
+      }
+      const oosChamp = this.checkOutOfStockViolation('Champurrado To-Go Box (96oz)')
+      if (oosChamp) {
+        const lbl = this.lang === 'en' ? oosChamp.labelEn : oosChamp.labelEs
+        const reply =
+          this.lang === 'en'
+            ? `I'm sorry, we are currently out of ${lbl}. Would you like another drink?`
+            : `Disculpe, por el momento se nos agotó ${lbl}. ¿Le gustaría otra bebida?`
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      const out = applyKoreTool(
+        this.order,
+        this.menu,
+        'add_item',
+        { item_name: 'Champurrado To-Go Box (96oz)', quantity: 1 },
+        this.buildToolOpts(customerText)
+      )
+      if (out.result.ok) {
+        this.order = out.state
+        this.pending = null
+        toolsExecuted.push('add_item:fast(1x Champurrado To-Go Box (96oz))')
+        const reply =
+          this.lang === 'en'
+            ? 'Got it, one champurrado to-go box with six cups. Anything else?'
+            : 'Muy bien, una caja de champurrado para llevar con seis vasos. ¿Algo más?'
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+    }
     if (
       !looksMultiItemTurn &&
-      hasBulkDrinkContainer(customerText) &&
+      (hasBulkDrinkContainer(customerText) || isChampToGoTurn) &&
       /\b(?:champurrados?|caf[eé]\s+de\s+olla)\b/i.test(customerText) &&
       !CUSTOMER_QUESTION_RE.test(customerText) &&
       !/\b(?:cu[aá]nt[oa]s?|vasos?|cups?|rinde|serves?|nadie|nobody|no\s+one|no\s+pidi[oó]|no\s+ped[ií]|c[oó]mo\s+(?:cu[aá]nt|es|viene)|de\s+qu[eé]\s+tama[ñn]o|alcanza\s+para|para\s+cu[aá]nt|trae\s+|viene\s+con|does\s+it|how\s+big|what\s+size)\b/i.test(customerText)

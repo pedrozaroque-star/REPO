@@ -102,7 +102,7 @@ const PREWARM_COMFORT_FRAMES = 10 // 10 × 40 ms = 400 ms de calibración VAD tr
 const SETUP_COMPLETE_TIMEOUT_MS = 1_500
 const RESCUE_ASR_MODEL = 'gemini-3.5-flash-lite'
 const RESCUE_ASR_TIMEOUT_MS = 3_800
-const RESCUE_PREROLL_CHUNKS = 10 // 400 ms pre-roll @ 40 ms/chunk
+const RESCUE_PREROLL_CHUNKS = 15 // 600 ms pre-roll @ 40 ms/chunk (v1.6.16: evita recortar "Es todo." / "No.")
 const RESCUE_MAX_TURN_CHUNKS = 200 // 8.0 s máx. @ 40 ms/chunk (~256 KB RAM)
 
 function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
@@ -325,6 +325,7 @@ export class KoreNativeTranscriber extends EventEmitter {
   private session: Session | null = null
   private active = false
   private muted = false
+  private lastUnmutedAtMs = 0
   private connEpoch = 0
   private lastSentAtMs = 0
   private lastInterim = ''
@@ -429,12 +430,25 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.leveler.resetOnUnmute()
       // 40 ms de gracia post-unmute (PLAYBACK_DONE ya incluye 60 ms HME_PLAYBACK_TAIL_MS + drenaje WASAPI);
       // 100 ms aún podía recortar respuestas inmediatas como "Es todo." en Orden #888.
-      this.ignoreUnheardUntilMs = Date.now() + 40
+      this.lastUnmutedAtMs = Date.now()
+      this.ignoreUnheardUntilMs = this.lastUnmutedAtMs + 40
       this.lastInterim = ''
       this.voiceEnergyBlocksInTurn = 0
       this.maxVoiceRawRmsInTurn = 0
       this.preRollChunks = []
       this.turnPcmChunks = []
+    }
+  }
+
+  /**
+   * v1.6.16: inyecta audio crudo previo (pre-roll <= 600 ms) capturado durante un barge-in confirmado
+   * para no perder la primera sílaba del cliente ("Salsa roja...", "No...").
+   */
+  public pushPreRollAfterBargeIn(chunks: Buffer[]): void {
+    if (!this.active || this.muted || chunks.length === 0) return
+    this.ignoreUnheardUntilMs = 0
+    for (const chunk of chunks) {
+      if (chunk.length > 0) this.pushPcm16(chunk)
     }
   }
 
@@ -789,7 +803,11 @@ export class KoreNativeTranscriber extends EventEmitter {
       rescuedPcm &&
       ((voiceBlocks >= 5 && peakVoiceRms >= 0.05 && rescuedPcm.length >= 8_000) ||
         (voiceBlocks >= 6 && peakVoiceRms >= 0.02 && rescuedPcm.length >= 9_600) ||
-        (voiceBlocks >= 10 && peakVoiceRms >= 0.012 && rescuedPcm.length >= 12_800))
+        (voiceBlocks >= 10 && peakVoiceRms >= 0.012 && rescuedPcm.length >= 12_800) ||
+        (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
+          voiceBlocks >= 4 &&
+          peakVoiceRms >= 0.012 &&
+          rescuedPcm.length >= 6_400))
     ) {
       // Oído Dual v1.6.9: mínimo >= 200 ms fuerte / >= 240 ms claro / >= 400 ms suave (bloquea ráfagas cortas 80-160 ms),
       // y espera 900 ms (después del fallback Live de 750 ms) para que gemini-transcribe-live-1 siempre tenga prioridad.
@@ -830,7 +848,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
       let normalizedPcm = pcm16
       if (clipPeak > 400 && clipPeak < 24_000) {
-        const flatGain = Math.min(2.5, 26_000 / clipPeak)
+        const flatGain = Math.min(3.5, 26_000 / clipPeak)
         if (flatGain > 1.12) {
           normalizedPcm = Buffer.allocUnsafe(pcm16.length)
           for (let i = 0; i < samples; i++) {
@@ -846,7 +864,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber. Return ONLY words that are clearly and unmistakably spoken by a human in this audio clip, keeping the exact language and word count. NEVER guess, autocomplete, expand, or invent any word, food item, drink, dessert, or phrase that you cannot hear with high confidence. No timestamps, quotes, or commentary. If there is only engine, exhaust, traffic, wind, horn, music, siren, crying, static, or silence with no clear speech, reply EXACTLY: [NO_SPEECH]. If human speech is present but muffled, truncated, noisy, or ambiguous, reply EXACTLY: [UNINTELLIGIBLE].`,
+          `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber. Return ONLY words that are clearly spoken by a human in this audio clip, keeping the exact language and word count. Pay careful attention to brief real customer answers such as "No", "Sí", "Yes", "Es todo", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else". NEVER guess, autocomplete, expand, or invent any food item, drink, dessert, or phrase that you cannot hear. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. If a human voice is clearly present but muffled, truncated, or ambiguous, reply EXACTLY: [UNINTELLIGIBLE].`,
         ],
         config: {
           temperature: 0,

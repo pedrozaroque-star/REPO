@@ -33,7 +33,7 @@ if (fs.existsSync(envPath)) {
 }
 
 async function main(): Promise<void> {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.15')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(1[5-9]|[2-9]\d)$/)
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
   const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || ''

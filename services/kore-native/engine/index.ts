@@ -45,6 +45,7 @@ import {
   type StoreSleepWakeEvaluation,
 } from '../../../lib/store-hours-schedule'
 import { AudioIoClient } from './audio-io-client'
+import { BargeInDetector, type KoreBargeInMode } from './barge-in-detector'
 import { ensureKoreNativeEnvLoaded } from './env'
 import { stripDrinkSizeWords } from './modifier-extractor'
 import { KoreOrderBrain } from './order-brain'
@@ -634,6 +635,13 @@ export class KoreLaneRunner {
   private consecutiveUnheardCount = 0
   private lastUnheardReplyAtMs = 0
   private lastKoreSpeakEndedMs = 0
+  private readonly bargeIn = new BargeInDetector()
+  private bargeInMode: KoreBargeInMode = (() => {
+    const raw = String(process.env.KORE_BARGE_IN_MODE || 'shadow').trim().toLowerCase()
+    return raw === 'live' || raw === 'off' ? raw : 'shadow'
+  })()
+  private bargeInSorryTimer: ReturnType<typeof setTimeout> | null = null
+  private awaitingSpeechAfterBargeIn = false
   private cashierIntervention: KoreCashierInterventionMeta | null = null
   private interimText = ''
   private latenciesMs: number[] = []
@@ -681,12 +689,14 @@ export class KoreLaneRunner {
     })
 
     this.transcriber.on('interim', (text: string) => {
+      if (text.trim().length > 0) this.clearBargeInSorryTimer()
       this.interimText = text
       this.clearSilenceNudge()
       this.emitSnapshot()
     })
 
     this.transcriber.on('final', ({ text, lang, receivedAtMs }) => {
+      this.clearBargeInSorryTimer()
       this.interimText = ''
       this.consecutiveUnheardCount = 0
       this.cartIdleDeferrals = 0
@@ -1248,10 +1258,65 @@ export class KoreLaneRunner {
     }
   }
 
+  public setBargeInMode(mode: KoreBargeInMode): void {
+    this.bargeInMode = mode
+  }
+
+  public pushRefAudio24k(pcm24k: Buffer): void {
+    if (this.bargeInMode === 'off') return
+    this.bargeIn.pushRefPcm24k(pcm24k)
+  }
+
+  private clearBargeInSorryTimer(): void {
+    if (this.bargeInSorryTimer) {
+      clearTimeout(this.bargeInSorryTimer)
+      this.bargeInSorryTimer = null
+    }
+    this.awaitingSpeechAfterBargeIn = false
+  }
+
+  private armBargeInSorryTimer(epoch: number): void {
+    this.clearBargeInSorryTimer()
+    this.awaitingSpeechAfterBargeIn = true
+    this.bargeInSorryTimer = setTimeout(() => {
+      this.bargeInSorryTimer = null
+      if (!this.awaitingSpeechAfterBargeIn) return
+      this.awaitingSpeechAfterBargeIn = false
+      if (
+        !this.sessionActive ||
+        this.sessionEpoch !== epoch ||
+        this.cfg.mode !== 'live' ||
+        !this.voice ||
+        !this.audioIo ||
+        this.koreSpeaking ||
+        this.isCashierTakeoverActive() ||
+        this.orderConfirmedAwaitingDeparture ||
+        this.transcriber.isSpeechActiveRecently(600)
+      ) {
+        return
+      }
+      const lang = this.brain.lang === 'en' ? 'en' : 'es'
+      const text = lang === 'en' ? 'Sorry, did you say something?' : 'Disculpe, ¿me dijo algo?'
+      const clipKey = lang === 'en' ? 'barge_in_sorry_en' : 'barge_in_sorry_es'
+      const uttId = this.nextUtteranceId('barge-sorry')
+      this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(text))
+      log(`[Lane ${this.lane}] Barge-in had no transcript within 2.4s -> "${text}"`)
+      void this.voice
+        .speak(this.lane, text, { clipKey, utteranceId: uttId, lang })
+        .then((sp) => {
+          if (!sp.emittedAudio || sp.cancelled || this.sessionEpoch !== epoch) {
+            this.clearSpeakingAndUnmute('barge_sorry_done')
+          }
+        })
+        .catch(() => this.clearSpeakingAndUnmute('barge_sorry_err'))
+    }, 2_400)
+  }
+
   private markSpeakingStarted(utteranceId: string, watchdogMs = SPEAKING_WATCHDOG_MS): void {
     this.koreSpeaking = true
     this.activeUtteranceId = utteranceId
     this.transcriber.setMuted(true)
+    this.bargeIn.markSpeakingStarted()
     if (this.speakingWatchdog) clearTimeout(this.speakingWatchdog)
     const watchEpoch = this.sessionEpoch
     this.speakingWatchdog = setTimeout(() => {
@@ -1287,6 +1352,7 @@ export class KoreLaneRunner {
     const wasSpeaking = this.koreSpeaking
     this.koreSpeaking = false
     this.activeUtteranceId = null
+    this.bargeIn.markSpeakingEnded()
     this.transcriber.setMuted(false)
     if (this.speakingDrainResolvers.length > 0) {
       const resolvers = this.speakingDrainResolvers.splice(0)
@@ -1450,6 +1516,30 @@ export class KoreLaneRunner {
 
   public handlePcmIn(pcm16: Buffer): void {
     if (!this.sessionActive) return
+    if (this.bargeInMode !== 'off' && !this.isCashierTakeoverActive()) {
+      const bi = this.bargeIn.pushMicPcm16(pcm16)
+      if (bi.triggered && this.koreSpeaking) {
+        const m = bi.metrics
+        if (this.bargeInMode === 'shadow') {
+          if (this.bargeIn.shouldLogShadow()) {
+            log(
+              `[Lane ${this.lane}] [BargeIn SHADOW] WOULD_TRIGGER mic=${m.micRms.toFixed(4)} ref=${m.refRms.toFixed(4)} res=${m.residualRms.toFixed(4)} erle=${m.erleDb.toFixed(1)}dB lag=${m.lagMs}ms a=${m.alpha.toFixed(2)}`
+            )
+          }
+        } else if (this.bargeInMode === 'live' && this.cfg.mode === 'live') {
+          log(
+            `[Lane ${this.lane}] [BargeIn LIVE] INTERRUPTED Kore mic=${m.micRms.toFixed(4)} ref=${m.refRms.toFixed(4)} res=${m.residualRms.toFixed(4)} erle=${m.erleDb.toFixed(1)}dB lag=${m.lagMs}ms a=${m.alpha.toFixed(2)} preRoll=${bi.preRollChunks.length}`
+          )
+          this.voice?.cancelCurrent()
+          this.audioIo?.flushOut(this.lane)
+          this.clearSpeakingAndUnmute('barge_in')
+          this.transcriber.pushPreRollAfterBargeIn(bi.preRollChunks)
+          this.armBargeInSorryTimer(this.sessionEpoch)
+          this.emitSnapshot('live')
+          return
+        }
+      }
+    }
     this.transcriber.pushPcm16(pcm16)
   }
 
@@ -1513,6 +1603,8 @@ export class KoreLaneRunner {
 
     this.voice?.cancelCurrent()
     this.audioIo?.flushOut(this.lane)
+    this.clearBargeInSorryTimer()
+    this.bargeIn.reset()
     this.clearSpeakingAndUnmute('new_car')
 
     this.brain.resetForNewCar(sessionNow)
@@ -1851,6 +1943,7 @@ export class KoreLaneRunner {
     this.cancelPendingClose()
     this.voice?.cancelCurrent()
     this.audioIo?.flushOut(this.lane)
+    this.clearBargeInSorryTimer()
     this.clearSpeakingAndUnmute('car_departed')
 
     try {
@@ -2100,6 +2193,7 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
     mode: 'live' | 'shadow-only' | null
     outputGain: number | null
     speechRate: number | null
+    bargeInMode: KoreBargeInMode | null
   }> => {
     try {
       const { data } = await sharedSupabase
@@ -2120,9 +2214,13 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
       const rawRate = Number(dc?.koreSpeechRate)
       const speechRate =
         Number.isFinite(rawRate) && rawRate >= MIN_KORE_SPEECH_RATE && rawRate <= MAX_KORE_SPEECH_RATE ? rawRate : null
-      return { mode, outputGain, speechRate }
+      const bargeInMode: KoreBargeInMode | null =
+        dc?.koreBargeInMode === 'live' || dc?.koreBargeInMode === 'shadow' || dc?.koreBargeInMode === 'off'
+          ? dc.koreBargeInMode
+          : null
+      return { mode, outputGain, speechRate, bargeInMode }
     } catch {
-      return { mode: null, outputGain: null, speechRate: null }
+      return { mode: null, outputGain: null, speechRate: null, bargeInMode: null }
     }
   }
 
@@ -2137,7 +2235,17 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
       : DEFAULT_KORE_SPEECH_RATE
   })()
 
+  let currentBargeInMode: KoreBargeInMode = (() => {
+    const raw = String(process.env.KORE_BARGE_IN_MODE || 'shadow').trim().toLowerCase()
+    return raw === 'live' || raw === 'off' ? raw : 'shadow'
+  })()
   const persistedCfg = await readPersistedNativeConfig()
+  if (persistedCfg.bargeInMode) {
+    currentBargeInMode = persistedCfg.bargeInMode
+    log(`[KoreNative] Synced initial bargeInMode from remote_fleet_devices: '${currentBargeInMode}'`)
+  } else {
+    log(`[KoreNative] Using default bargeInMode: '${currentBargeInMode}' (override via desired_config.koreBargeInMode)`)
+  }
   if (persistedCfg.mode && persistedCfg.mode !== cfg.mode) {
     log(`[KoreNative] Synced initial mode from remote_fleet_devices: '${persistedCfg.mode}' (was '${cfg.mode}')`)
     cfg.mode = persistedCfg.mode
@@ -2185,7 +2293,11 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
       supabaseUrl: cfg.supabaseUrl,
       supabaseServiceKey: cfg.supabaseServiceKey,
       supabaseClient: sharedSupabase,
-      onAudioChunk: (lane, pcm) => audioIo.sendPcmOut(lane, scalePcm16Gain(pcm, currentOutputGain)),
+      onAudioChunk: (lane, pcm) => {
+        const scaled = scalePcm16Gain(pcm, currentOutputGain)
+        runners.get(lane)?.pushRefAudio24k(scaled)
+        audioIo.sendPcmOut(lane, scaled)
+      },
       onUtteranceEnd: (lane, id) => audioIo.markUtteranceEnd(lane, id),
       onLog: log,
     })
@@ -2195,6 +2307,7 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
     }
     voiceSynths.push(laneVoice)
     const r = new KoreLaneRunner(ln, cfg, brainByLane.get(ln)!, laneVoice, audioIo, sharedSupabase, holidayGate)
+    r.setBargeInMode(currentBargeInMode)
     await r.init()
     runners.set(ln, r)
   }
@@ -2213,6 +2326,11 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
         log(`[KoreNative] Synced live speechRate from remote_fleet_devices: ${currentSpeechRate.toFixed(2)} -> ${dbCfg.speechRate.toFixed(2)}`)
         currentSpeechRate = dbCfg.speechRate
         for (const vs of voiceSynths) vs.setSpeechRate(currentSpeechRate)
+      }
+      if (dbCfg.bargeInMode && dbCfg.bargeInMode !== currentBargeInMode) {
+        log(`[KoreNative] Synced live bargeInMode from remote_fleet_devices: '${currentBargeInMode}' -> '${dbCfg.bargeInMode}'`)
+        currentBargeInMode = dbCfg.bargeInMode
+        for (const r of runners.values()) r.setBargeInMode(currentBargeInMode)
       }
       if (!dbCfg.mode || dbCfg.mode === cfg.mode) return
       for (const r of runners.values()) {
