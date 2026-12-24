@@ -49,6 +49,7 @@ import {
   mergeModifiersUnique,
   normalizeDrinkItemName,
   NUMBER_WORD_MAP,
+  stripDrinkSizeWords,
 } from './modifier-extractor'
 import type { KoreLang, PendingClarification } from './types'
 
@@ -136,7 +137,8 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       if (wantsLg !== wantsMed) {
         const sizeEn = wantsLg ? 'Large' : 'Medium'
         const sizeCue = wantsLg ? 'grande' : 'mediana'
-        const targetName = normalizeDrinkItemName(`${sizeEn} ${p.rawDishName}`, { allowColaRegular: true })
+        const cleanDrinkBase = stripDrinkSizeWords(p.rawDishName)
+        const targetName = normalizeDrinkItemName(`${sizeEn} ${cleanDrinkBase}`, { allowColaRegular: true })
         const notes = appendNoteUnique(p.notes, iceNote)
         const out = applyKoreTool(
           ctx.order,
@@ -272,6 +274,56 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
 
     // 0c) Respuesta de carne o relleno sin carne ("de asada", "no, solo arroz y frijoles", "solo queso") -> 0 ms!
     if (p.kind === 'meat' || p.kind === 'meat_and_tier') {
+      // Fix #763 (a2fd9ff1): si el cliente cambia explícitamente de platillo pendiente sin mencionar carne
+      // ("¿será que lo puedo cambiar por una quesadilla?"), actualizar `pending.rawDishName` en 0 ms en vez de cobrar Burrito!
+      if (
+        p.kind === 'meat' &&
+        /\b(?:c[aá]mbi\w*|mejor|en\s+vez|en\s+lugar|instead|change|switch|make\s+it|actually|por\s+un[ao]?)\b/i.test(customerText) &&
+        !CUSTOMER_QUESTION_RE.test(customerText.replace(/(?:¿?\s*ser[aá]\s+que\s+lo\s+puedo\s+cambiar\s+por|can\s+i\s+(?:change|switch)\s+it\s+to)\b/gi, ' '))
+      ) {
+        const swapMeats = Object.entries(CANONICAL_MEAT_LABEL).filter(([k]) =>
+          new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(norm)
+        )
+        const swapDishDefs: ReadonlyArray<{ re: RegExp; es: string; en: string; raw: string; supportsSuper: boolean }> = [
+          { re: /\btaco\s+plates?\b/i, es: 'taco plate', en: 'taco plate', raw: 'Taco Plate', supportsSuper: false },
+          { re: /\bquesadillas?\b/i, es: 'quesadilla', en: 'quesadilla', raw: 'Quesadilla', supportsSuper: true },
+          { re: /\bmulitas?\b/i, es: 'mulita', en: 'mulita', raw: 'Mulita', supportsSuper: true },
+          { re: /\bburritos?\b/i, es: 'burrito', en: 'burrito', raw: 'Burrito', supportsSuper: true },
+          { re: /\btortas?\b/i, es: 'torta', en: 'torta', raw: 'Torta', supportsSuper: false },
+          { re: /\bsopes?\b/i, es: 'sope', en: 'sope', raw: 'Sope', supportsSuper: false },
+          { re: /\bnachos?\b/i, es: 'nachos', en: 'nachos', raw: 'Super Nachos', supportsSuper: false },
+          { re: /\btacos?\b/i, es: 'taco', en: 'taco', raw: 'Taco', supportsSuper: false },
+        ]
+        const normNoTp = norm.replace(/\btaco\s+plates?\b/gi, ' __TP__ ')
+        const matchedDishes = swapDishDefs.filter((d) =>
+          d.raw === 'Taco Plate' ? normNoTp.includes('__TP__') : d.re.test(normNoTp)
+        )
+        if (swapMeats.length === 0 && matchedDishes.length === 1 && !ANY_DRINK_LINE_RE.test(norm)) {
+          const targetDish = matchedDishes[0]
+          const wantsSuperSwap = targetDish.supportsSuper && /\bsuper\b/i.test(norm)
+          const newRaw = wantsSuperSwap ? `Super ${targetDish.raw}` : targetDish.raw
+          const newLabelEs = wantsSuperSwap ? `super ${targetDish.es}` : targetDish.es
+          const newLabelEn = wantsSuperSwap ? `super ${targetDish.en}` : targetDish.en
+          if (normalizeKoreText(newRaw) !== normalizeKoreText(p.rawDishName || '')) {
+            const swapQty = extractExplicitQuantityNearDish(customerText, targetDish.en)
+            ctx.pending = {
+              kind: 'meat',
+              rawDishName: newRaw,
+              quantity: swapQty > 1 ? swapQty : p.quantity || 1,
+              tier: wantsSuperSwap ? 'super' : undefined,
+              modifiers: [],
+              notes: '',
+              askedAtMs: Date.now(),
+            }
+            toolsExecuted.push(`pending:dish_swap(${p.rawDishName}->${newRaw})`)
+            const reply =
+              ctx.lang === 'en'
+                ? `Sure, which meat would you like for your ${newLabelEn}?`
+                : `Claro, ¿de qué carne le gustaría su ${newLabelEs}?`
+            return { reply }
+          }
+        }
+      }
       if (!EXTRA_DISH_ONLY_RE.test(customerText)) {
         const baseDishNorm = normalizeKoreText(p.rawDishName)
         const isBurritoBase = /\bburrito\b/i.test(baseDishNorm)
@@ -788,7 +840,18 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
     }
 
     // 0e) Respuesta de color de salsa ("verde"/"green", "roja"/"red", "las dos"/"los dos"/"both", "sin salsa") -> aplica a TODAS las líneas pendientes y auto-confirma si venía de "Es todo" (fix 01:49 AM)!
-    if (p.kind === 'salsa_color' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
+    // Fix #782: si además trae otra cláusula/modificador ("Sin salsa pero con queso"), NO usar Fast-Path para no perder el segundo cambio!
+    const normNoSalsaClause = norm
+      .replace(/\b(?:sin|no|without|ninguna|none|no\s+quiero)\s+(?:la\s+|any\s+)?salsas?\b/gi, ' ')
+      .replace(/\b(?:con|with)?\s*(?:salsa\s+)?(?:verde|roja|green|red)(?:\s+salsa|\s+sauce)?\b/gi, ' ')
+      .replace(/\b(?:de\s+)?(?:las\s+dos|los\s+dos|ambas|both)\b/gi, ' ')
+      .trim()
+    const salsaReplyHasExtraMod =
+      MODIFIER_IN_REPLY_RE.test(normNoSalsaClause) ||
+      /\b(?:pero|but|queso|cheese|crema|guac\w*|aguacate|cebolla|cilantro|frijol\w*|arroz|tomate|lechuga|mayo|extra|doble|double)\b/i.test(
+        normNoSalsaClause
+      )
+    if (p.kind === 'salsa_color' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText) && !salsaReplyHasExtraMod) {
       const wantsNone = /\b(?:sin\s+salsa|no\s+salsa|ninguna|neither|none|no\s+quiero\s+salsa)\b/i.test(norm)
       const wantsGreen = !wantsNone && /\b(?:verde|green)\b/i.test(norm)
       const wantsRed = !wantsNone && /\b(?:roja|red)\b/i.test(norm)

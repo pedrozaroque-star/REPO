@@ -46,6 +46,7 @@ import {
 } from '../../../lib/store-hours-schedule'
 import { AudioIoClient } from './audio-io-client'
 import { ensureKoreNativeEnvLoaded } from './env'
+import { stripDrinkSizeWords } from './modifier-extractor'
 import { KoreOrderBrain } from './order-brain'
 import { NEXT_SUBORDER_RE } from './sub-order-state'
 import { createTimeoutSupabaseClient, KoreTabletSync } from './tablet-sync'
@@ -79,7 +80,7 @@ const CART_IDLE_NUDGE_SECOND_MS = 16_000
 const CART_IDLE_WAIT_MOMENT_MS = 20_000
 const CART_IDLE_RETRY_MS = 8_000
 const POST_CONFIRM_SUBORDER_WINDOW_MS = 35_000
-const POST_CONFIRM_EDIT_WINDOW_MS = 20_000
+const POST_CONFIRM_EDIT_WINDOW_MS = 35_000
 const POST_CONFIRM_CAR2_ROLLOVER_MS = 18_000
 const MAX_CART_IDLE_DEFERRALS = 3
 const MAX_PENDING_NUDGE_DEFERRALS = 2
@@ -167,15 +168,18 @@ export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext
           ? 'Sorry, which meat would you like, and Regular or Super?'
           : 'Disculpe, ¿de qué carne le gustaría, y Regular o Super?'
         break
-      case 'drink_size':
+      case 'drink_size': {
+        const cleanHint = stripDrinkSizeWords(ctx.pending.rawDishName).toLowerCase()
+        const usableHint = cleanHint && cleanHint.length <= 36 ? cleanHint : ''
         text = isEn
-          ? hasSpecificHint
-            ? `Sorry, would you like your ${hint} medium or large?`
+          ? usableHint
+            ? `Sorry, would you like your ${usableHint} medium or large?`
             : 'Sorry, would you like that drink medium or large?'
-          : hasSpecificHint
-            ? `Disculpe, ¿su ${hint} la prefiere mediana o grande?`
+          : usableHint
+            ? `Disculpe, ¿su ${usableHint} la prefiere mediana o grande?`
             : 'Disculpe, ¿la bebida la prefiere mediana o grande?'
         break
+      }
       case 'drink_flavor':
         text = isEn
           ? 'Sorry, which flavor agua fresca would you like?'

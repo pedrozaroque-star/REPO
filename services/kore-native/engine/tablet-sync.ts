@@ -309,7 +309,7 @@ export class KoreTabletSync {
         }
       }, 5_000)
 
-      ch.subscribe((status) => {
+      ch.subscribe((status, err) => {
         if (this.closed || this.channel !== ch) {
           clearTimeout(initTimeout)
           settle()
@@ -327,7 +327,10 @@ export class KoreTabletSync {
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
           clearTimeout(initTimeout)
           this.channelSubscribed = false
-          this.opts.onLog?.(`[TabletSync L${this.opts.laneNum}] Channel status=${status} on '${channelName}' -> scheduling reconnect`)
+          const errDetail = err instanceof Error ? err.message : err ? String(err) : ''
+          this.opts.onLog?.(
+            `[TabletSync L${this.opts.laneNum}] Channel status=${status}${errDetail ? ` (${errDetail})` : ''} on '${channelName}' -> scheduling reconnect`
+          )
           this.scheduleReconnect()
           settle()
         }

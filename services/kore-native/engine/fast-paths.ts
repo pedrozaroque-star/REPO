@@ -44,6 +44,7 @@ import {
   isModifierOnlyTurn,
   normalizeDrinkItemName,
   NUMBER_WORD_MAP,
+  stripDrinkSizeWords,
   stripRedundantCheeseModifier,
 } from './modifier-extractor'
 import { stripSplitTag } from './sub-order-state'
@@ -132,13 +133,14 @@ export function tryAnswerTotalOrPendingPriceFastImpl(ctx: FastPathsCtx, customer
 
     // Caso 1: Pregunta de total mientras falta definir tamaño de bebida ("una horchata" -> "¿Mediana o grande?" -> "¿Cuánto va a ser?")
     if (p?.kind === 'drink_size') {
-      const medSku = ctx.findMenuItem(normalizeDrinkItemName(`Medium ${p.rawDishName}`, { allowColaRegular: true }))
-      const lrgSku = ctx.findMenuItem(normalizeDrinkItemName(`Large ${p.rawDishName}`, { allowColaRegular: true }))
+      const cleanDrinkBase = stripDrinkSizeWords(p.rawDishName)
+      const medSku = ctx.findMenuItem(normalizeDrinkItemName(`Medium ${cleanDrinkBase}`, { allowColaRegular: true }))
+      const lrgSku = ctx.findMenuItem(normalizeDrinkItemName(`Large ${cleanDrinkBase}`, { allowColaRegular: true }))
       if (medSku && lrgSku) {
         const qty = p.quantity || 1
         const medCents = computeProjectedTotalWithExtraItemImpl(ctx, medSku, qty)
         const lrgCents = computeProjectedTotalWithExtraItemImpl(ctx, lrgSku, qty)
-        const drinkLabel = p.rawDishName.toLowerCase()
+        const drinkLabel = cleanDrinkBase.toLowerCase()
         ctx.pending = { ...p, askedAtMs: Date.now() }
         toolsExecuted.push(`fast:price_pending_drink_size(${medSku.name}|${lrgSku.name})`)
         if (ctx.order.lines.length > 0) {

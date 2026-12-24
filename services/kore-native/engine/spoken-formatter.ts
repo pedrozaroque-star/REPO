@@ -254,10 +254,12 @@ export function buildConsolidatedConfirmScriptPure(params: {
     params.activeSplitOrderIndex !== null ||
     (order.expectedSubOrders ?? 1) >= 2 ||
     order.lines.some((l) => (l.subOrder ?? 1) >= 2)
-  // v1.6.0 Modo ágil: ampliado a <= 3 líneas / <= 6 piezas limpias (< $50, sin mods/notas/correcciones/splits)
+  const hasDessertLine = order.lines.some((l) => /\b(?:flan|cheesecake)\b/i.test(l.name))
+  // v1.6.0 Modo ágil: ampliado a <= 3 líneas / <= 6 piezas limpias (< $50, sin mods/notas/correcciones/splits/postres)
   const canUseFastSendoff =
     order.sessionKind !== 'driver_pickup' &&
     !addedInThisTurn &&
+    !hasDessertLine &&
     order.lines.length >= 1 &&
     order.lines.length <= 3 &&
     totalPieces <= 6 &&

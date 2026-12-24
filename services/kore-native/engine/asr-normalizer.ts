@@ -297,8 +297,8 @@ export function matchUnavailableNonMenuFast(customerText: string, lang: KoreLang
   // 7) Tés saborizados (Raspberry Tea, Fuze Tea, Sweet Tea, Peach Tea)
   if (/\b(?:raspberry\s+(?:iced\s+)?tea|fuze\s+tea|sweet\s+tea|peach\s+tea|green\s+tea)\b/i.test(norm)) {
     return isEn
-      ? 'We only carry regular Iced Tea, plus Lemonade and Aguas Frescas. Would you like an Iced Tea?'
-      : 'Solo manejamos Iced Tea regular, además de Limonada y Aguas Frescas. ¿Le gustaría un Iced Tea?'
+      ? 'Sorry, just regular Iced Tea. Would you like one?'
+      : 'Solo tenemos Iced Tea regular. ¿Le gustaría uno?'
   }
 
   // 8) Antojitos/platillos/bebidas que no vendemos (Tamales, Churros, Menudo, Pozole, Gorditas, Ensaladas, Decaf, Cerveza)
@@ -345,11 +345,11 @@ export const ANY_DRINK_LINE_RE =
   /\b(?:horchata|jamaica|tamarindo|pi[ñn]a|pina|coke|coca|sprite|fanta|lemonade|iced\s*tea|water|agua|champurrado|coffee|caf[eé]|jarritos?|soda|drink)\b/i
 
 export const CUSTOMER_QUESTION_RE =
-  /\b(?:cu[aá]nt[oa]s?|vasos?\s+trae|cups?\s+does|rinde|serves?|precio|precios|price|prices|cost|costs|cuesta|cuestan|vale|valen|salen?|how\s+much|qu[eé]\s+(?:lleva|llevan|trae|traen|tiene|tienen|hay|incluye|contiene|es)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|what'?s\s+(?:in|on)|what\s+(?:is|comes|goes|do\s+you\s+put)\s+(?:in|on)|what\s+is|comes?\s+with|includes?|tienen|do\s+you\s+have|horario|horarios|hours|schedule|open|opens|opening|close|closes|closing|abr(?:e|en|ir|ieron)|cierr(?:a|an|ar)|abiert[oa]s?|cerrad[oa]s?|comedor|dining\s+room|festiv\w*|feriad\w*|holidays?|navidad|nochebuena|christmas|eve|a[ñn]o\s+nuevo|fin\s+de\s+a[ñn]o|new\s+year'?s?|thanksgiving|acci[oó]n\s+de\s+gracias|black\s+friday|viernes\s+santo|good\s+friday|cinco\s+de\s+mayo|easter|pascua|4\s+de\s+julio|july\s+4|labor\s+day|taco\s*tuesday|tuesday|martes|especial(?:es)?|specials?|promoci[oó]n(?:es)?|promos?|descuent\w*|discounts?|ma[ñn]ana|tomorrow|lunes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|wednesday|thursday|friday|saturday|sunday|ebt|calfresh|card|cash|efectivo|tarjeta|gluten|vegan|vegetarian|alerg|allerg|ubicaci[oó]n|address|direcci[oó]n|ba[ñn]o|restroom|catering|party\s+tray|charola|paquete|diferencia|difference)\b/i
+  /\b(?:cu[aá]nt[oa]s?|vasos?\s+trae|cups?\s+does|rinde|serves?|precio|precios|price|prices|cost|costs|cuesta|cuestan|vale|valen|salen?|how\s+much|qu[eé]\s+(?:[a-záéíóúñ]+\s+){0,2}(?:lleva[sn]?|trae[sn]?|tiene[sn]?|manejan?|hay|incluye[sn]?|contiene[sn]?|ofrecen?|son|es)|cu[aá]les?\s+(?:son|carnes?|sabores?|opciones?|tienen?|manejan?)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|what'?s\s+(?:in|on)|what\s+(?:is|comes|goes|do\s+you\s+put)\s+(?:in|on)|what\s+(?:(?:kind|type|sort)s?\s+of\s+)?(?:meats?|flavors?|options?|choices?|drinks?|desserts?|salsas?|tortillas?|toppings?)|which\s+(?:meats?|flavors?|options?)\s+do\s+you|what\s+is|comes?\s+with|includes?|tienen|do\s+you\s+have|horario|horarios|hours|schedule|open|opens|opening|close|closes|closing|abr(?:e|en|ir|ieron)|cierr(?:a|an|ar)|abiert[oa]s?|cerrad[oa]s?|comedor|dining\s+room|festiv\w*|feriad\w*|holidays?|navidad|nochebuena|christmas|eve|a[ñn]o\s+nuevo|fin\s+de\s+a[ñn]o|new\s+year'?s?|thanksgiving|acci[oó]n\s+de\s+gracias|black\s+friday|viernes\s+santo|good\s+friday|cinco\s+de\s+mayo|easter|pascua|4\s+de\s+julio|july\s+4|labor\s+day|taco\s*tuesday|tuesday|martes|especial(?:es)?|specials?|promoci[oó]n(?:es)?|promos?|descuent\w*|discounts?|ma[ñn]ana|tomorrow|lunes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|wednesday|thursday|friday|saturday|sunday|ebt|calfresh|card|cash|efectivo|tarjeta|gluten|vegan|vegetarian|alerg|allerg|ubicaci[oó]n|address|direcci[oó]n|ba[ñn]o|restroom|catering|party\s+tray|charola|paquete|diferencia|difference)\b/i
 
-/** Señal explícita de "Meat Only Burrito" ("only the meat", "just meat", "pura carne", "solo la carne", #34 Toast #1312). */
+/** Señal explícita de "Meat Only Burrito" ("only the meat", "just meat", "pura carne", "solo con carne", "más con carne", #34 Toast #1312, #580). */
 export const MEAT_ONLY_BURRITO_CUE_RE =
-  /\b(?:(?:only|just|all|solo|solamente|pur[oa]|nom[aá]s|nada\s+m[aá]s)\s+(?:the\s+|la\s+)?(?:meat|carne|pollo|chicken|asada|pastor|carnitas|cabeza|lengua|buche|chorizo)|meat\s+only)\b/i
+  /\b(?:(?:only|just|all|solo|solamente|pur[oa]|nom[aá]s|no\s+m[aá]s|nada\s+m[aá]s)\s+(?:con\s+)?(?:the\s+|la\s+)?(?:meat|carne|pollo|chicken|asada|pastor|carnitas|cabeza|lengua|buche|chorizo)|(?<!\b(?:uno|una|dos|tres|cuatro|cinco|\d+|otro|otra|un\s+poco|con|tacos?|burritos?|tortas?|sopes?|mulitas?|quesadillas?)\s+)m[aá]s\s+con\s+(?:la\s+)?(?:carne|meat)|meat\s+only)\b/i
 
 /** Introducción de recapitulación de carrito existente ("O sea, un burrito... y dos tacos... y dos champurrados", #27 Toast #1207). */
 export const RECAP_TURN_INTRO_RE =

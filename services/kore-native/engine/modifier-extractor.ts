@@ -182,6 +182,7 @@ export function stripDrinkSizeWords(rawName: string): string {
     .trim()
   return stripped || s
 }
+
 export function normalizeDrinkItemName(rawName: string, opts?: { allowColaRegular?: boolean }): string {
   const s = String(rawName || '').trim()
   if (!s) return s
@@ -243,7 +244,10 @@ export function normalizeTacoPlateItemArgs(args: Record<string, unknown>, custom
     for (const [k, label] of Object.entries(CANONICAL_MEAT_LABEL)) {
       const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       if (new RegExp(`\\b${escaped}\\b`, 'i').test(src)) {
-        args.modifiers = mergeModifiersUnique(existingMods, [`3x Taco ${label}`])
+        const cleanedWithoutBareMeat = existingMods.filter(
+          (m) => normalizeKoreText(m) !== normalizeKoreText(k) && normalizeKoreText(m) !== normalizeKoreText(label)
+        )
+        args.modifiers = mergeModifiersUnique(cleanedWithoutBareMeat, [`3x Taco ${label}`])
         return
       }
     }
@@ -476,9 +480,13 @@ export function extractTurnExplicitModifiersForItem(
   }
 
   // 2) Jack Cheese (#9 Toast #1080) — stripRedundantCheeseModifier al final evita sobrecobro en Sope/Torta/Super (#25)
+  // Fix #828: preservar cuantificador suave ("poco queso" / "light cheese") en vez de convertirlo a "Jack Cheese"!
   const negCheese = /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:jack\s+)?(?:queso|cheese)\b/i.test(work)
+  const lightCheese = /\b(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|light|easy|a?\s*little(?:\s+bit(?:\s+of)?)?)\s+(?:de\s+)?(?:jack\s+)?(?:queso|cheese)\b/i.test(work)
   if (!negCheese) {
-    if (/\b(?:jack\s+cheese|queso\s+jack|monterey\s+jack)\b/i.test(work)) {
+    if (lightCheese) {
+      pushMod('Poco queso')
+    } else if (/\b(?:jack\s+cheese|queso\s+jack|monterey\s+jack)\b/i.test(work)) {
       pushMod('Jack Cheese')
     } else if (/\b(?:con|with|add|extra)\s+(?:queso|cheese)\b/i.test(work) && !/\b(?:queso\s+fresco|cotija|nacho|amarillo)\b/i.test(work)) {
       pushMod('Jack Cheese')
@@ -487,15 +495,17 @@ export function extractTurnExplicitModifiersForItem(
 
   // 3) Guacamole / Avocado (#34 Toast #1312) — JAMÁS en "orden de guacamole" / "side of guacamole" (#21)
   const negGuac = /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:guacamole|guac|aguacate|avocado)\b/i.test(work)
+  const lightGuac = /\b(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|light|easy|a?\s*little(?:\s+bit(?:\s+of)?)?)\s+(?:de\s+)?(?:guacamole|guac|aguacate|avocado)\b/i.test(work)
   const standaloneGuacSide = /\b(?:orden\s+de\s+guacamole|side\s+of\s+guacamole|un\s+guacamole|una\s+guacamole|guacamole\s+no\s+agregado)\b/i.test(work)
   if (!negGuac && !standaloneGuacSide && /\b(?:guacamole|guac|aguacate|avocado)\b/i.test(work)) {
-    pushMod('Guacamole')
+    pushMod(lightGuac ? 'Poco guacamole' : 'Guacamole')
   }
 
-  // 4) Sour Cream
+  // 4) Sour Cream (fix #828: "poca crema" / "light sour cream" -> "Poca crema", jamás "Sour Cream" genérico que se descarta!)
   const negCream = /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:sour\s*cream|crema)\b/i.test(work)
+  const lightCream = /\b(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|light|easy|a?\s*little(?:\s+bit(?:\s+of)?)?)\s+(?:de\s+)?(?:sour\s*cream|crema(?:\s+agria)?)\b/i.test(work)
   if (!negCream && /\b(?:sour\s*cream|crema)\b/i.test(work)) {
-    pushMod('Sour Cream')
+    pushMod(lightCream ? 'Poca crema' : 'Sour Cream')
   }
 
   // 5) Cortesías: Cebolla Asada (#10 Toast #1090), Frijol de la Olla, Limes, Pickled Jalapeños

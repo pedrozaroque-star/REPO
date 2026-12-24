@@ -52,7 +52,7 @@ export function isDanglingFinalFragment(text: string): boolean {
   return DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)
 }
 
-const DANGLING_FINAL_COALESCE_MS = 1_550
+const DANGLING_FINAL_COALESCE_MS = 2_200
 const MAX_COALESCE_WINDOW_MS = 3_800
 
 /**
@@ -64,7 +64,10 @@ const MAX_COALESCE_WINDOW_MS = 3_800
 export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs = 1_450): number {
   const clean = String(lastInterim || '').trim()
   if (!clean) return baseFlushMs
-  if (SHORT_TERMINAL_INTERIM_RE.test(clean)) return Math.min(baseFlushMs, 680)
+  if (SHORT_TERMINAL_INTERIM_RE.test(clean)) {
+    if (/^no[.!?]*$/i.test(clean)) return baseFlushMs
+    return Math.min(baseFlushMs, 680)
+  }
   if (DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)) {
     return Math.max(baseFlushMs, 2_200)
   }
@@ -530,8 +533,12 @@ export class KoreNativeTranscriber extends EventEmitter {
           }
 
           if (sc.inputTranscription && typeof sc.inputTranscription.text === 'string') {
-            const text = cleanTranscriptFragment(sc.inputTranscription.text)
+            const rawTrText = sc.inputTranscription.text
+            const text = cleanTranscriptFragment(rawTrText)
             const lang = normalizeGeminiLangCode(sc.inputTranscription.languageCode)
+            if (!text && rawTrText.trim().length > 0) {
+              this.opts.onLog?.(`[Transcriber] Dropped non-speech inputTranscription: "${rawTrText.trim().slice(0, 60)}"`)
+            }
             this.lastInterim = ''
             this.speechBlocksInTurn = 0
             this.voiceEnergyBlocksInTurn = 0
@@ -711,7 +718,8 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
       this.speechOpen = true
       this.speechBlocksInTurn += 1
-      if (now >= this.ignoreUnheardUntilMs && leveled.rawRms >= Math.max(0.009, leveled.noiseFloorRms * 2.4)) {
+      const voiceBlockMinRms = Math.max(0.009, Math.min(0.022, leveled.noiseFloorRms) * 2.4)
+      if (now >= this.ignoreUnheardUntilMs && leveled.rawRms >= voiceBlockMinRms) {
         this.voiceEnergyBlocksInTurn += 1
         if (leveled.rawRms > this.maxVoiceRawRmsInTurn) {
           this.maxVoiceRawRmsInTurn = leveled.rawRms
@@ -779,12 +787,12 @@ export class KoreNativeTranscriber extends EventEmitter {
       }, 750)
     } else if (
       rescuedPcm &&
-      ((voiceBlocks >= 3 && peakVoiceRms >= 0.045 && rescuedPcm.length >= 4_800) ||
-        (voiceBlocks >= 4 && peakVoiceRms >= 0.018 && rescuedPcm.length >= 6_400) ||
-        (voiceBlocks >= 10 && peakVoiceRms >= 0.011 && rescuedPcm.length >= 12_800))
+      ((voiceBlocks >= 5 && peakVoiceRms >= 0.05 && rescuedPcm.length >= 8_000) ||
+        (voiceBlocks >= 6 && peakVoiceRms >= 0.02 && rescuedPcm.length >= 9_600) ||
+        (voiceBlocks >= 10 && peakVoiceRms >= 0.012 && rescuedPcm.length >= 12_800))
     ) {
-      // Oído Dual v1.6.8: rescata frases normales (>= 400 ms), palabras claras (>= 160 ms, pico >= 0.018)
-      // y cierres instantáneos fuertes (>= 120 ms, pico >= 0.045), filtrando estallidos breves de música/ruido (ej. #685 120 ms @ 0.0265).
+      // Oído Dual v1.6.9: mínimo >= 200 ms fuerte / >= 240 ms claro / >= 400 ms suave (bloquea ráfagas cortas 80-160 ms),
+      // y espera 900 ms (después del fallback Live de 750 ms) para que gemini-transcribe-live-1 siempre tenga prioridad.
       const durationMs = voiceBlocks * 40
       this.unheardTurnTimer = setTimeout(() => {
         this.unheardTurnTimer = null
@@ -792,7 +800,11 @@ export class KoreNativeTranscriber extends EventEmitter {
         if (this.lastInterim.trim().length > 0 || this.speechOpen) return
         const seq = ++this.rescueSeq
         void this.runMultimodalRescue(expectedEpoch, seq, rescuedPcm, durationMs, peakVoiceRms)
-      }, 550)
+      }, 900)
+    } else if (rescuedPcm && voiceBlocks >= 2 && peakVoiceRms >= 0.02) {
+      this.opts.onLog?.(
+        `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${voiceBlocks * 40}ms, peakRms=${peakVoiceRms.toFixed(4)}, bytes=${rescuedPcm.length})`
+      )
     }
   }
 
@@ -818,7 +830,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
       let normalizedPcm = pcm16
       if (clipPeak > 400 && clipPeak < 24_000) {
-        const flatGain = Math.min(3.5, 26_000 / clipPeak)
+        const flatGain = Math.min(2.5, 26_000 / clipPeak)
         if (flatGain > 1.12) {
           normalizedPcm = Buffer.allocUnsafe(pcm16.length)
           for (let i = 0; i < samples; i++) {
@@ -834,7 +846,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `You are a verbatim drive-thru speech transcriber for Tacos Gavilan (Spanish & English). Listen carefully to this audio clip. If a customer speaks (even softly or briefly), return ONLY the exact words spoken verbatim. Keep exact language (Spanish or English) and exact word count. CRITICAL ANTI-HALLUCINATION: NEVER invent, expand, or guess extra meats, dishes, desserts, or closing phrases (such as "al pastor", "cabeza", "flan", or "Es todo") that were not clearly spoken; if only one word or meat is spoken, return ONLY that word. Carefully distinguish "asada" from "cabeza" — never substitute one meat for another. No timestamps, quotes, or commentary. CRITICAL NOISE RULE: If you hear ONLY car engine, motorcycle revving/exhaust, horn, street traffic, wind, music, siren, beep, or static with NO human voice at all, reply EXACTLY: [NO_SPEECH]. If human speech is present but completely unintelligible due to loud noise, reply EXACTLY: [UNINTELLIGIBLE].`,
+          `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber. Return ONLY words that are clearly and unmistakably spoken by a human in this audio clip, keeping the exact language and word count. NEVER guess, autocomplete, expand, or invent any word, food item, drink, dessert, or phrase that you cannot hear with high confidence. No timestamps, quotes, or commentary. If there is only engine, exhaust, traffic, wind, horn, music, siren, crying, static, or silence with no clear speech, reply EXACTLY: [NO_SPEECH]. If human speech is present but muffled, truncated, noisy, or ambiguous, reply EXACTLY: [UNINTELLIGIBLE].`,
         ],
         config: {
           temperature: 0,
@@ -874,11 +886,18 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(`[Transcriber] Dual-ear rescue (${elapsed}ms): discarded invalid text "${raw.slice(0, 60)}"`)
         return
       }
+      const rescueWordCount = cleaned.split(/\s+/).filter(Boolean).length
+      if ((durationMs < 240 && rescueWordCount > 2) || (durationMs < 400 && rescueWordCount >= 4)) {
+        this.opts.onLog?.(
+          `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, words=${rescueWordCount}): discarded implausible text "${cleaned.slice(0, 60)}"`
+        )
+        return
+      }
       this.lastPromotedFallback = { text: cleaned, atMs: Date.now() }
       this.opts.onLog?.(
         `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}) -> FINAL: "${cleaned}"`
       )
-      this.emit('final', { text: cleaned, lang: null, receivedAtMs: Date.now() })
+      this.handleFinalWithSemanticCoalesce(cleaned, null)
     } catch (e: unknown) {
       if (expectedEpoch !== this.connEpoch || seq !== this.rescueSeq || !this.active || this.muted) return
       this.flushScheduled = false
@@ -959,7 +978,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     // Fix v1.5.7 (#1110): si el cliente volvió a hablar mientras vencía el coalesce de un fragmento abierto
     // ("Sí, dos de asada y uno" -> +304 ms "uno regular con la pura carne y"), extender hasta MAX_COALESCE_WINDOW_MS.
     const remainingCap = MAX_COALESCE_WINDOW_MS - (Date.now() - pending.startedAtMs)
-    if (remainingCap > 200 && (this.speechOpen || this.isSpeechActiveRecently(600))) {
+    if (remainingCap > 200 && (this.speechOpen || this.isSpeechActiveRecently(1_100))) {
       this.coalesceTimer = setTimeout(() => {
         this.flushCoalescedFinal(expectedEpoch)
       }, Math.min(900, remainingCap))
@@ -971,7 +990,7 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   /**
    * Smart Semantic Endpointing v1.5: si `gemini-transcribe-live-1` corta un `FINAL` prematuro en preposición/arranque
-   * ("Can I also do a taco the", "I'll get a torta de", "And then I'll do"), espera `780 ms` para fusionarlo con la
+   * ("Can I also do a taco the", "I'll get a torta de", "And then I'll do"), espera `2,200 ms` para fusionarlo con la
    * continuación ("chicken", "chorizo") en un solo turno fluido en vez de interrumpir al cliente.
    */
   private handleFinalWithSemanticCoalesce(text: string, lang: KoreLang | null): void {
