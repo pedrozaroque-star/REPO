@@ -52,13 +52,13 @@ export function isDanglingFinalFragment(text: string): boolean {
   return DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)
 }
 
-const DANGLING_FINAL_COALESCE_MS = 2_200
+const DANGLING_FINAL_COALESCE_MS = 1_550
 const MAX_COALESCE_WINDOW_MS = 3_800
 
 /**
  * Calcula el silencio óptimo antes de cerrar un turno (`audioStreamEnd`):
  * - `680 ms`: respuestas cortas completas ("Es todo", "That would be it", "Mediana", "Super")
- * - `2,200 ms`: cláusula abierta o duda a media frase ("Can I get a...", "with green sauce and...", "Y una...")
+ * - `1,550 ms`: cláusula abierta o duda a media frase ("Can I get a...", "with green sauce and...", "Y una...") — v1.6.11 reduce 650 ms de espera muerta manteniendo extensión dinámica (`isSpeechActiveRecently(1_100)` hasta `3,800 ms`) cuando el cliente realmente sigue hablando
  * - `1,450 ms` (base, fix Orden #901): frase normal con platillos/modificadores (evita cortar pausas de 1.1–1.2 s como "burrito de asada... no arroz")
  */
 export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs = 1_450): number {
@@ -69,7 +69,7 @@ export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs =
     return Math.min(baseFlushMs, 680)
   }
   if (DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)) {
-    return Math.max(baseFlushMs, 2_200)
+    return Math.max(baseFlushMs, 1_550)
   }
   return baseFlushMs
 }
@@ -990,7 +990,7 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   /**
    * Smart Semantic Endpointing v1.5: si `gemini-transcribe-live-1` corta un `FINAL` prematuro en preposición/arranque
-   * ("Can I also do a taco the", "I'll get a torta de", "And then I'll do"), espera `2,200 ms` para fusionarlo con la
+   * ("Can I also do a taco the", "I'll get a torta de", "And then I'll do"), espera `1,550 ms` para fusionarlo con la
    * continuación ("chicken", "chorizo") en un solo turno fluido en vez de interrumpir al cliente.
    */
   private handleFinalWithSemanticCoalesce(text: string, lang: KoreLang | null): void {

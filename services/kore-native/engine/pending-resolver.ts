@@ -400,6 +400,149 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           }
         }
 
+        // Fix v1.6.11 (d5166671): split directo en 1 turno cuando qty >= 2 ("one no meat and the other one asada", "una de queso y una de asada", "one asada and one pastor")
+        if (
+          !isTacoPlateBase &&
+          (p.quantity || 1) >= 2 &&
+          !MODIFIER_IN_REPLY_RE.test(customerText) &&
+          !ANY_DRINK_LINE_RE.test(norm)
+        ) {
+          const cheeseSkuForBase = isMulitaBase
+            ? 'Mulita Queso'
+            : isQuesadillaBase
+              ? 'Quesadilla Queso'
+              : isSopeBase
+                ? 'Sope Queso'
+                : null
+          const splitRawParts = customerText
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[.!?¿¡]+/g, ' ')
+            .split(/\b(?:y|e|and|then)\b|[,;]+/i)
+            .map((seg) => normalizeKoreText(seg))
+            .filter(Boolean)
+          if (splitRawParts.length >= 2) {
+            const splitEntries: Array<{ meat: string; qty: number; explicitSku?: string }> = []
+            let splitValid = true
+            for (const seg of splitRawParts) {
+              const segMeats = Array.from(
+                new Set(
+                  Object.entries(CANONICAL_MEAT_LABEL)
+                    .filter(([k]) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(seg))
+                    .map(([, v]) => v)
+                )
+              )
+              const segWantsNoMeatOrCheese =
+                segMeats.length === 0 &&
+                /\b(?:no\s+meat|without\s+meat|sin\s+carne|meatless|solo\s+queso|puro\s+queso|plain\s+cheese|only\s+cheese|just\s+cheese|cheese\s+only|queso|cheese)\b/i.test(
+                  seg
+                )
+              const segQtyMatch =
+                /\b(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.exec(
+                  seg
+                )
+              const segQtyRaw = segQtyMatch ? segQtyMatch[1].toLowerCase() : ''
+              const segQty = segQtyRaw ? NUMBER_WORD_MAP[segQtyRaw] ?? Number.parseInt(segQtyRaw, 10) : 1
+              if (!Number.isFinite(segQty) || segQty < 1 || segQty > 99) {
+                splitValid = false
+                break
+              }
+              if (segWantsNoMeatOrCheese && cheeseSkuForBase) {
+                splitEntries.push({ meat: 'Queso', qty: segQty, explicitSku: cheeseSkuForBase })
+              } else if (segMeats.length === 1) {
+                splitEntries.push({ meat: segMeats[0], qty: segQty })
+              } else {
+                splitValid = false
+                break
+              }
+            }
+            const distinctKeys = new Set(splitEntries.map((e) => e.explicitSku || e.meat))
+            const sumSplitQty = splitEntries.reduce((acc, e) => acc + e.qty, 0)
+            if (splitValid && splitEntries.length >= 2 && distinctKeys.size >= 2 && sumSplitQty >= 2) {
+              // Validar agotados / no disponibles antes de aceptar el split
+              for (const entry of splitEntries) {
+                if (!entry.explicitSku) {
+                  const oosMsg = ctx.guardItemArgs(entry.meat, entry.qty, [])
+                  if (oosMsg) {
+                    ctx.pending = null
+                    return { reply: oosMsg }
+                  }
+                }
+              }
+              const mergedByKey = new Map<string, { meat: string; qty: number; explicitSku?: string }>()
+              for (const entry of splitEntries) {
+                const k = entry.explicitSku || entry.meat
+                const cur = mergedByKey.get(k)
+                if (cur) cur.qty += entry.qty
+                else mergedByKey.set(k, { ...entry })
+              }
+              const combinedMeats = Array.from(mergedByKey.values())
+              const cleanBase = p.rawDishName.replace(/\bsuper\s+/gi, '').trim()
+              const sampleMeatEntry = combinedMeats.find((e) => !e.explicitSku) || combinedMeats[0]
+              const sampleWithMeat = sampleMeatEntry.explicitSku || `${cleanBase} ${sampleMeatEntry.meat}`
+              const fam = getTierFamily(sampleWithMeat)
+              const wantsSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm) || /\bsuper\b/i.test(p.rawDishName) || p.tier === 'super'
+              const wantsReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm) || p.tier === 'regular'
+              const inheritedTier = fam ? ctx.sessionMeatTierByFamily.get(fam) : undefined
+              const chosenTier: 'super' | 'regular' | null = wantsSuper ? 'super' : wantsReg ? 'regular' : inheritedTier ?? null
+              if (fam && !chosenTier && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(sampleWithMeat)) {
+                ctx.pending = {
+                  kind: 'tier',
+                  rawDishName: cleanBase,
+                  quantity: sumSplitQty,
+                  partialSelectedMeats: combinedMeats,
+                  modifiers: p.modifiers || [],
+                  notes: p.notes || '',
+                  tierAskCount: 1,
+                  askedAtMs: Date.now(),
+                }
+                return {
+                  reply: ctx.lang === 'en' ? 'Would you like those Regular or Super?' : '¿Las prefiere Regular o Super?',
+                  clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+                }
+              }
+              const orderBeforeSplit = ctx.order
+              const addedLines = []
+              let allOk = true
+              for (const entry of combinedMeats) {
+                const targetName = entry.explicitSku
+                  ? chosenTier === 'super' && ctx.itemHasSuperCounterpart(entry.explicitSku)
+                    ? `Super ${entry.explicitSku}`
+                    : entry.explicitSku
+                  : chosenTier === 'super'
+                    ? `Super ${cleanBase} ${entry.meat}`
+                    : `${cleanBase} ${entry.meat}`
+                const out = applyKoreTool(
+                  ctx.order,
+                  ctx.menu,
+                  'add_item',
+                  { item_name: targetName, quantity: entry.qty, modifiers: p.modifiers || [], notes: p.notes || '' },
+                  ctx.buildToolOpts(`${targetName} ${chosenTier || ''}`.trim())
+                )
+                if (out.result.ok) {
+                  ctx.order = out.state
+                  if (chosenTier && !entry.explicitSku) ctx.recordTierPreferenceIfMeat(targetName)
+                  toolsExecuted.push(`add_item:split_meat(${entry.qty}x ${targetName})`)
+                  const last = ctx.order.lines[ctx.order.lines.length - 1]
+                  if (last) addedLines.push(last)
+                } else {
+                  allOk = false
+                  break
+                }
+              }
+              if (allOk && addedLines.length > 0) {
+                ctx.pending = null
+                const spoken = formatKoreSpokenOrderReadback(
+                  { ...ctx.order, lines: addedLines },
+                  { lang: ctx.lang, includeTotal: false }
+                ).itemsReadback
+                return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+              }
+              ctx.order = orderBeforeSplit
+            }
+          }
+        }
+
         // Respuesta limpia de 1 sola carne (sin modificadores complejos)
         if (uniqueMeatLabels.length === 1 && !MODIFIER_IN_REPLY_RE.test(customerText)) {
           const meatLabel = uniqueMeatLabels[0]
@@ -439,7 +582,13 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
             const addedLines = []
             let allOk = true
             for (const entry of combinedMeats) {
-              const targetName = chosenTier === 'super' ? `Super ${cleanBase} ${entry.meat}` : `${cleanBase} ${entry.meat}`
+              const targetName = entry.explicitSku
+                ? chosenTier === 'super' && ctx.itemHasSuperCounterpart(entry.explicitSku)
+                  ? `Super ${entry.explicitSku}`
+                  : entry.explicitSku
+                : chosenTier === 'super'
+                  ? `Super ${cleanBase} ${entry.meat}`
+                  : `${cleanBase} ${entry.meat}`
               const out = applyKoreTool(
                 ctx.order,
                 ctx.menu,
@@ -1057,16 +1206,29 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       return null
     }
 
-    // A4) Café negro / sin crema ni azúcar tras preguntar cremas y azúcar (#1401) -> 0 ms!
+    // A4) Café negro / sin extras / "ya trae azúcar, está bien así" tras preguntar cremas y azúcar (#1401 + 785bee61) -> 0 ms!
     if (p.kind === 'coffee_condiments') {
-      if (
+      const hasAddedCondimentCount =
+        /\b(?:\d+|un[ao]?|dos|tres|cuatro|cinco|one|two|three|four|five)\s+(?:cremas?|creamers?|az[uú]car(?:es)?|sugars?|sobres?|packets?)\b/i.test(
+          norm
+        )
+      const wantsBlackExact =
         /^(?:(?:no|nada|solo|just|por\s+favor|please)\s*,?\s*)*(?:negro|black|plain|sin\s+nada|nada|sin\s+crema(?:\s+(?:ni|y)\s+az[uú]car)?|no\s+cream(?:\s+(?:or|and)\s+sugar)?|as[ií]\s+solo|as[ií]\s+est[aá]\s+bien)(?:\s*,?\s*(?:gracias|thanks|por\s+favor|please))*[.!?]*$/i.test(
           norm
         )
-      ) {
+      const wantsAsIsOrAlreadySweet =
+        !hasAddedCondimentCount &&
+        /\b(?:ya\s+(?:trae|lleva|tiene)\s+az[uú]car|already\s+(?:has|comes?\s+with)\s+sugar|as[ií]\s+est[aá]\s+bien|est[aá]\s+bien\s+as[ií]|as[ií]\s+sin\s+(?:nada|extras?)|sin\s+extras?|no\s+extras?|that'?s\s+fine(?:\s+as\s+is|\s+like\s+that)?|it'?s\s+fine(?:\s+as\s+is|\s+like\s+that)?|leave\s+it\s+as\s+is|just\s+as\s+is)\b/i.test(
+          norm
+        )
+      if (wantsBlackExact || wantsAsIsOrAlreadySweet) {
         ctx.pending = null
-        const reply =
-          ctx.lang === 'en'
+        const isOllaCoffee = /\bolla\b/i.test(p.rawDishName || '') || /\b(?:az[uú]car|sugar)\b/i.test(norm)
+        const reply = isOllaCoffee
+          ? ctx.lang === 'en'
+            ? `${ctx.nextAck('en')}, just as it comes. ${ctx.nextTailPrompt()}`
+            : `${ctx.nextAck('es')}, así sin extras. ${ctx.nextTailPrompt()}`
+          : ctx.lang === 'en'
             ? `${ctx.nextAck('en')}, black coffee. ${ctx.nextTailPrompt()}`
             : `${ctx.nextAck('es')}, café negro. ${ctx.nextTailPrompt()}`
         return { reply }
@@ -1114,7 +1276,13 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           const addedLines = []
           let allOk = true
           for (const entry of p.partialSelectedMeats) {
-            const targetName = chosenTier === 'super' ? `Super ${cleanBase} ${entry.meat}` : `${cleanBase} ${entry.meat}`
+            const targetName = entry.explicitSku
+              ? chosenTier === 'super' && ctx.itemHasSuperCounterpart(entry.explicitSku)
+                ? `Super ${entry.explicitSku}`
+                : entry.explicitSku
+              : chosenTier === 'super'
+                ? `Super ${cleanBase} ${entry.meat}`
+                : `${cleanBase} ${entry.meat}`
             const out = applyKoreTool(
               ctx.order,
               ctx.menu,

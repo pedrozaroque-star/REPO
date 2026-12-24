@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.10'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.11'
 
 export interface KoreOrderBrainSnapshot {
   order: KoreOrderState
@@ -159,7 +159,7 @@ export interface PendingClarification {
   quantity: number
   lineId?: string
   meat?: string
-  partialSelectedMeats?: Array<{ meat: string; qty: number }>
+  partialSelectedMeats?: Array<{ meat: string; qty: number; explicitSku?: string }>
   drinkSize?: 'medium' | 'large'
   tier?: 'regular' | 'super'
   modifiers?: string[]

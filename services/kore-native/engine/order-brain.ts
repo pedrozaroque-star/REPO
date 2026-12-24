@@ -879,9 +879,9 @@ export class KoreOrderBrain {
 
   /**
    * Construye el script de cierre consolidado con **Confirmación Selectiva (Smart Readback v1.5.3)**:
-   * - Órdenes cortas y limpias (`1–2` líneas, `<= 5` piezas, `< $40`, `0` modificadores/notas, `0` correcciones/confusiones,
+   * - Órdenes cortas y limpias (`<= 3` líneas, `<= 10` piezas, `< $50`, `0` modificadores/notas, `0` correcciones/confusiones,
    *   sin pedir total y ya confirmadas en un turno previo): despacho directo en `1 ms` RAM (`fast_sendoff_es/en`).
-   * - Órdenes largas (`3+` líneas / `6+` piezas), con modificaciones/notas, correcciones/cambios, confusión previa,
+   * - Órdenes largas (`4+` líneas / `11+` piezas), con modificaciones/notas, correcciones/cambios, confusión previa,
    *   órdenes separadas, recién agregadas en el mismo turno o con total pedido: lectura de confirmación completa.
    */
   private buildConsolidatedConfirmScript(askedTotal: boolean): string {
@@ -1974,6 +1974,148 @@ export class KoreOrderBrain {
               ? `${ack}, updated that to ${spoken}. ${this.nextTailPrompt()}`
               : `${ack}, lo actualicé a ${spoken}. ${this.nextTailPrompt()}`
           return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
+      }
+    }
+
+    // ─── FAST-PATH #2f (v1.6.11, d5166671): Partir línea existente qty >= 2 ("One asada, one cheese.", "una de asada y una de queso") -> 0 ms honesto! ───
+    if (!this.pending && this.order.lines.length > 0 && !CUSTOMER_QUESTION_RE.test(customerText) && !ANY_DRINK_LINE_RE.test(norm)) {
+      const hasOtherUnrelatedWords = /\b(?:flans?|cheesecakes?|nachos?|tortas?|burritos?|taco\s+plates?|platos?|sin\s+(?!carne\b)|no\s+(?!meat\b|carne\b)|without\s+(?!meat\b)|extra|guac|crema|salsa|dorad[oa]|aparte|side)\b/i.test(
+        norm
+      )
+      if (!hasOtherUnrelatedWords) {
+        const splitSegs = customerText
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[.!?¿¡]+/g, ' ')
+          .split(/\b(?:y|e|and|then)\b|[,;]+/i)
+          .map((s) => normalizeKoreText(s))
+          .filter(Boolean)
+        if (splitSegs.length >= 2) {
+          const curSub = this.activeSubOrder ?? 1
+          const candidateLine = [...this.order.lines]
+            .reverse()
+            .find(
+              (l) =>
+                getEffectiveLineSubOrder(l) === curSub &&
+                l.quantity >= 2 &&
+                /^(?:super\s+)?(?:mulita|quesadilla|sope|taco)\b/i.test(l.name.trim())
+            )
+          if (candidateLine) {
+            const isSuperLine = /^super\s+/i.test(candidateLine.name.trim())
+            const familyMatch = /^(?:super\s+)?(mulita|quesadilla|sope|taco)\b/i.exec(candidateLine.name.trim())
+            const baseFamily = familyMatch ? familyMatch[1].charAt(0).toUpperCase() + familyMatch[1].slice(1).toLowerCase() : ''
+            const cheeseBaseSku =
+              baseFamily === 'Mulita'
+                ? 'Mulita Queso'
+                : baseFamily === 'Quesadilla'
+                  ? 'Quesadilla Queso'
+                  : baseFamily === 'Sope'
+                    ? 'Sope Queso'
+                    : null
+            const parts: Array<{ sku: string; qty: number; isMeatless: boolean }> = []
+            let okParse = Boolean(baseFamily)
+            for (const seg of splitSegs) {
+              const cleanedSeg = seg
+                .replace(/\b(?:mulitas?|quesadillas?|sopes?|tacos?|please|por\s+favor)\b/gi, ' ')
+                .replace(/\s{2,}/g, ' ')
+                .trim()
+              const segMeats = extractCanonicalMeats(cleanedSeg)
+              const segCheese =
+                segMeats.length === 0 &&
+                /\b(?:no\s+meat|without\s+meat|sin\s+carne|meatless|solo\s+queso|puro\s+queso|plain\s+cheese|only\s+cheese|just\s+cheese|cheese\s+only|queso|cheese)\b/i.test(
+                  cleanedSeg
+                )
+              const segQtyMatch =
+                /\b(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.exec(
+                  cleanedSeg
+                )
+              const segQtyTok = segQtyMatch ? segQtyMatch[1].toLowerCase() : ''
+              const segQty = segQtyTok ? NUMBER_WORD_MAP[segQtyTok] ?? Number.parseInt(segQtyTok, 10) : 1
+              if (!Number.isFinite(segQty) || segQty < 1 || segQty > 99) {
+                okParse = false
+                break
+              }
+              if (segCheese && cheeseBaseSku) {
+                const sku = isSuperLine && this.itemHasSuperCounterpart(cheeseBaseSku) ? `Super ${cheeseBaseSku}` : cheeseBaseSku
+                parts.push({ sku, qty: segQty, isMeatless: true })
+              } else if (segMeats.length === 1) {
+                const meatBaseSku = `${baseFamily} ${segMeats[0]}`
+                const sku = isSuperLine && this.itemHasSuperCounterpart(meatBaseSku) ? `Super ${meatBaseSku}` : meatBaseSku
+                if (!this.findMenuItem(sku)) {
+                  okParse = false
+                  break
+                }
+                parts.push({ sku, qty: segQty, isMeatless: false })
+              } else {
+                okParse = false
+                break
+              }
+            }
+            const mergedMap = new Map<string, { sku: string; qty: number; isMeatless: boolean }>()
+            for (const pt of parts) {
+              const prev = mergedMap.get(pt.sku)
+              if (prev) prev.qty += pt.qty
+              else mergedMap.set(pt.sku, { ...pt })
+            }
+            const mergedParts = Array.from(mergedMap.values())
+            const sumQty = mergedParts.reduce((a, p) => a + p.qty, 0)
+            if (okParse && mergedParts.length >= 2 && sumQty === candidateLine.quantity) {
+              const orderBeforeSplit = this.order
+              const inheritedMods = candidateLine.modifiers.map((m) => m.name)
+              const first = mergedParts[0]
+              const updOut = applyKoreTool(
+                this.order,
+                this.menu,
+                'update_item',
+                { line_id: candidateLine.lineId, quantity: first.qty, replace_item_name: first.sku },
+                this.buildToolOpts(`${first.sku} ${isSuperLine ? 'super' : 'regular'}`)
+              )
+              if (updOut.result.ok) {
+                this.order = updOut.state
+                let allSplitOk = true
+                const resultingIds = [candidateLine.lineId]
+                for (let k = 1; k < mergedParts.length; k++) {
+                  const pt = mergedParts[k]
+                  const addOut = applyKoreTool(
+                    this.order,
+                    this.menu,
+                    'add_item',
+                    {
+                      item_name: pt.sku,
+                      quantity: pt.qty,
+                      ...(inheritedMods.length > 0 ? { modifiers: inheritedMods } : {}),
+                      ...(candidateLine.notes ? { notes: candidateLine.notes } : {}),
+                    },
+                    this.buildToolOpts(`${pt.sku} ${isSuperLine ? 'super' : 'regular'}`)
+                  )
+                  if (addOut.result.ok) {
+                    this.order = addOut.state
+                    const addedL = this.order.lines[this.order.lines.length - 1]
+                    if (addedL) resultingIds.push(addedL.lineId)
+                  } else {
+                    allSplitOk = false
+                    break
+                  }
+                }
+                if (allSplitOk) {
+                  this.hadCorrectionOrEditInSession = true
+                  this.lastAddedLineId = resultingIds[resultingIds.length - 1]
+                  this.lastAddedAtMs = Date.now()
+                  this.syncSessionMeatTierFromOrder()
+                  toolsExecuted.push(`split_line:fast(${candidateLine.lineId}->${mergedParts.map((p) => `${p.qty}x ${p.sku}`).join('+')})`)
+                  const resultLines = this.order.lines.filter((l) => resultingIds.includes(l.lineId))
+                  const spoken = formatKoreSpokenOrderReadback(
+                    { ...this.order, lines: resultLines },
+                    { lang: this.lang, includeTotal: false }
+                  ).itemsReadback
+                  const reply = `${this.nextAck(this.lang)}, ${spoken}. ${this.nextTailPrompt()}`
+                  return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+                }
+              }
+              this.order = orderBeforeSplit
+            }
+          }
         }
       }
     }
@@ -3456,6 +3598,8 @@ export class KoreOrderBrain {
     const prevTierAskCount = this.pending?.kind === 'tier' ? (this.pending.tierAskCount ?? 1) : 0
     const prevLineIds = new Set(this.order.lines.map((l) => l.lineId))
     const prevQtyByLine = new Map(this.order.lines.map((l) => [l.lineId, l.quantity]))
+    const prevNameByLine = new Map(this.order.lines.map((l) => [l.lineId, l.name]))
+    const prevNotesByLine = new Map(this.order.lines.map((l) => [l.lineId, l.notes || '']))
     const prevModCountsByLine = new Map(this.order.lines.map((l) => [l.lineId, l.modifiers.reduce((s, m) => s + m.quantity, 0)]))
     const prevLastAddedLineIdBeforeTurn = this.lastAddedLineId
     const prevLastAddedAtMsBeforeTurn = this.lastAddedAtMs
@@ -3980,6 +4124,27 @@ export class KoreOrderBrain {
           !isAdditiveMultiTurn
         ) {
           if (isSameQtyReaffirm) {
+            // Fix v1.6.11 (872b83cf "luchador"): exigir mención del platillo/carne o reafirmación real antes de fingir éxito sobre ruido!
+            const finalTokens = normalizeKoreText(finalItem)
+              .split(/\s+/)
+              .filter((w) => w.length >= 4 && !/^(?:super|regular|medium|large|meat|only)$/.test(w))
+            const turnMentionsDishOrMeat =
+              finalTokens.some((tok) => normTurnForGuards.includes(tok.slice(0, Math.max(4, tok.length - 1)))) ||
+              extractCanonicalMeats(customerText).length > 0 ||
+              /\b(?:s[ií]|si|yes|yeah|yep|mism[oa]|igual|exacto|correct[oa]?|same|that\s+one|as[ií]\s+est[aá]|ese|esa)\b/i.test(
+                normTurnForGuards
+              )
+            if (!turnMentionsDishOrMeat) {
+              hadToolFailure = true
+              toolsExecuted.push(`guard:blocked_phantom_dedup(${finalItem})`)
+              if (!guardOverrideReply) {
+                guardOverrideReply =
+                  this.lang === 'en'
+                    ? "Sorry, I didn't catch that — could you repeat what you'd like to order?"
+                    : 'Disculpe, no le entendí bien — ¿me repite qué le gustaría ordenar?'
+              }
+              continue
+            }
             upgradedLineIdsInTurn.add(prevLastAddedLine.lineId)
             hadNonRemoveSuccess = true
             hadSuccessfulMutation = true
@@ -4591,7 +4756,9 @@ export class KoreOrderBrain {
       (l) =>
         !prevLineIds.has(l.lineId) ||
         upgradedLineIdsInTurn.has(l.lineId) ||
-        (prevQtyByLine.has(l.lineId) && prevQtyByLine.get(l.lineId) !== l.quantity)
+        (prevQtyByLine.has(l.lineId) && prevQtyByLine.get(l.lineId) !== l.quantity) ||
+        (prevNameByLine.has(l.lineId) && prevNameByLine.get(l.lineId) !== l.name) ||
+        (prevNotesByLine.has(l.lineId) && prevNotesByLine.get(l.lineId) !== (l.notes || ''))
     )
 
     // ANTI-CONFIRMACIÓN FANTASMA + ACUSE DETERMINISTA CORTO (mata alucinaciones #728 Tacos Chorizo y #764 Champurrado!):
@@ -4714,6 +4881,40 @@ export class KoreOrderBrain {
         } else {
           reply = rawLlmReply
         }
+      }
+    }
+
+    // Guardia anti-mentira v1.6.11 (d5166671): JAMÁS permitir que el LLM confirme "one cheese mulita" u otro cambio si order.lines NO cambió o NO tiene queso!
+    if (!shouldClose && !hadToolFailure && this.order.lines.length > 0 && !customerAskedQuestion) {
+      const linesSig = (lines: KoreOrderState['lines']) =>
+        lines
+          .map((l) => `${l.lineId}:${l.name}:${l.quantity}:${l.modifiers.map((m) => `${m.quantity}x${m.name}`).join(',')}:${l.notes || ''}`)
+          .join('|')
+      const cartUnchanged = linesSig(orderBeforeTurn.lines) === linesSig(this.order.lines)
+      const claimsCheeseDishMatch =
+        /\b(?:cheese|queso)\s+(mulita|quesadilla|sope)s?\b|\b(mulita|quesadilla|sope)s?\s+(?:de\s+)?(?:cheese|queso)\b/i.exec(reply)
+      const claimsCheeseMissingInCart =
+        Boolean(claimsCheeseDishMatch) &&
+        !this.order.lines.some((l) => {
+          const dish = (claimsCheeseDishMatch?.[1] || claimsCheeseDishMatch?.[2] || '').toLowerCase()
+          return dish && l.name.toLowerCase().includes(dish) && /\bqueso\b/i.test(l.name)
+        })
+      const claimsPhantomUpdate =
+        cartUnchanged &&
+        totalUpdateItemActions > 0 &&
+        /\b(?:got\s+it|updated|changed|switched|anotado|actualic[eé]|cambi[eé]|perfect[o]?|muy\s+bien)\b/i.test(reply) &&
+        /\b(?:cheese|queso|no\s+meat|sin\s+carne|split|half|mitad|one\s+\w+\s*,?\s*one\s+\w+|una\s+\w+\s+y\s+una\s+\w+)\b/i.test(
+          customerText
+        )
+      if (claimsCheeseMissingInCart || claimsPhantomUpdate) {
+        const honestSpoken = formatKoreSpokenOrderReadback(this.order, { lang: this.lang, includeTotal: false }).itemsReadback
+        toolsExecuted.push('guard:anti_lie_cart_readback')
+        this.sessionErrorOrCorrectionCount += 1
+        this.lastFailedTurnAtMs = Date.now()
+        reply =
+          this.lang === 'en'
+            ? `Wait — right now I still have ${honestSpoken}. How would you like me to change it?`
+            : `Espere — en este momento todavía tengo ${honestSpoken}. ¿Cómo prefiere que lo cambie?`
       }
     }
 

@@ -105,6 +105,23 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   ack_1_bur_asada_en: 'Got it, 1 regular asada burrito. Anything else?',
   ack_1_sbur_asada_en: 'Got it, 1 super asada burrito. Anything else?',
   ack_1_torta_asada_en: 'Got it, 1 asada torta. Anything else?',
+  // v1.6.11 — Top frases reales de #6 LA Central alineadas a ackForLines + formatKoreSpokenOrderReadback (1 ms RAM)
+  ack_2_taco_asada_more_en: 'Got it, 2 asada tacos. Anything else?',
+  ack_3_taco_asada_more_es: 'Muy bien, 3 tacos de asada. ¿Algo más?',
+  ack_3_taco_asada_more_en: 'Got it, 3 asada tacos. Anything else?',
+  ack_4_taco_asada_more_es: 'Muy bien, 4 tacos de asada. ¿Algo más?',
+  ack_4_taco_asada_more_en: 'Got it, 4 asada tacos. Anything else?',
+  ack_5_taco_asada_more_es: 'Muy bien, 5 tacos de asada. ¿Algo más?',
+  ack_5_taco_asada_more_en: 'Got it, 5 asada tacos. Anything else?',
+  ack_2_taco_pastor_more_es: 'Muy bien, 2 tacos al pastor. ¿Algo más?',
+  ack_2_taco_pollo_more_es: 'Muy bien, 2 tacos de pollo. ¿Algo más?',
+  ack_1_mul_asada_es: 'Muy bien, 1 mulita regular de asada. ¿Algo más?',
+  ack_1_mul_asada_en: 'Got it, 1 regular asada mulita. Anything else?',
+  ack_1_ques_asada_es: 'Muy bien, 1 quesadilla regular de asada. ¿Algo más?',
+  ack_1_ques_asada_en: 'Got it, 1 regular asada quesadilla. Anything else?',
+  ack_1_torta_pollo_es: 'Muy bien, 1 torta de pollo. ¿Algo más?',
+  ack_1_nachos_asada_es: 'Muy bien, 1 super nachos de asada. ¿Algo más?',
+  ack_1_nachos_asada_en: 'Got it, 1 asada super nachos. Anything else?',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -174,6 +191,22 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   ack_1_bur_asada_en: 'en',
   ack_1_sbur_asada_en: 'en',
   ack_1_torta_asada_en: 'en',
+  ack_2_taco_asada_more_en: 'en',
+  ack_3_taco_asada_more_es: 'es',
+  ack_3_taco_asada_more_en: 'en',
+  ack_4_taco_asada_more_es: 'es',
+  ack_4_taco_asada_more_en: 'en',
+  ack_5_taco_asada_more_es: 'es',
+  ack_5_taco_asada_more_en: 'en',
+  ack_2_taco_pastor_more_es: 'es',
+  ack_2_taco_pollo_more_es: 'es',
+  ack_1_mul_asada_es: 'es',
+  ack_1_mul_asada_en: 'en',
+  ack_1_ques_asada_es: 'es',
+  ack_1_ques_asada_en: 'en',
+  ack_1_torta_pollo_es: 'es',
+  ack_1_nachos_asada_es: 'es',
+  ack_1_nachos_asada_en: 'en',
 }
 
 const PREWARMED_KEY_BY_LOWER_TEXT = new Map<string, string>(
@@ -200,7 +233,7 @@ const MIN_VALID_CLIP_BYTES = 4_800 // >= 100 ms @ 24 kHz PCM16 mono
 const PRE_VERIFY_FLASH_BYTES = 15_360 // 0.32 s @ 24 kHz PCM16 mono (~75 ms wall-clock en SSE)
 const PRE_VERIFY_LITE_BYTES = 38_400 // 0.80 s estrictos en lite-tts
 const MAX_PRE_VERIFY_BYTES = 48_000 // 1.00 s techo anti-silencio inicial
-const MIN_FEMALE_PITCH_HZ = 134 // v1.5.6: evita rechazos falsos en 137–141 Hz de Kore (lowMaleRatio < 0.36 sigue frenando voz masculina < 135 Hz)
+const MIN_FEMALE_PITCH_HZ = 124 // v1.6.11 (#1043): evita rechazos falsos +1.75 s en tomas cálidas de Kore (ej. F0=136.2Hz, p25=131.7Hz, lowMale=0.417)
 const MAX_DYNAMIC_RAM_CLIPS = 1_000
 const MAX_DYNAMIC_DISK_CLIPS = 180
 const MAX_VAULT_DISK_CLIPS = 5_000
@@ -414,7 +447,7 @@ export function isVerifiedFemalePitch(
   }
   const ok = strictLite
     ? analysis.medianHz >= 172 && analysis.p25Hz >= 145 && analysis.lowMaleRatio < 0.16
-    : analysis.medianHz >= MIN_FEMALE_PITCH_HZ && analysis.p25Hz >= 120 && analysis.lowMaleRatio < 0.36
+    : analysis.medianHz >= MIN_FEMALE_PITCH_HZ && analysis.p25Hz >= 115 && analysis.lowMaleRatio < 0.48
   return { ok, analysis }
 }
 

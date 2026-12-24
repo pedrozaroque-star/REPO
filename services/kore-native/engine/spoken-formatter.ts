@@ -60,7 +60,7 @@ export function matchPrewarmedClipKey(reply: string): string | undefined {
 
 /** Top SKUs sencillos que usan acuse canónico ('Muy bien' / 'Got it') para multiplicar 4× el hit-rate del caché 1 ms RAM/NVMe. */
 export const CANONICAL_ACK_TOP_SKU_RE =
-  /^(?:champurrado|taco\s+asada|burrito\s+asada|super\s+burrito\s+asada|torta\s+asada|(?:medium|large)\s+(?:horchata|jamaica|coke))$/i
+  /^(?:champurrado|taco\s+(?:asada|pastor|pollo|cabeza)|mulita\s+asada|quesadilla\s+asada|burrito\s+asada|super\s+burrito\s+asada|torta\s+(?:asada|pollo)|super\s+nachos\s+asada|(?:medium|large)\s+(?:horchata|jamaica|coke))$/i
 
 /** Rotación formal estricta en español (PROHIBIDO "Listo", "Listos", "Sale", "Entendido", "Ok"). */
 export const SPANISH_ACKS = ['Muy bien', 'Perfecto', 'Claro', 'Con gusto', 'Anotado'] as const
@@ -255,14 +255,14 @@ export function buildConsolidatedConfirmScriptPure(params: {
     (order.expectedSubOrders ?? 1) >= 2 ||
     order.lines.some((l) => (l.subOrder ?? 1) >= 2)
   const hasDessertLine = order.lines.some((l) => /\b(?:flan|cheesecake)\b/i.test(l.name))
-  // v1.6.0 Modo ágil: ampliado a <= 3 líneas / <= 6 piezas limpias (< $50, sin mods/notas/correcciones/splits/postres)
+  // v1.6.9+ Modo ágil: ampliado a <= 3 líneas / <= 10 piezas limpias (< $50, sin mods/notas/correcciones/splits/postres)
   const canUseFastSendoff =
     order.sessionKind !== 'driver_pickup' &&
     !addedInThisTurn &&
     !hasDessertLine &&
     order.lines.length >= 1 &&
     order.lines.length <= 3 &&
-    totalPieces <= 6 &&
+    totalPieces <= 10 &&
     totalsNow.subtotalCents < 5000 &&
     !hasModsOrNotes &&
     !params.hadCorrectionOrEditInSession &&
