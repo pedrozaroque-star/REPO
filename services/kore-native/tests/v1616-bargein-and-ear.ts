@@ -39,7 +39,7 @@ function makeTonePcm(sampleRate: number, totalSamples: number, fn: (tSec: number
 }
 
 async function main(): Promise<void> {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.16')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(1[6-9]|[2-9]\d)$/)
   console.log('PASS 1 versión 1.6.16')
 
   // 2. Eco puro de Kore (24 kHz ref -> 16 kHz mic con 180 ms de retardo y ganancia 0.6x): 0 falsos cortes!

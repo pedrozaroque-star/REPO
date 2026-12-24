@@ -286,7 +286,7 @@ const MAX_PRE_VERIFY_BYTES = 48_000 // 1.00 s techo anti-silencio inicial
 const MIN_FEMALE_PITCH_HZ = 124 // v1.6.11 (#1043): evita rechazos falsos +1.75 s en tomas cálidas de Kore (ej. F0=136.2Hz, p25=131.7Hz, lowMale=0.417)
 const MAX_DYNAMIC_RAM_CLIPS = 1_000
 const MAX_DYNAMIC_DISK_CLIPS = 180
-const MAX_VAULT_DISK_CLIPS = 5_000
+const MAX_VAULT_DISK_CLIPS = 15_000
 const MAX_DYNAMIC_CACHE_CHARS = 240
 const VAULT_SYNC_INITIAL_DELAY_MS = 45_000
 const VAULT_SYNC_BACKFILL_DELAY_MS = 90_000
@@ -1380,7 +1380,7 @@ export class KoreVoiceSynth {
       if (!pausedByCar && !this.vaultSyncStopped && this.vaultDiskIndex.size < MAX_VAULT_DISK_CLIPS) {
         outer: for (const vLang of ['es', 'en'] as const) {
           const folder = `${PHONE_STORAGE_DIR}/${this.voiceName}/${vLang}`
-          for (let page = 0; page < 25; page++) {
+          for (let page = 0; page < 90; page++) {
             if (this.vaultSyncStopped || isBusy()) {
               pausedByCar = true
               break outer
