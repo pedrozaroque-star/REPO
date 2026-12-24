@@ -172,6 +172,16 @@ export function extractCanonicalMeats(raw: string): string[] {
  * o cuando `allowColaRegular: true` (respuesta explícita a "¿mediana o grande?"). En Turno 1, "Coca regular"
  * significa Coca normal (no de dieta) y DEBE seguir preguntando tamaño!
  */
+/** Quita prefijos/sufijos de tamaño en bebidas ("Medium Horchata" -> "Horchata") para evitar preguntas redundantes (`fcf16a39`). */
+export function stripDrinkSizeWords(rawName: string): string {
+  const s = String(rawName || '').trim()
+  if (!s) return s
+  const stripped = s
+    .replace(/\b(?:medium|large|med|lg|mediana?s?|medianos?|grandes?|small|chica?s?|chicos?|peque[ñn][ao]s?|22\s*oz|32\s*oz)\b/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  return stripped || s
+}
 export function normalizeDrinkItemName(rawName: string, opts?: { allowColaRegular?: boolean }): string {
   const s = String(rawName || '').trim()
   if (!s) return s
