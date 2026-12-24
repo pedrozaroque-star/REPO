@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.53.0',
-    versionNumber: '2.53.0',
+    version: 'v2.54.0',
+    versionNumber: '2.54.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.53.0',
-    labelEn: 'December 2026 • SM TEG v2.53.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.54.0',
+    labelEn: 'December 2026 • SM TEG v2.54.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-17'
+    lastUpdated: '2026-12-23'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.54.0',
+        date: '23-Dic-2026',
+        titleEs: 'Motor Nativo Windows TEG-KoreNative v1.1→v1.6.14 (WASAPI/Dual-Ear/4,387 Audios/SSD Cache/Agotado DB/Alerta DT Delivery), Modelo Intelligence v3.2 + Sunday Anchor Crons #49/#50, Ventas Gavilan Heritage 1992, Orden Diaria Split Cockpit Dark Mode, Champurrado Timers 1/2/3 Bolsas, Teléfono Edge v42 LIVE & Homologación 7 Festivos en 3 Repos (164.9h)',
+        titleEn: 'Native Windows TEG-KoreNative v1.1→v1.6.14 Engine (WASAPI/Dual-Ear/4,387 Audios/SSD Cache/DB Out-of-Stock/Delivery Tablet DT Alert), Intelligence v3.2 + Real Sunday Anchor Crons #49/#50, Sales Gavilan Heritage 1992, Daily Order Split Cockpit Dark Mode, Champurrado Editable 1/2/3-Bag Timers, Phone Edge v42 LIVE & 3-Repo 7-Holiday Hours Homologation (164.9h)',
+        highlightsEs: [
+            'Nuevo Motor Nativo Windows TEG-KoreNative v1.1→v1.6.14 (60+ commits 1f2baad1..838e65b4 + migración 20261219025922 dt_kore_out_of_stock): servicio nativo C# WASAPI/WdlResampler + 7 módulos acíclicos (a50c68b8), calibración sobre 4,387 audios HME + Toast POS, Dual-Ear ASR anti-alucinación, velocidad vocal WSOLA 1.16x, multi-sub-órdenes deterministas, 77+ reglas aprendidas + 19 políticas, botón Agotado persistente, Audio Vault WAV-only (0 Gemini), simulador web conectado al motor real, alerta animada Drive-Thru en tableta Blindaje Delivery (e86152c4) y caché SSD local menu-disk-cache.ts (v1.6.14)',
+            'Modelo Intelligence v3.2 + Sunday Anchor Real & Crons #49/#50 (36c79fac + Sunday Anchor): índice estacional YoY, holiday lift, deduplicación de eventos y actualización desde 2026-12-21, nuevos crons diarios /api/cron/refresh-projections?batch=1|2&batches=2 con Sunday Anchor real (refresco domingo en la mañana, horizonte 15 días, maxDuration=180, reuseQueryCache=true y rechazo de filas $0 corruptas)',
+            'Rediseño Ventas Gavilan Heritage 1992 (afbc4765..640ae7ee), Orden Diaria Split Cockpit Dark Mode (ee98bbeb) & Champurrado Timers 1/2/3 Bolsas + Anti-Merma Nocturno (e216dca4..1c4cf683 + 3 migraciones 20261222023712/031610/031651): barra móvil compacta con iOS bottom sheet en /ventas, Split Cockpit + Mobile Cooler Dark Mode en /inventory/orders, tiempos editables por lote y mediana estacional DOW en Champurrado, más Fiesta Platters calibrados (58cd76ee) y fix banner Push en Planificador (a94c5c06)',
+            'Kore Contestadora Telefónica Edge v39→v42 LIVE (e017a911, 86e61771, ece0bf23), Homologación 7 Festivos en 3 Repositorios (106869fa, 65b1943, 8f9a409 + gavilan-app v2.1.3) & Consolidado Diciembre 2026: guardias delivery self-service y anti-confusión en tableta, sincronización 1:1 de horarios regulares y 7 festivos en web/app/sistema, y Diciembre 2026 consolidado en 164.9h en 21 días activos (231/231 RLS, 37 migraciones Dic, 50 crons, Edge v42)'
+        ],
+        highlightsEn: [
+            'New Native Windows Engine TEG-KoreNative v1.1→v1.6.14 (60+ commits 1f2baad1..838e65b4 + migration 20261219025922 dt_kore_out_of_stock): C# WASAPI/WdlResampler native service + 7 acyclic modules (a50c68b8), calibrated on 4,387 HME audios + Toast POS, Dual-Ear anti-hallucination ASR, pitch-preserving WSOLA 1.16x voice, deterministic multi-sub-orders, 77+ learned rules & 19 owner policies, persistent Out-of-Stock toggle, WAV-only Audio Vault (0 Gemini cost), real-engine web simulator, animated Drive-Thru arrival alert on Delivery Armor tablet (e86152c4) & local SSD menu-disk-cache.ts (v1.6.14)',
+            'Intelligence v3.2 Forecasting + Real Sunday Anchor & Crons #49/#50 (36c79fac + Sunday Anchor): seasonal YoY index, holiday lift, event dedup & rollout from 2026-12-21, new daily /api/cron/refresh-projections?batch=1|2&batches=2 crons aligned to real Sunday morning anchor (15-day horizon, maxDuration=180, reuseQueryCache=true & corrupt $0 guard)',
+            'Sales Gavilan Heritage 1992 Redesign (afbc4765..640ae7ee), Daily Order Split Cockpit Dark Mode (ee98bbeb) & Champurrado Editable 1/2/3-Bag Timers + Overnight Anti-Waste (e216dca4..1c4cf683 + 3 migrations 20261222023712/031610/031651): single-row mobile filter bar with iOS bottom sheet in /ventas, Split Cockpit + Mobile Cooler Dark Mode in /inventory/orders, editable per-batch timers & seasonal DOW median in Champurrado, plus calibrated Fiesta Platters (58cd76ee) & Planner push banner fix (a94c5c06)',
+            'Kore AI Phone Agent Edge v39→v42 LIVE (e017a911, 86e61771, ece0bf23), 3-Repo 7-Holiday Hours Homologation (106869fa, 65b1943, 8f9a409 + gavilan-app v2.1.3) & December 2026 Ledger: delivery self-service & anti-confusion tablet guardrails, 1:1 regular & 7-holiday sync across web/app/SM TEG, and December 2026 updated to 164.9h across 21 active days (231/231 RLS, 37 Dec migrations, 50 crons, Edge v42)'
+        ]
+    },
     {
         version: 'v2.53.0',
         date: '17-Dic-2026',
