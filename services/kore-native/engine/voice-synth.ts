@@ -800,8 +800,8 @@ export function parseWavToPcm24k(wavBuf: Buffer): Buffer {
 
 function getDriveThruStylePrompt(lang: KoreLang): string {
   return lang === 'es'
-    ? 'warm, gentle, smiling, and friendly female voice, speaking with a natural Mexican Spanish accent at an approachable, courteous drive-thru cashier pace, crisp diction without long pauses or loud inhales, polite and welcoming, never abrupt, never harsh, never exaggerated and never shouting'
-    : 'warm, gentle, smiling, and friendly female voice, speaking with a natural American English accent at an approachable, courteous drive-thru cashier pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never abrupt, never harsh, never exaggerated and never shouting'
+    ? 'read the exact provided Spanish text verbatim word for word without translating, paraphrasing, or adding extra words; warm, gentle, smiling, and friendly female voice, speaking with a natural Mexican Spanish accent at an approachable, courteous drive-thru cashier pace, crisp diction without long pauses or loud inhales, polite and welcoming, never abrupt, never harsh, never exaggerated and never shouting'
+    : 'read the exact provided English text verbatim word for word without translating to Spanish, paraphrasing, or adding extra words; warm, gentle, smiling, and friendly female voice, speaking with a natural American English accent at an approachable, courteous drive-thru cashier pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never abrupt, never harsh, never exaggerated and never shouting'
 }
 
 export function inferSpokenLang(text: string, hint?: KoreLang): KoreLang {

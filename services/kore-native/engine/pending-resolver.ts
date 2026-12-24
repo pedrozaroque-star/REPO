@@ -129,11 +129,11 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         .replace(/\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less|sin|no|without|cero|zero|nada\s+de|extra|mucho|mas|more|aparte|on\s+the\s+side|al\s+lado)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
         .replace(/\b(?:hielo|ice)\s+(?:poco|poquito|light|easy|aparte)\b/gi, ' ')
         .trim()
-      if (MODIFIER_IN_REPLY_RE.test(cleanedNoIce) && !/\b(?:regular|normal|mediana?s?|medium|grande|large|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)) {
+      if (MODIFIER_IN_REPLY_RE.test(cleanedNoIce) && !/\b(?:regular|normal|mediana?s?|indiana|medium|med|grande|large|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)) {
         return null
       }
       const wantsLg = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(cleanedNoIce)
-      const wantsMed = /\b(?:mediana?s?|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)
+      const wantsMed = /\b(?:mediana?s?|indiana|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)
       if (wantsLg !== wantsMed) {
         const sizeEn = wantsLg ? 'Large' : 'Medium'
         const sizeCue = wantsLg ? 'grande' : 'mediana'

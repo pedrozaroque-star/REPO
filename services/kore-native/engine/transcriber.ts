@@ -52,13 +52,13 @@ export function isDanglingFinalFragment(text: string): boolean {
   return DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)
 }
 
-const DANGLING_FINAL_COALESCE_MS = 2_200
+const DANGLING_FINAL_COALESCE_MS = 1_550
 const MAX_COALESCE_WINDOW_MS = 3_800
 
 /**
  * Calcula el silencio óptimo antes de cerrar un turno (`audioStreamEnd`):
  * - `680 ms`: respuestas cortas completas ("Es todo", "That would be it", "Mediana", "Super")
- * - `2,200 ms`: cláusula abierta o duda a media frase ("Can I get a...", "¿Me das a...", "Y una...") — v1.6.14 restaura `2,200 ms` tras `#1215` (corte prematuro de `"¿Me das a... un pan con frijoles?"` a `1,550 ms`) manteniendo `680 ms` en respuestas cortas
+ * - `1,550 ms`: cláusula abierta o duda a media frase ("Can I get a...", "¿Me das a...", "Y una...") — v1.6.15 restaura `1,550 ms` (con extensión viva por `isSpeechActiveRecently(1_100)` hasta `3,800 ms`) manteniendo `680 ms` en respuestas cortas
  * - `1,450 ms` (base, fix Orden #901): frase normal con platillos/modificadores (evita cortar pausas de 1.1–1.2 s como "burrito de asada... no arroz")
  */
 export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs = 1_450): number {
@@ -69,7 +69,7 @@ export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs =
     return Math.min(baseFlushMs, 680)
   }
   if (DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)) {
-    return Math.max(baseFlushMs, 2_200)
+    return Math.max(baseFlushMs, 1_550)
   }
   return baseFlushMs
 }

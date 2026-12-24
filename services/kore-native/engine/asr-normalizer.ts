@@ -21,7 +21,7 @@ import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
 import type { KoreLang } from './types'
 
 export const DONE_PHRASE_RE =
-  /^(?:(?:y|and|so|si|sí|no|ah|eh|mm|bueno|okay|ok|okey|yeah|yep|nope|uh)\s*,?\s*)*(?:ya\s+es\s+todo|ya\s+est[aá]\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|solamente(?:\s+eso)?|nada\s+m[aá]s|ya\s*,?\s*no\s*m[aá]s|nom[aá]s|es\s+completo|that'?s\s+(?:it|all|everything)|it'?s\s+all|that(?:'ll|\s+will|\s+would)\s+be\s+(?:it|all|everything)|nothing\s+else|all\s+set)(?:\s*,?\s*(?:se[ñn]orita|se[ñn]or|amigo|amiga|joven|mami|miss|ma'?am|gracias|muchas\s+gracias|por\s+favor|please|thank\s+you|thanks|¿?cu[aá]nto\s+(?:es|ser[ií]a|va\s+a\s+(?:ser|salir)|me\s+sale|me\s+cuesta|cuesta|viene\s+siendo)(?:\s+(?:mi|el)\s+total)?|¿?cu[aá]l\s+es\s+el\s+total|what'?s\s+my\s+total|how\s+much(?:\s+(?:is|will|would)\s+(?:it|that|my\s+order|everything)(?:\s+be)?)?))*[.!?]*$/i
+  /^(?:(?:y|and|so|si|sí|no|ah|eh|mm|bueno|okay|ok|okey|yeah|yep|nope|uh)\s*,?\s*)*(?:ya\s+es\s+todo|ya\s+est[aá]\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|ser[aá]\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|(?:ya\s+)?solo\s+eso|solamente(?:\s+eso)?|nada\s+m[aá]s|ya\s*,?\s*no\s*m[aá]s|nom[aá]s|es\s+completo|that'?s\s+(?:it|all|everything)|that\s+is\s+(?:it|all|everything)|it'?s\s+all|that(?:'ll|\s+will|\s+would|\s+should|'?s\s+going\s+to|\s+is\s+going\s+to)\s+be\s+(?:it|all|everything)|nothing\s+else|all\s+set)(?:\s*,?\s*(?:se[ñn]orita|se[ñn]or|amigo|amiga|joven|mami|miss|ma'?am|gracias|muchas\s+gracias|por\s+favor|please|thank\s+you|thanks|¿?cu[aá]nto\s+(?:es|ser[ií]a|va\s+a\s+(?:ser|salir)|me\s+sale|me\s+cuesta|cuesta|viene\s+siendo)(?:\s+(?:mi|el)\s+total)?|¿?cu[aá]l\s+es\s+el\s+total|what'?s\s+my\s+total|how\s+much(?:\s+(?:is|will|would)\s+(?:it|that|my\s+order|everything)(?:\s+be)?)?))*[.!?]*$/i
 
 /**
  * Fix Orden #883 (v1.5.5): Muletillas puras de pausa/pensamiento ("Oh", "Ah", "Eh", "Uh", "Um", "Hmm", "Mmm", "Este", "Pues", "A ver").
@@ -80,15 +80,18 @@ export function extractDriverOrderFromText(
 ): { customer_name?: string; order_code?: string } | null {
   const raw = String(text || '').trim()
   if (!raw) return null
+  const nameAtom = "[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*"
+  const nameSpan = `(?:${nameAtom}(?:\\s+(?:and|y|&)\\s+${nameAtom}|\\s+${nameAtom}){0,2})`
   const nameMatch =
-    /\b(?:pick(?:ing)?\s+up\s+for|for|para|name\s+is|nombre(?:\s+es)?|a\s+nombre\s+de)\s+(?:a\s+|an\s+|el\s+|la\s+)?([A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*)?)/i.exec(
-      raw
-    ) ||
-    /\b(?:doordash|door\s*dash|uber\s*eats|uber|grubhub|grub\s*hub|postmates|caviar)\s*[,:\-]\s*(?:for\s+|para\s+|a\s+|el\s+|la\s+)?([A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*)?)/i.exec(
-      raw
-    )
+    new RegExp(`\\b(?:pick(?:ing)?\\s+up\\s+for|for|para|name\\s+is|nombre(?:\\s+es)?|a\\s+nombre\\s+de)\\s+(?:a\\s+|an\\s+|el\\s+|la\\s+)?(${nameSpan})`, 'i').exec(raw) ||
+    new RegExp(`\\b(?:doordash|door\\s*dash|uber\\s*eats|uber|grubhub|grub\\s*hub|postmates|caviar)\\s*[,:\\-]\\s*(?:for\\s+|para\\s+|a\\s+|el\\s+|la\\s+)?(${nameSpan})`, 'i').exec(raw)
   const codeMatch = /\b(?:code|c[oó]digo|order\s*(?:number|#|id)?|orden\s*(?:n[uú]mero|#)?)\s*([A-Z0-9-]{3,10})\b/i.exec(raw)
-  const cleanExplicitName = nameMatch ? nameMatch[1].replace(/[.,!?]+$/, '').trim() : ''
+  const cleanExplicitName = nameMatch
+    ? nameMatch[1]
+        .replace(/[.,!?]+$/, '')
+        .replace(/\s+(?:and|y|&|please|por\s+favor|thanks|gracias)$/i, '')
+        .trim()
+    : ''
   const validExplicitName =
     cleanExplicitName.length >= 2 && !DRIVER_NAME_STOPWORDS_RE.test(cleanExplicitName) ? cleanExplicitName : ''
   const validCode = codeMatch && /\d/.test(codeMatch[1]) ? codeMatch[1].trim().toUpperCase() : ''

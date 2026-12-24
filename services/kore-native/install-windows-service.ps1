@@ -1,7 +1,7 @@
-﻿# Instalador Profesional 24/7 Windows 11 para TEG-KoreNative v1.2 (Sin Edge)
+﻿# Instalador Profesional 24/7 Windows 11 para TEG-KoreNative (Sin Edge)
 # Ejecutar como Administrador en el Mini PC de Drive-Thru (ej. #6 LA Central DESKTOP-93C0BMK)
 #
-# Características de blindaje v1.2:
+# Características de blindaje:
 # - Cero rutas hardcodeadas: resuelve automáticamente el directorio del proyecto o paquete standalone.
 # - Evita el bloqueo de micrófono WASAPI en Session 0: habilita `ConsentStore\microphone\NonPackaged` en
 #   HKLM y HKCU, soporta `InteractiveUser` (con triggers `AtLogOn` + `AtStartup` +20 s) o `NSSM` directo sin doble bucle.
@@ -184,7 +184,7 @@ while (`$true) {
 
   `$todayStart = Get-Date -Format 'yyyy-MM-dd'
   `$startLog = Join-Path `$logDir "kore-native-`$todayStart.log"
-  Add-Content -Path `$startLog -Encoding UTF8 -Value ("[" + (Get-Date -Format 's') + "] Starting TEG-KoreNative v1.2 (mode=$Mode store=$StoreId lanes=$Lanes)")
+  Add-Content -Path `$startLog -Encoding UTF8 -Value ("[" + (Get-Date -Format 's') + "] Starting TEG-KoreNative (mode=$Mode store=$StoreId lanes=$Lanes)")
 
   # Escribir cada línea en UTF-8 puro rotando el archivo automáticamente al cruzar medianoche
   & `$nodeExe @nodeArgs 2>&1 | ForEach-Object {

@@ -249,14 +249,12 @@ export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext
       return step === 1
         ? {
             stage: 'pre_order',
-            text: 'Tómese su tiempo, cuando guste aquí le escucho.',
-            clipKey: 'silence_nudge_es',
+            text: 'Tómese su tiempo. Take your time, whenever you are ready.',
             delayMs: SILENCE_NUDGE_MS,
           }
         : {
             stage: 'pre_order',
-            text: '¿Todavía está ahí? Cuando esté listo, dígame su orden por favor.',
-            clipKey: 'silence_nudge_final_es',
+            text: '¿Todavía está ahí? Are you still there? Go ahead when ready.',
             delayMs: SILENCE_NUDGE_FINAL_MS,
           }
     }

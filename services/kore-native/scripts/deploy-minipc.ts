@@ -448,6 +448,7 @@ async function main(): Promise<void> {
     const nextCfg: Record<string, unknown> = {
       ...prevCfg,
       koreNativeVersion: args.version,
+      kore_native_version: args.version,
       koreNativeUpdatedAt: nowIso,
       koreNativeUpdatedBy: `deploy-minipc.ts (v${args.version})`,
       ...(args.mode ? { koreNativeMode: args.mode } : {}),
