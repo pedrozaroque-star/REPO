@@ -17,7 +17,7 @@
  */
 
 import { supabase } from '@/lib/supabase'
-import { clampEventMultiplier, combineEventMultipliers, distanceMiles, getDistanceAdjustedMultiplier } from '@/lib/event-statistics'
+import { clampEventMultiplier, combineEventMultipliers, distanceMiles, getDistanceAdjustedMultiplier, isDuplicateEventName } from '@/lib/event-statistics'
 export { combineEventMultipliers, distanceMiles, getDistanceAdjustedMultiplier } from '@/lib/event-statistics'
 
 export async function getEventMultiplier(
@@ -45,8 +45,16 @@ export async function getEventMultiplier(
     const storeLat = Number(storeData?.latitude || 0)
     const storeLng = Number(storeData?.longitude || 0)
     
-    // 3. Calculate distance-adjusted multiplier for each event
-    const adjustedEvents = events.map((event: any) => {
+    // 3. Deduplicate near-duplicate titles on the same date (protects against pre-V3.2 sync-events rows)
+    const uniqueEvents: any[] = []
+    for (const ev of events) {
+        if (!uniqueEvents.some(prev => isDuplicateEventName(prev.event_name, ev.event_name, prev.venue_name, ev.venue_name))) {
+            uniqueEvents.push(ev)
+        }
+    }
+
+    // 4. Calculate distance-adjusted multiplier for each unique event
+    const adjustedEvents = uniqueEvents.map((event: any) => {
         // If this forecast is already using an apples-to-apples holiday comp (e.g. Grito vs Grito),
         // the holiday impact is ALREADY in the historical base tickets.
         // Neutralize event_type === 'holiday' or duplicate holiday celebrations to 1.0 to prevent double-counting.

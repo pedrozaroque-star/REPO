@@ -25,7 +25,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { addDays, format } from 'date-fns'
-import { generateSmartForecast } from '@/lib/intelligence'
+import { generateSmartForecast, INTELLIGENCE_MODEL_VERSION, isAcceptedCachedModelForDate } from '@/lib/intelligence'
 import { verifyStaffAuth, getServerUser, authorizeStoreScope } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 
@@ -215,7 +215,7 @@ export async function POST(request: NextRequest) {
 
         if (
             existingCache &&
-            existingCache.meta?.model === 'Intelligence v3.1' &&
+            (isAcceptedCachedModelForDate(existingCache.meta?.model, businessDate) || existingCache.meta?.manual_override === true) &&
             Number(existingCache.meta?.ai_base_sales ?? existingCache.total_sales) >= 0
         ) {
             aiBaseSales = Number(existingCache.meta?.ai_base_sales ?? existingCache.total_sales)
@@ -232,7 +232,7 @@ export async function POST(request: NextRequest) {
                 aiBaseSales === 0 &&
                 (String(freshForecast.methodology || '').startsWith('closed') || freshForecast.hours.length === 0)
             baseMeta = {
-                model: 'Intelligence v3.1',
+                model: INTELLIGENCE_MODEL_VERSION,
                 closed: isBaseClosed,
                 growth_factor: freshForecast.growth_factor_applied,
                 base_sales: freshForecast.base_sales,
@@ -282,7 +282,7 @@ export async function POST(request: NextRequest) {
 
             cleanWeekMap[targetDate] = String(Math.round(amountRounded))
 
-            await supabase
+            const { error: budgetErr } = await supabase
                 .from('weekly_budgets')
                 .upsert({
                     store_id: externalStoreId,
@@ -290,6 +290,9 @@ export async function POST(request: NextRequest) {
                     sales_projections: cleanWeekMap,
                     updated_at: new Date().toISOString(),
                 }, { onConflict: 'store_id,week_start' })
+            if (budgetErr) {
+                console.warn('[OverrideAPI] Failed to sync weekly_budgets:', budgetErr.message)
+            }
         }
 
         // 4A. UNLOCK ACTION -> Restore pure AI forecast
@@ -304,10 +307,11 @@ export async function POST(request: NextRequest) {
                 (String(freshAi.methodology || '').startsWith('closed') || freshAi.hours.length === 0)
 
             const unlockedMeta = {
-                model: 'Intelligence v3.1',
+                model: INTELLIGENCE_MODEL_VERSION,
                 closed: isClosedForecast,
                 ai_base_sales: restoredSales,
                 ai_hourly_data: restoredHourly,
+                ai_hourly_tickets: Object.fromEntries(freshAi.hours.map(h => [String(h.hour), Number(h.projected_tickets) || 0])),
                 manual_override: false,
                 overridden_by: null,
                 overridden_by_role: null,
@@ -386,7 +390,7 @@ export async function POST(request: NextRequest) {
 
         const updatedMeta = {
             ...baseMeta,
-            model: 'Intelligence v3.1',
+            model: INTELLIGENCE_MODEL_VERSION,
             closed: parsedTarget === 0 && Boolean(baseMeta.closed),
             ai_base_sales: aiBaseSales,
             ai_hourly_data: aiHourlyData,

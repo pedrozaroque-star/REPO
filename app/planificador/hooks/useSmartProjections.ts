@@ -1,6 +1,6 @@
 /**
  * @module useSmartProjections
- * @description Hook del Planificador que obtiene proyecciones desde Intelligence v3.1, gestiona bloqueos estáticos
+ * @description Hook del Planificador que obtiene proyecciones desde Intelligence v3.2, gestiona bloqueos estáticos
  *   manuales por día (`manual_override`) sincronizados con `sales_projections_cache` y `weekly_budgets`,
  *   y conserva el cálculo legado únicamente como contingencia sin pisar días bloqueados manualmente.
  *
@@ -15,9 +15,10 @@
  *
  * @notes
  *   - Limpia las proyecciones al cambiar de tienda o semana para evitar acumular fechas de otras semanas en `weekly_budgets`.
+ *   - [2026-12-23] V3.2: se agrega `useEffect` para limpiar estado residual al cambiar `storeGuid`/`weekStartInput`, no hereda `overridesRef` de otra tienda en fallback legado y divide `firstPeriod`/`secondPeriod` por su tamaño real.
  */
 
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import { getSupabaseClient } from '@/lib/supabase'
 import { addDays, formatDateISO } from '../lib/utils'
 import { checkHoliday } from '../lib/holidayEngine'
@@ -52,6 +53,13 @@ export function useSmartProjections(storeGuid: string | undefined, weekStartInpu
         overridesRef.current = next
         setProjectionOverrides(next)
     }
+
+    const weekKey = typeof weekStartInput === 'string' ? weekStartInput : formatDateISO(new Date(weekStartInput))
+    useEffect(() => {
+        setProjections({})
+        overridesRef.current = {}
+        setProjectionOverrides({})
+    }, [storeGuid, weekKey])
 
     const parseNaiveDate = (dateStr: string) => {
         const [y, m, d] = dateStr.split('-').map(Number)
@@ -217,8 +225,10 @@ export function useSmartProjections(storeGuid: string | undefined, weekStartInpu
             const finalRecentSales = tWeight > 0 ? wRecentSales / tWeight : 0
             const sSales = Number(seasonalRow?.net_sales) || 0
 
-            const firstPeriod = recentRows.slice(0, 2).reduce((a: number, b: any) => a + Number(b.net_sales), 0) / 2
-            const secondPeriod = recentRows.slice(2, 6).reduce((a: number, b: any) => a + Number(b.net_sales), 0) / 4
+            const firstSlice = recentRows.slice(0, 2)
+            const secondSlice = recentRows.slice(2, 6)
+            const firstPeriod = firstSlice.length > 0 ? firstSlice.reduce((a: number, b: any) => a + Number(b.net_sales), 0) / firstSlice.length : 0
+            const secondPeriod = secondSlice.length > 0 ? secondSlice.reduce((a: number, b: any) => a + Number(b.net_sales), 0) / secondSlice.length : 0
 
             let trendFactor = 1.0
             if (secondPeriod > 0) {
@@ -288,11 +298,11 @@ export function useSmartProjections(storeGuid: string | undefined, weekStartInpu
                     newOverrides = intelligenceResult.overrides
                 } else {
                     newProjections = await generateViaLegacy()
-                    newOverrides = overridesRef.current
+                    newOverrides = {}
                 }
             } else {
                 newProjections = await generateViaLegacy()
-                newOverrides = overridesRef.current
+                newOverrides = {}
             }
 
             if (Object.keys(newProjections).length > 0) {

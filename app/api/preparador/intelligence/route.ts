@@ -190,13 +190,18 @@ export async function GET(request: Request) {
             String(forecast.methodology || '').startsWith('closed') ||
             (holidayImpact === 'CLOSED' && baseGrowthFactor === 0)
 
+        // V3.2: if generateSmartForecast already applied the empirical holiday/eve lift ratio,
+        // do NOT apply the legacy static HIGH (+20%) / LOW (-15%) multiplier a second time.
+        const hasV32HolidayLift = String(forecast.methodology || '').includes('holiday-lift')
         let holidayMultiplier = 1.0
         if (isClosedDay) {
             holidayMultiplier = 0
+        } else if (hasV32HolidayLift) {
+            holidayMultiplier = 1.0
         } else if (holidayImpact === 'HIGH') {
-            holidayMultiplier = 1.20 // +20% boost
+            holidayMultiplier = 1.20 // +20% boost (legacy fallback only)
         } else if (holidayImpact === 'LOW') {
-            holidayMultiplier = 0.85 // -15% drop
+            holidayMultiplier = 0.85 // -15% drop (legacy fallback only)
         }
 
         const finalGrowthFactor = isClosedDay

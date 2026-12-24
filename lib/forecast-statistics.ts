@@ -3,10 +3,11 @@
  * @description Funciones puras para estabilizar las proyecciones de ventas, tráfico y ticket promedio.
  * @businessRules
  * - Ignora valores negativos, no finitos y denominadores en cero.
- * - Limita valores atípicos con percentiles antes de aplicar pesos de recencia.
+ * - Limita valores atípicos con percentiles (`winsorize`) o banda respecto a la mediana (`outlierSafeWeightedMean`) antes de aplicar pesos de recencia.
  * - Los factores operativos siempre deben permanecer dentro de límites explícitos.
  * @dataFlow Datos históricos normalizados -> estadísticas robustas -> motor de `lib/intelligence.ts`.
  * @notes Se mantiene sin dependencias de Supabase para permitir simulaciones deterministas con `tsx`.
+ *   [2026-12-23] V3.2: se agregan `outlierSafeWeightedMean` (no recorta tendencias alcistas reales al P90) y `weightedAverageCheck` (ticket promedio ponderado en dólares).
  */
 
 export interface WeightedObservation {
@@ -80,4 +81,52 @@ export function empiricalConfidenceBand(values: number[], center: number): { low
         high: percentile(finite, 0.80),
         sampleSize: finite.length
     }
+}
+
+/**
+ * Media ponderada que acota únicamente anomalías genuinas respecto a la mediana (por defecto 0.60x..1.45x).
+ * A diferencia de `robustWeightedMean` (winsorize P10–P90), NO recorta hacia abajo la semana más reciente
+ * cuando las ventas están creciendo legítimamente (ej. rampa estacional de noviembre/diciembre).
+ */
+export function outlierSafeWeightedMean(
+    observations: WeightedObservation[],
+    lowMult = 0.60,
+    highMult = 1.45
+): number {
+    const valid = observations.filter(
+        item => Number.isFinite(item.value) && item.value > 0 && Number.isFinite(item.weight) && item.weight > 0
+    )
+    if (valid.length === 0) return 0
+    const totalWeight = valid.reduce((sum, item) => sum + item.weight, 0)
+    if (totalWeight <= 0) return 0
+    if (valid.length < 4) {
+        return valid.reduce((sum, item) => sum + item.value * item.weight, 0) / totalWeight
+    }
+    const med = median(valid.map(item => item.value))
+    if (med <= 0) return 0
+    const lower = med * lowMult
+    const upper = med * highMult
+    return valid.reduce((sum, item) => sum + clamp(item.value, lower, upper) * item.weight, 0) / totalWeight
+}
+
+/**
+ * Ticket promedio ponderado por volumen (`sum(sales) / sum(tickets)`) tras descartar días con ticket
+ * extremo fuera de [5, 100] USD o fuera de [0.75x, 1.35x] la mediana reciente.
+ */
+export function weightedAverageCheck(rows: Array<{ sales: number; tickets: number }>, fallback: number): number {
+    const valid = rows.filter(row => {
+        if (!Number.isFinite(row.sales) || !Number.isFinite(row.tickets) || row.sales <= 0 || row.tickets <= 0) return false
+        const check = row.sales / row.tickets
+        return check >= 5 && check <= 100
+    })
+    if (valid.length === 0) return fallback
+    const medCheck = median(valid.map(row => row.sales / row.tickets))
+    const filtered = valid.filter(row => {
+        const check = row.sales / row.tickets
+        return check >= medCheck * 0.75 && check <= medCheck * 1.35
+    })
+    const active = filtered.length > 0 ? filtered : valid
+    const sumSales = active.reduce((sum, row) => sum + row.sales, 0)
+    const sumTickets = active.reduce((sum, row) => sum + row.tickets, 0)
+    return sumTickets > 0 ? sumSales / sumTickets : fallback
 }

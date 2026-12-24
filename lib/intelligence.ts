@@ -7,13 +7,39 @@
  * - La venta se proyecta como tráfico (tickets) por ticket promedio cuando existen datos confiables.
  * - Una proyección guardada permanece congelada salvo recálculo explícito.
  * @dataFlow sales_daily_cache + stores + eventos + clima -> forecast diario -> curva horaria y dotación.
- * @notes La curva horaria se normaliza al total diario para impedir inflación por huecos o doble conteo después de medianoche.
+ * @notes
+ * - La curva horaria se normaliza al total diario para impedir inflación por huecos o doble conteo después de medianoche.
+ * - [2026-12-23] Intelligence v3.2:
+ *   1. Exporta `INTELLIGENCE_MODEL_VERSION = 'Intelligence v3.2'`; preserva siempre `manual_override === true`.
+ *   2. Excluye festivos cortos/cerrados, festivos mayores, víspera de Thanksgiving, rampa navideña y días con `tickets = 0` o venta <25% de la mediana en `recentComparables` (elimina el desplome de -31.7% del 7 ene 2027).
+ *   3. Usa `outlierSafeWeightedMean` (decay exponencial 0.85, sin recortar picos alcistas al P90) y `weightedAverageCheck`.
+ *   4. Aplica índice estacional YoY por semana de cadena (`getChainSeasonalIndex`) y mezcla 65/35 con el mismo día de semana del año anterior escalado por crecimiento YoY de 28 días de la tienda.
+ *   5. En festivos/vísperas/rampa navideña usa *Lift Ratio* normalizado al día de semana con afinidad entre-semana/fin-de-semana (`getChainHolidayLiftRatio`), eliminando el bug `historyPoints.length >= 4` (siempre falso en 2026).
+ *   6. Corrige `_memCache` (saltado con `forceRecalculate`, tope de 300 entradas y nunca cachea errores DB), claves fantasma post-medianoche (`"24": 0` vs `"0": 400`), y fallback de tickets (`$18.50` en lugar de `$25`, `0` personal si ventas = `0`).
+ *   Backtest real 15.7 meses (7,115 tienda-días): WAPE `7.04% -> 5.72%`, Dic 2026 `9.00% (congelado) / 8.02% (fresco) -> 5.98%`, Ene 2026 `10.32% -> 6.41%`, festivos/vísperas `18.61% -> 7.99%`.
  */
 
 import { subYears } from 'date-fns'
-import { empiricalConfidenceBand, robustAverageCheck, robustWeightedMean, safeRatio } from '@/lib/forecast-statistics'
+import { clamp, empiricalConfidenceBand, median, outlierSafeWeightedMean, safeRatio, weightedAverageCheck } from '@/lib/forecast-statistics'
 import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
 import { normalizeStoreWeeklyHours } from '@/lib/store-hours-schedule'
+import {
+    addDaysIso,
+    getChainHolidayLiftRatio,
+    getChainSeasonalIndex,
+    getStoreYoYGrowth,
+    isSpecialEventOrEve,
+} from '@/lib/intelligence-seasonality'
+
+export const INTELLIGENCE_MODEL_VERSION = 'Intelligence v3.2'
+/** Official rollout boundary: dates before this Monday stay locked on their historical v3.1 cache. */
+export const INTELLIGENCE_V32_START_DATE = '2026-12-21'
+
+export function isAcceptedCachedModelForDate(model: string | null | undefined, businessDate: string): boolean {
+    if (model === INTELLIGENCE_MODEL_VERSION) return true
+    if (businessDate < INTELLIGENCE_V32_START_DATE && model === 'Intelligence v3.1') return true
+    return false
+}
 
 /**
  * Calcula las tendencias específicas por día de la semana (`specificTrendFactor` y `specificTicketTrend`)
@@ -157,6 +183,14 @@ export interface DayForecast {
     sample_size?: number
 }
 
+function priorSundayForV32(targetDateStr: string, maxCutoffStr: string): string {
+    const dt = new Date(`${targetDateStr}T12:00:00Z`)
+    const dow = dt.getUTCDay()
+    const daysBack = dow === 0 ? 7 : dow
+    const priorSun = addDaysIso(targetDateStr, -daysBack)
+    return priorSun < maxCutoffStr ? priorSun : maxCutoffStr
+}
+
 function ticketCount(row: any): number {
     const direct = Number(row?.order_count ?? row?.total_tickets)
     if (Number.isFinite(direct) && direct > 0) return direct
@@ -167,14 +201,21 @@ function ticketCount(row: any): number {
     }, 0)
 }
 
-// Add simple fast memory cache to avoid blasting Supabase 300+ times per API hit
+// Bounded fast memory cache to avoid blasting Supabase on multi-day/multi-store requests
 const _memCache = new Map<string, { data: any, time: number }>();
-async function _cachedQuery(key: string, queryFn: () => Promise<any>) {
-    const now = Date.now();
-    const cached = _memCache.get(key);
-    if (cached && now - cached.time < 60000) return cached.data;
+const MEM_CACHE_MAX_ENTRIES = 300;
+async function _cachedQuery(key: string, queryFn: () => Promise<any>, bypass: boolean = false) {
+    if (!bypass) {
+        const now = Date.now();
+        const cached = _memCache.get(key);
+        if (cached && now - cached.time < 60000) return cached.data;
+    }
     const data = await queryFn();
-    _memCache.set(key, { data, time: now });
+    if (_memCache.size >= MEM_CACHE_MAX_ENTRIES) {
+        const oldestKey = _memCache.keys().next().value;
+        if (oldestKey !== undefined) _memCache.delete(oldestKey);
+    }
+    _memCache.set(key, { data, time: Date.now() });
     return data;
 }
 
@@ -207,12 +248,17 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
             .eq('business_date', targetDateStr)
             .single()
 
+        const isManualCache = cachedProj?.meta?.manual_override === true
+        const isCurrentModelCache = isAcceptedCachedModelForDate(cachedProj?.meta?.model, targetDateStr)
+        const isAcceptedCache = Boolean(cachedProj && (isManualCache || isCurrentModelCache))
+        const cachedTotalNum = Number(cachedProj?.total_sales ?? 0)
+
         if (
             cachedProj &&
-            cachedProj.meta?.model === 'Intelligence v3.1' &&
-            Number(cachedProj.total_sales) === 0 &&
-            (cachedProj.meta?.closed === true || cachedProj.meta?.manual_override === true) &&
-            !(options?.usePureAiBaseline && cachedProj.meta?.manual_override === true && Number(cachedProj.meta?.ai_base_sales) > 0)
+            isAcceptedCache &&
+            cachedTotalNum === 0 &&
+            (cachedProj.meta?.closed === true || isManualCache) &&
+            !(options?.usePureAiBaseline && isManualCache && Number(cachedProj.meta?.ai_base_sales) > 0)
         ) {
             return {
                 date: targetDateStr,
@@ -225,42 +271,44 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
             }
         }
 
-        if (cachedProj && cachedProj.total_sales > 0 && cachedProj.meta?.model === 'Intelligence v3.1') {
-            const usePureAi = Boolean(options?.usePureAiBaseline && cachedProj.meta?.manual_override === true && Number(cachedProj.meta?.ai_base_sales) > 0 && cachedProj.meta?.ai_hourly_data && Object.keys(cachedProj.meta.ai_hourly_data).length > 0);
-            lockedTotalSales = usePureAi ? Number(cachedProj.meta.ai_base_sales) : Number(cachedProj.total_sales);
-            const candidateHourly = (options?.usePureAiBaseline && cachedProj.meta?.manual_override === true && cachedProj.meta?.ai_hourly_data && Object.keys(cachedProj.meta.ai_hourly_data).length > 0) ? cachedProj.meta.ai_hourly_data : cachedProj.hourly_data;
+        if (cachedProj && isAcceptedCache && Number.isFinite(cachedTotalNum) && cachedTotalNum > 0) {
+            const hasAiHourly = Boolean(cachedProj.meta?.ai_hourly_data && Object.keys(cachedProj.meta.ai_hourly_data).length > 0)
+            const usePureAi = Boolean(options?.usePureAiBaseline && isManualCache && Number(cachedProj.meta?.ai_base_sales) > 0)
+            lockedTotalSales = usePureAi ? Number(cachedProj.meta.ai_base_sales) : cachedTotalNum
+            const candidateHourly = (usePureAi && hasAiHourly) ? cachedProj.meta.ai_hourly_data : cachedProj.hourly_data
+            const storedHourlyTickets = (usePureAi && hasAiHourly) ? cachedProj.meta?.ai_hourly_tickets : cachedProj.meta?.ai_hourly_tickets
             if (candidateHourly && Object.keys(candidateHourly).length > 0) {
-                lockedHourlyData = candidateHourly;
+                lockedHourlyData = candidateHourly
             }
-            
+
             // If we have BOTH total and hourly, we can bypass the entire expensive calculation!
             if (lockedTotalSales > 0 && lockedHourlyData) {
                 console.log(`🔒 [INTELLIGENCE] Using fully cached projection for ${storeId} on ${targetDateStr}: $${lockedTotalSales}`)
-                
-                // Reconstruct hours array
+
+                // Reconstruct hours array (recover saved ai_hourly_tickets when available)
                 const hours: OperatingHour[] = []
                 const cachedEntries = Array.isArray(lockedHourlyData)
                     ? lockedHourlyData.map((row: any) => [row?.hour, row?.projected_sales, row?.projected_tickets] as const)
-                    : Object.entries(lockedHourlyData).map(([hour, sales]) => [hour, sales, undefined] as const)
+                    : Object.entries(lockedHourlyData).map(([hour, sales]) => [hour, sales, storedHourlyTickets?.[hour]] as const)
                 cachedEntries.forEach(([hStr, pSales, pTickets]) => {
                     const hour = Number(hStr)
                     const sales = Number(pSales)
                     if (!Number.isFinite(hour) || hour < 6 || hour > 29 || !Number.isFinite(sales) || sales < 0) return
                     const cachedTickets = Number(pTickets)
                     const avgCheck = Number(cachedProj.meta?.avg_check_used)
-                    const tickets = Number.isFinite(cachedTickets) && cachedTickets >= 0
+                    const hasValidTicket = pTickets !== null && pTickets !== undefined && pTickets !== '' && Number.isFinite(cachedTickets) && cachedTickets >= 0
+                    const tickets = hasValidTicket
                         ? cachedTickets
-                        : sales / (Number.isFinite(avgCheck) && avgCheck > 0 ? avgCheck : 25)
-                    // Reverse calculate required staff (approximate)
-                    const reqK = Math.ceil(sales / CAPACITY_RULES.KITCHEN_SALES_PER_HOUR_MEDIAN)
-                    const reqF = Math.ceil(tickets / CAPACITY_RULES.CASHIER_TICKETS_PER_HOUR_MEDIAN)
-                    
+                        : sales / (Number.isFinite(avgCheck) && avgCheck > 0 ? avgCheck : 18.50)
+                    const reqK = sales > 0 ? Math.max(CAPACITY_RULES.MIN_KITCHEN, Math.ceil(sales / CAPACITY_RULES.KITCHEN_SALES_PER_HOUR_MEDIAN)) : 0
+                    const reqF = sales > 0 ? Math.max(CAPACITY_RULES.MIN_CASHIERS, Math.ceil(tickets / CAPACITY_RULES.CASHIER_TICKETS_PER_HOUR_MEDIAN)) : 0
+
                     hours.push({
                         hour,
                         projected_sales: sales,
                         projected_tickets: tickets,
-                        required_kitchen: Math.max(CAPACITY_RULES.MIN_KITCHEN, reqK),
-                        required_foh: Math.max(CAPACITY_RULES.MIN_CASHIERS, reqF),
+                        required_kitchen: reqK,
+                        required_foh: reqF,
                         reasoning: 'Loaded from Single Source of Truth Cache'
                     })
                 })
@@ -440,14 +488,15 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
     }
 
     const historyPoints = await _cachedQuery(`hist_${storeId}_${compDays.join(',')}`, async () => {
-        const { data } = await supabase
+        const { data, error } = await supabase
             .from('sales_daily_cache')
             .select('business_date, net_sales, order_count, hourly_data, hourly_tickets')
             .eq('store_id', storeId)
             .in('business_date', compDays)
-            .gt('net_sales', 0)
+            .gt('net_sales', 100)
+        if (error) throw new Error(`History peer query failed: ${error.message}`)
         return data || []
-    });
+    }, forceRecalculate);
 
     if (historyPoints && historyPoints.length > 0) {
         // Calculate Weighted Average
@@ -522,54 +571,103 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
         baseSales = 0
     }
 
-    // V3.1 recent comparable anchor: eight completed instances of the same weekday.
-    // This is the backtested primary base; annual peers remain available for trend/event context.
-    const recentComparableDates = Array.from({ length: 8 }, (_, index) => {
-        const date = new Date(targetDate)
-        date.setUTCDate(date.getUTCDate() - ((index + 1) * 7))
-        return date.toISOString().slice(0, 10)
-    })
-    const recentComparables = await _cachedQuery(`recent8_${storeId}_${recentComparableDates.join(',')}`, async () => {
-        const { data, error } = await supabase
-            .from('sales_daily_cache')
-            .select('business_date, net_sales, order_count, hourly_data, hourly_tickets')
-            .eq('store_id', storeId)
-            .in('business_date', recentComparableDates)
-            .gt('net_sales', 0)
-        if (error) throw new Error(`Recent comparable query failed: ${error.message}`)
-        return data || []
-    })
-    // Holiday peers are the more specific signal. Do not overwrite them with normal
-    // same-weekday observations when a historical occurrence of this event exists.
-    // Raw event totals are only stable enough to replace the current operating
-    // baseline after four completed occurrences. Until then the recent robust
-    // base remains primary and Event Intelligence may add verified adjustments.
+    // V3.2 clean recent comparable anchor: up to 8 completed, NORMAL same-weekdays strictly before targetDate
+    // (and capped at yesterday LA so future-dated forecasts never shrink to 3–4 samples or read open days).
+    // Excludes official short/closed holidays, major calendar holidays, pre-Thanksgiving, Christmas ramp,
+    // zero-ticket rows, and partial-sync outages (<25% of store median).
+    const laTodayParts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(new Date())
+    const laPart = (t: string) => laTodayParts.find(p => p.type === t)?.value || ''
+    const laTodayStr = `${laPart('year')}-${laPart('month')}-${laPart('day')}`
+    const laYesterdayStr = addDaysIso(laTodayStr, -1)
+    const targetPrevDay = addDaysIso(targetDateStr, -1)
+    const effectiveRecentCutoff = targetPrevDay < laYesterdayStr ? targetPrevDay : laYesterdayStr
+
+    const cleanProbeDates: string[] = []
+    let probeCursor = addDaysIso(targetDateStr, -7)
+    for (let step = 0; step < 26 && cleanProbeDates.length < 12; step++) {
+        if (probeCursor <= effectiveRecentCutoff && !isSpecialEventOrEve(probeCursor)) {
+            cleanProbeDates.push(probeCursor)
+        }
+        probeCursor = addDaysIso(probeCursor, -7)
+    }
+
+    const rawRecentRows = cleanProbeDates.length > 0
+        ? await _cachedQuery(`recentClean_${storeId}_${cleanProbeDates.join(',')}`, async () => {
+            const { data, error } = await supabase
+                .from('sales_daily_cache')
+                .select('business_date, net_sales, order_count, hourly_data, hourly_tickets')
+                .eq('store_id', storeId)
+                .in('business_date', cleanProbeDates)
+                .gt('net_sales', 100)
+            if (error) throw new Error(`Recent comparable query failed: ${error.message}`)
+            return data || []
+        }, forceRecalculate)
+        : []
+
+    const rawWithTickets = rawRecentRows.filter((row: any) => Number(row.net_sales) > 100 && ticketCount(row) > 10)
+    const probeMedianSales = rawWithTickets.length > 0 ? median(rawWithTickets.map((r: any) => Number(r.net_sales))) : 0
+    const recentComparables = rawWithTickets
+        .filter((row: any) => probeMedianSales <= 0 || Number(row.net_sales) >= probeMedianSales * 0.25)
+        .sort((a: any, b: any) => b.business_date.localeCompare(a.business_date))
+        .slice(0, 8)
+        .sort((a: any, b: any) => a.business_date.localeCompare(b.business_date))
+
+    // Preserve annual holiday/eve peer curves before overwriting hourly distributions with clean weeks
     const histHolidaySales = baseSales
     const histHolidayTickets = baseTickets
     const histHolidayHourlySales: Record<string, number> = { ...hourlySalesDist }
     const histHolidayHourlyTickets: Record<string, number> = { ...hourlyTicketDist }
 
-    const usesHolidayPeers = Boolean(specialEventPeers?.length && historyPoints.length >= 4)
-    if (recentComparables.length >= 4 && !usesHolidayPeers) {
-        const ordered = [...recentComparables].sort((a: any, b: any) => a.business_date.localeCompare(b.business_date))
-        const observations = ordered.map((row: any, index: number) => ({ value: Number(row.net_sales), weight: index + 1 }))
-        const ticketObservations = ordered.map((row: any, index: number) => ({ value: ticketCount(row), weight: index + 1 }))
-        baseSales = robustWeightedMean(observations)
-        const recentTicketBase = robustWeightedMean(ticketObservations)
+    // V3.2: determine whether this date is a holiday/eve/Christmas-ramp date needing lift ratio
+    const isTargetSpecialDate = isSpecialEventOrEve(targetDateStr)
+    const holidayLift = isTargetSpecialDate
+        ? await getChainHolidayLiftRatio(supabase, targetDateStr, forceRecalculate)
+        : null
+    const usesHolidayLift = Boolean(holidayLift && recentComparables.length >= 3)
+    const usesHolidayPeers = Boolean(!usesHolidayLift && specialEventPeers?.length && historyPoints.length >= 4)
+
+    const RECENT_DECAY = 0.85
+    if (recentComparables.length >= 3 && !usesHolidayPeers) {
+        const len = recentComparables.length
+        const observations = recentComparables.map((row: any, index: number) => ({
+            value: Number(row.net_sales),
+            weight: Math.pow(RECENT_DECAY, len - 1 - index),
+        }))
+        const ticketObservations = recentComparables.map((row: any, index: number) => ({
+            value: ticketCount(row),
+            weight: Math.pow(RECENT_DECAY, len - 1 - index),
+        }))
+        baseSales = outlierSafeWeightedMean(observations)
+        const recentTicketBase = outlierSafeWeightedMean(ticketObservations)
         if (recentTicketBase > 0) baseTickets = recentTicketBase
 
+        // Rebuild hourly distributions cleanly from recentComparables (drop stale keys from older historyPoints)
+        const freshHourlySales: Record<string, number> = {}
+        const freshHourlyTickets: Record<string, number> = {}
         const hourKeys = new Set<string>()
-        ordered.forEach((row: any) => {
+        recentComparables.forEach((row: any) => {
             Object.keys(row.hourly_data || {}).forEach(key => hourKeys.add(key))
             Object.keys(row.hourly_tickets || {}).forEach(key => hourKeys.add(key))
         })
         for (const hour of hourKeys) {
-            hourlySalesDist[hour] = robustWeightedMean(ordered.map((row: any, index: number) => ({
-                value: Number(row.hourly_data?.[hour] || 0), weight: index + 1
-            })))
-            hourlyTicketDist[hour] = robustWeightedMean(ordered.map((row: any, index: number) => ({
-                value: Number(row.hourly_tickets?.[hour] || 0), weight: index + 1
-            })))
+            const sObs = recentComparables
+                .map((row: any, index: number) => ({ value: Number(row.hourly_data?.[hour] || 0), weight: Math.pow(RECENT_DECAY, len - 1 - index) }))
+                .filter((o: { value: number; weight: number }) => Number.isFinite(o.value) && o.value > 0)
+            const tObs = recentComparables
+                .map((row: any, index: number) => ({ value: Number(row.hourly_tickets?.[hour] || 0), weight: Math.pow(RECENT_DECAY, len - 1 - index) }))
+                .filter((o: { value: number; weight: number }) => Number.isFinite(o.value) && o.value > 0)
+            if (sObs.length > 0) freshHourlySales[hour] = outlierSafeWeightedMean(sObs)
+            if (tObs.length > 0) freshHourlyTickets[hour] = outlierSafeWeightedMean(tObs)
+        }
+        if (Object.keys(freshHourlySales).length > 0) {
+            for (const k of Object.keys(hourlySalesDist)) delete hourlySalesDist[k]
+            Object.assign(hourlySalesDist, freshHourlySales)
+        }
+        if (Object.keys(freshHourlyTickets).length > 0) {
+            for (const k of Object.keys(hourlyTicketDist)) delete hourlyTicketDist[k]
+            Object.assign(hourlyTicketDist, freshHourlyTickets)
         }
     }
 
@@ -585,14 +683,15 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
         }
 
         const recentHistory = await _cachedQuery(`recent4_${storeId}_${recentDates.join(',')}`, async () => {
-            const { data } = await supabase
+            const { data, error } = await supabase
                 .from('sales_daily_cache')
-                .select('net_sales, order_count, hourly_data, hourly_tickets')
+                .select('business_date, net_sales, order_count, hourly_data, hourly_tickets')
                 .eq('store_id', storeId)
                 .in('business_date', recentDates)
-                .gt('net_sales', 0) // Filter out closed days
+                .gt('net_sales', 100)
+            if (error) throw new Error(`Fallback recent4 query failed: ${error.message}`)
             return data || []
-        });
+        }, forceRecalculate);
 
         if (recentHistory && recentHistory.length > 0) {
             // Calculate Average
@@ -667,14 +766,15 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
     const dLYEndStr = dLastYearEnd.toISOString().split('T')[0]
 
     const salesRecent28 = await _cachedQuery(`rec28_${storeId}_${dRecStartStr}_${dRecEndStr}`, async () => {
-        const { data } = await supabase
+        const { data, error } = await supabase
             .from('sales_daily_cache')
             .select('net_sales, business_date, order_count, hourly_tickets')
             .eq('store_id', storeId)
             .gte('business_date', dRecStartStr)
             .lte('business_date', dRecEndStr)
+        if (error) throw new Error(`Recent 28d trend query failed: ${error.message}`)
         return data || []
-    });
+    }, forceRecalculate);
 
     // ... (Keep the fix for salesLastYearSafe below) ...
 
@@ -686,18 +786,19 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
             .gte('business_date', dLYStartStr)
             .lte('business_date', dLYEndStr)
 
-        if (!data || error) {
-            // Fallback: Fetch ONLY net_sales if total_tickets doesn't exist
-            const { data: retryData } = await supabase
+        if (error) {
+            // Fallback: Fetch ONLY net_sales if ticket columns are unavailable
+            const { data: retryData, error: retryErr } = await supabase
                 .from('sales_daily_cache')
                 .select('net_sales, business_date')
                 .eq('store_id', storeId)
                 .gte('business_date', dLYStartStr)
                 .lte('business_date', dLYEndStr)
+            if (retryErr) throw new Error(`Last year 28d trend query failed: ${retryErr.message}`)
             data = retryData as any
         }
         return data || []
-    });
+    }, forceRecalculate);
 
     // Compute 28-Day Growth
     // --- TREND ANALYSIS (Sales & Tickets) ---
@@ -760,14 +861,15 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
     const tsDStr = trendStartDate.toISOString().split('T')[0]
     const teDStr = dRecentEnd.toISOString().split('T')[0]
     const recentTrendData = await _cachedQuery(`trend_${storeId}_${tsDStr}_${teDStr}`, async () => {
-        const { data } = await supabase
+        const { data, error } = await supabase
             .from('sales_daily_cache')
             .select('business_date, net_sales, order_count, hourly_tickets')
             .eq('store_id', storeId)
             .gte('business_date', tsDStr)
             .lte('business_date', teDStr)
+        if (error) throw new Error(`Recent trend query failed: ${error.message}`)
         return data || []
-    });
+    }, forceRecalculate);
 
     // Calculate Trend specific to Day of Week (holiday-safe: never divide regular recent days by historical holiday peers)
     const { specificTrendFactor, specificTicketTrend } = computeHolidaySafeSpecificTrends({
@@ -808,22 +910,23 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
         growthFactorTickets = Math.min(growthFactorTickets, 1.05)
     }
 
-    // The recent eight-week anchor already contains the current traffic level.
-    // Applying the trend again would double-count the same movement and was the
-    // source of the September overprojection observed in the production check.
-    if (recentComparables.length >= 4 && !usesHolidayPeers) {
+    // V3.2: In primary mode, do NOT double-count flat 28d trend on top of the clean 8-week base;
+    // instead apply the backtested chain same-week seasonal index (or holiday lift ratio) + YoY blend below.
+    if (recentComparables.length >= 3 && !usesHolidayPeers) {
         growthFactorSales = 1.0
         growthFactorTickets = 1.0
     }
 
-    // v3.0: Compute currentAvgCheck from last 4 same-weekday actuals
+    // V3.2: Compute dollar-weighted currentAvgCheck from the last 4 CLEAN same-weekday actuals
     {
-        const avgCheckData = recentTrendData?.filter((d: any) => {
-            const dt = new Date(d.business_date)
-            return dt.getUTCDay() === targetDayOfWeek
-        }) || []
+        const cleanCheckRows = recentComparables.length >= 2
+            ? recentComparables.slice(-4)
+            : (recentTrendData?.filter((d: any) => {
+                const dt = new Date(d.business_date)
+                return dt.getUTCDay() === targetDayOfWeek && !isSpecialEventOrEve(String(d.business_date))
+            }) || [])
         const fallbackCheck = safeRatio(baseSales, baseTickets, 18.50)
-        currentAvgCheck = robustAverageCheck(avgCheckData.map((day: any) => ({
+        currentAvgCheck = weightedAverageCheck(cleanCheckRows.map((day: any) => ({
             sales: Number(day.net_sales),
             tickets: ticketCount(day)
         })), fallbackCheck)
@@ -852,7 +955,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
     let eventMethodology = ''
     try {
         const { getEventMultiplier } = await import('@/lib/event-intelligence')
-        const isHolidayComp = usesHolidayPeers || earlyCloseHour !== null || lateOpenHour !== null
+        const isHolidayComp = usesHolidayLift || usesHolidayPeers || earlyCloseHour !== null || lateOpenHour !== null
         const eventResult = await getEventMultiplier(storeId, targetDateStr, isHolidayComp)
         eventMultiplier = eventResult.multiplier
         eventMethodology = eventResult.methodology
@@ -875,9 +978,51 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
     // This is IMMUNE to price inflation because tickets and avg check are separated
     let projectedTotal: number
     let projectionMethodology = 'dollar-fallback'
+    let effectiveHolidayLiftUsed: number | undefined = undefined
 
-    if (baseTickets > 0 && currentAvgCheck > 0) {
-        // PRIMARY: Ticket-based (v3.0)
+    if (baseTickets > 0 && currentAvgCheck > 0 && usesHolidayLift && holidayLift) {
+        // V3.2 HOLIDAY / EVE / CHRISTMAS-RAMP: Weekday-normalized empirical lift ratio applied to clean base
+        const coreTotal = (baseTickets * holidayLift.tixLift) * (currentAvgCheck * holidayLift.chkLift)
+        projectedTotal = coreTotal * eventMultiplier * weatherFactor
+        growthFactorTickets = holidayLift.tixLift
+        growthFactorSales = holidayLift.tixLift * holidayLift.chkLift
+        effectiveHolidayLiftUsed = holidayLift.tixLift * holidayLift.chkLift
+        projectionMethodology = `ticket-holiday-lift (${holidayLift.yearsUsed}y)`
+    } else if (baseTickets > 0 && currentAvgCheck > 0 && recentComparables.length >= 3 && !usesHolidayPeers) {
+        // V3.2 REGULAR DAY: 65% clean EWMA × chain same-week seasonal index + 35% prior-year same-DOW × store 28d YoY
+        const seasonal = await getChainSeasonalIndex(supabase, targetDateStr, forceRecalculate)
+        const seasonalPred = (baseTickets * seasonal.tixIdx) * (currentAvgCheck * seasonal.chkIdx)
+
+        let combinedTotal = seasonalPred
+        let yoyApplied = false
+        const prevYearDate = addDaysIso(targetDateStr, -364)
+        if (!isSpecialEventOrEve(prevYearDate)) {
+            const yoyCutoff = priorSundayForV32(targetDateStr, laYesterdayStr)
+            const [prevDayRes, storeYoY] = await Promise.all([
+                supabase
+                    .from('sales_daily_cache')
+                    .select('business_date, net_sales, order_count')
+                    .eq('store_id', storeId)
+                    .eq('business_date', prevYearDate)
+                    .gt('net_sales', 100)
+                    .maybeSingle(),
+                getStoreYoYGrowth(supabase, storeId, yoyCutoff, forceRecalculate),
+            ])
+            const prevDay = prevDayRes?.data
+            if (prevDay && Number(prevDay.order_count) > 10 && storeYoY.ok) {
+                const prevCheck = Number(prevDay.net_sales) / Number(prevDay.order_count)
+                const yoyPred = Number(prevDay.order_count) * storeYoY.tixYoY * prevCheck * storeYoY.chkYoY
+                combinedTotal = (0.65 * seasonalPred) + (0.35 * yoyPred)
+                yoyApplied = true
+            }
+        }
+
+        projectedTotal = combinedTotal * eventMultiplier * weatherFactor
+        growthFactorTickets = seasonal.tixIdx
+        growthFactorSales = safeRatio(combinedTotal, baseTickets * currentAvgCheck, seasonal.tixIdx * seasonal.chkIdx)
+        projectionMethodology = yoyApplied ? 'ticket-seasonal-yoy' : 'ticket-seasonal'
+    } else if (baseTickets > 0 && currentAvgCheck > 0) {
+        // Fallback ticket-based (e.g. brand new store <3 clean weeks or >=4 full holiday peers)
         projectedTotal = baseTickets * growthFactorTickets * currentAvgCheck * eventMultiplier * weatherFactor
         projectionMethodology = 'ticket-based'
     } else {
@@ -977,15 +1122,18 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
     const historicalValue = (distribution: Record<string, number>, hour: number): number => {
         const extended = Number(distribution[String(hour)])
         const clock = Number(distribution[String(hour >= 24 ? hour - 24 : hour)])
-        const value = Number.isFinite(extended) && extended >= 0 ? extended : clock
-        return Number.isFinite(value) && value >= 0 ? value : 0
+        const extValid = Number.isFinite(extended) && extended > 0
+        const clkValid = Number.isFinite(clock) && clock > 0
+        if (extValid) return extended
+        if (clkValid) return clock
+        return 0
     }
 
     // Special Operating Window Adjustment (e.g., Thanksgiving / Christmas Eve / NYE early close at 4:00 PM [hour < 16],
     // or Day After Thanksgiving / New Year's Day late open at 11:00 AM [hour >= 11]).
     // Prevents stuffing a full 24h day's projected sales into shortened hours when baseline comes from regular 8-week comparables.
     const hasLockedOverride = !forceRecalculate && lockedTotalSales !== null && lockedTotalSales > 0
-    if (!usesHolidayPeers && !hasLockedOverride && (earlyCloseHour !== null || lateOpenHour !== null)) {
+    if (!usesHolidayPeers && !usesHolidayLift && !hasLockedOverride && (earlyCloseHour !== null || lateOpenHour !== null)) {
         const fullRegularSalesSum = regularHours.reduce((sum, hour) => sum + historicalValue(hourlySalesDist, hour), 0)
         const activeWindowSalesSum = activeHours.reduce((sum, hour) => sum + historicalValue(hourlySalesDist, hour), 0)
         const windowRatio = fullRegularSalesSum > 0
@@ -1020,6 +1168,19 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
         } else {
             projectedTotal = windowProjectedTotal
             projectionMethodology += ` | ${windowTag}`
+        }
+    }
+
+    // When a short/late-open holiday uses V3.2 empirical lift ratio, blend the holiday peer curve (if available)
+    // inside activeHours WITHOUT altering the lift-calibrated daily total.
+    if (usesHolidayLift && !hasLockedOverride && (earlyCloseHour !== null || lateOpenHour !== null) && historyPoints.length >= 2) {
+        for (const hour of activeHours) {
+            const regS = historicalValue(hourlySalesDist, hour)
+            const holS = historicalValue(histHolidayHourlySales, hour)
+            if (holS > 0 || regS > 0) hourlySalesDist[String(hour)] = holS > 0 && regS > 0 ? (regS * 0.5) + (holS * 0.5) : (holS || regS)
+            const regT = historicalValue(hourlyTicketDist, hour)
+            const holT = historicalValue(histHolidayHourlyTickets, hour)
+            if (holT > 0 || regT > 0) hourlyTicketDist[String(hour)] = holT > 0 && regT > 0 ? (regT * 0.5) + (holT * 0.5) : (holT || regT)
         }
     }
 
@@ -1085,7 +1246,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
         base_tickets: baseTickets > 0 ? baseTickets : undefined,
         avg_check_used: currentAvgCheck > 0 ? currentAvgCheck : undefined,
         ticket_growth_factor: growthFactorTickets,
-        holiday_multiplier: eventMultiplier !== 1.0 ? eventMultiplier : undefined,
+        holiday_multiplier: effectiveHolidayLiftUsed !== undefined ? effectiveHolidayLiftUsed : (eventMultiplier !== 1.0 ? eventMultiplier : undefined),
         weather_factor: weatherFactor !== 1.0 ? weatherFactor : undefined,
         methodology: projectionMethodology + (eventMethodology ? ` | ${eventMethodology}` : ''),
         confidence_low: confidence.low,

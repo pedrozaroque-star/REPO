@@ -1,13 +1,13 @@
 /**
  * @module api/projections/generate
- * @description Genera y congela proyecciones de venta mediante Intelligence V3.
+ * @description Genera y congela proyecciones de venta mediante Intelligence v3.2.
  * @businessRules Solo usuarios autenticados (`admin`, `supervisor`, `manager`, `planificador` o `CRON_SECRET`) pueden generar; managers se limitan estrictamente a su tienda vía `authorizeStoreScope`; máximo 31 días por solicitud.
  * @dataFlow Cliente autenticado -> `verifyStaffAuth` + `authorizeStoreScope` -> intelligence.ts -> sales_projections_cache -> respuesta JSON.
- * @notes La caché guarda `hourly_data` como mapa hora->venta para mantener compatibilidad con Ventas. `GET` exige `verifyStaffAuth` antes de devolver `405`.
+ * @notes La caché guarda `hourly_data` como mapa hora->venta para mantener compatibilidad con Ventas y `meta.ai_hourly_tickets` para recuperar tickets horarios exactos. Preserva siempre `manual_override === true` y rechaza filas automáticas `$0` sin `closed === true`. `GET` exige `verifyStaffAuth` antes de devolver `405`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { generateSmartForecast } from '@/lib/intelligence'
+import { generateSmartForecast, INTELLIGENCE_MODEL_VERSION, isAcceptedCachedModelForDate } from '@/lib/intelligence'
 import { addDays, format } from 'date-fns'
 import { verifyStaffAuth, getServerUser, authorizeStoreScope } from '@/lib/auth-server'
 
@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
         // Generate projections for requested days
         const projections: Record<string, number> = {}
         const meta: Record<string, any> = {
-            model: 'Intelligence v3.1',
+            model: INTELLIGENCE_MODEL_VERSION,
             generatedAt: new Date().toISOString(),
             storeId,
             weekStart,
@@ -176,9 +176,14 @@ export async function POST(request: NextRequest) {
 
         for (const dateStr of targetDates) {
             try {
-                if (cachedProjections[dateStr] && cachedProjections[dateStr].meta?.model === 'Intelligence v3.1') {
+                const cachedRow = cachedProjections[dateStr]
+                const isManualLock = cachedRow?.meta?.manual_override === true
+                const isValidAuto =
+                    isAcceptedCachedModelForDate(cachedRow?.meta?.model, dateStr) &&
+                    (Number(cachedRow.total_sales) > 0 || cachedRow.meta?.closed === true)
+                if (cachedRow && (isManualLock || isValidAuto)) {
                     // Use cached (or protected static manual override)
-                    const cached = cachedProjections[dateStr];
+                    const cached = cachedRow;
                     projections[dateStr] = Math.round(Number(cached.total_sales));
                     meta.dailyDetails.push({
                         date: dateStr,
@@ -199,6 +204,8 @@ export async function POST(request: NextRequest) {
                 // Generate new forecast
                 const forecast = await generateSmartForecast(effectiveStoreExtId, dateStr, forceRecalc)
                 const hourlyMap = Object.fromEntries(forecast.hours.map(hour => [String(hour.hour), hour.projected_sales]))
+                const hourlyTicketsMap = Object.fromEntries(forecast.hours.map(hour => [String(hour.hour), hour.projected_tickets]))
+                const nowIso = new Date().toISOString()
 
                 // Save to Cache
                 const { error: upsertError } = await supabase
@@ -209,9 +216,10 @@ export async function POST(request: NextRequest) {
                         total_sales: forecast.total_sales,
                         hourly_data: hourlyMap,
                         meta: {
-                            model: 'Intelligence v3.1',
+                            model: INTELLIGENCE_MODEL_VERSION,
                             ai_base_sales: forecast.total_sales,
                             ai_hourly_data: hourlyMap,
+                            ai_hourly_tickets: hourlyTicketsMap,
                             manual_override: false,
                             closed: forecast.total_sales === 0 && forecast.hours.length === 0,
                             growth_factor: forecast.growth_factor_applied,
@@ -226,9 +234,9 @@ export async function POST(request: NextRequest) {
                             confidence_low: forecast.confidence_low,
                             confidence_high: forecast.confidence_high,
                             sample_size: forecast.sample_size,
-                            generated_at: new Date().toISOString()
+                            generated_at: nowIso
                         },
-                        updated_at: new Date().toISOString()
+                        updated_at: nowIso
                     });
 
                 if (upsertError) {

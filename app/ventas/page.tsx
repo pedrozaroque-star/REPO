@@ -1277,7 +1277,7 @@ function SalesPageContent() {
                                                         ? startDate
                                                         : String(r.periodStart || startDate).slice(0, 10);
                                                     const meta = r.projectionMeta || {};
-                                                    if (meta.model === 'Intelligence v3.1') {
+                                                    if (meta.model === 'Intelligence v3.2' || meta.model === 'Intelligence v3.1') {
                                                         return `${date}|${Number(r.projectedSales || 0).toFixed(4)}|${Number(meta.base_tickets || 0).toFixed(4)}|${Number(meta.avg_check_used || 0).toFixed(4)}`;
                                                     }
                                                     return `${date}|${r.storeId || r.storeName || r.name}`;
@@ -1316,7 +1316,7 @@ function SalesPageContent() {
 
                                                 rowsWithMeta.forEach((r: any) => {
                                                     const m = r.projectionMeta;
-                                                    if (m.model === 'Intelligence v3.1' && m.base_tickets && Number(m.base_tickets) > 0) {
+                                                    if ((m.model === 'Intelligence v3.2' || m.model === 'Intelligence v3.1') && m.base_tickets && Number(m.base_tickets) > 0) {
                                                         totalTickets += Number(m.base_tickets);
                                                         isV3 = true;
                                                     }
@@ -1329,9 +1329,9 @@ function SalesPageContent() {
                                                         sumTicketGrowth += (Number(m.ticket_growth_factor) - 1) * 100;
                                                         countTicketGrowth++;
                                                     }
-                                                    if (m.holiday_multiplier && Number(m.holiday_multiplier) > 1.0) {
+                                                    if (m.holiday_multiplier && Math.abs(Number(m.holiday_multiplier) - 1.0) >= 0.005) {
                                                         const storeMult = Number(m.holiday_multiplier);
-                                                        if (storeMult > maxEventMult) maxEventMult = storeMult;
+                                                        if (storeMult > maxEventMult || maxEventMult === 1.0) maxEventMult = storeMult;
                                                         const storeBase = Number(m.base_sales) || (Number(r.projectedSales) / storeMult);
                                                         totalEventBoostDollars += storeBase * (storeMult - 1);
                                                         const storeName = r.storeName || '';
@@ -1421,6 +1421,9 @@ function SalesPageContent() {
                                                 return (
                                                     <>
                                                         <strong>{isV3 ? t('sales.projection.guest_centric_title') : t('sales.projection.title')}:</strong>{isV3 ? explanation : ` ${t('sales.projection.calculated_using')}${explanation}`}
+                                                        <span className="block mt-1.5 pt-1.5 border-t border-[#E7DCC8]/70 dark:border-amber-900/30 text-[11px] text-stone-600 dark:text-stone-300">
+                                                            <strong className="text-[#9A6708] dark:text-amber-400">{t('sales.suite.v32_update_title')}:</strong> {t('sales.suite.v32_update_note')}
+                                                        </span>
                                                     </>
                                                 );
                                             })()}
@@ -1447,6 +1450,7 @@ function SalesPageContent() {
                                                 startDate={startDate}
                                                 endDate={endDate}
                                                 variant="heritage"
+                                                align="left"
                                                 fullWidthMobile
                                                 className="flex-1 min-w-0 sm:flex-none"
                                                 onChange={(p, s, e) => {

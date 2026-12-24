@@ -18,12 +18,14 @@
  * - Google Search Grounding permite buscar eventos en tiempo real
  * - Blindaje Paid Tier 1 (2026-11-20): modelos GA/3.x unificados (`gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3-flash-preview`), header `x-goog-api-key`, salto inmediato ante `quota_limit_value: 0` y filtrado `!p?.thought`.
  * - Blindaje Fail-Closed (`verifyStaffAuth`): previene el bug `"Bearer undefined"` exigiendo `CRON_SECRET` configurado o sesión `admin`/`supervisor`.
+ * - [2026-12-23] V3.2: se agrega `AbortSignal.timeout(20000)`, se elimina el fallback sin Google Search Grounding (evita eventos/coordenadas inventadas ante 429), se alinea clamp a [0.70, 1.30] con `lib/event-statistics.ts`, y se deduplican variantes de título contra la misma fecha en DB (`isDuplicateEventName`).
  */
 
 import { NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getGeminiKeyPoolWithRemote } from '@/lib/order-ready-tts'
 import { verifyStaffAuth } from '@/lib/auth-server'
+import { clampEventMultiplier, isDuplicateEventName } from '@/lib/event-statistics'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -104,58 +106,50 @@ Si no encuentras eventos nuevos programados para el rango, devuelve un array vac
             let moveToNextKey = false
 
             for (const model of models) {
-                for (const useSearchTool of [true, false]) {
-                    const response = await fetch(
-                        `${GEMINI_BASE}/${model}:generateContent`,
-                        {
-                            method: 'POST',
-                            headers: {
-                                'x-goog-api-key': apiKey,
-                                'Content-Type': 'application/json',
-                            },
-                            body: JSON.stringify({
-                                contents: [{ parts: [{ text: PROMPT_TEXT }] }],
-                                ...(useSearchTool ? { tools: [{ googleSearch: {} }] } : {}),
-                                generationConfig: {
-                                    temperature: 0.1,
-                                }
-                            })
-                        }
-                    )
-
-                    if (response.ok) {
-                        geminiResult = await response.json()
-                        break
+                // Strictly require Google Search Grounding to prevent hallucinated dates/venues/coordinates.
+                const response = await fetch(
+                    `${GEMINI_BASE}/${model}:generateContent`,
+                    {
+                        method: 'POST',
+                        headers: {
+                            'x-goog-api-key': apiKey,
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({
+                            contents: [{ parts: [{ text: PROMPT_TEXT }] }],
+                            tools: [{ googleSearch: {} }],
+                            generationConfig: {
+                                temperature: 0.1,
+                            }
+                        }),
+                        signal: AbortSignal.timeout(20_000),
                     }
+                )
 
-                    lastStatus = response.status
-                    lastErrText = await response.text()
+                if (response.ok) {
+                    geminiResult = await response.json()
+                    break
+                }
 
-                    const isZeroOrDailyQuota = /quota_limit_value["':\s]*0\b|PerDay/i.test(lastErrText)
+                lastStatus = response.status
+                lastErrText = await response.text()
 
-                    // 402 (prepayment depleted), 401/403 (invalid key), or hard 0/daily quota: switch to next key immediately
-                    if (
-                        response.status === 402 ||
-                        response.status === 401 ||
-                        response.status === 403 ||
-                        isZeroOrDailyQuota
-                    ) {
-                        moveToNextKey = true
-                        break
-                    }
+                const isZeroOrDailyQuota = /quota_limit_value["':\s]*0\b|PerDay/i.test(lastErrText)
 
-                    // 429 on googleSearch tool: retry once without googleSearch tool on same model/key
-                    if (response.status === 429 && useSearchTool) {
-                        continue
-                    }
+                // 402 (prepayment depleted), 401/403 (invalid key), or hard 0/daily quota: switch to next key immediately
+                if (
+                    response.status === 402 ||
+                    response.status === 401 ||
+                    response.status === 403 ||
+                    isZeroOrDailyQuota
+                ) {
+                    moveToNextKey = true
+                    break
+                }
 
-                    // If multiple keys exist and 429 persists without googleSearch, move to next key
-                    if (response.status === 429 && !useSearchTool && keyPool.length > 1) {
-                        moveToNextKey = true
-                        break
-                    }
-
-                    // 404 (model unavailable) or 503 (high demand): try next model
+                // If multiple keys exist and 429 occurs, move to next key instead of disabling grounding
+                if (response.status === 429 && keyPool.length > 1) {
+                    moveToNextKey = true
                     break
                 }
 
@@ -195,9 +189,22 @@ Si no encuentras eventos nuevos programados para el rango, devuelve un array vac
             return NextResponse.json({ error: 'Failed to parse Gemini response', raw: rawText.substring(0, 200) }, { status: 500 })
         }
 
-        // Upsert into Supabase
+        // Load existing rows in the 14-day window to prevent near-duplicate LLM event titles
         const supabase = await getSupabaseAdminClient()
+        const { data: existingWindowEvents } = await supabase
+            .from('event_intelligence')
+            .select('event_date, event_name, venue_name')
+            .gte('event_date', todayPST)
+            .lte('event_date', maxDatePST)
+        const seenByDate = new Map<string, Array<{ event_name: string; venue_name?: string | null }>>()
+        for (const row of existingWindowEvents || []) {
+            const list = seenByDate.get(row.event_date) || []
+            list.push({ event_name: row.event_name, venue_name: row.venue_name })
+            seenByDate.set(row.event_date, list)
+        }
+
         let insertedCount = 0
+        let skippedDuplicates = 0
         const errors: string[] = []
 
         for (const event of events) {
@@ -221,15 +228,22 @@ Si no encuentras eventos nuevos programados para el rango, devuelve un array vac
                 continue
             }
 
-            // 4. Clampear multiplicador para seguridad (0.35 a 1.40)
+            const trimmedName = String(event.event_name).trim()
+            const existingForDate = seenByDate.get(event.event_date) || []
+            const exactExists = existingForDate.some(e => e.event_name.trim().toLowerCase() === trimmedName.toLowerCase())
+            const fuzzyDup = !exactExists && existingForDate.some(e => isDuplicateEventName(e.event_name, trimmedName, e.venue_name, event.venue_name))
+            if (fuzzyDup) {
+                skippedDuplicates++
+                continue
+            }
+
+            // 4. Clampear multiplicador alineado con lib/event-statistics.ts ([0.70, 1.30])
             const rawMult = Number(event.impact_multiplier)
-            const clampedMultiplier = Number.isFinite(rawMult)
-                ? Math.min(1.40, Math.max(0.35, rawMult))
-                : 1.0
+            const clampedMultiplier = clampEventMultiplier(rawMult)
 
             const { error } = await supabase.from('event_intelligence').upsert({
                 event_date: event.event_date,
-                event_name: event.event_name.trim(),
+                event_name: trimmedName,
                 event_type: event.event_type || 'other',
                 event_scope: event.event_scope || 'regional',
                 impact_prediction: event.impact_prediction || 'neutral',
@@ -244,18 +258,23 @@ Si no encuentras eventos nuevos programados para el rango, devuelve un array vac
             }, { onConflict: 'event_date,event_name' })
 
             if (error) {
-                errors.push(`${event.event_name}: ${error.message}`)
+                errors.push(`${trimmedName}: ${error.message}`)
             } else {
                 insertedCount++
+                if (!exactExists) {
+                    existingForDate.push({ event_name: trimmedName, venue_name: event.venue_name || null })
+                    seenByDate.set(event.event_date, existingForDate)
+                }
             }
         }
 
-        console.log(`[sync-events] ✅ Synced ${insertedCount}/${events.length} events for next 14 days`)
+        console.log(`[sync-events] ✅ Synced ${insertedCount}/${events.length} events (${skippedDuplicates} near-duplicates skipped)`)
 
         return NextResponse.json({
             success: true,
-            message: `Event sync completed. ${insertedCount}/${events.length} events upserted.`,
+            message: `Event sync completed. ${insertedCount}/${events.length} events upserted (${skippedDuplicates} duplicates skipped).`,
             eventsProcessed: insertedCount,
+            skippedDuplicates,
             errors: errors.length > 0 ? errors : undefined,
             eventNames: events.map((e: any) => `${e.event_date}: ${e.event_name}`).slice(0, 10),
         })

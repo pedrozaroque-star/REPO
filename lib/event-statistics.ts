@@ -1,9 +1,10 @@
 /**
  * @module EventStatistics
- * @description Funciones puras para atenuar y combinar el impacto de eventos sobre ventas.
+ * @description Funciones puras para atenuar, deduplicar y combinar el impacto de eventos sobre ventas.
  * @businessRules Eventos nacionales sin venue conservan su factor; eventos geográficos decaen continuamente con distancia; el resultado queda entre 0.70 y 1.30.
  * @dataFlow Multiplicadores y distancias validadas -> factor estable -> Event Intelligence.
  * @notes La combinación es conmutativa para que el orden de filas de la base de datos no altere el pronóstico.
+ *   [2026-12-23] V3.2: `combineEventMultipliers` excluye factores exactamente neutros (`1.0`) del divisor `sqrt(N)` para evitar dilución artificial por feriados neutralizados o eventos sin ubicación verificada; se agrega `canonicalEventKey` para deduplicar variantes de título en `sync-events`.
  */
 
 export function clampEventMultiplier(value: number): number {
@@ -33,6 +34,54 @@ export function getDistanceAdjustedMultiplier(baseMultiplier: number, distance: 
 export function combineEventMultipliers(multipliers: number[]): number {
     const valid = multipliers.map(clampEventMultiplier)
     if (valid.length === 0) return 1
-    const totalDeviation = valid.reduce((sum, multiplier) => sum + (multiplier - 1), 0)
-    return clampEventMultiplier(1 + totalDeviation / Math.sqrt(valid.length))
+    // Exclude neutralized / no-effect entries (1.0) so baked-in holidays or unverifiable events
+    // do not dilute real nearby event signals via sqrt(N).
+    const active = valid.filter(m => Math.abs(m - 1) > 1e-6)
+    if (active.length === 0) return 1
+    const totalDeviation = active.reduce((sum, multiplier) => sum + (multiplier - 1), 0)
+    return clampEventMultiplier(1 + totalDeviation / Math.sqrt(active.length))
+}
+
+/**
+ * Generates a canonical deduplication key for an event name + optional venue so minor phrasing
+ * variations from LLM Search Grounding (e.g. "NHL: LA Kings vs. Sharks" vs "San Jose Sharks vs Los Angeles Kings",
+ * "Brent Faiyaz Live" vs "Brent Faiyaz Live in Concert") collapse to a single event per day.
+ */
+export function canonicalEventKey(name: string, venueName?: string | null): string {
+    const normalize = (value: string) =>
+        value
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/\b(nhl|nba|nfl|mlb|mls|ufc|concierto|concert|live|in concert|tour|noche\s*\d+|segunda fecha|primera fecha|presenta|presents)\b/g, ' ')
+            .replace(/\bl\.?a\.?\b/g, 'los angeles')
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+
+    const cleanName = normalize(name || '')
+    // Matchup ordering invariance: "A vs B" === "B vs A"
+    const vsParts = cleanName.split(/\s+vs\s+|\s+at\s+/).map(p => p.trim()).filter(Boolean)
+    const coreName = vsParts.length === 2 ? vsParts.sort().join(' vs ') : cleanName
+    const tokens = Array.from(new Set(coreName.split(' ').filter(t => t.length >= 3 && t !== 'los' && t !== 'angeles' && t !== 'the'))).sort()
+    const cleanVenue = normalize(venueName || '').split(' ').filter(t => t.length >= 3).slice(0, 2).join(' ')
+    return `${tokens.slice(0, 4).join('-')}${cleanVenue ? `@${cleanVenue}` : ''}`
+}
+
+/**
+ * Returns true when two event names on the same date likely refer to the exact same event.
+ */
+export function isDuplicateEventName(nameA: string, nameB: string, venueA?: string | null, venueB?: string | null): boolean {
+    const keyA = canonicalEventKey(nameA, venueA)
+    const keyB = canonicalEventKey(nameB, venueB)
+    const coreA = keyA.split('@')[0]
+    const coreB = keyB.split('@')[0]
+    if (coreA && coreB && coreA === coreB) return true
+    const tokA = new Set(coreA.split('-').filter(Boolean))
+    const tokB = new Set(coreB.split('-').filter(Boolean))
+    if (tokA.size === 0 || tokB.size === 0) return false
+    let overlap = 0
+    for (const t of tokA) if (tokB.has(t)) overlap++
+    const minSize = Math.min(tokA.size, tokB.size)
+    return overlap >= 2 && overlap / minSize >= 0.70
 }

@@ -1,15 +1,16 @@
 /**
  * @module api/ventas/route
- * @description Primary analytics API endpoint fetching sales, labor, and delivery channel metrics from Toast POS with dynamic AI Forecast (Intelligence v3.1) integration.
+ * @description Primary analytics API endpoint fetching sales, labor, and delivery channel metrics from Toast POS with dynamic AI Forecast (Intelligence v3.2) integration.
  * @businessRules
  * - Enforces live-verified authentication and authorization (`getServerUser`) for admin, supervisor, and manager roles.
  * - Dynamic granularity guard: prevents client crashes by forcing weekly aggregation on ranges exceeding 95 days when daily granularity is requested (preserving daily granularity for Quarter filters).
- * - Intraday projections cache lookup with automatic Intelligence v3.1 fallback generation, concurrency throttling, and batched upsert into `sales_projections_cache`.
+ * - Intraday projections cache lookup with automatic Intelligence v3.2 fallback generation, concurrency throttling (`CHUNK_SIZE = 2`), and batched upsert into `sales_projections_cache`.
  * - Preserves manual overrides (`meta.manual_override === true`) and $0 closed-holiday projections without overwriting them.
  * @dataFlow
  * - Client -> GET /api/ventas -> Toast API / sales_daily_cache -> Smart Forecast Engine -> JSON Response.
  * @notes
- * - [2026-11-23] FIX CRÍTICO: (1) Auth vía `getServerUser(request)` soportando cookie `teg_token` + header `Authorization` + verificación en vivo de `is_active`; (2) Validación estricta de fechas ISO, allowlist de `groupBy` y límite anti-DoS en `skipCache`; (3) Límite de concurrencia (lotes de 6) + upsert en lote único para `sales_projections_cache`; (4) Coerción `Number(total_sales)`, preservación estricta de `manual_override` y rechazo de cachés corruptos `$0` no cerrados; (5) Granularity Guard ampliado a 95 días para soportar filtro de día/hora en Trimestre.
+ * - [2026-12-23] Intelligence v3.2: acepta `v3.2` (y siempre `manual_override`), baja `CHUNK_SIZE` de `6` a `2`, guarda `ai_hourly_tickets` + `updated_at`, y aborta tormenta de recálculo si falla la lectura de caché.
+ * - [2026-11-23] FIX CRÍTICO: (1) Auth vía `getServerUser(request)` soportando cookie `teg_token` + header `Authorization` + verificación en vivo de `is_active`; (2) Validación estricta de fechas ISO, allowlist de `groupBy` y límite anti-DoS en `skipCache`; (3) Límite de concurrencia + upsert en lote único para `sales_projections_cache`; (4) Coerción `Number(total_sales)`, preservación estricta de `manual_override` y rechazo de cachés corruptos `$0` no cerrados; (5) Granularity Guard ampliado a 95 días para soportar filtro de día/hora en Trimestre.
  */
 
 import { NextResponse } from 'next/server'
@@ -17,18 +18,20 @@ import { fetchToastData, ToastMetricsOptions } from '@/lib/toast-api'
 import { getServerUser } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { diffCalendarDays, isValidIsoDate } from '@/lib/inventory/food-cost-sales-resolver'
+import { INTELLIGENCE_MODEL_VERSION, isAcceptedCachedModelForDate } from '@/lib/intelligence'
 
 export const dynamic = 'force-dynamic'
 
 const VENTAS_ALLOWED_ROLES = ['admin', 'administrador', 'supervisor', 'manager', 'gerente', 'general_manager', 'planificador']
 const ALLOWED_GROUP_BY = new Set(['hour', 'day', 'week', 'month', 'year'])
 
-function isUsableCachedProjection(cached: any): boolean {
+function isUsableCachedProjection(cached: any, fallbackDate?: string): boolean {
     if (!cached || !cached.meta) return false
     const totalSales = Number(cached.total_sales ?? 0)
     // Always honor explicit manual overrides regardless of model version
     if (cached.meta.manual_override === true) return Number.isFinite(totalSales)
-    if (cached.meta.model !== 'Intelligence v3.1') return false
+    const bizDate = String(cached.business_date || fallbackDate || '')
+    if (!isAcceptedCachedModelForDate(cached.meta.model, bizDate)) return false
     // Allow $0 only when explicitly marked as closed holiday
     if (totalSales <= 0 && cached.meta.closed !== true) return false
     return Number.isFinite(totalSales)
@@ -122,7 +125,7 @@ export async function GET(request: Request) {
                 const missingStores: string[] = []
                 for (const sid of uniqueStoreIds) {
                     const cached = cachedByStore.get(sid)
-                    if (isUsableCachedProjection(cached)) {
+                    if (isUsableCachedProjection(cached, startDate)) {
                         projectionResults.set(sid, {
                             projectedHourly: cached.hourly_data || {},
                             projectedSales: Number(cached.total_sales || 0),
@@ -133,8 +136,8 @@ export async function GET(request: Request) {
                     }
                 }
 
-                // Generate missing projections in throttled chunks of 6
-                const CHUNK_SIZE = 6
+                // Generate missing projections in throttled chunks of 2 (ci_small protection)
+                const CHUNK_SIZE = 2
                 for (let i = 0; i < missingStores.length; i += CHUNK_SIZE) {
                     const chunk = missingStores.slice(i, i + CHUNK_SIZE)
                     await Promise.all(
@@ -143,19 +146,23 @@ export async function GET(request: Request) {
                                 const forecast = await generateSmartForecast(sid, startDate)
                                 const totalSales = Number(forecast.total_sales || 0)
                                 const hourlyMap: Record<number, number> = {}
+                                const hourlyTicketsMap: Record<number, number> = {}
                                 if (forecast.hours) {
                                     forecast.hours.forEach((h) => {
                                         hourlyMap[h.hour] = Number(h.projected_sales || 0)
+                                        hourlyTicketsMap[h.hour] = Number(h.projected_tickets || 0)
                                     })
                                 }
                                 const isClosedHoliday =
                                     Boolean(forecast.methodology?.startsWith('closed')) ||
                                     (totalSales === 0 && (!forecast.hours || forecast.hours.length === 0))
+                                const nowIso = new Date().toISOString()
 
                                 const projMeta = {
-                                    model: 'Intelligence v3.1',
+                                    model: INTELLIGENCE_MODEL_VERSION,
                                     ai_base_sales: totalSales,
                                     ai_hourly_data: hourlyMap,
+                                    ai_hourly_tickets: hourlyTicketsMap,
                                     manual_override: false,
                                     closed: isClosedHoliday,
                                     growth_factor: forecast.growth_factor_applied,
@@ -170,7 +177,7 @@ export async function GET(request: Request) {
                                     confidence_low: forecast.confidence_low,
                                     confidence_high: forecast.confidence_high,
                                     sample_size: forecast.sample_size,
-                                    generated_at: new Date().toISOString(),
+                                    generated_at: nowIso,
                                 }
 
                                 projectionResults.set(sid, {
@@ -185,6 +192,7 @@ export async function GET(request: Request) {
                                     total_sales: totalSales,
                                     hourly_data: hourlyMap,
                                     meta: projMeta,
+                                    updated_at: nowIso,
                                 })
                             } catch (storeError) {
                                 console.warn(`Failed to get projection for store ${sid}:`, storeError)
@@ -245,8 +253,10 @@ export async function GET(request: Request) {
 
                     if (cacheErr) {
                         console.warn('[VentasAPI] sales_projections_cache read error:', cacheErr.message)
+                        // Abort fallback recalculation storm on DB cache read error (ci_small protection)
+                        throw new Error(`Cache read aborted: ${cacheErr.message}`)
                     } else if (cachedProjections) {
-                        cachedProjections.filter(isUsableCachedProjection).forEach((row: any) => {
+                        cachedProjections.filter((row: any) => isUsableCachedProjection(row)).forEach((row: any) => {
                             projectionCache.set(`${row.store_id}|${row.business_date}`, {
                                 total: Number(row.total_sales || 0),
                                 hourly: row.hourly_data || {},
@@ -265,9 +275,9 @@ export async function GET(request: Request) {
                     })
                 })
 
-                // 3. Generate missing in throttled batches of 6 + single bulk upsert
+                // 3. Generate missing in throttled batches of 2 (ci_small protection) + single bulk upsert
                 const upsertBatch: any[] = []
-                const CHUNK_SIZE = 6
+                const CHUNK_SIZE = 2
                 for (let i = 0; i < missingCombinations.length; i += CHUNK_SIZE) {
                     const chunk = missingCombinations.slice(i, i + CHUNK_SIZE)
                     await Promise.all(
@@ -277,17 +287,21 @@ export async function GET(request: Request) {
                                 if (forecast && Number(forecast.total_sales) >= 0) {
                                     const totalSales = Number(forecast.total_sales || 0)
                                     const hourlyMap: Record<number, number> = {}
+                                    const hourlyTicketsMap: Record<number, number> = {}
                                     forecast.hours?.forEach((h) => {
                                         hourlyMap[h.hour] = Number(h.projected_sales || 0)
+                                        hourlyTicketsMap[h.hour] = Number(h.projected_tickets || 0)
                                     })
                                     const isClosedHoliday =
                                         Boolean(forecast.methodology?.startsWith('closed')) ||
                                         (totalSales === 0 && (!forecast.hours || forecast.hours.length === 0))
+                                    const nowIso = new Date().toISOString()
 
                                     const meta = {
-                                        model: 'Intelligence v3.1',
+                                        model: INTELLIGENCE_MODEL_VERSION,
                                         ai_base_sales: totalSales,
                                         ai_hourly_data: hourlyMap,
+                                        ai_hourly_tickets: hourlyTicketsMap,
                                         manual_override: false,
                                         closed: isClosedHoliday,
                                         growth_factor: forecast.growth_factor_applied,
@@ -302,7 +316,7 @@ export async function GET(request: Request) {
                                         confidence_low: forecast.confidence_low,
                                         confidence_high: forecast.confidence_high,
                                         sample_size: forecast.sample_size,
-                                        generated_at: new Date().toISOString(),
+                                        generated_at: nowIso,
                                     }
 
                                     projectionCache.set(`${sid}|${dateStr}`, {
@@ -317,6 +331,7 @@ export async function GET(request: Request) {
                                         total_sales: totalSales,
                                         hourly_data: hourlyMap,
                                         meta,
+                                        updated_at: nowIso,
                                     })
                                 }
                             } catch {

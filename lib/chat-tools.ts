@@ -322,7 +322,7 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'query_forecast',
-    description: 'Generate a detailed hourly sales and labor projection using Intelligence v3.1: robust eight-week ticket baseline, median average check, specific historical event peers when available, confidence range, and a normalized 6 AM–5:59 AM curve.',
+    description: 'Generate a detailed hourly sales and labor projection using Intelligence v3.2: clean eight-week exponential ticket baseline (excluding short/major holidays), volume-weighted average check, chain same-week YoY seasonal index blended 65/35 with prior-year YoY traffic, weekday-normalized holiday/eve lift ratios, deduplicated Event Intelligence, confidence range, and a normalized 6 AM–5:59 AM curve.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -2539,7 +2539,7 @@ async function queryForecast(args: any): Promise<string> {
     const trafficSign = Number(trafficPercent) >= 0 ? '+' : ''
 
     const lines = [
-      `🔮 **Smart Forecast Projection (Intelligence v3.1) for ${storeName} on ${targetDate}**`,
+      `🔮 **Smart Forecast Projection (Intelligence v3.2) for ${storeName} on ${targetDate}**`,
       `================================================================`,
       `*   **Metodología:** ${forecast.methodology || 'ticket-based'}`,
       forecast.base_tickets ? `*   **Clientes Base Esperados (Tickets):** ${Math.round(forecast.base_tickets).toLocaleString()}` : `*   **Base Historical Sales:** ${fmt$(forecast.base_sales || 0)}`,
