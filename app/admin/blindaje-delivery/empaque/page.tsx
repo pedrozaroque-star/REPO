@@ -37,6 +37,7 @@ import {
 } from '@/lib/delivery-armor-store-scope'
 import { summarizeDeliveryOrderContents } from '@/lib/delivery-armor-order-summary'
 import DuplicateTabBanner from '@/components/DuplicateTabBanner'
+import DriveThruDriverArrivalOverlay from '@/components/delivery-armor/DriveThruDriverArrivalOverlay'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { useTabLeaderGuard, claimCrossTabVoiceSlot } from '@/lib/tab-leader-guard'
 import { getFullscreenElement, requestNativeFullscreen } from '@/lib/tablet-fullscreen'
@@ -2767,6 +2768,37 @@ export default function BlindajeDeliveryEmpaquePage() {
     }
   }
 
+  const driverArrivalOrders = useMemo(
+    () =>
+      orders.map(o => ({
+        guid: o.guid,
+        ticket: o.ticket,
+        platform: o.platform,
+        customer: o.customer,
+        platformOrderKey: o.platformOrderKey,
+        shortOrderKey: o.shortOrderKey,
+        kdsStatus: o.kdsStatus,
+        isVoided: o.isVoided,
+        auditStatus: o.audit?.status,
+      })),
+    [orders]
+  )
+
+  const driverArrivalOverlay = (
+    <DriveThruDriverArrivalOverlay
+      supabase={supabase}
+      storeId={storeId}
+      orders={driverArrivalOrders}
+      audioCtxRef={audioCtxRef}
+      isTabLeader={isArmorTabLeader}
+      packerName={packer?.name || null}
+      onSelectOrderGuid={guid => {
+        setSelected(guid)
+        setSearch('')
+      }}
+    />
+  )
+
   const wakeUpOverlay = (
     <>
       {wakeToast && (
@@ -2879,6 +2911,7 @@ export default function BlindajeDeliveryEmpaquePage() {
         className="fixed inset-0 z-[100] w-screen h-screen overflow-y-auto bg-slate-100 flex flex-col justify-center items-center p-4 sm:p-6 select-none"
       >
         {wakeUpOverlay}
+        {driverArrivalOverlay}
         {!isArmorTabLeader && hasDuplicateArmorTab && (
           <div className="w-full max-w-3xl mb-3 rounded-2xl overflow-hidden shadow-md">
             <DuplicateTabBanner
@@ -3078,6 +3111,7 @@ export default function BlindajeDeliveryEmpaquePage() {
       className="fixed inset-0 z-[100] w-screen h-screen overflow-y-auto bg-slate-100 text-slate-950 pb-8"
     >
       {wakeUpOverlay}
+      {driverArrivalOverlay}
       <DuplicateTabBanner
         mode="delivery_armor"
         isLeader={isArmorTabLeader}

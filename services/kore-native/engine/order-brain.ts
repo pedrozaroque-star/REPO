@@ -693,56 +693,25 @@ export class KoreOrderBrain {
         hasAvailableDessert &&
         this.sessionErrorOrCorrectionCount < 2
 
-      const wantsCondimentsPrompt = !this.askedCondimentsPrompt
-      if (wantsDrinkPrompt && wantsDessertPrompt && wantsCondimentsPrompt) {
-        this.askedDrinkPrompt = true
-        this.askedDessertPrompt = true
-        this.askedCondimentsPrompt = true
-        return this.lang === 'en'
-          ? 'Any drink, dessert, or extra condiments?'
-          : '¿Alguna bebida, postre o condimento extra?'
-      }
+      // Opción A (v1.6.13): mientras ordena, SOLO frases ultra-cortas (cero lista larga ni "condimentos" en medio del pedido).
       if (wantsDrinkPrompt && wantsDessertPrompt) {
         this.askedDrinkPrompt = true
         this.askedDessertPrompt = true
-        return this.lang === 'en'
-          ? 'Any drink or dessert with your order?'
-          : '¿Alguna bebida o postre para acompañar su orden?'
-      }
-      if (wantsDrinkPrompt && wantsCondimentsPrompt) {
-        this.askedDrinkPrompt = true
-        this.askedCondimentsPrompt = true
-        return this.lang === 'en'
-          ? 'Any drink or extra condiments?'
-          : '¿Alguna bebida o condimento extra?'
+        return this.lang === 'en' ? 'Any drink or dessert?' : '¿Alguna bebida o postre?'
       }
       if (wantsDrinkPrompt) {
         this.askedDrinkPrompt = true
-        return this.lang === 'en'
-          ? 'Any drink with your order?'
-          : '¿Alguna bebida para acompañar su orden?'
-      }
-      if (wantsDessertPrompt && (drinkLines > 0 || this.askedDrinkPrompt) && wantsCondimentsPrompt) {
-        this.askedDessertPrompt = true
-        this.askedCondimentsPrompt = true
-        return this.lang === 'en'
-          ? 'Any dessert or extra condiments?'
-          : '¿Algún postre o condimento extra?'
+        return this.lang === 'en' ? 'Any drink?' : '¿Alguna bebida?'
       }
       if (wantsDessertPrompt && (drinkLines > 0 || this.askedDrinkPrompt)) {
         this.askedDessertPrompt = true
-        return this.lang === 'en'
-          ? 'Any dessert with your order?'
-          : '¿Algún postre para acompañar su orden?'
-      }
-      if (wantsCondimentsPrompt) {
-        this.askedCondimentsPrompt = true
-        return this.lang === 'en'
-          ? 'Any extra condiments?'
-          : '¿Algún condimento extra?'
+        return this.lang === 'en' ? 'Any dessert?' : '¿Algún postre?'
       }
     }
-    return this.lang === 'en' ? 'Anything else?' : '¿Algo más?'
+    const shortMoreEs = ['¿Algo más?', '¿Qué más le pongo?', '¿Algo más para su orden?'] as const
+    const shortMoreEn = ['Anything else?', 'What else?', 'Anything else for you?'] as const
+    const rotIdx = this.ackCounter % 3
+    return this.lang === 'en' ? shortMoreEn[rotIdx] : shortMoreEs[rotIdx]
   }
 
   private buildMatchedKnowledgeSnippet(customerText: string): string {
@@ -2574,36 +2543,66 @@ export class KoreOrderBrain {
     const lastKoreEntry = [...this.history].reverse().find((h) => h.role === 'kore')
     const lastAskedForBoth = Boolean(
       lastKoreEntry &&
-        /(?:¿?\s*alguna\s+bebida(?:,\s*postre\s+o\s+condimento\s+extra|\s+o\s+postre\s+para\s+acompa[ñn]ar\s+su\s+orden)\s*\?|any\s+drink(?:,\s*dessert,?\s+or\s+extra\s+condiments|\s+or\s+dessert\s+with\s+your\s+order)\s*\?)\s*$/i.test(
+        /(?:¿?\s*alguna\s+bebida\s+o\s+postre(?:\s+para\s+acompa[ñn]ar\s+su\s+orden)?\s*\?|any\s+drink\s+or\s+dessert(?:\s+with\s+your\s+order)?\s*\?)\s*$/i.test(
           lastKoreEntry.text.trim()
         )
     )
     const lastAskedForDrink = Boolean(
       lastKoreEntry &&
-        /(?:¿?\s*algo\s+de\s+tomar\s*\?|¿?\s*alguna\s+bebida(?:,\s*postre\s+o\s+condimento\s+extra|\s+o\s+condimento\s+extra|(?:\s+o\s+postre)?\s+para\s+acompa[ñn]ar\s+su\s+orden)\s*\?|anything\s+to\s+drink\s*\?|any\s+drink(?:,\s*dessert,?\s+or\s+extra\s+condiments|\s+or\s+extra\s+condiments|(?:\s+or\s+dessert)?\s+with\s+your\s+order)\s*\?)\s*$/i.test(
+        /(?:¿?\s*algo\s+de\s+tomar\s*\?|¿?\s*alguna\s+bebida(?:\s+o\s+postre)?(?:\s+para\s+acompa[ñn]ar\s+su\s+orden)?\s*\?|anything\s+to\s+drink\s*\?|any\s+drink(?:\s+or\s+dessert)?(?:\s+with\s+your\s+order)?\s*\?)\s*$/i.test(
           lastKoreEntry.text.trim()
         )
     )
     const lastAskedForDessert = Boolean(
       lastKoreEntry &&
-        /(?:¿?\s*alg[uú]n\s+postre(?:\s+o\s+condimento\s+extra|\s+para\s+acompa[ñn]ar\s+su\s+orden)\s*\?|any\s+dessert(?:\s+or\s+extra\s+condiments|\s+with\s+your\s+order)\s*\?)\s*$/i.test(
+        /(?:¿?\s*alg[uú]n\s+postre(?:\s+para\s+acompa[ñn]ar\s+su\s+orden)?\s*\?|any\s+dessert(?:\s+with\s+your\s+order)?\s*\?)\s*$/i.test(
           lastKoreEntry.text.trim()
         )
     )
-    const lastAskedForCondiments = Boolean(
+    const lastAskedForCloseCondiments = Boolean(
       lastKoreEntry &&
-        /(?:¿?\s*alg[uú]n\s+condimento\s+extra\s*\?|any\s+extra\s+condiments\s*\?)\s*$/i.test(
+        /(?:ya\s+lleva\s+sus\s+condimentos,\s*¿?gusta\s+algo\s+extra\s*\?|already\s+comes\s+with\s+condiments[^?]*need\s+anything\s+extra\s*\?)\s*$/i.test(
           lastKoreEntry.text.trim()
         )
     )
     const lastAskedClosingFollowup = Boolean(
       lastKoreEntry &&
-        /(?:¿?\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden|\s+que\s+le\s+(?:gustar[ií]a\s+ordenar|pueda\s+servir))?\s*\?|¿?\s*qu[eé]\s+m[aá]s\s+le\s+(?:gustar[ií]a\s+ordenar|puedo\s+servir)\s*\?|¿?\s*algo\s+de\s+tomar\s*\?|¿?\s*alguna\s+bebida(?:,\s*postre\s+o\s+condimento\s+extra|\s+o\s+condimento\s+extra|(?:\s+o\s+postre)?\s+para\s+acompa[ñn]ar\s+su\s+orden)\s*\?|¿?\s*alg[uú]n\s+postre(?:\s+o\s+condimento\s+extra|\s+para\s+acompa[ñn]ar\s+su\s+orden)\s*\?|¿?\s*alg[uú]n\s+condimento\s+extra\s*\?|anything\s+else(?:\s+for\s+your\s+order|\s+i\s+can\s+get\s+for\s+you)?\s*\?|what\s+else\s+(?:can\s+i\s+get|would\s+you\s+like)(?:\s+for\s+you|\s+to\s+order)?\s*\?|anything\s+to\s+drink\s*\?|any\s+drink(?:,\s*dessert,?\s+or\s+extra\s+condiments|\s+or\s+extra\s+condiments|(?:\s+or\s+dessert)?\s+with\s+your\s+order)\s*\?|any\s+dessert(?:\s+or\s+extra\s+condiments|\s+with\s+your\s+order)\s*\?|any\s+extra\s+condiments\s*\?)\s*$/i.test(
+        /(?:¿?\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden|\s+que\s+le\s+(?:gustar[ií]a\s+ordenar|pueda\s+servir))?\s*\?|¿?\s*qu[eé]\s+m[aá]s\s+le\s+(?:pongo|gustar[ií]a\s+ordenar|puedo\s+servir)\s*\?|¿?\s*algo\s+de\s+tomar\s*\?|¿?\s*alguna\s+bebida(?:\s+o\s+postre)?(?:\s+para\s+acompa[ñn]ar\s+su\s+orden)?\s*\?|¿?\s*alg[uú]n\s+postre(?:\s+para\s+acompa[ñn]ar\s+su\s+orden)?\s*\?|ya\s+lleva\s+sus\s+condimentos,\s*¿?gusta\s+algo\s+extra\s*\?|anything\s+else(?:\s+for\s+you|\s+for\s+your\s+order|\s+i\s+can\s+get\s+for\s+you)?\s*\?|what\s+else(?:\s+can\s+i\s+get|\s+would\s+you\s+like)?(?:\s+for\s+you|\s+to\s+order)?\s*\?|anything\s+to\s+drink\s*\?|any\s+drink(?:\s+or\s+dessert)?(?:\s+with\s+your\s+order)?\s*\?|any\s+dessert(?:\s+with\s+your\s+order)?\s*\?|already\s+comes\s+with\s+condiments[^?]*need\s+anything\s+extra\s*\?)\s*$/i.test(
           lastKoreEntry.text.trim()
         )
     )
+    const isBareUpsellYes = /^(?:s[ií]|si|yes|yeah|yep|claro|sure|por\s+favor|please|ok|okay)[.!?\s]*$/i.test(customerText.trim())
+    // Opción A (v1.6.13): tras "Ya lleva sus condimentos, ¿gusta algo extra?":
+    // "Sí" -> pregunta ultra-corta (~1.5 s); "No" -> CIERRE INMEDIATO a ventanilla (sin bucle)!
+    if (lastAskedForCloseCondiments && !this.pending && this.order.lines.length > 0) {
+      if (isBareUpsellYes) {
+        const reply =
+          this.lang === 'en'
+            ? 'Sure, what extra would you like?'
+            : 'Claro, ¿qué extra le gustaría?'
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      if (BARE_NO_DRINK_REPLY_RE.test(customerText)) {
+        const opts = this.buildToolOpts(customerText)
+        const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, opts)
+        if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
+          this.order = conf.state
+          toolsExecuted.push('confirm_order:ok(after_close_condiments_no)')
+          return this.finishTurn(
+            this.buildConsolidatedConfirmScript(askedTotal),
+            toolsExecuted,
+            true,
+            'order_confirmed',
+            true,
+            t0,
+            customerAskedOunces,
+            askedTotal
+          )
+        }
+      }
+    }
     if (
-      (lastAskedForDrink || lastAskedForDessert || lastAskedForCondiments) &&
+      (lastAskedForDrink || lastAskedForDessert) &&
       !this.pending &&
       this.order.lines.length > 0 &&
       !DONE_PHRASE_RE.test(customerText) &&
@@ -2615,19 +2614,11 @@ export class KoreOrderBrain {
           : 'Muy bien, ¿algo más para su orden?'
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
-    const isBareUpsellYes = /^(?:s[ií]|si|yes|yeah|yep|claro|sure|por\s+favor|please|ok|okay)[.!?\s]*$/i.test(customerText.trim())
     if (lastAskedForBoth && !this.pending && this.order.lines.length > 0 && isBareUpsellYes) {
       const reply =
         this.lang === 'en'
-          ? 'Sure, what drink, dessert, or extra condiments would you like? We have flan or cheesecake.'
-          : 'Claro, ¿qué bebida, postre o condimento extra le gustaría? De postre tenemos flan o cheesecake.'
-      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
-    }
-    if (lastAskedForCondiments && !this.pending && this.order.lines.length > 0 && isBareUpsellYes) {
-      const reply =
-        this.lang === 'en'
-          ? 'Sure, which extra condiments would you like: green salsa, red salsa, limes, onions and cilantro, or jalapeños?'
-          : 'Claro, ¿qué condimento extra le gustaría: salsa verde, salsa roja, limones, cebolla y cilantro o jalapeños?'
+          ? 'Sure, what drink or dessert would you like? We have flan or cheesecake.'
+          : 'Claro, ¿qué bebida o postre le gustaría? De postre tenemos flan o cheesecake.'
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
     if (
@@ -2641,8 +2632,8 @@ export class KoreOrderBrain {
       const reply =
         hasFlan && hasCheese
           ? this.lang === 'en'
-            ? 'Sure, we have flan or cheesecake — or which extra condiments would you like?'
-            : 'Claro, tenemos flan o cheesecake — ¿cuál le gustaría, o qué condimento extra?'
+            ? 'Sure, we have flan or cheesecake. Which would you like?'
+            : 'Claro, tenemos flan o cheesecake. ¿Cuál le gustaría?'
           : hasFlan
             ? this.lang === 'en'
               ? 'Sure, would you like a flan?'
@@ -2801,6 +2792,27 @@ export class KoreOrderBrain {
       if (this.canAdvanceSubOrder()) {
         const advanced = this.advanceSubOrderAndReply(askedTotal, toolsExecuted)
         return this.finishTurn(advanced.reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      // Opción A (v1.6.13): 1× por carro con comida, justo al decir "Es todo" (cero preguntas en solo bebida/postre/driver).
+      const hasFoodInCartForCond = this.order.lines.some(
+        (l) => !ANY_DRINK_LINE_RE.test(l.name) && !/^desserts?$/i.test(String(l.category || '').trim()) && !/\b(?:flan|cheesecake)\b/i.test(l.name)
+      )
+      const hasPendingSalsaOnCart = this.order.lines.some((l) => Boolean(l.needsSalsaChoice))
+      if (
+        hasFoodInCartForCond &&
+        !hasPendingSalsaOnCart &&
+        this.order.sessionKind !== 'driver_pickup' &&
+        !this.askedCondimentsPrompt &&
+        !isTotalConfirmClose &&
+        !lastAskedForCloseCondiments
+      ) {
+        this.askedCondimentsPrompt = true
+        toolsExecuted.push('upsell:close_condiments_1x')
+        const reply =
+          this.lang === 'en'
+            ? 'It already comes with condiments — need anything extra?'
+            : 'Ya lleva sus condimentos, ¿gusta algo extra?'
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
       const opts = this.buildToolOpts(customerText)
       const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, opts)

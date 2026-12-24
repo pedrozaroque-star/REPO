@@ -247,7 +247,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       .replace(/\b(?:tambien|also)\b/gi, ' ')
       .replace(/\s{2,}/g, ' ')
       .trim()
-      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|i(?:'d|'ll)\s+(?:like|have|take)|i\s+want|let\s+me\s+get|give\s+me)\s+)+/i, '')
+      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|i(?:'d|'ll)\s+(?:like|have|take)|i\s+want|let\s+me\s+(?:get|have|do)|(?:can|could)\s+i\s+do|i(?:'d|'ll)\s+(?:do|get)|i\s+need|i\s+would\s+like|give\s+me)\s+)+/i, '')
       .replace(/^(?:otros?|otras?)\s+(?=\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)/i, '')
       .replace(/\b(?:por\s+favor|please|gracias|thanks|thank\s+you)\b/gi, '')
       .replace(/\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less|sin|no|without|cero|zero|nada\s+de|extra|mucho|mas|more|aparte|on\s+the\s+side|al\s+lado)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
@@ -679,8 +679,26 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
               askedAtMs: Date.now(),
             }
             return {
-              reply: ctx.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?',
-              clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+              reply:
+                ctx.lang === 'en'
+                  ? qty > 1
+                    ? 'Would you like those Regular or Super?'
+                    : 'Would you like that Regular or Super?'
+                  : qty > 1
+                    ? /quesadilla|mulita/i.test(baseName)
+                      ? '¿Las prefiere Regular o Super?'
+                      : '¿Los prefiere Regular o Super?'
+                    : '¿Lo prefiere Regular o Super?',
+              clipKey:
+                ctx.lang === 'en'
+                  ? qty > 1
+                    ? 'ask_tier_plural_en'
+                    : 'ask_tier_en'
+                  : qty > 1
+                    ? /quesadilla|mulita/i.test(baseName)
+                      ? 'ask_tier_plural_f_es'
+                      : 'ask_tier_plural_es'
+                    : 'ask_tier_es',
             }
           }
           const finalTier = chosenTier || 'regular'

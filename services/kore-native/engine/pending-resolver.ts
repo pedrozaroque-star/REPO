@@ -717,8 +717,26 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
                 askedAtMs: Date.now(),
               }
               return {
-                reply: ctx.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?',
-                clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+                reply:
+                  ctx.lang === 'en'
+                    ? effectiveQty > 1
+                      ? 'Would you like those Regular or Super?'
+                      : 'Would you like that Regular or Super?'
+                    : effectiveQty > 1
+                      ? /quesadilla|mulita/i.test(baseWithMeat)
+                        ? '¿Las prefiere Regular o Super?'
+                        : '¿Los prefiere Regular o Super?'
+                      : '¿Lo prefiere Regular o Super?',
+                clipKey:
+                  ctx.lang === 'en'
+                    ? effectiveQty > 1
+                      ? 'ask_tier_plural_en'
+                      : 'ask_tier_en'
+                    : effectiveQty > 1
+                      ? /quesadilla|mulita/i.test(baseWithMeat)
+                        ? 'ask_tier_plural_f_es'
+                        : 'ask_tier_plural_es'
+                      : 'ask_tier_es',
               }
             }
             const targetName = chosenTier === 'super' ? `Super ${baseWithMeat}` : baseWithMeat

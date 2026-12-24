@@ -84,6 +84,38 @@ export interface CashierLineDiffResult {
 export const KORE_LIVE_BROADCAST_EVENT_SNAPSHOT = 'state_snapshot'
 export const KORE_LIVE_BROADCAST_EVENT_REQUEST = 'request_snapshot'
 export const KORE_LIVE_BROADCAST_EVENT_CONTROL = 'remote_control'
+export const KORE_LIVE_BROADCAST_EVENT_DRIVER_ARRIVAL = 'driver_pickup_arrival'
+export const KORE_LIVE_BROADCAST_EVENT_DRIVER_ACK = 'driver_pickup_ack'
+
+export interface KoreDriverArrivalOrderItem {
+    customerName: string
+    orderCode?: string
+    lookupStatus?: string
+    matchedDisplayNumber?: string | null
+    matchedShortKey?: string | null
+    itemsCount?: number | null
+    packedAndSealed?: boolean
+}
+
+export interface KoreDriverArrivalBroadcastPayload {
+    v: 1
+    alertId: string
+    storeId: number
+    laneNum: KoreLiveLaneNumber
+    platform: string
+    orders: KoreDriverArrivalOrderItem[]
+    windowNumber: 2
+    confirmed: boolean
+    emittedAtMs: number
+}
+
+export interface KoreDriverArrivalAckPayload {
+    alertId: string
+    storeId: number
+    laneNum?: KoreLiveLaneNumber
+    acknowledgedBy?: string
+    acknowledgedAtMs: number
+}
 
 export type KoreLiveControlAction = 'start' | 'stop' | 'takeover' | 'release_takeover' | 'set_live' | 'set_shadow'
 

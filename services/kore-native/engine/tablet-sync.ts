@@ -29,8 +29,10 @@ import {
   buildKoreLiveLaneChannelName,
   computeKoreBroadcastReconnectDelayMs,
   KORE_LIVE_BROADCAST_EVENT_CONTROL,
+  KORE_LIVE_BROADCAST_EVENT_DRIVER_ARRIVAL,
   KORE_LIVE_BROADCAST_EVENT_REQUEST,
   KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
+  type KoreDriverArrivalBroadcastPayload,
   type KoreLiveBroadcastPhase,
   type KoreLiveBroadcastSnapshot,
   type KoreLiveControlPayload,
@@ -210,6 +212,7 @@ export class KoreTabletSync {
   private throttleTimer: ReturnType<typeof setTimeout> | null = null
   private lastBroadcastAtMs = 0
   private lastStateSignature = ''
+  private lastDriverArrivalSignature = ''
   private lastSnapshot: KoreLiveBroadcastSnapshot | null = null
   private resetKey: number = Date.now()
 
@@ -426,6 +429,53 @@ export class KoreTabletSync {
     const stateSig = `${params.phase}|${params.order.version ?? 0}|${params.order.status}|${params.order.expectedSubOrders ?? 1}|${params.order.activeSubOrder ?? 1}|${params.order.lines.length}|${params.transcript.length}|${params.vehiclePresent}|${params.koreSpeaking}|${params.cashierTakeoverActive}|${params.nativeMode ?? ''}|${this.resetKey}`
     const isInterimOnlyUpdate = stateSig === this.lastStateSignature
     this.lastStateSignature = stateSig
+
+    // Aviso instantáneo (<150 ms, 0 escrituras en Postgres) hacia la tableta de Delivery Armor cuando un repartidor llega al Drive-Thru
+    const dp = params.order.sessionKind === 'driver_pickup' ? params.order.driverPickup : null
+    if (dp && Array.isArray(dp.orders) && dp.orders.length > 0 && params.phase !== 'idle') {
+      const orderSigPart = dp.orders
+        .map((o) => `${String(o.customerName || '').trim().toLowerCase()}#${String(o.orderCode || '').trim().toLowerCase()}`)
+        .sort()
+        .join('|')
+      const confirmedFlag = params.order.status === 'confirmed'
+      const driverSig = `${this.resetKey}|${dp.platform}|${confirmedFlag ? 'C' : 'B'}|${orderSigPart}`
+      if (driverSig !== this.lastDriverArrivalSignature) {
+        this.lastDriverArrivalSignature = driverSig
+        const alertPayload: KoreDriverArrivalBroadcastPayload = {
+          v: 1,
+          alertId: `${this.opts.storeId}:${this.opts.laneNum}:${this.resetKey}:${dp.platform}:${orderSigPart}`,
+          storeId: this.opts.storeId,
+          laneNum: this.opts.laneNum,
+          platform: dp.platform,
+          orders: dp.orders.map((o) => ({
+            customerName: o.customerName,
+            ...(o.orderCode ? { orderCode: o.orderCode } : {}),
+            ...(o.lookupStatus ? { lookupStatus: o.lookupStatus } : {}),
+            ...(o.matchedDisplayNumber !== undefined ? { matchedDisplayNumber: o.matchedDisplayNumber } : {}),
+            ...(o.matchedShortKey !== undefined ? { matchedShortKey: o.matchedShortKey } : {}),
+            ...(o.itemsCount !== undefined ? { itemsCount: o.itemsCount } : {}),
+            ...(o.packedAndSealed !== undefined ? { packedAndSealed: o.packedAndSealed } : {}),
+          })),
+          windowNumber: 2,
+          confirmed: confirmedFlag,
+          emittedAtMs: Date.now(),
+        }
+        void this.channel
+          .send({
+            type: 'broadcast',
+            event: KORE_LIVE_BROADCAST_EVENT_DRIVER_ARRIVAL,
+            payload: alertPayload,
+          })
+          .catch(() => {
+            // El callback de canal gestionará cualquier desconexión
+          })
+        this.opts.onLog?.(
+          `[TabletSync L${this.opts.laneNum}] Sent driver_pickup_arrival -> ${dp.platform} (${dp.orders.map((o) => o.customerName).join(', ')})`
+        )
+      }
+    } else if (params.phase === 'idle' || params.order.sessionKind !== 'driver_pickup') {
+      this.lastDriverArrivalSignature = ''
+    }
 
     if (!isInterimOnlyUpdate || Date.now() - this.lastBroadcastAtMs >= INTERIM_THROTTLE_MS) {
       if (this.throttleTimer) {

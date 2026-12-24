@@ -96,7 +96,7 @@ export default function KoreNativeSimulatorPanel({
 }: KoreNativeSimulatorPanelProps) {
   const { t, language } = useLanguage()
   const [phase, setPhase] = useState<'idle' | 'starting' | 'live' | 'confirmed'>('idle')
-  const [engineVersion, setEngineVersion] = useState('1.6.12')
+  const [engineVersion, setEngineVersion] = useState('1.6.13')
   const [simLang, setSimLang] = useState<'es' | 'en'>(language === 'en' ? 'en' : 'es')
   const [voiceEnabled, setVoiceEnabled] = useState(true)
   const [isSpeaking, setIsSpeaking] = useState(false)
@@ -240,7 +240,7 @@ export default function KoreNativeSimulatorPanel({
         throw new Error(data.error || t('drive_thru.kore_native_sim_error_generic'))
       }
       snapshotRef.current = data.snapshot
-      setEngineVersion(data.engineVersion || '1.6.12')
+      setEngineVersion(data.engineVersion || '1.6.13')
       setOrder(data.order)
       setTotals(data.totals)
       setStoreMeta(data.store)
@@ -250,7 +250,7 @@ export default function KoreNativeSimulatorPanel({
           id: `sys-start-${Date.now()}`,
           role: 'system',
           text: t('drive_thru.kore_native_sim_connected_badge', {
-            version: data.engineVersion || '1.6.12',
+            version: data.engineVersion || '1.6.13',
             items: String(data.store?.menuCount ?? 0),
           }),
           at: new Date().toISOString(),
@@ -306,7 +306,7 @@ export default function KoreNativeSimulatorPanel({
           throw new Error(data.error || t('drive_thru.kore_native_sim_error_generic'))
         }
         snapshotRef.current = data.snapshot
-        setEngineVersion(data.engineVersion || '1.6.12')
+        setEngineVersion(data.engineVersion || '1.6.13')
         setOrder(data.order)
         setTotals(data.totals)
         if (data.store) setStoreMeta(data.store)
