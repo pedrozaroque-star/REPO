@@ -4,17 +4,25 @@
  *              `sales_projections_cache` con Intelligence v3.2 sin depender de que un usuario abra la pantalla.
  * @businessRules
  * - Respeta SIEMPRE `meta.manual_override === true` (jamás sobrescribe bloqueos manuales).
- * - Respeta el *Sunday Anchor* (sin blanco en movimiento): los lunes (`dayOfWeek === 1` en LA) refresca
- *   la semana en curso completa y la siguiente (+14 días). De martes a domingo solo refresca:
- *   (a) días futuros a partir de mañana cuya proyección sea de un modelo anterior (`!== 'Intelligence v3.2'`)
- *       o tenga más de 24 h de antigüedad; y
- *   (b) el día de hoy únicamente si aún no tiene fila v3.2 válida (evita cambiar la meta en pleno turno).
- * - Concurrencia máxima = 2 tiendas y presupuesto de tiempo interno de 45s para proteger Supabase `ci_small`.
+ * - Respeta el *Sunday Anchor* real (los horarios semanales se publican el domingo en la mañana):
+ *   * **Domingo (`dayOfWeek === 0` en LA, día laboral 6:00 AM–5:59 AM)**: refresca los próximos 14 días
+ *     futuros completos (2 semanas `Lun–Dom`, `HORIZON_DAYS = 15`) si tienen más de `11 h` de antigüedad;
+ *     el domingo mismo se mantiene estable si ya tiene fila `v3.2` válida.
+ *   * **Lunes a sábado**:
+ *     - Hoy: únicamente si falta, es de un modelo anterior (`!== 'Intelligence v3.2'`) o es `$0` corrupto
+ *       (sin `closed: true`), para no mover la meta en pleno turno.
+ *     - Resto de la semana actual (`mañana` a `domingo`): solo si tiene más de `47 h` (mantiene estable
+ *       el lunes/martes lo recién publicado el domingo y permite ajustar clima/eventos a mitad de semana).
+ *     - Próxima semana en adelante (`>= próximo lunes`): refresca si tiene más de `23 h`.
+ * - Concurrencia máxima = 2, presupuesto interno de `140 s` (`maxDuration = 180`), reutilización de caché
+ *   en RAM de 60 s (`reuseQueryCache: true`) y guardado incremental por bloque para proteger Supabase `ci_small`.
  * - Auth fail-closed vía `verifyStaffAuth` (`admin`/`supervisor` o `CRON_SECRET`).
- * @dataFlow Vercel Cron (`14:25 UTC` y `14:45 UTC`) -> stores activas -> `generateSmartForecast(..., true)` -> `sales_projections_cache`.
+ * @dataFlow Vercel Cron (`14:25 UTC` y `14:45 UTC`) -> stores activas -> `generateSmartForecast(..., true, { reuseQueryCache: true })` -> upsert incremental en `sales_projections_cache`.
  * @notes
  * - [2026-12-23] Creado en V3.2 tras detectar que `sales_projections_cache` no tenía cron ni TTL y
  *   congelaba proyecciones de diciembre 2026 con 18–40 días de retraso (`-6.09%` / `-$378K` en 30 días).
+ * - [2026-12-23] Ajustado a *Sunday Anchor* real (`isSunday`, `HORIZON_DAYS = 15`), día laboral 6:00 AM LA,
+ *   `maxDuration = 180` / `TIME_BUDGET_MS = 140_000`, `reuseQueryCache: true` y rechazo de `$0` no cerrados.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -23,22 +31,30 @@ import { verifyStaffAuth } from '@/lib/auth-server'
 import { generateSmartForecast, INTELLIGENCE_MODEL_VERSION, INTELLIGENCE_V32_START_DATE } from '@/lib/intelligence'
 
 export const dynamic = 'force-dynamic'
-export const maxDuration = 60
+export const maxDuration = 180
 
-const TIME_BUDGET_MS = 45_000
+const TIME_BUDGET_MS = 140_000
 const CONCURRENCY = 2
-const HORIZON_DAYS = 14
-const STALE_FUTURE_HOURS = 24
+const HORIZON_DAYS = 15 // Hoy + 14 días futuros (2 semanas completas Lun–Dom el domingo)
+const STALE_SUNDAY_HOURS = 11
+const STALE_FUTURE_HOURS = 23
+const STALE_THIS_WEEK_HOURS = 47
+const UPSERT_FLUSH_SIZE = 10
 
-function getTodayLa(): string {
+function getBusinessTodayLa(now: Date = new Date()): string {
     const parts = new Intl.DateTimeFormat('en-US', {
         timeZone: 'America/Los_Angeles',
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
-    }).formatToParts(new Date())
+        hour: '2-digit',
+        hourCycle: 'h23',
+    }).formatToParts(now)
     const get = (type: string) => parts.find(p => p.type === type)?.value || ''
-    return `${get('year')}-${get('month')}-${get('day')}`
+    const calDate = `${get('year')}-${get('month')}-${get('day')}`
+    const hourLa = Number(get('hour'))
+    // Día laboral Tacos Gavilan: 06:00 AM – 05:59 AM del día siguiente
+    return hourLa < 6 ? addDaysIso(calDate, -1) : calDate
 }
 
 function addDaysIso(dateStr: string, days: number): string {
@@ -66,9 +82,9 @@ export async function GET(request: NextRequest) {
         const batches = Math.max(1, Math.min(5, Number(url.searchParams.get('batches') || 1)))
         const forceAll = url.searchParams.get('force') === 'true' && !request.headers.get('x-vercel-cron')
 
-        const todayLa = getTodayLa()
-        const todayDow = new Date(`${todayLa}T12:00:00Z`).getUTCDay() // 1 = Monday
-        const isMonday = todayDow === 1
+        const todayLa = getBusinessTodayLa()
+        const todayDow = new Date(`${todayLa}T12:00:00Z`).getUTCDay() // 0 = Sunday
+        const isSunday = todayDow === 0
         const nextMonday = getNextMondayIso(todayLa)
 
         const targetDates = Array.from({ length: HORIZON_DAYS }, (_, i) => addDaysIso(todayLa, i))
@@ -102,9 +118,12 @@ export async function GET(request: NextRequest) {
         }
 
         const nowMs = Date.now()
-        const staleMs = STALE_FUTURE_HOURS * 60 * 60 * 1000
+        const sundayStaleMs = STALE_SUNDAY_HOURS * 60 * 60 * 1000
+        const futureStaleMs = STALE_FUTURE_HOURS * 60 * 60 * 1000
+        const thisWeekStaleMs = STALE_THIS_WEEK_HOURS * 60 * 60 * 1000
         let refreshed = 0
         let skipped = 0
+        let skippedManual = 0
         let timedOut = false
         const errors: string[] = []
 
@@ -117,6 +136,7 @@ export async function GET(request: NextRequest) {
                 // Never overwrite explicit manual locks
                 if (meta.manual_override === true) {
                     skipped++
+                    skippedManual++
                     continue
                 }
 
@@ -128,14 +148,14 @@ export async function GET(request: NextRequest) {
                 let shouldRefresh = false
                 if (!row || !isCurrentModel || isCorruptZero || forceAll) {
                     shouldRefresh = true
-                } else if (isMonday) {
-                    // On Mondays (Sunday Anchor reset), refresh full 14-day window if older than 12h
-                    shouldRefresh = ageMs > 12 * 60 * 60 * 1000
+                } else if (isSunday && dateStr > todayLa) {
+                    // Sunday Anchor (schedules are published Sunday morning): refresh next 2 full Mon-Sun weeks
+                    shouldRefresh = ageMs > sundayStaleMs
                 } else if (dateStr >= nextMonday) {
-                    // Tue-Sun: refresh next week+ if older than 24h (keeps current week stable!)
-                    shouldRefresh = ageMs > staleMs
-                } else if (dateStr > todayLa && ageMs > 48 * 60 * 60 * 1000) {
-                    // Safety net: also refresh upcoming days within this week if older than 48h (e.g. weather/event updates)
+                    // Mon-Sat: keep upcoming week(s) warm leading up to Sunday morning
+                    shouldRefresh = ageMs > futureStaleMs
+                } else if (dateStr > todayLa && ageMs > thisWeekStaleMs) {
+                    // Mon-Sat safety net: keep published week stable on Mon/Tue; refresh mid-week only if >47h stale
                     shouldRefresh = true
                 }
 
@@ -148,6 +168,17 @@ export async function GET(request: NextRequest) {
         }
 
         const upsertBatch: any[] = []
+        const flushUpserts = async () => {
+            if (upsertBatch.length === 0) return
+            const toWrite = upsertBatch.splice(0, upsertBatch.length)
+            for (let j = 0; j < toWrite.length; j += 50) {
+                const { error: upErr } = await supabase
+                    .from('sales_projections_cache')
+                    .upsert(toWrite.slice(j, j + 50), { onConflict: 'store_id,business_date' })
+                if (upErr) throw upErr
+            }
+        }
+
         for (let i = 0; i < tasks.length; i += CONCURRENCY) {
             if (Date.now() - startedAt > TIME_BUDGET_MS) {
                 timedOut = true
@@ -157,7 +188,7 @@ export async function GET(request: NextRequest) {
             await Promise.all(
                 chunk.map(async (task) => {
                     try {
-                        const forecast = await generateSmartForecast(task.storeExtId, task.dateStr, true)
+                        const forecast = await generateSmartForecast(task.storeExtId, task.dateStr, true, { reuseQueryCache: true })
                         const totalSales = Number(forecast.total_sales || 0)
                         const hourlyMap: Record<string, number> = {}
                         const hourlyTicketsMap: Record<string, number> = {}
@@ -168,6 +199,10 @@ export async function GET(request: NextRequest) {
                         const isClosed =
                             Boolean(forecast.methodology?.startsWith('closed')) ||
                             (totalSales === 0 && (!forecast.hours || forecast.hours.length === 0))
+                        if (totalSales <= 0 && !isClosed) {
+                            errors.push(`${task.storeName} ${task.dateStr}: refused $0 non-closed projection`)
+                            return
+                        }
                         const nowIso = new Date().toISOString()
 
                         upsertBatch.push({
@@ -205,14 +240,12 @@ export async function GET(request: NextRequest) {
                     }
                 })
             )
+            if (upsertBatch.length >= UPSERT_FLUSH_SIZE) {
+                await flushUpserts()
+            }
         }
 
-        for (let i = 0; i < upsertBatch.length; i += 50) {
-            const { error: upErr } = await supabase
-                .from('sales_projections_cache')
-                .upsert(upsertBatch.slice(i, i + 50), { onConflict: 'store_id,business_date' })
-            if (upErr) throw upErr
-        }
+        await flushUpserts()
 
         return NextResponse.json({
             success: true,
@@ -220,11 +253,14 @@ export async function GET(request: NextRequest) {
             batch,
             batches,
             todayLa,
-            isMonday,
+            isSunday,
+            horizonDays: HORIZON_DAYS,
+            nextMonday,
             storesInBatch: batchStores.length,
             planned: tasks.length,
             refreshed,
             skipped,
+            skippedManual,
             timedOut,
             durationMs: Date.now() - startedAt,
             errors: errors.length > 0 ? errors.slice(0, 15) : undefined,

@@ -226,8 +226,9 @@ async function _cachedQuery(key: string, queryFn: () => Promise<any>, bypass: bo
  * 2. Trend Adjustment: Calculates 2026 vs 2025 growth for the last 4 weeks.
  * 3. Granularity: Reconstructs hourly curve from historical hourly percents.
  */
-export async function generateSmartForecast(storeId: string, targetDateStr: string, forceRecalculate: boolean = false, options?: { usePureAiBaseline?: boolean }): Promise<DayForecast> {
+export async function generateSmartForecast(storeId: string, targetDateStr: string, forceRecalculate: boolean = false, options?: { usePureAiBaseline?: boolean; reuseQueryCache?: boolean }): Promise<DayForecast> {
     const supabase = getSupabase()
+    const bypassQueryCache = forceRecalculate && !options?.reuseQueryCache
     if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDateStr)
         || Number.isNaN(new Date(`${targetDateStr}T12:00:00Z`).getTime())) {
         throw new Error('targetDateStr must be a real YYYY-MM-DD date')
@@ -496,7 +497,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
             .gt('net_sales', 100)
         if (error) throw new Error(`History peer query failed: ${error.message}`)
         return data || []
-    }, forceRecalculate);
+    }, bypassQueryCache);
 
     if (historyPoints && historyPoints.length > 0) {
         // Calculate Weighted Average
@@ -603,7 +604,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
                 .gt('net_sales', 100)
             if (error) throw new Error(`Recent comparable query failed: ${error.message}`)
             return data || []
-        }, forceRecalculate)
+        }, bypassQueryCache)
         : []
 
     const rawWithTickets = rawRecentRows.filter((row: any) => Number(row.net_sales) > 100 && ticketCount(row) > 10)
@@ -623,7 +624,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
     // V3.2: determine whether this date is a holiday/eve/Christmas-ramp date needing lift ratio
     const isTargetSpecialDate = isSpecialEventOrEve(targetDateStr)
     const holidayLift = isTargetSpecialDate
-        ? await getChainHolidayLiftRatio(supabase, targetDateStr, forceRecalculate)
+        ? await getChainHolidayLiftRatio(supabase, targetDateStr, bypassQueryCache)
         : null
     const usesHolidayLift = Boolean(holidayLift && recentComparables.length >= 3)
     const usesHolidayPeers = Boolean(!usesHolidayLift && specialEventPeers?.length && historyPoints.length >= 4)
@@ -691,7 +692,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
                 .gt('net_sales', 100)
             if (error) throw new Error(`Fallback recent4 query failed: ${error.message}`)
             return data || []
-        }, forceRecalculate);
+        }, bypassQueryCache);
 
         if (recentHistory && recentHistory.length > 0) {
             // Calculate Average
@@ -774,7 +775,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
             .lte('business_date', dRecEndStr)
         if (error) throw new Error(`Recent 28d trend query failed: ${error.message}`)
         return data || []
-    }, forceRecalculate);
+    }, bypassQueryCache);
 
     // ... (Keep the fix for salesLastYearSafe below) ...
 
@@ -798,7 +799,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
             data = retryData as any
         }
         return data || []
-    }, forceRecalculate);
+    }, bypassQueryCache);
 
     // Compute 28-Day Growth
     // --- TREND ANALYSIS (Sales & Tickets) ---
@@ -869,7 +870,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
             .lte('business_date', teDStr)
         if (error) throw new Error(`Recent trend query failed: ${error.message}`)
         return data || []
-    }, forceRecalculate);
+    }, bypassQueryCache);
 
     // Calculate Trend specific to Day of Week (holiday-safe: never divide regular recent days by historical holiday peers)
     const { specificTrendFactor, specificTicketTrend } = computeHolidaySafeSpecificTrends({
@@ -990,7 +991,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
         projectionMethodology = `ticket-holiday-lift (${holidayLift.yearsUsed}y)`
     } else if (baseTickets > 0 && currentAvgCheck > 0 && recentComparables.length >= 3 && !usesHolidayPeers) {
         // V3.2 REGULAR DAY: 65% clean EWMA × chain same-week seasonal index + 35% prior-year same-DOW × store 28d YoY
-        const seasonal = await getChainSeasonalIndex(supabase, targetDateStr, forceRecalculate)
+        const seasonal = await getChainSeasonalIndex(supabase, targetDateStr, bypassQueryCache)
         const seasonalPred = (baseTickets * seasonal.tixIdx) * (currentAvgCheck * seasonal.chkIdx)
 
         let combinedTotal = seasonalPred
@@ -1006,7 +1007,7 @@ export async function generateSmartForecast(storeId: string, targetDateStr: stri
                     .eq('business_date', prevYearDate)
                     .gt('net_sales', 100)
                     .maybeSingle(),
-                getStoreYoYGrowth(supabase, storeId, yoyCutoff, forceRecalculate),
+                getStoreYoYGrowth(supabase, storeId, yoyCutoff, bypassQueryCache),
             ])
             const prevDay = prevDayRes?.data
             if (prevDay && Number(prevDay.order_count) > 10 && storeYoY.ok) {
