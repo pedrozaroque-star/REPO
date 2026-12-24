@@ -274,6 +274,27 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
 
     // 0c) Respuesta de carne o relleno sin carne ("de asada", "no, solo arroz y frijoles", "solo queso") -> 0 ms!
     if (p.kind === 'meat' || p.kind === 'meat_and_tier') {
+      // v1.6.18 (#687d44cc): en pregunta de carne para Torta, "vana"/"ubana"/"cuban" es recorte ASR de "cubana".
+      if (/\btortas?\b/i.test(p.rawDishName || '') && /^\s*(?:dije\s+)?(?:vana|ubana|cuban)[.!?]*\s*$/i.test(norm)) {
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          { item_name: 'Torta Cubana', quantity: p.quantity || 1, modifiers: p.modifiers || [], notes: p.notes || '' },
+          ctx.buildToolOpts('torta cubana')
+        )
+        if (out.result.ok) {
+          ctx.order = out.state
+          ctx.pending = null
+          toolsExecuted.push(`add_item(${p.quantity || 1}x Torta Cubana)`)
+          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+        }
+      }
       // Fix #763 (a2fd9ff1): si el cliente cambia explícitamente de platillo pendiente sin mencionar carne
       // ("¿será que lo puedo cambiar por una quesadilla?"), actualizar `pending.rawDishName` en 0 ms en vez de cobrar Burrito!
       if (

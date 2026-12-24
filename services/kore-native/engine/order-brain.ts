@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.18` (2026-12-24): exime cierres conocidos (`"No, eso es todo, gracias."`) en `Dual-ear` (`#634fcd2c`), rescata `"inside the frijoles"`/`"un side de frijoles"` -> `Frijol de la Olla (Cortesía)` `$0.00` sin poner nota `"Inside"` huérfana (`#4d615bd0`), rescata `"vana"` -> `Torta Cubana` (`#687d44cc`), y evita cobrar `Tortilla de Maiz` (`$1.59`) cuando piden tacos con `"una sola tortilla"` / `"con una tortilla"`.
  * - `v1.6.17` (2026-12-24): bloquea número suelto sin platillo (`"cuatro"` -> `+$9.16`, `#a10f2696`), habilita cortesías `frijol`/`salsa` a media orden (`frijol` singular -> `Frijol de la Olla (Cortesía)` `$0.00`), guardia global anti-mentira de frijol, `"Solamente, eso está bien."` fast-path y bóveda SSD `15,000` clips.
  * - `v1.6.16` (2026-12-24): fast-path y clip RAM para `champurrado to-go` / `¿tienen el champurrado to go?` preservando español; combinado con `BargeInDetector` (`off|shadow|live`) y rescate `Dual-ear` post-Kore (`600 ms` pre-roll + `flatGain 3.5x`).
  * - `v1.6.15` (2026-12-24): bloquea `cancel_order` del LLM sin intención confirmada (`#9a16c222`), actualiza línea existente en `No Sour Cream` (`#e6907d58`, pregunta si `qty > 1`), `repeat_order` determinista `0 ms` leyendo todas las líneas (`#dfe17c46`), extras de cierre compuestos con `frijoles extra` -> `Frijol de la Olla (Cortesía)` (`$0.00`) y nombres hablados naturales sin `(Cortesía)`/`Beans`.
@@ -2904,7 +2905,7 @@ export class KoreOrderBrain {
         if (/^(?:side\s+of\s+beans?|orden\s+de\s+frijoles?|refried\s+beans?|frijoles?\s+refritos?)$/.test(cleaned)) {
           return [{ itemName: 'Beans', spokenEs: 'orden de frijoles', spokenEn: 'side of beans', notes: 'EXTRA' }]
         }
-        if (/^(?:frijol(?:es)?(?:\s+de\s+(?:la\s+)?olla)?|beans?(?:\s+from\s+the\s+pot)?)$/.test(cleaned)) {
+        if (/^(?:(?:inside|side)\s+(?:the|de|of)\s+(?:frijol(?:es)?|beans?)|(?:inside)\s+(?:frijol(?:es)?|beans?)|frijol(?:es)?(?:\s+de\s+(?:la\s+)?olla)?|beans?(?:\s+from\s+the\s+pot)?)$/.test(cleaned)) {
           return [{ itemName: 'Frijol de la Olla (Cortesía)', spokenEs: 'frijoles de la olla', spokenEn: 'whole beans', notes: isClosingExtraCtx ? 'EXTRA' : 'Cortesía' }]
         }
         return null
@@ -3322,6 +3323,36 @@ export class KoreOrderBrain {
             ? `I'm so sorry, we are currently out of ${itemLabel} today. Would you like a different option instead?`
             : `Disculpe, por el momento se nos agotó ${itemLabel}. ¿Le gustaría cambiarlo por otra opción?`
         return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+    }
+
+    // ─── FAST-PATH #5e (v1.6.18, #3cc5bbc9 / #634fcd2c): "tacos de cabeza, una sola tortilla" / "con una tortilla" = 1 tortilla por taco (sin cobrar Tortilla de Maiz $1.59) ───
+    const singleTortillaCueRe = /,?\s*(?:con\s+una(?:\s+sola)?\s+tortilla|una\s+sola\s+tortilla|1\s+sola\s+tortilla|solo\s+una\s+tortilla|with\s+(?:one|a\s+single)\s+tortilla|single\s+tortilla(?:\s+only)?|one\s+tortilla\s+only)\b/i
+    if (
+      !this.pending &&
+      !looksMultiItemTurn &&
+      /\btacos?\b/i.test(customerText) &&
+      singleTortillaCueRe.test(customerText) &&
+      !/\b(?:orden\s+de|paquete|docena|pack|dozen)\b/i.test(customerText)
+    ) {
+      const strippedText = customerText.replace(singleTortillaCueRe, ' ').replace(/\s+,/g, ',').replace(/\s+/g, ' ').trim()
+      const strippedNorm = normalizeKoreText(strippedText)
+      const singleFast = this.tryFastPathSingleItem(strippedText, strippedNorm, toolsExecuted, autoResolvedRegularPrefix)
+      if (singleFast && this.order.lines.length > 0) {
+        const lastIdx = this.order.lines.length - 1
+        const lastLine = this.order.lines[lastIdx]
+        if (/\btaco\b/i.test(lastLine.name)) {
+          const nextNotes = appendNoteUnique(lastLine.notes, 'Una sola tortilla (sencilla)')
+          const updatedLines = [...this.order.lines]
+          updatedLines[lastIdx] = { ...lastLine, notes: nextNotes }
+          this.order = { ...this.order, lines: updatedLines }
+          toolsExecuted.push('note:single_tortilla_no_extra_sku')
+          const reply =
+            this.lang === 'en'
+              ? `Got it, ${lastLine.quantity} ${lastLine.name.toLowerCase()}, single tortilla. ${this.nextTailPrompt()}`
+              : `Muy bien, ${lastLine.quantity} ${lastLine.quantity === 1 ? 'taco' : 'tacos'} ${lastLine.name.replace(/^Taco\s+/i, 'de ').toLowerCase()}, con una sola tortilla. ${this.nextTailPrompt()}`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
       }
     }
 
@@ -4174,7 +4205,7 @@ export class KoreOrderBrain {
         delete args.quantity
         delete args.modifiers
         if (mergedAddMods.length > 0) args.add_modifiers = mergedAddMods
-        if (placementNote && !args.notes) args.notes = placementNote
+        if (placementNote && !args.notes && (placementNote !== 'Inside' || mergedAddMods.length > 0)) args.notes = placementNote
       } else if (
         toolName === 'update_item' &&
         modifierOnlyTurn &&
@@ -4193,7 +4224,8 @@ export class KoreOrderBrain {
                 ? 'On the side'
                 : ''
         args.line_id = targetLine.lineId
-        if (placementNote && !args.notes) args.notes = placementNote
+        const hasAnyModArg = (Array.isArray(args.add_modifiers) && args.add_modifiers.length > 0) || (Array.isArray(args.modifiers) && args.modifiers.length > 0)
+        if (placementNote && !args.notes && (placementNote !== 'Inside' || hasAnyModArg)) args.notes = placementNote
         toolsExecuted.push(`update_item:rescued_target_line(${targetLine.lineId})`)
       }
 

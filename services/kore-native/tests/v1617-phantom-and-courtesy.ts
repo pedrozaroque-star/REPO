@@ -29,7 +29,7 @@ if (fs.existsSync(envPath)) {
 }
 
 async function main(): Promise<void> {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.17')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(1[7-9]|[2-9]\d)$/)
   assert.equal(BARE_NUMBER_ONLY_RE.test('cuatro'), true)
   assert.equal(BARE_NUMBER_ONLY_RE.test('dos tacos'), false)
   assert.equal(DONE_PHRASE_RE.test('Solamente, eso está bien.'), true)

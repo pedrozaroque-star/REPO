@@ -28,6 +28,7 @@
 
 import { EventEmitter } from 'node:events'
 import { AudioTranscriptionConfigMode, GoogleGenAI, Modality, type Session } from '@google/genai'
+import { BARE_NO_DRINK_REPLY_RE, DONE_PHRASE_RE, THANKS_ONLY_RE } from './asr-normalizer'
 import type { KoreLang } from './types'
 
 const NON_SPEECH_TAG_RE =
@@ -905,7 +906,12 @@ export class KoreNativeTranscriber extends EventEmitter {
         return
       }
       const rescueWordCount = cleaned.split(/\s+/).filter(Boolean).length
-      if ((durationMs < 240 && rescueWordCount > 2) || (durationMs < 400 && rescueWordCount >= 4)) {
+      // v1.6.18 (#634fcd2c): jamás descartar cierres reales como "No, eso es todo, gracias." solo porque el VAD midió 280 ms.
+      const isKnownShortClosing =
+        DONE_PHRASE_RE.test(cleaned) ||
+        THANKS_ONLY_RE.test(cleaned) ||
+        BARE_NO_DRINK_REPLY_RE.test(cleaned)
+      if (!isKnownShortClosing && ((durationMs < 240 && rescueWordCount > 2) || (durationMs < 400 && rescueWordCount >= 4))) {
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, words=${rescueWordCount}): discarded implausible text "${cleaned.slice(0, 60)}"`
         )
