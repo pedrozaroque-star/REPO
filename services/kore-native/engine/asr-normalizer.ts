@@ -47,7 +47,7 @@ export function formatUnavailableMeatLabel(raw: string): string {
 }
 
 export const THANKS_ONLY_RE =
-  /^(?:(?:si|sí|ok|okay|okey|bueno|perfecto|claro|yeah|yep|awesome|great)\s*,?\s*)*(?:gracias|muchas\s+gracias|mil\s+gracias|thank\s+you|thanks|thank\s+you\s+so\s+much)[.!?]*$/i
+  /^(?:(?:oh|ah|uh|mm|no|si|sí|ok|okay|okey|bueno|perfecto|claro|yeah|yep|awesome|great)\s*,?\s*)*(?:gracias|muchas\s+gracias|mil\s+gracias|thank\s+you|thanks|thank\s+you\s+so\s+much)[.!?]*$/i
 
 /** Cancelación explícita de TODA la orden (jamás dispara en "Actually, never mind." aislado ni "Never mind the horchata"). */
 export const EXPLICIT_CANCEL_EXTRA_RE =
@@ -236,6 +236,10 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     )
     .replace(/\b(?:chapuz[oó]nes|chocolatados|champi[ñn]ones|achurados|enchurados|chapurados|chapparados|chaporrados|churrascos|chalupas)\b/gi, 'champurrados')
     .replace(/\b(?:chapuz[oó]n|chocolatado|champi[ñn][oó]n|achurado|enchurado|chapurado|chapparado|chaporrado|churrasco|chalupa)\b/gi, 'champurrado')
+    // v1.6.20 (#51fa9f9b, #19a3fef1, #a50e3a4d): rescates fonéticos reales de hora pico.
+    .replace(/\b((?:un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+)(?:chuflados?|puldados?|porados?|churflados?)\b/gi, '$1champurrados')
+    .replace(/\b(large|medium|med|mediana|grande|agua\s+de)\s+peanuts?\b/gi, '$1 piña')
+    .replace(/\bwith\s+like\s+cheese\b/gi, 'with jack cheese')
     .replace(/\s{2,}/g, ' ')
     .trim()
 }

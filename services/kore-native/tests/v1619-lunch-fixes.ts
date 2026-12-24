@@ -36,7 +36,7 @@ if (fs.existsSync(envPath)) {
 }
 
 async function main(): Promise<void> {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.19')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(19|[2-9]\d)$/)
   for (const phrase of ['No, está bien así.', 'Así está bien.', "No, that'll do.", "We're good, thanks."]) {
     const ok = DONE_PHRASE_RE.test(phrase) || BARE_NO_DRINK_REPLY_RE.test(phrase)
     assert.equal(ok, true, `"${phrase}" debe ser reconocida como cierre/rechazo de extra`)

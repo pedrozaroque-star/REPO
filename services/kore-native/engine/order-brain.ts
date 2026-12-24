@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.20` (2026-12-24): deduplica `add_item` del LLM contra `auto_regular` en el mismo turno (`#26474527`), permite `"Oh, gracias."` / `THANKS_ONLY_RE` como cierre tras condimentos (`#8adcad50`), soporta carnes mixtas en `Taco Plate` (`"dos de asada y uno de pollo"`, `#537b7a48`), corrige regex plural en `fulfilledPriorMeatInTurn` (`#391cd7db`), rescata `chuflados/puldados/porados -> champurrados`, `large peanut -> large piña` y `with like cheese -> jack cheese` (`#51fa9f9b`, `#19a3fef1`, `#a50e3a4d`), y amplía candado ES->EN (`miga`/`sopa`/`pastor`/`harina`, `#4cde4d28`, `#f749e76b`).
  * - `v1.6.19` (2026-12-24): permite cierre directo con `"Así está bien"` / `"No, está bien así"` / `"that'll do"` (`#2e821f8a`, `#af0f6419`), bloquea `register_driver_pickup` en órdenes de comida sin señal real de delivery (`Tá Bien`), evita auto-agregar `Mulita` al corregir `pending` a `Burrito` (`#58ef79f5`), refuerza guardia anti-mentira (`both super`, `torta de huevo con queso`, `cebolla adentro` — `#0bdd7fe3`, `#cc797061`), limpia frases contradictorias con `¿Lo prefiere Regular o Super?`, localiza `EXTRA` -> `"aparte"` (`#a5011436`) y bloquea saltos accidentales ES->EN del LLM.
  * - `v1.6.18` (2026-12-24): exime cierres conocidos (`"No, eso es todo, gracias."`) en `Dual-ear` (`#634fcd2c`), rescata `"inside the frijoles"`/`"un side de frijoles"` -> `Frijol de la Olla (Cortesía)` `$0.00` sin poner nota `"Inside"` huérfana (`#4d615bd0`), rescata `"vana"` -> `Torta Cubana` (`#687d44cc`), y evita cobrar `Tortilla de Maiz` (`$1.59`) cuando piden tacos con `"una sola tortilla"` / `"con una tortilla"`.
  * - `v1.6.17` (2026-12-24): bloquea número suelto sin platillo (`"cuatro"` -> `+$9.16`, `#a10f2696`), habilita cortesías `frijol`/`salsa` a media orden (`frijol` singular -> `Frijol de la Olla (Cortesía)` `$0.00`), guardia global anti-mentira de frijol, `"Solamente, eso está bien."` fast-path y bóveda SSD `15,000` clips.
@@ -2604,6 +2605,7 @@ export class KoreOrderBrain {
 
     // ─── OPCIÓN 2 (CERO BLOQUEO): si había pending.kind === 'tier' y el cliente cierra o cambia a otro platillo (incluso misma familia con otra carne o "otro"/"let me have one") sin decir Super -> auto-Regular ───
     let autoResolvedRegularPrefix = ''
+    let autoResolvedRegularName = ''
     if (this.pending?.kind === 'tier') {
       // Fix Orden #816 (v1.5.5): "Regular" cortado al desmutear ("...lar") puede transcribirse como "flan" aislado (sin artículo "un flan"/"a flan").
       // Jamás auto-agregar un Flan fantasma ($4.79) ante una palabra suelta "flan"/"plan"/"blan" justo tras "¿Regular o Super?" -> re-confirmar tier en 0 ms!
@@ -2647,6 +2649,7 @@ export class KoreOrderBrain {
       } else if (!mentionsTierChoice && (DONE_PHRASE_RE.test(customerText) || switchedToNewItem)) {
         const autoRes = this.autoResolvePendingTierAsRegular(toolsExecuted)
         if (autoRes) {
+          autoResolvedRegularName = normalizeKoreText(autoRes.addedName)
           const addedLine = this.order.lines[this.order.lines.length - 1]
           if (addedLine) {
             autoResolvedRegularPrefix = formatKoreSpokenOrderReadback(
@@ -2972,7 +2975,7 @@ export class KoreOrderBrain {
             : 'Claro, ¿qué extra le gustaría?'
         return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
-      if (BARE_NO_DRINK_REPLY_RE.test(customerText)) {
+      if (BARE_NO_DRINK_REPLY_RE.test(customerText) || THANKS_ONLY_RE.test(customerText)) {
         const opts = this.buildToolOpts(customerText)
         const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, opts)
         if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
@@ -3368,6 +3371,54 @@ export class KoreOrderBrain {
       }
     }
 
+    // ─── FAST-PATH #5f (v1.6.20, #537b7a48): carnes mixtas en Taco Plate ("dos de asada y uno de pollo" -> 3 tacos exactos) ───
+    const priorKoreForPlate = [...this.history].reverse().find((h) => h.role === 'kore')?.text || ''
+    const isTacoPlateMeatCtx =
+      (this.pending?.kind === 'meat' && /\btaco\s*plate\b/i.test(this.pending.rawDishName || '')) ||
+      (!this.pending && /\btaco\s*plate\b/i.test(priorKoreForPlate))
+    if (isTacoPlateMeatCtx) {
+      const parseMixedTacoPlateMods = (text: string): string[] | null => {
+        const numWords: Record<string, number> = { un: 1, una: 1, uno: 1, one: 1, dos: 2, two: 2, tres: 3, three: 3 }
+        const meatRe = /(?:^|\b(?:y|e|and|with|con|de|al|of)\b|,)\s*(\d+|un[ao]?|dos|tres|one|two|three)\s+(?:tacos?\s+)?(?:de\s+|al\s+|of\s+)?(carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/gi
+        const counts = new Map<string, number>()
+        let total = 0
+        let m: RegExpExecArray | null
+        const clean = normalizeKoreText(text)
+        while ((m = meatRe.exec(clean)) !== null) {
+          const q = numWords[m[1]] ?? Number.parseInt(m[1], 10)
+          const label = CANONICAL_MEAT_LABEL[normalizeKoreText(m[2])]
+          if (!label || !Number.isFinite(q) || q < 1 || q > 3) return null
+          counts.set(label, (counts.get(label) || 0) + q)
+          total += q
+        }
+        if (total !== 3 || counts.size < 2) return null
+        return [...counts.entries()].map(([lbl, q]) => `${q}x Taco ${lbl}`)
+      }
+      const mixedMods = parseMixedTacoPlateMods(customerText)
+      if (mixedMods) {
+        const qtyPlate = this.pending?.kind === 'meat' ? this.pending.quantity || 1 : 1
+        const out = applyKoreTool(
+          this.order,
+          this.menu,
+          'add_item',
+          { item_name: 'Taco Plate', quantity: qtyPlate, modifiers: mixedMods, notes: this.pending?.notes || '' },
+          this.buildToolOpts(`Taco Plate ${customerText}`)
+        )
+        if (out.result.ok) {
+          this.order = out.state
+          this.pending = null
+          toolsExecuted.push(`add_item:mixed_taco_plate(${mixedMods.join(',')})`)
+          const addedLine = this.order.lines[this.order.lines.length - 1]
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...this.order, lines: addedLine ? [addedLine] : [] },
+            { lang: this.lang, includeTotal: false }
+          ).itemsReadback
+          const reply = `${this.nextAck(this.lang)}, ${spoken}. ${this.nextTailPrompt()}`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
+      }
+    }
+
     // ─── FAST-PATH #6: 1-Ítem Simple Determinista (0–2 ms — tacos, tortas, burritos sin carne, solo queso, bebidas, super/regular) ───
     if (!this.pending && !looksMultiItemTurn) {
       const singleFast = this.tryFastPathSingleItem(customerText, norm, toolsExecuted, autoResolvedRegularPrefix)
@@ -3387,7 +3438,7 @@ export class KoreOrderBrain {
     }
 
     // ─── CEREBRO LLM ESTRUCTURADO RÁPIDO (gemini-3.5-flash-lite + responseSchema + timeout 10s) ───
-    const llmResult = await this.runStructuredLlmBrain(customerText, askedTotal, toolsExecuted, autoResolvedRegularPrefix)
+    const llmResult = await this.runStructuredLlmBrain(customerText, askedTotal, toolsExecuted, autoResolvedRegularPrefix, autoResolvedRegularName)
     return this.finishTurn(
       llmResult.reply,
       toolsExecuted,
@@ -3793,7 +3844,8 @@ export class KoreOrderBrain {
     customerText: string,
     askedTotal: boolean,
     toolsExecuted: string[],
-    autoResolvedRegularPrefix = ''
+    autoResolvedRegularPrefix = '',
+    autoResolvedRegularName = ''
   ): Promise<{
     reply: string
     shouldClose: boolean
@@ -3947,7 +3999,7 @@ export class KoreOrderBrain {
     // Fix v1.5.9: respetar langLocked estrictamente — ninguna frase alucinada del LLM puede romper un bloqueo explícito de idioma!
     if (!this.langLocked && (parsed.lang === 'en' || parsed.lang === 'es')) {
       const turnLooksSpanish =
-        /[¿¡ñáéíóú]|\b(?:quiero|quieres|quisiera|me\s+da|me\s+das|por\s+favor|gracias|buenas|hola|plato|torta|frijol(?:es)?|cebolla|sin|con|pero|todo|eso)\b/i.test(
+        /[¿¡ñáéíóú]|\b(?:quiero|quieres|quisiera|me\s+da|me\s+das|por\s+favor|gracias|buenas|hola|plato|torta|frijol(?:es)?|cebolla|sin|con|pero|todo|eso|miga|sopa|al\s+pastor|pastor|harina|ma[ií]z|asada|cabeza|lengua|carnitas|chorizo|buche)\b/i.test(
           customerText
         ) &&
         !/\b(?:can\s+i|could\s+i|i\s+want|i'?d\s+like|give\s+me|let\s+me|please|thank\s+you|hello|hi|would\s+you)\b/i.test(
@@ -4189,7 +4241,7 @@ export class KoreOrderBrain {
         continue
       }
       if (toolName === 'confirm_order' && awaitingClosingExtra &&
-        !DONE_PHRASE_RE.test(customerText) && !BARE_NO_DRINK_REPLY_RE.test(customerText)) {
+        !DONE_PHRASE_RE.test(customerText) && !BARE_NO_DRINK_REPLY_RE.test(customerText) && !THANKS_ONLY_RE.test(customerText)) {
         toolsExecuted.push('confirm_order:blocked_extra_request')
         continue
       }
@@ -4339,6 +4391,14 @@ export class KoreOrderBrain {
             itemNameStr = 'Champurrado To-Go Box (96oz)'
           } else if (turnAskedSingleBulkCafeOlla && /\b(?:gallon\s+agua\s+fresca|agua\s+fresca)\b/i.test(itemNameStr)) {
             itemNameStr = 'Olla Café de olla'
+          }
+          if (
+            autoResolvedRegularName &&
+            normalizeKoreText(itemNameStr) === autoResolvedRegularName &&
+            !/\b(?:otr[oa]s?|another|second|segund[oa]|dos|two|tres|three|\d+)\b/i.test(normTurnForGuards)
+          ) {
+            toolsExecuted.push(`add_item:blocked_dup_auto_regular(${itemNameStr})`)
+            continue
           }
           const beforeDrinkNorm = itemNameStr
           itemNameStr = normalizeDrinkItemName(itemNameStr, {
@@ -5161,8 +5221,8 @@ export class KoreOrderBrain {
             }
             if (fulfilledPriorMeatInTurn) return true
             const pendDishNorm = normalizeKoreText(priorMeatPending.rawDishName)
-            const dishKeyMatch = /\b(nacho|taco\s*plate|taco|burrito|quesadilla|mulita|torta|sope|plato)\b/i.exec(pendDishNorm)
-            const keyToken = dishKeyMatch ? dishKeyMatch[1] : pendDishNorm
+            const dishKeyMatch = /\b(nachos?|taco\s*plates?|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|platos?)\b/i.exec(pendDishNorm)
+            const keyToken = dishKeyMatch ? dishKeyMatch[1].replace(/s$/, '') : pendDishNorm
             const matchesLine = this.order.lines.some((l) => {
               if (!normalizeKoreText(l.name).includes(keyToken)) return false
               const prevQ = prevQtyByLine.get(l.lineId) ?? 0
