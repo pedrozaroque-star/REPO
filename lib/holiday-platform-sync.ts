@@ -25,7 +25,8 @@
  *      en octubre y febrero (máximo 1 vez por mes).
  *
  * @dataFlow
- * - Vercel Cron (`17 11 1 * *`, día 1 de cada mes 3:17 AM PT) -> GET `/api/cron/sync-holiday-hours`
+ * - Vercel Cron (`29 10 * * *`, diario 2:29 AM PT; más guardia horaria en víspera y día festivo
+ *   vía `/api/cron/ubereats-holiday-watchdog`) -> GET `/api/cron/sync-holiday-hours`
  *   -> `syncUpcomingHolidaysAcrossPlatforms()` -> Google Business Profile + Grubhub + DoorDash + Uber Eats
  *   -> resumen JSON + alerta condicional vía `lib/system-mailer.ts`.
  *
@@ -36,6 +37,10 @@
  *   madrugada (`00:00–regPrev.close`, ej. 2:00 AM en #6 LA Central o 1:00 AM en #3/#5/#7/#12/#14) durante el
  *   mismo día festivo (`h.event_date === todayLA`) mientras dicha madrugada siga activa, y
  *   `isUberEatsHolidayRecordsEquivalent` evita falsos diffs cuando esa ventana legítima ya transcurrió.
+ * - Fix 2026-12-24: Escalado de mensual (`29 10 1 * *`) a **diario** (`29 10 * * *`, 2:29 AM PT, 0 colisiones) más
+ *   guardia horaria para Grubhub/DoorDash en vísperas y días festivos tras incidente de Nochebuena donde publicaciones
+ *   en Toast eliminaron `12/24/2026` en Grubhub entre el 1 y el 24 de diciembre; agrega notificación automática ante
+ *   auto-reparaciones y deduplica alertas de auth/recordatorios semestrales.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -1160,37 +1165,62 @@ export async function syncUpcomingHolidaysAcrossPlatforms(options?: {
     const authExpiredPlatforms = Object.values(platforms)
         .filter((p) => p.status === 'auth_expired' || p.status === 'error')
         .map((p) => `${p.platform.toUpperCase()} (${p.error || 'error'})`)
+    const repairedPlatforms = Object.values(platforms)
+        .filter((p) => p.storesUpdated > 0)
     const month = Number(todayLA.slice(5, 7))
     const dayOfMonth = Number(todayLA.slice(8, 10))
-    const isAnnualAppleBingReminderWindow = (month === 10 || month === 2) && dayOfMonth <= 3
+    const isOvernightWindow = nowMinutesLA < 360
+    const isAnnualAppleBingReminderWindow = (month === 10 || month === 2) && dayOfMonth === 1 && isOvernightWindow
     const next60Holidays = getUpcomingOfficialStoreHolidays(todayLA, 60)
+    const isHolidayOrEve = Boolean(
+        getOfficialStoreHolidaySchedule(todayLA) ||
+        getOfficialStoreHolidaySchedule(shiftDateUTC(todayLA, 1))
+    )
 
     let emailAlertSent = false
     let emailReason: string | null = null
 
     if (!dryRun && !options?.skipEmail) {
-        const shouldWarnAuth = authExpiredPlatforms.length > 0 && next60Holidays.length > 0
-        if (shouldWarnAuth || isAnnualAppleBingReminderWindow) {
+        const shouldWarnAuth = authExpiredPlatforms.length > 0 && next60Holidays.length > 0 && (isOvernightWindow || isHolidayOrEve)
+        const shouldNotifyRepair = repairedPlatforms.length > 0
+        if (shouldWarnAuth || shouldNotifyRepair || isAnnualAppleBingReminderWindow) {
             emailReason = shouldWarnAuth
                 ? `auth_expired:${authExpiredPlatforms.join(',')}`
-                : `annual_apple_bing_reminder_${todayLA.slice(0, 7)}`
+                : shouldNotifyRepair
+                    ? `auto_repaired:${repairedPlatforms.map((p) => `${p.platform}(${p.storesUpdated})`).join(',')}`
+                    : `annual_apple_bing_reminder_${todayLA.slice(0, 7)}`
             const holidayRowsHtml = holidays
                 .map((h) => `<li><strong>${h.event_date}</strong> — ${h.holiday_name_es} (${h.holiday_name_en}): ${h.is_closed ? 'CERRADO TODO EL DÍA' : h.close_time ? `Cierre temprano ${h.close_time}` : `Apertura tarde ${h.open_time}`}</li>`)
                 .join('')
             const statusRowsHtml = Object.values(platforms)
+                .filter((p) => p.status !== 'skipped')
                 .map((p) => `<li><strong>${p.platform.toUpperCase()}</strong>: ${p.status} (sincronizadas: ${p.storesAlreadySynced}, actualizadas: ${p.storesUpdated}, errores: ${p.storesFailed}${p.error ? ` — ${p.error}` : ''})</li>`)
                 .join('')
+            const repairDetailsHtml = shouldNotifyRepair
+                ? `<h3>Cambios Restaurados Automáticamente</h3><ul>${repairedPlatforms
+                    .flatMap((p) =>
+                        p.details
+                            .filter((d) => d.action === 'updated')
+                            .map((d) => `<li><strong>${p.platform.toUpperCase()} — ${d.storeName}</strong>: ${(d.diffs || []).join(', ')}</li>`)
+                    )
+                    .join('')}</ul>`
+                : ''
+
+            const emailSubject = shouldWarnAuth
+                ? `[Tacos Gavilan] Alerta: Renovar sesión para sincronización de festivos (${next60Holidays[0].event_date})`
+                : shouldNotifyRepair
+                    ? `[Tacos Gavilan] 📅 Escudo Festivos: ${repairedPlatforms.map((p) => p.platform.toUpperCase()).join(', ')} restaurado automáticamente (${todayLA})`
+                    : `[Tacos Gavilan] Recordatorio Semestral: Sincronización de Festivos en Apple Business & Bing (${todayLA.slice(0, 4)})`
 
             await sendSystemEmail({
                 to: 'carlos@tacosgavilan.com',
-                subject: shouldWarnAuth
-                    ? `[Tacos Gavilan] Alerta: Renovar sesión para sincronización de festivos (${next60Holidays[0].event_date})`
-                    : `[Tacos Gavilan] Recordatorio Semestral: Sincronización de Festivos en Apple Business & Bing (${todayLA.slice(0, 4)})`,
+                subject: emailSubject,
                 html: `
                     <h2>Sincronización Perpetua de 7 Días Festivos — Tacos Gavilan</h2>
                     <p>Fecha de ejecución: <strong>${todayLA}</strong> (ventana de ${horizonDays} días).</p>
                     <h3>Estado de Plataformas Automáticas (15 sucursales)</h3>
                     <ul>${statusRowsHtml}</ul>
+                    ${repairDetailsHtml}
                     ${isAnnualAppleBingReminderWindow ? '<p><strong>Acción breve (2 min):</strong> Apple Business Connect no cuenta con API permanente autoservicio — revisa y carga las próximas fechas en <code>business.apple.com</code>, y en Bing Places haz clic en <em>Sync from Google Business Profile</em>.</p>' : ''}
                     ${shouldWarnAuth ? '<p><strong>Acción requerida:</strong> Renueva la cookie/sesión de la plataforma afectada en Supabase para mantener sincronizados automáticamente los festivos antes del próximo evento.</p>' : ''}
                     <h3>Próximos Festivos Oficiales (${holidays.length})</h3>

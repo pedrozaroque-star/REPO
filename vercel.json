@@ -185,7 +185,7 @@
         },
         {
             "path": "/api/cron/sync-holiday-hours",
-            "schedule": "29 10 1 * *"
+            "schedule": "29 10 * * *"
         },
         {
             "path": "/api/cron/ubereats-holiday-watchdog",

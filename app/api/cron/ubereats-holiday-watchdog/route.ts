@@ -17,14 +17,24 @@
  *
  * @notes
  * - Escalonado en el minuto `:58` para evitar colisión con el resto de los crons en `vercel.json`.
+ * - Fix 2026-12-24: En víspera y día de cualquiera de los 7 festivos oficiales (`todayLA` o `tomorrowLA`),
+ *   también ejecuta verificación y auto-reparación horaria de **Grubhub y DoorDash** (`syncUpcomingHolidaysAcrossPlatforms`)
+ *   para impedir que publicaciones en Toast borren horarios especiales el mismo día festivo.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { runUberEatsHolidayWatchdog } from '@/lib/ubereats-holiday-watchdog'
+import {
+    getTodayDateLA,
+    shiftDateUTC,
+    syncUpcomingHolidaysAcrossPlatforms,
+    type HolidaySyncReport,
+} from '@/lib/holiday-platform-sync'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
 
 export const dynamic = 'force-dynamic'
-export const maxDuration = 60
+export const maxDuration = 120
 
 export async function GET(req: NextRequest) {
     try {
@@ -61,9 +71,30 @@ export async function GET(req: NextRequest) {
             storeId,
         })
 
+        // En víspera y día de cualquiera de los 7 festivos oficiales, vigilar también Grubhub y DoorDash cada hora
+        let holidayMultiPlatformGuard: HolidaySyncReport | null = null
+        const todayLA = getTodayDateLA()
+        const tomorrowLA = shiftDateUTC(todayLA, 1)
+        const isHolidayOrEve = Boolean(
+            getOfficialStoreHolidaySchedule(todayLA) ||
+            getOfficialStoreHolidaySchedule(tomorrowLA)
+        )
+        if (isHolidayOrEve && !storeId) {
+            try {
+                holidayMultiPlatformGuard = await syncUpcomingHolidaysAcrossPlatforms({
+                    dryRun: dryRun || !autoRepair,
+                    platforms: ['grubhub', 'doordash'],
+                    skipEmail,
+                })
+            } catch (guardErr: any) {
+                console.error('[CRON HOLIDAY MULTI-PLATFORM GUARD] Error:', guardErr?.message || guardErr)
+            }
+        }
+
         return NextResponse.json({
             success: true,
             report,
+            holidayMultiPlatformGuard,
         })
     } catch (error: any) {
         console.error('[CRON UBEREATS HOLIDAY WATCHDOG] Error:', error?.message || error)

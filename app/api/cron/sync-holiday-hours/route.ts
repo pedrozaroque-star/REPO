@@ -1,6 +1,6 @@
 /**
  * @module api/cron/sync-holiday-hours/route
- * @description Cron mensual perpetuo de Vercel (`17 11 1 * *`, día 1 de cada mes 3:17 AM PT) y endpoint
+ * @description Cron diario perpetuo de Vercel (`29 10 * * *`, diario 2:29 AM PT) y endpoint
  * administrativo para mantener los 7 días festivos oficiales de las 15 sucursales de Tacos Gavilan
  * sincronizados automáticamente en Google Business Profile, Grubhub, DoorDash y Uber Eats para los próximos
  * 11 meses (ventana rodante de 330 días, siempre < 365d para respetar límites de API, cálculo perpetuo 2023–2099).
@@ -10,15 +10,16 @@
  * - Idempotente: audita primero el estado vivo de cada plataforma y solo ejecuta escrituras cuando falta una fecha
  *   o difiere del horario oficial de `lib/holidays.ts` + `public.stores.weekly_hours`.
  * - Soporta `?dryRun=true`, `?horizonDays=30..360` y `?platforms=gbp,grubhub,doordash,ubereats`.
- * - Notifica por correo vía `noreply@tacosgavilan.com` a `carlos@tacosgavilan.com` ante sesiones caducadas
- *   (DoorDash/Uber Eats) o recordatorio preventivo en octubre/febrero para Apple Business Connect y Bing Places.
+ * - Notifica por correo vía `noreply@tacosgavilan.com` a `carlos@tacosgavilan.com` ante auto-reparaciones reales,
+ *   sesiones caducadas (DoorDash/Uber Eats) o recordatorio preventivo el día 1 de octubre/febrero para Apple/Bing.
  *
  * @dataFlow
- * - Vercel Cron (`17 11 1 * *`) -> GET `/api/cron/sync-holiday-hours` -> `lib/holiday-platform-sync.ts`
+ * - Vercel Cron (`29 10 * * *`) -> GET `/api/cron/sync-holiday-hours` -> `lib/holiday-platform-sync.ts`
  *   -> Google Business Profile API + Grubhub CatalogEdit API + DoorDash Merchant API + Uber Eats Manager API.
  *
  * @notes
- * - Creado 2026-11-27 para garantizar operación perpetua año tras año sin depender de cargas manuales.
+ * - Creado 2026-11-27; actualizado 2026-12-24 de mensual a diario (`29 10 * * *`, 0 colisiones + guardia horaria en
+ *   víspera/día festivo) para blindar Grubhub/DoorDash/GBP ante sobrescrituras tras publicaciones de menú en Toast.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
