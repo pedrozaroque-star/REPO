@@ -802,13 +802,18 @@ export class KoreNativeTranscriber extends EventEmitter {
       }, 750)
     } else if (
       rescuedPcm &&
-      ((voiceBlocks >= 5 && peakVoiceRms >= 0.05 && rescuedPcm.length >= 8_000) ||
+      ((voiceBlocks >= 4 && peakVoiceRms >= 0.030 && rescuedPcm.length >= 6_400) ||
+        (voiceBlocks >= 5 && peakVoiceRms >= 0.05 && rescuedPcm.length >= 8_000) ||
         (voiceBlocks >= 6 && peakVoiceRms >= 0.02 && rescuedPcm.length >= 9_600) ||
         (voiceBlocks >= 10 && peakVoiceRms >= 0.012 && rescuedPcm.length >= 12_800) ||
         (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
           voiceBlocks >= 4 &&
           peakVoiceRms >= 0.012 &&
-          rescuedPcm.length >= 6_400))
+          rescuedPcm.length >= 6_400) ||
+        (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
+          voiceBlocks >= 3 &&
+          peakVoiceRms >= 0.020 &&
+          rescuedPcm.length >= 4_800))
     ) {
       // Oído Dual v1.6.9: mínimo >= 200 ms fuerte / >= 240 ms claro / >= 400 ms suave (bloquea ráfagas cortas 80-160 ms),
       // y espera 900 ms (después del fallback Live de 750 ms) para que gemini-transcribe-live-1 siempre tenga prioridad.
@@ -865,7 +870,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber. Return ONLY words that are clearly spoken by a human in this audio clip, keeping the exact language and word count. Pay careful attention to brief real customer answers such as "No", "Sí", "Yes", "Es todo", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else". NEVER guess, autocomplete, expand, or invent any food item, drink, dessert, or phrase that you cannot hear. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. If a human voice is clearly present but muffled, truncated, or ambiguous, reply EXACTLY: [UNINTELLIGIBLE].`,
+          `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber. Return ONLY words that are clearly spoken by a human in this audio clip, keeping the exact language and word count. Pay careful attention to brief real customer answers such as "No", "Sí", "Yes", "Es todo", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else", and brief one- or two-word size, drink, or flavor answers. NEVER guess, autocomplete, expand, or invent any food item, drink, dessert, or phrase that you cannot hear. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. If a human voice is clearly present but muffled, truncated, or ambiguous, reply EXACTLY: [UNINTELLIGIBLE].`,
         ],
         config: {
           temperature: 0,

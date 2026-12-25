@@ -132,6 +132,20 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       if (MODIFIER_IN_REPLY_RE.test(cleanedNoIce) && !/\b(?:regular|normal|mediana?s?|indiana|medium|med|grande|large|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)) {
         return null
       }
+      const compoundMedAndSmall =
+        /\b(?:un[ao]?|1|one)\s+(?:mediana?s?|medium|med)\s+(?:y|and)\s+(?:un[ao]?|1|one)\s+(?:(?:small|chica?|pequen[ao]?)\s*){1,2}\b/i.test(cleanedNoIce) ||
+        /\b(?:un[ao]?|1|one)\s+(?:(?:small|chica?|pequen[ao]?)\s*){1,2}\s+(?:y|and)\s+(?:un[ao]?|1|one)\s+(?:mediana?s?|medium|med)\b/i.test(cleanedNoIce)
+      if (compoundMedAndSmall) {
+        const cleanDrinkBase = stripDrinkSizeWords(p.rawDishName || '') || (ctx.lang === 'en' ? 'drink' : 'bebida')
+        ctx.pending = { ...p, quantity: 2, askedAtMs: Date.now() }
+        toolsExecuted.push('clarify:drink_med_and_small_no_small')
+        return {
+          reply:
+            ctx.lang === 'en'
+              ? `Our smallest size is medium — would you like two medium ${cleanDrinkBase}?`
+              : `La más chica que manejamos es mediana — ¿le gustaría dos ${cleanDrinkBase} medianas?`,
+        }
+      }
       const wantsLg = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(cleanedNoIce)
       const wantsMed = /\b(?:mediana?s?|indiana|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)
       if (wantsLg !== wantsMed) {

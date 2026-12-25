@@ -30,7 +30,7 @@ if (fs.existsSync(envPath)) {
 }
 
 async function main(): Promise<void> {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.20')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(2[0-9]|[3-9]\d)$/)
   assert.equal(THANKS_ONLY_RE.test('Oh, gracias.'), true)
   assert.equal(THANKS_ONLY_RE.test('Gracias.'), true)
   console.log('PASS 1 versión 1.6.20 + THANKS_ONLY_RE ("Oh, gracias.")')

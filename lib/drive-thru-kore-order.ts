@@ -469,6 +469,14 @@ export const KORE_COURTESY_STANDALONE_ITEMS: Readonly<Record<string, KoreMenuIte
     description: 'Vaso de hielo aparte de cortesía ($0.00).',
     modifierGroups: []
   },
+  'courtesy:item:water_bottle': {
+    guid: 'courtesy:item:water_bottle',
+    name: 'Courtesy Water Bottle (Cortesía)',
+    category: 'Cortesías',
+    price: 0,
+    description: 'Botellita de agua de cortesía ($0.00; distinta a la botella de venta Bottled Water $1.19 USD).',
+    modifierGroups: []
+  },
   'courtesy:item:lechuga': {
     guid: 'courtesy:item:lechuga',
     name: 'Lechuga aparte (Cortesía)',
@@ -1900,10 +1908,13 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
         askedSmallSize: false
       }
     }
-    if (/\b(?:vaso|vasito|cup|cups?)\s+(?:de\s+|of\s+)?(?:agua|water)\b|\b(?:water\s+cup|agua\s+de\s+cortesia|free\s+water)\b/.test(normRawForCourtesy)) {
+    if (/\b(?:botellita|botella|bottle)s?\s+(?:de\s+)?(?:agua|water)\s+(?:de\s+cortesia|gratis|free|complimentary)\b|\b(?:courtesy|complimentary|free)\s+(?:small\s+|mini\s+)?(?:water\s+bottle|bottled\s+water|botellita\s+(?:de\s+)?agua)\b|\bbotellitas?\s+(?:de\s+)?agua\b/.test(normRawForCourtesy)) {
+      return { ...empty, item: KORE_COURTESY_STANDALONE_ITEMS['courtesy:item:water_bottle'], wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+    }
+    if (/\b(?:vaso|vasito|cup|cups?)\s+(?:de\s+|of\s+|con\s+|with\s+)?(?:(?:hielo|ice)\s+(?:y|and)\s+)?(?:agua|water)(?:\s+(?:con|with)\s+(?:hielo|ice))?\b|\b(?:water\s+cup|agua\s+de\s+cortesia|free\s+water|fountain\s+cup|foam\s+cup|complimentary\s+(?:fountain\s+|foam\s+)?cup)\b/.test(normRawForCourtesy)) {
       return { ...empty, item: KORE_COURTESY_STANDALONE_ITEMS['courtesy:item:water_cup'], wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
     }
-    if (/\b(?:vaso|vasito|cup|cups?)\s+(?:de\s+|of\s+)?(?:hielo|ice)\b|\bice\s+cup\b/.test(normRawForCourtesy)) {
+    if (/\b(?:vaso|vasito|cup|cups?)\s+(?:de\s+|con\s+|of\s+|with\s+)?(?:hielo|ice)\b|\bice\s+cup\b/.test(normRawForCourtesy)) {
       return { ...empty, item: KORE_COURTESY_STANDALONE_ITEMS['courtesy:item:ice_cup'], wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
     }
     if (nonContainerTokens.length >= 1 && nonContainerTokens.length <= 3) {
@@ -4377,6 +4388,11 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
     return lang === 'en'
       ? `${qty} ${plural ? 'ice cups' : 'ice cup'}`
       : `${qty} ${plural ? 'vasos de hielo' : 'vaso de hielo'}`
+  }
+  if (line.itemGuid === 'courtesy:item:water_bottle' || /^courtesy\s+water\s+bottle\s*\(cortes[ií]a\)$/i.test(rawName)) {
+    return lang === 'en'
+      ? `${qty} complimentary ${plural ? 'water bottles' : 'water bottle'}`
+      : `${qty} ${plural ? 'botellitas de agua de cortesía' : 'botellita de agua de cortesía'}`
   }
   if (line.itemGuid === 'courtesy:item:lechuga' || /^lechuga(?:\s+aparte)?\s*\(cortes[ií]a\)$/i.test(rawName)) {
     return lang === 'en'
