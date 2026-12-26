@@ -368,6 +368,7 @@ export class KoreOrderBrain {
   private explicitLangLock = false
   private sessionErrorOrCorrectionCount = 0
   private lastFailedTurnAtMs = 0
+  private recentPresenceReassuranceAtMs = 0
   private sessionStartedAt: Date | null = null
 
   constructor(
@@ -527,6 +528,7 @@ export class KoreOrderBrain {
     this.explicitLangLock = false
     this.sessionErrorOrCorrectionCount = 0
     this.lastFailedTurnAtMs = 0
+    this.recentPresenceReassuranceAtMs = 0
     if (Date.now() - this.lastKnowledgeRefreshMs >= KNOWLEDGE_REFRESH_TTL_MS) {
       void this.refreshKnowledgeAndRulesIfNeeded(false)
     }
@@ -694,8 +696,11 @@ export class KoreOrderBrain {
     const targetLine = lineIdArg ? this.order.lines.find((l) => l.lineId === lineIdArg) : undefined
     const candidateName = targetLine?.name || rawItem
     const candidateHasGroup = candidateName ? this.itemHasTortillaChoiceGroup(candidateName) : false
+    const argsHaveTortilla =
+      Array.isArray(args.modifiers) &&
+      args.modifiers.some((m) => /\b(?:flour\s+tortilla|corn\s+tortilla|half\s+flour\/corn|no\s+tortillas?|ma[ií]z|corn|harina|flour)\b/i.test(String(m)))
     if (candidateHasGroup) {
-      if (targetLine && this.lineHasTortillaChoiceSatisfied(targetLine)) {
+      if ((targetLine && this.lineHasTortillaChoiceSatisfied(targetLine)) || argsHaveTortilla) {
         return null
       }
       this.pending = {
@@ -1406,10 +1411,34 @@ export class KoreOrderBrain {
     // ─── FAST-PATH #1a: Saludo / verificación de presencia ("¿Hola?", "¿Aló?", "¿Me escuchas?", "Hello?", "Are you there?") ───
     // Jamás incrementa `consecutiveFailureTurns` ni dispara falso AUTO-HANDOFF (`7:26–7:27`).
     if (HELLO_OR_PRESENCE_RE.test(customerText)) {
+      if (this.order.lines.length > 0) {
+        this.recentPresenceReassuranceAtMs = Date.now()
+        const rb = formatKoreSpokenOrderReadback(this.order, { lang: this.lang, includeTotal: false })
+        toolsExecuted.push('fast:hello_reassure_with_cart')
+        const reply =
+          this.lang === 'en'
+            ? `Hi, I can hear you! I still have ${rb.itemsReadback}. Anything else, or is that everything?`
+            : `¡Hola, sí le escucho! Ya tengo anotado: ${rb.itemsReadback}. ¿Desea agregar algo más o sería todo?`
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
       const reply =
         this.lang === 'en'
           ? 'Hi! I can hear you, what can I get for you?'
           : '¡Hola! Sí le escucho, ¿qué le gustaría ordenar?'
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+
+    // v1.6.22 (#c52fa15a): "solo eso" / "es todo" en carrito vacío pregunta delivery vs pedido nuevo en el idioma activo.
+    if (
+      this.order.lines.length === 0 &&
+      !this.pending &&
+      /^(?:solo\s+eso|solamente(?:\s+eso)?|es\s+todo|eso\s+es\s+todo|that'?s\s+(?:it|all))[.!?]*$/i.test(customerText.trim())
+    ) {
+      toolsExecuted.push('fast:empty_cart_delivery_or_order')
+      const reply =
+        this.lang === 'en'
+          ? 'Are you picking up a delivery order, or would you like to place a new order?'
+          : '¿Viene a recoger una orden de delivery o desea hacer un pedido nuevo?'
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
@@ -2643,6 +2672,44 @@ export class KoreOrderBrain {
       )
     if (bareNumMatch && !this.pending && this.order.lines.length > 0 && !priorAskedQuantity) {
       const rawNum = bareNumMatch[1]
+      const parsedBareNum = NUMBER_WORD_MAP[rawNum.toLowerCase()] ?? Number.parseInt(rawNum, 10)
+      if (
+        this.order.lines.length === 1 &&
+        this.order.lines[0].quantity === 1 &&
+        Number.isFinite(parsedBareNum) &&
+        parsedBareNum >= 2 &&
+        parsedBareNum <= 20 &&
+        (/(?:por\s+favor|please)/i.test(customerText) || /\b(?:box|olla|caja|champurrado|gal[oó]n)\b/i.test(this.order.lines[0].name))
+      ) {
+        const soleLine = this.order.lines[0]
+        const updQty = applyKoreTool(
+          this.order,
+          this.menu,
+          'update_item',
+          { line_id: soleLine.lineId, quantity: parsedBareNum },
+          this.buildToolOpts(customerText)
+        )
+        if (updQty.result.ok) {
+          this.order = updQty.state
+          this.hadCorrectionOrEditInSession = true
+          toolsExecuted.push(`update_item:bare_num_sole_line(${soleLine.lineId}:1->${parsedBareNum})`)
+          const updLine = this.order.lines.find((l) => l.lineId === soleLine.lineId)
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...this.order, lines: updLine ? [updLine] : this.order.lines },
+            { lang: this.lang, includeTotal: false }
+          ).itemsReadback
+          return this.finishTurn(
+            `${this.nextAck(this.lang)}, ${spoken}. ${this.nextTailPrompt()}`,
+            toolsExecuted,
+            false,
+            undefined,
+            true,
+            t0,
+            customerAskedOunces,
+            askedTotal
+          )
+        }
+      }
       toolsExecuted.push(`guard:bare_number_needs_item(${rawNum})`)
       const reply =
         this.lang === 'en'
@@ -3332,10 +3399,18 @@ export class KoreOrderBrain {
       !/\b(?:chorizo|jamon|ham|asada|steak|salchicha|sausage|wiener|mexicana|queso|cheese|machaca|papa|potato)\b/i.test(norm)
     ) {
       const bQty = extractExplicitQuantityNearDish(customerText)
+      const isChangeToBreakfast =
+        /\b(?:change|switch|replace|instead|make\s+it|actually|c[aá]mbi\w*|en\s+vez|en\s+lugar|mejor)\b/i.test(customerText) &&
+        this.order.lines.length > 0
+      const replaceTarget = isChangeToBreakfast
+        ? [...this.order.lines].reverse().find((l) => /\bburrito\b/i.test(l.name)) ||
+          (this.order.lines.length === 1 ? this.order.lines[0] : undefined)
+        : undefined
       this.pending = {
         kind: 'breakfast_burrito',
         rawDishName: 'Breakfast Burrito',
         quantity: bQty,
+        ...(replaceTarget ? { lineId: replaceTarget.lineId } : {}),
         askedAtMs: Date.now(),
       }
       const reply =
@@ -3715,6 +3790,19 @@ export class KoreOrderBrain {
           }
           return this.lang === 'en' ? 'Green or red salsa?' : '¿Salsa verde o salsa roja?'
         }
+        if (msgLower.includes('huevos modifiers')) {
+          this.pending = {
+            kind: 'egg_style',
+            rawDishName: rawItem || 'Huevos Rancheros',
+            quantity: Number(args.quantity ?? 1),
+            modifiers: rescuedPendingMods,
+            notes: typeof args.notes === 'string' ? args.notes : '',
+            askedAtMs: Date.now(),
+          }
+          return this.lang === 'en'
+            ? 'How would you like your eggs: scrambled, over easy, medium well, well done, or no yolk?'
+            : '¿Cómo prefiere sus huevos: revueltos, over easy, término medio, bien cocidos o sin yema?'
+        }
         if (msgLower.includes('tortilla') || msgLower.includes('corn') || msgLower.includes('flour')) {
           const tortillaReply = this.resolveTortillaErrorReply(rawItem, args, customerText)
           if (tortillaReply) return tortillaReply
@@ -3913,6 +4001,19 @@ export class KoreOrderBrain {
         askedAtMs: Date.now(),
       }
       return this.lang === 'en' ? 'Sure, which meat would you like?' : 'Claro, ¿de qué carne le gustaría?'
+    }
+    if (lowMsg.includes('huevos modifiers')) {
+      this.pending = {
+        kind: 'egg_style',
+        rawDishName: rawItem || 'Huevos Rancheros',
+        quantity: Number(args.quantity ?? 1),
+        modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : [],
+        notes: typeof args.notes === 'string' ? args.notes : '',
+        askedAtMs: Date.now(),
+      }
+      return this.lang === 'en'
+        ? 'How would you like your eggs: scrambled, over easy, medium well, well done, or no yolk?'
+        : '¿Cómo prefiere sus huevos: revueltos, over easy, término medio, bien cocidos o sin yema?'
     }
     if (lowMsg.includes('tortilla') || lowMsg.includes('flour') || lowMsg.includes('harina')) {
       const tortillaReply = this.resolveTortillaErrorReply(rawItem, args, customerText)
@@ -5022,8 +5123,10 @@ export class KoreOrderBrain {
         const explicitReplaceAllMods =
           args.replace === true ||
           /\b(?:en\s+vez\s+de|instead\s+of|sin\s+nada|clear\s+all|qu[ií]tale\s+todo)\b/i.test(customerText)
-        if (Array.isArray(args.modifiers) && args.modifiers.length > 0 && !explicitReplaceAllMods) {
-          args.add_modifiers = mergeModifiersUnique(args.add_modifiers, args.modifiers.map(String))
+        if (Array.isArray(args.modifiers) && !explicitReplaceAllMods) {
+          if (args.modifiers.length > 0) {
+            args.add_modifiers = mergeModifiersUnique(args.add_modifiers, args.modifiers.map(String))
+          }
           delete args.modifiers
         }
 
@@ -5262,6 +5365,42 @@ export class KoreOrderBrain {
           resObj = outcome.result as Record<string, unknown>
           errCode = String(resObj.error_code || resObj.error || '')
           errMsg = String(resObj.message || '')
+        }
+      }
+
+      // v1.6.22 (#382e37e8): si add_item falla por Huevos Modifiers o Tortillas pero el cliente YA dijo estilo/tortilla en este turno o historial, auto-reintentar 1x.
+      if (resObj.ok !== true && toolName === 'add_item' && errCode === 'modifier_rules') {
+        const msgLowRetry = errMsg.toLowerCase()
+        if (msgLowRetry.includes('huevos modifiers') || msgLowRetry.includes('tortilla')) {
+          const histText = [
+            customerText,
+            ...(this.pending?.modifiers || []),
+            ...this.history.filter((h) => h.role === 'customer').slice(-6).map((h) => h.text),
+          ].join(' ')
+          const hNorm = normalizeKoreText(histText)
+          const extraRetryMods: string[] = []
+          if (/\b(?:sin\s+yemas?|no\s+yolks?|solo\s+claras?|puras?\s+claras?|egg\s+whites?)\b/i.test(hNorm)) extraRetryMods.push('No Yolk')
+          else if (/\b(?:over\s+easy|tiernit[oa]s?|tiern[oa]s?|yema\s+suave|bland[oa]s?)\b/i.test(hNorm)) extraRetryMods.push('Over Easy')
+          else if (/\b(?:revuelt[oa]s?|scrambled)\b/i.test(hNorm)) extraRetryMods.push('Scrambled')
+          else if (/\b(?:sunny\s+side\s+up|estrellad[oa]s?|sin\s+voltear)\b/i.test(hNorm)) extraRetryMods.push('Sunny Side Up')
+          else if (/\b(?:medium\s+well|termino\s+medio|medio\s+cocid[oa]s?)\b/i.test(hNorm)) extraRetryMods.push('Medium Well')
+          else if (/\b(?:well\s+done|over\s+hard|bien\s+cocid[oa]s?|bien\s+cocinad[oa]s?|bien\s+hech[oa]s?)\b/i.test(hNorm)) extraRetryMods.push('Well Done')
+          if (/\b(?:sin\s+tortillas?|no\s+tortillas?)\b/i.test(hNorm)) extraRetryMods.push('No Tortillas')
+          else if (/\b(?:mitad\s+y\s+mitad|half\s+flour\/corn|half\s+and\s+half)\b/i.test(hNorm)) extraRetryMods.push('Half Flour/Corn')
+          else if (/\b(?:maiz|mais|corn)\b/i.test(hNorm) && !/\b(?:harina|flour)\b/i.test(hNorm)) extraRetryMods.push('Corn Tortilla')
+          else if (/\b(?:harina|flour)\b/i.test(hNorm) && !/\b(?:maiz|mais|corn)\b/i.test(hNorm)) extraRetryMods.push('Flour Tortilla')
+          const curMods = Array.isArray(args.modifiers) ? args.modifiers.map(String) : []
+          const mergedRetry = mergeModifiersUnique(curMods, extraRetryMods)
+          if (mergedRetry.length > curMods.length) {
+            args.modifiers = mergedRetry
+            outcome = applyKoreTool(this.order, this.menu, toolName, args, actionOpts)
+            resObj = outcome.result as Record<string, unknown>
+            errCode = String(resObj.error_code || resObj.error || '')
+            errMsg = String(resObj.message || '')
+            if (resObj.ok === true) {
+              toolsExecuted.push(`add_item:auto_filled_egg_tortilla(${extraRetryMods.join('+')})`)
+            }
+          }
         }
       }
 
@@ -6014,6 +6153,7 @@ export class KoreOrderBrain {
       get lastTurnAddedAtMs() { return self.lastTurnAddedAtMs },
       set lastTurnAddedAtMs(v) { self.lastTurnAddedAtMs = v },
       get lastFailedTurnAtMs() { return self.lastFailedTurnAtMs },
+      get recentPresenceReassuranceAtMs() { return self.recentPresenceReassuranceAtMs },
       get activeSplitOrderIndex() { return self.activeSplitOrderIndex },
       get activeSubOrder() { return self.activeSubOrder },
       get autoDefaultRegular() { return self.autoDefaultRegular },

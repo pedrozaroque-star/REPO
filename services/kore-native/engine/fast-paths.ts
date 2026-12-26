@@ -62,6 +62,7 @@ export interface FastPathsCtx {
   lastTurnAddedLineIds: Set<string>
   lastTurnAddedAtMs: number
   lastFailedTurnAtMs: number
+  recentPresenceReassuranceAtMs?: number
   activeSplitOrderIndex: 1 | 2 | 3 | 4 | null
   activeSubOrder: 1 | 2 | 3 | 4
   autoDefaultRegular: boolean
@@ -322,6 +323,30 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
           ? prevLastLine
           : null)
       const isAdditiveCue = /^(?:y|and|plus)\s+/i.test(norm) || /\b(?:tambien|also)\b/i.test(norm) || ADDITIVE_QTY_CUE_RE.test(norm)
+      const recentReassurance =
+        Boolean(ctx.recentPresenceReassuranceAtMs && Date.now() - ctx.recentPresenceReassuranceAtMs <= 45_000)
+      if (recentReassurance && !isAdditiveCue) {
+        const cleanNotesNorm = stripSplitTag(notes).trim().toLowerCase()
+        const matchingExisting = ctx.order.lines.find(
+          (l) =>
+            (l.subOrder ?? 1) === activeSub &&
+            normalizeKoreText(l.name) === normalizeKoreText(itemName) &&
+            stripSplitTag(l.notes || '').trim().toLowerCase() === cleanNotesNorm
+        )
+        if (matchingExisting) {
+          toolsExecuted.push(`add_item:blocked_reassurance_repeat(${matchingExisting.lineId}:${matchingExisting.name})`)
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: [matchingExisting] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          return {
+            reply:
+              ctx.lang === 'en'
+                ? `I already have ${spoken} on your order — did you want another one, or is that the same one?`
+                : `Ya tengo anotado ${spoken} — ¿desea agregar otro igual o era el mismo?`,
+          }
+        }
+      }
       if (
         candidatePrevLine &&
         cleanMods.length === 0 &&

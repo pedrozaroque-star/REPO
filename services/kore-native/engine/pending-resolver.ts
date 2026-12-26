@@ -832,18 +832,33 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         for (const em of extraEggMods) {
           if (!targetMods.includes(em)) targetMods.push(em)
         }
-        const out = applyKoreTool(
-          ctx.order,
-          ctx.menu,
-          'add_item',
-          { item_name: targetSku, quantity: p.quantity || 1, modifiers: targetMods, notes: targetNotes },
-          ctx.buildToolOpts(`${targetSku} regular`)
-        )
+        const replaceLine = p.lineId ? ctx.order.lines.find((l) => l.lineId === p.lineId) : undefined
+        const out = replaceLine
+          ? applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'update_item',
+              { line_id: replaceLine.lineId, item_name: targetSku, quantity: p.quantity || 1, modifiers: targetMods, notes: targetNotes },
+              ctx.buildToolOpts(`${targetSku} regular`)
+            )
+          : applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'add_item',
+              { item_name: targetSku, quantity: p.quantity || 1, modifiers: targetMods, notes: targetNotes },
+              ctx.buildToolOpts(`${targetSku} regular`)
+            )
         if (out.result.ok) {
           ctx.order = out.state
           ctx.pending = null
-          toolsExecuted.push(`add_item(${p.quantity || 1}x ${targetSku})`)
-          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          toolsExecuted.push(
+            replaceLine
+              ? `update_item:replace_breakfast_burrito(${replaceLine.lineId}->${targetSku})`
+              : `add_item(${p.quantity || 1}x ${targetSku})`
+          )
+          const addedLine = replaceLine
+            ? ctx.order.lines.find((l) => l.lineId === replaceLine.lineId)
+            : ctx.order.lines[ctx.order.lines.length - 1]
           if (addedLine) {
             ctx.lastAddedLineId = addedLine.lineId
             ctx.lastAddedAtMs = Date.now()
@@ -1036,6 +1051,81 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
                     : 'tortillas de harina'
           const prepWord = mod === 'No Tortillas' ? '' : ctx.lang === 'en' ? 'with ' : 'con '
           return { reply: `${ack}, ${prepWord}${label}. ${ctx.nextTailPrompt()}` }
+        }
+        const failMsgLow = String((out.result as Record<string, unknown>).message || '').toLowerCase()
+        if (!p.lineId && failMsgLow.includes('huevos modifiers')) {
+          const carriedMods = mergeModifiersUnique(p.modifiers, [mod])
+          ctx.pending = {
+            kind: 'egg_style',
+            rawDishName: p.rawDishName,
+            quantity: p.quantity || 1,
+            modifiers: carriedMods,
+            notes: p.notes || '',
+            askedAtMs: Date.now(),
+          }
+          toolsExecuted.push(`clarify:egg_style_after_tortilla(${p.rawDishName})`)
+          return {
+            reply:
+              ctx.lang === 'en'
+                ? 'How would you like your eggs: scrambled, over easy, medium well, well done, or no yolk?'
+                : '¿Cómo prefiere sus huevos: revueltos, over easy, término medio, bien cocidos o sin yema?',
+          }
+        }
+      }
+      return null
+    }
+
+    // 0d2) Estilo de cocción de huevo para Huevos Rancheros / desayunos (v1.6.22, #382e37e8) -> 0 ms!
+    if (p.kind === 'egg_style') {
+      const eggNorm = norm
+      const eggMod =
+        /\b(?:sin\s+yemas?|no\s+yolks?|solo\s+claras?|puras?\s+claras?|egg\s+whites?)\b/i.test(eggNorm)
+          ? 'No Yolk'
+          : /\b(?:over\s+easy|tiernit[oa]s?|tiern[oa]s?|yema\s+suave|bland[oa]s?)\b/i.test(eggNorm)
+            ? 'Over Easy'
+            : /\b(?:revuelt[oa]s?|scrambled)\b/i.test(eggNorm)
+              ? 'Scrambled'
+              : /\b(?:sunny\s+side\s+up|estrellad[oa]s?|sin\s+voltear)\b/i.test(eggNorm)
+                ? 'Sunny Side Up'
+                : /\b(?:medium\s+well|t[eé]rmino\s+medio|medio\s+cocid[oa]s?)\b/i.test(eggNorm)
+                  ? 'Medium Well'
+                  : /\b(?:well\s+done|over\s+hard|bien\s+cocid[oa]s?|bien\s+cocinad[oa]s?|bien\s+hech[oa]s?|hard)\b/i.test(eggNorm)
+                    ? 'Well Done'
+                    : null
+      if (eggMod) {
+        const nextMods = mergeModifiersUnique(p.modifiers, [eggMod])
+        const out = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          { item_name: p.rawDishName, quantity: p.quantity || 1, modifiers: nextMods, notes: p.notes || '' },
+          ctx.buildToolOpts(`${p.rawDishName} ${eggMod}`)
+        )
+        if (out.result.ok) {
+          ctx.order = out.state
+          ctx.pending = null
+          toolsExecuted.push(`add_item:egg_style(${p.quantity || 1}x ${p.rawDishName}[${eggMod}])`)
+          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          const spoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+        }
+        const failMsgLow = String((out.result as Record<string, unknown>).message || '').toLowerCase()
+        if (failMsgLow.includes('tortilla')) {
+          ctx.pending = {
+            kind: 'tortilla',
+            rawDishName: p.rawDishName,
+            quantity: p.quantity || 1,
+            modifiers: nextMods,
+            notes: p.notes || '',
+            askedAtMs: Date.now(),
+          }
+          toolsExecuted.push(`clarify:tortilla_after_egg_style(${p.rawDishName})`)
+          return {
+            reply: ctx.lang === 'en' ? 'Corn or flour tortillas?' : '¿Con tortillas de maíz o de harina?',
+          }
         }
       }
       return null

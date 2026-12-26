@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.21'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.22'
 
 export interface KoreOrderBrainSnapshot {
   order: KoreOrderState
@@ -145,6 +145,7 @@ export interface PendingClarification {
     | 'drink_size'
     | 'drink_flavor'
     | 'tortilla'
+    | 'egg_style'
     | 'salsa_color'
     | 'condiment_placement'
     | 'coffee_type_and_condiments'
