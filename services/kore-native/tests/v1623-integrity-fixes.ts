@@ -45,7 +45,7 @@ if (fs.existsSync(envPath)) {
 }
 
 async function main(): Promise<void> {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.23')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(2[3-9]|[3-9]\d)$/)
   console.log('PASS 1 versión 1.6.23')
 
   // 2. B9 DONE_PHRASE_RE + "No. Thank you." (bac5bc09)

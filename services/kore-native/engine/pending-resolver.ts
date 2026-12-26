@@ -51,6 +51,7 @@ import {
   NUMBER_WORD_MAP,
   stripDrinkSizeWords,
 } from './modifier-extractor'
+import { formatDrinkSizeQuestion, formatRegularOrSuperQuestion } from './spoken-formatter'
 import type { KoreLang, PendingClarification } from './types'
 
 export interface PendingResolverCtx {
@@ -278,8 +279,10 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
             askedAtMs: Date.now(),
           }
           return {
-            reply: ctx.lang === 'en' ? 'Medium or Large?' : '¿La prefiere mediana o grande?',
-            clipKey: ctx.lang === 'en' ? 'ask_size_en' : 'ask_size_es',
+            reply: formatDrinkSizeQuestion(flavorHit, p.quantity || 1, ctx.lang),
+            clipKey: (p.quantity || 1) === 1 && (ctx.lang === 'en' || !/\b(?:tamarindos?|refrescos?|caf[eé]s?|iced\s*teas?|tes?|jugos?)\b/i.test(flavorHit))
+              ? (ctx.lang === 'en' ? 'ask_size_en' : 'ask_size_es')
+              : undefined,
           }
         }
       }
@@ -752,16 +755,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
                 askedAtMs: Date.now(),
               }
               return {
-                reply:
-                  ctx.lang === 'en'
-                    ? effectiveQty > 1
-                      ? 'Would you like those Regular or Super?'
-                      : 'Would you like that Regular or Super?'
-                    : effectiveQty > 1
-                      ? /quesadilla|mulita/i.test(baseWithMeat)
-                        ? '¿Las prefiere Regular o Super?'
-                        : '¿Los prefiere Regular o Super?'
-                      : '¿Lo prefiere Regular o Super?',
+                reply: formatRegularOrSuperQuestion(baseWithMeat, effectiveQty, ctx.lang),
                 clipKey:
                   ctx.lang === 'en'
                     ? effectiveQty > 1
@@ -904,8 +898,10 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               askedAtMs: Date.now(),
             }
             return {
-              reply: ctx.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?',
-              clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+              reply: formatRegularOrSuperQuestion(baseName, q, ctx.lang),
+              clipKey: q === 1 && (ctx.lang === 'en' || !/\b(?:quesadillas?|mulitas?|tortas?)\b/i.test(baseName))
+                ? (ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es')
+                : undefined,
             }
           }
         }

@@ -47,6 +47,7 @@ import {
   stripDrinkSizeWords,
   stripRedundantCheeseModifier,
 } from './modifier-extractor'
+import { formatDrinkSizeQuestion, formatRegularOrSuperQuestion } from './spoken-formatter'
 import { stripSplitTag } from './sub-order-state'
 import type { KoreLang, PendingClarification } from './types'
 
@@ -483,8 +484,10 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
           askedAtMs: Date.now(),
         }
         return {
-          reply: ctx.lang === 'en' ? 'Medium or Large?' : '¿La prefiere mediana o grande?',
-          clipKey: ctx.lang === 'en' ? 'ask_size_en' : 'ask_size_es',
+          reply: formatDrinkSizeQuestion(drink.canonical, qty, ctx.lang),
+          clipKey: qty === 1 && (ctx.lang === 'en' || !/\b(?:tamarindos?|refrescos?|caf[eé]s?|iced\s*teas?|tes?|jugos?)\b/i.test(drink.canonical))
+            ? (ctx.lang === 'en' ? 'ask_size_en' : 'ask_size_es')
+            : undefined,
         }
       }
     }
@@ -704,16 +707,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
               askedAtMs: Date.now(),
             }
             return {
-              reply:
-                ctx.lang === 'en'
-                  ? qty > 1
-                    ? 'Would you like those Regular or Super?'
-                    : 'Would you like that Regular or Super?'
-                  : qty > 1
-                    ? /quesadilla|mulita/i.test(baseName)
-                      ? '¿Las prefiere Regular o Super?'
-                      : '¿Los prefiere Regular o Super?'
-                    : '¿Lo prefiere Regular o Super?',
+              reply: formatRegularOrSuperQuestion(baseName, qty, ctx.lang),
               clipKey:
                 ctx.lang === 'en'
                   ? qty > 1

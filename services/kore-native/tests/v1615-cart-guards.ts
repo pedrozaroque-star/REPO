@@ -81,7 +81,7 @@ async function main(): Promise<void> {
   console.log('PASS 3 sin crema qty=2 pide alcance')
 
   // 4. "salsa" -> pide color -> "extra salsa verde" -> SKU cortesía + habla natural
-  seed([{ name: 'Taco Asada' }], 'es')
+  seed([{ name: 'Taco Asada', qty: 2 }], 'es')
   const closing = await brain.processCustomerTurn('Es todo')
   assert.match(closing.replyText, /condimentos.*extra/i)
   const salsa = await brain.processCustomerTurn('salsa')
@@ -95,7 +95,7 @@ async function main(): Promise<void> {
   console.log('PASS 4 extra salsa verde aparte con nombre natural')
 
   // 5. Jalapeño asado -> Cebolla Asada (Cortesía) + habla natural
-  seed([{ name: 'Super Burrito Asada' }], 'en')
+  seed([{ name: 'Super Burrito Asada', qty: 2 }], 'en')
   const closingEn = await brain.processCustomerTurn("That's all")
   assert.match(closingEn.replyText, /condiments.*extra/i)
   const jalapeno = await brain.processCustomerTurn('grilled jalapeño on the side')
@@ -105,7 +105,7 @@ async function main(): Promise<void> {
   console.log('PASS 5 jalapeño asado aparte con nombre natural')
 
   // 6. "Frijoles extra y cebolla asada" -> Frijol de la Olla (Cortesía) $0.00 (NO Beans $2.49)
-  seed([{ name: 'Taco Asada' }], 'es')
+  seed([{ name: 'Taco Asada', qty: 2 }], 'es')
   await brain.processCustomerTurn('Es todo')
   const beans = await brain.processCustomerTurn('Frijoles extra y cebolla asada')
   const beanLine = beans.order.lines.find((l) => l.name === 'Frijol de la Olla (Cortesía)')
@@ -118,14 +118,14 @@ async function main(): Promise<void> {
   console.log('PASS 6 frijoles extra = Frijol de la Olla (Cortesía) $0.00 + nombre natural')
 
   // 7. Pedido pagado explícito ("side of beans") -> Beans ($2.49)
-  seed([{ name: 'Taco Asada' }], 'en')
+  seed([{ name: 'Taco Asada', qty: 2 }], 'en')
   await brain.processCustomerTurn("That's it")
   const paidBeans = await brain.processCustomerTurn('side of beans')
   assert.ok(paidBeans.order.lines.some((l) => l.name === 'Beans' && l.unitPrice > 0))
   console.log('PASS 7 side of beans explícito cobra Beans')
 
   // 8. Extras compuestos (limones + cebolla y cilantro)
-  seed([{ name: 'Taco Asada' }], 'es')
+  seed([{ name: 'Taco Asada', qty: 2 }], 'es')
   await brain.processCustomerTurn('Es todo')
   const comboExtras = await brain.processCustomerTurn('limones y cebolla y cilantro')
   assert.ok(comboExtras.order.lines.some((l) => l.name === 'Limes (Cortesía)'))

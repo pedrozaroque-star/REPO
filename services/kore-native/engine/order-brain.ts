@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.24` (2026-12-26): humanización conversacional (`24.1–24.5`): historial anti-repetición de últimos 3 `acks`/`tails` (elimina monotonía `Muy bien`/`¿Algo más?`), eco acumulado (`"ya van 6 en total"`), concordancia estricta género/número (`formatRegularOrSuperQuestion`/`formatDrinkSizeQuestion` — `#397a07a4`), strip de pre-anuncio `"mediana. ¿Mediana o grande?"` (`#bf8dae35`), `Opción A` inteligente (sin freno en carritos `1` ítem `<$12` y consistente en `confirm_order` del LLM), `canUseFastSendoff` estricto (`<=2 líneas / <=5 piezas / <$25`), idioma `sticky` reforzado, sanitizador de fugas ES/EN pre-TTS y silencio respirable `4s` en `OPEN_FILLER_STARTER_RE` (`S07`).
  * - `v1.6.23` (2026-12-26): integridad post-auditoría 3 días + 47 autos `v1.6.22` (`B1` tacos carne+queso, `B2` `Meat Only` simétrico + `"no arroz, no frijol"`, `B3` guardia universal `anti-lie` por diff real, `B4` cantidades reales/trailing close/`cilantro` en extras, `B5` `driver_pickup` multi-orden + nombres compuestos, `B6` `DONE_PHRASE_RE` + `"No. Thank you."` + compuerta `"flan"` + polaridad opuesta + bloqueo `autoConf` tras error, `B7` anti-eco saludo + `"live person"` handoff + anti-alucinación de clima + bloqueo `clarify:meat` tras extra).
  * - `v1.6.21` (2026-12-24): implementa política oficial de agua/hielo de Drive-Thru vs Dining Room (`#547` / `191d90b4`): `FAST-PATH #5g` directo `$0.00` para `Water Cup (Cortesía)` (agua o agua+hielo), `Ice Cup (Cortesía)` y `Courtesy Water Bottle (Cortesía)` (botellita chica gratis, distinta a `Bottled Water` de venta `$1.19 USD`), guardia anti-mentira de agua, mensaje honesto en `line_not_found` y rescate `Dual-ear` de 3 bloques (`>=0.020 RMS`) post-unmute para cierres cortos como `"Oh, that's it."`.
  * - `v1.6.20` (2026-12-24): deduplica `add_item` del LLM contra `auto_regular` en el mismo turno (`#26474527`), permite `"Oh, gracias."` / `THANKS_ONLY_RE` como cierre tras condimentos (`#8adcad50`), soporta carnes mixtas en `Taco Plate` (`"dos de asada y uno de pollo"`, `#537b7a48`), corrige regex plural en `fulfilledPriorMeatInTurn` (`#391cd7db`), rescata `chuflados/puldados/porados -> champurrados`, `large peanut -> large piña` y `with like cheese -> jack cheese` (`#51fa9f9b`, `#19a3fef1`, `#a50e3a4d`), y amplía candado ES->EN (`miga`/`sopa`/`pastor`/`harina`, `#4cde4d28`, `#f749e76b`).
@@ -151,8 +152,9 @@ import {
 import { type PendingResolverCtx, tryResolvePendingFastImpl } from './pending-resolver'
 import {
   buildConsolidatedConfirmScriptPure,
-  CANONICAL_ACK_TOP_SKU_RE,
   ENGLISH_ACKS,
+  formatDrinkSizeQuestion,
+  formatRegularOrSuperQuestion,
   getPacificBusinessDate,
   getPacificTimeContext,
   matchPrewarmedClipKey,
@@ -351,6 +353,9 @@ export class KoreOrderBrain {
   public pending: PendingClarification | null = null
   public history: TranscriptEntry[] = []
   private ackCounter = 0
+  private recentAcks: string[] = []
+  private recentTails: string[] = []
+  private lastSilentFillerHoldAtMs = 0
   private sessionMeatTierByFamily = new Map<'burrito' | 'quesadilla' | 'mulita', 'regular' | 'super'>()
   private askedDrinkPrompt = false
   private askedDessertPrompt = false
@@ -513,6 +518,9 @@ export class KoreOrderBrain {
     this.pending = null
     this.history = []
     this.ackCounter = 0
+    this.recentAcks = []
+    this.recentTails = []
+    this.lastSilentFillerHoldAtMs = 0
     this.sessionMeatTierByFamily.clear()
     this.askedDrinkPrompt = false
     this.askedDessertPrompt = false
@@ -801,8 +809,15 @@ export class KoreOrderBrain {
     }
     const shortMoreEs = ['¿Algo más?', '¿Qué más le pongo?', '¿Algo más para su orden?'] as const
     const shortMoreEn = ['Anything else?', 'What else?', 'Anything else for you?'] as const
-    const rotIdx = this.ackCounter % 3
-    return this.lang === 'en' ? shortMoreEn[rotIdx] : shortMoreEs[rotIdx]
+    const pool = this.lang === 'en' ? shortMoreEn : shortMoreEs
+    const lastTail = this.recentTails[this.recentTails.length - 1]
+    const picked =
+      pool.find((t, i) => i === this.ackCounter % pool.length && t !== lastTail) ||
+      pool.find((t) => !this.recentTails.includes(t)) ||
+      pool.find((t) => t !== lastTail) ||
+      pool[0]
+    this.recentTails = [...this.recentTails.slice(-2), picked]
+    return picked
   }
 
   private buildMatchedKnowledgeSnippet(customerText: string): string {
@@ -1020,22 +1035,22 @@ export class KoreOrderBrain {
   }
 
   private nextAck(lang: KoreLang): string {
-    const idx = this.ackCounter++
-    return lang === 'en'
-      ? ENGLISH_ACKS[idx % ENGLISH_ACKS.length]
-      : SPANISH_ACKS[idx % SPANISH_ACKS.length]
+    const pool = lang === 'en' ? ENGLISH_ACKS : SPANISH_ACKS
+    const startIdx = this.ackCounter++
+    const lastAck = this.recentAcks[this.recentAcks.length - 1]
+    const candidate = pool[startIdx % pool.length]
+    const picked =
+      candidate !== lastAck
+        ? candidate
+        : pool.find((a) => !this.recentAcks.includes(a)) ||
+          pool.find((a) => a !== lastAck) ||
+          pool[(startIdx + 1) % pool.length]
+    this.recentAcks = [...this.recentAcks.slice(-2), picked]
+    return picked
   }
 
-  /** Acuse canónico para los Top 10 SKUs sencillos (dispara caché 1 ms RAM/NVMe 4× más seguido); rotado en todo lo demás. */
-  private ackForLines(lines: ReadonlyArray<{ name: string; modifiers: unknown[]; notes?: string }>, lang: KoreLang): string {
-    if (
-      lines.length === 1 &&
-      lines[0].modifiers.length === 0 &&
-      !lines[0].notes &&
-      CANONICAL_ACK_TOP_SKU_RE.test(lines[0].name.trim())
-    ) {
-      return lang === 'en' ? 'Got it' : 'Muy bien'
-    }
+  /** v1.6.24 (24.1): siempre rota entre acuses cacheados sin repetir el mismo opener consecutivo (elimina monotonía 36%). */
+  private ackForLines(_lines: ReadonlyArray<{ name: string; modifiers: unknown[]; notes?: string }>, lang: KoreLang): string {
     return this.nextAck(lang)
   }
 
@@ -1112,12 +1127,17 @@ export class KoreOrderBrain {
           this.lang = transcriberLangHint
         }
       }
-    } else if (!this.explicitLangLock && !isIncompleteLangFragment && normWords.length >= 4) {
-      // Fix v1.6.8 (#606): permitir recuperar idioma si el bloqueo previo fue suave y el cliente habla una frase completa en el otro idioma
-      if (spanishFraming && !englishFraming && this.lang === 'en') {
-        this.lang = 'es'
-      } else if (englishFraming && !spanishFraming && this.lang === 'es') {
-        this.lang = 'en'
+    } else if (!this.explicitLangLock && !isIncompleteLangFragment) {
+      // v1.6.24 (24.3): idioma pegajoso — exige >= 5 palabras reales (excluye nombres de platillos mexicanos) antes de voltear
+      const nonDishWords = normWords.filter(
+        (w) => !/^(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|horchata|jamaica|tamarindo|pina|champurrado|chaparrado|flan|cheesecake|super|regular|solo|eso)$/.test(w)
+      )
+      if (nonDishWords.length >= 5) {
+        if (spanishFraming && !englishFraming && this.lang === 'en') {
+          this.lang = 'es'
+        } else if (englishFraming && !spanishFraming && this.lang === 'es') {
+          this.lang = 'en'
+        }
       }
     }
   }
@@ -1458,8 +1478,18 @@ export class KoreOrderBrain {
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
-    // ─── FAST-PATH #1c: Arranque abierto aislado o artículo suelto ("Can I get a", "Y una", "la") ───
-    if (!this.pending && (OPEN_FILLER_STARTER_RE.test(customerText) || STRAY_SINGLE_ARTICLE_RE.test(customerText))) {
+    // ─── FAST-PATH #1c (v1.6.24 S07): espera silenciosa en la 1ª pausa de respiración ("Let me get a...") ───
+    if (!this.pending && OPEN_FILLER_STARTER_RE.test(customerText)) {
+      const nowMs = Date.now()
+      if (nowMs - this.lastSilentFillerHoldAtMs >= 4_000) {
+        this.lastSilentFillerHoldAtMs = nowMs
+        toolsExecuted.push('hold:open_filler_breath')
+        return this.finishTurn('', toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      const reply = this.lang === 'en' ? "Go ahead, I'm listening." : 'Sí, dígame, aquí le escucho.'
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+    if (!this.pending && STRAY_SINGLE_ARTICLE_RE.test(customerText)) {
       const reply = this.lang === 'en' ? "Go ahead, I'm listening." : 'Sí, dígame, aquí le escucho.'
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
@@ -3364,8 +3394,12 @@ export class KoreOrderBrain {
         (l) => !ANY_DRINK_LINE_RE.test(l.name) && !/^desserts?$/i.test(String(l.category || '').trim()) && !/\b(?:flan|cheesecake)\b/i.test(l.name)
       )
       const hasPendingSalsaOnCart = this.order.lines.some((l) => Boolean(l.needsSalsaChoice))
+      const totalPiecesForCond = this.order.lines.reduce((s, l) => s + Math.max(1, l.quantity || 1), 0)
+      const totalsForCond = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() })
+      const isTinySingleItemOrder = this.order.lines.length === 1 && totalPiecesForCond === 1 && totalsForCond.subtotalCents < 1200
       if (
         hasFoodInCartForCond &&
+        !isTinySingleItemOrder &&
         !hasPendingSalsaOnCart &&
         this.order.sessionKind !== 'driver_pickup' &&
         !this.askedCondimentsPrompt &&
@@ -3802,25 +3836,22 @@ export class KoreOrderBrain {
           tierAskCount: prevCount + 1,
           askedAtMs: Date.now(),
         }
-        return this.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?'
+        return formatRegularOrSuperQuestion(rawItem, rescuedPendingQty, this.lang)
       }
 
       case 'clarify_drink_size': {
+        const cleanDrinkName = stripDrinkSizeWords(rawItem)
+        const drinkQty = Number(args.quantity ?? 1)
         this.pending = {
           kind: 'drink_size',
-          rawDishName: stripDrinkSizeWords(rawItem),
-          quantity: Number(args.quantity ?? 1),
+          rawDishName: cleanDrinkName,
+          quantity: drinkQty,
           modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : [],
           notes: typeof args.notes === 'string' ? args.notes : '',
           askedAtMs: Date.now(),
         }
         const askedSmall = /\b(?:peque[ñn][ao]s?|chic[ao]s?|small|sm)\b/i.test(customerText)
-        if (askedSmall) {
-          return this.lang === 'en'
-            ? 'Our smallest size is medium — would you like medium or large?'
-            : 'La más chica que manejamos es mediana — ¿la prefiere mediana o grande?'
-        }
-        return this.lang === 'en' ? 'Medium or Large?' : '¿La prefiere mediana o grande?'
+        return formatDrinkSizeQuestion(cleanDrinkName, drinkQty, this.lang, askedSmall)
       }
 
       case 'clarify_salsa_color':
@@ -4031,7 +4062,7 @@ export class KoreOrderBrain {
           notes: typeof args.notes === 'string' ? args.notes : '',
           askedAtMs: Date.now(),
         }
-        return this.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?'
+        return formatRegularOrSuperQuestion(rawItem, Number(args.quantity ?? 1), this.lang)
       }
     }
     if (
@@ -4039,15 +4070,17 @@ export class KoreOrderBrain {
       ANY_DRINK_LINE_RE.test(rawItem) &&
       !/\b(?:burrito|taco|quesadilla|mulita|torta|sope|nacho|plate|plato)\b/i.test(rawItem)
     ) {
+      const cleanDrinkName = stripDrinkSizeWords(rawItem)
+      const drinkQty = Number(args.quantity ?? 1)
       this.pending = {
         kind: 'drink_size',
-        rawDishName: stripDrinkSizeWords(rawItem),
-        quantity: Number(args.quantity ?? 1),
+        rawDishName: cleanDrinkName,
+        quantity: drinkQty,
         modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : [],
         notes: typeof args.notes === 'string' ? args.notes : '',
         askedAtMs: Date.now(),
       }
-      return this.lang === 'en' ? 'Medium or Large?' : '¿La prefiere mediana o grande?'
+      return formatDrinkSizeQuestion(cleanDrinkName, drinkQty, this.lang)
     }
     if (lowMsg.includes('meat') || lowMsg.includes('carne')) {
       this.pending = {
@@ -5485,11 +5518,37 @@ export class KoreOrderBrain {
           hadSuccessfulMutation = true
           confirmedReadbackReply = advanced.reply
         } else {
-          shouldClose = true
-          closeReason = 'order_confirmed'
-          hadNonRemoveSuccess = true
-          hadSuccessfulMutation = true
-          confirmedReadbackReply = this.buildConsolidatedConfirmScript(askedTotal)
+          const hasFoodLlm = this.order.lines.some(
+            (l) => !ANY_DRINK_LINE_RE.test(l.name) && !/^desserts?$/i.test(String(l.category || '').trim()) && !/\b(?:flan|cheesecake)\b/i.test(l.name)
+          )
+          const totalPcsLlm = this.order.lines.reduce((s, l) => s + Math.max(1, l.quantity || 1), 0)
+          const totalsLlm = computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() })
+          const isTinySingleLlm = this.order.lines.length === 1 && totalPcsLlm === 1 && totalsLlm.subtotalCents < 1200
+          const hasPendSalsaLlm = this.order.lines.some((l) => Boolean(l.needsSalsaChoice))
+          if (
+            hasFoodLlm &&
+            !isTinySingleLlm &&
+            !hasPendSalsaLlm &&
+            this.order.sessionKind !== 'driver_pickup' &&
+            !this.askedCondimentsPrompt &&
+            !awaitingClosingExtra
+          ) {
+            this.order = { ...this.order, status: 'building' }
+            this.askedCondimentsPrompt = true
+            hadNonRemoveSuccess = true
+            hadSuccessfulMutation = true
+            toolsExecuted.push('upsell:close_condiments_1x(llm_confirm)')
+            confirmedReadbackReply =
+              this.lang === 'en'
+                ? 'It already comes with condiments — need anything extra?'
+                : 'Ya lleva sus condimentos, ¿gusta algo extra?'
+          } else {
+            shouldClose = true
+            closeReason = 'order_confirmed'
+            hadNonRemoveSuccess = true
+            hadSuccessfulMutation = true
+            confirmedReadbackReply = this.buildConsolidatedConfirmScript(askedTotal)
+          }
         }
       } else if (toolName === 'cancel_order') {
         shouldClose = true
@@ -5874,8 +5933,21 @@ export class KoreOrderBrain {
             ? ' and all condiments on the side'
             : ' y todos los condimentos aparte'
           : ''
+        const runningTotalNote = (() => {
+          if (readbackLines.length !== 1) return ''
+          const addedLine = readbackLines[0]
+          if (/\(cortes[ií]a\)/i.test(addedLine.name)) return ''
+          const normAddedName = normalizeKoreText(addedLine.name)
+          const totalForSku = this.order.lines
+            .filter((l) => normalizeKoreText(l.name) === normAddedName)
+            .reduce((acc, l) => acc + Math.max(1, l.quantity || 1), 0)
+          if (totalForSku > addedLine.quantity && totalForSku >= 2) {
+            return this.lang === 'en' ? ` (${totalForSku} total)` : ` (ya van ${totalForSku} en total)`
+          }
+          return ''
+        })()
         const ackStr = !autoResolvedRegularPrefix ? this.ackForLines(readbackLines, this.lang) : this.nextAck(this.lang)
-        reply = `${ackStr}, ${combinedSpoken}${condimentsNote}. ${tailPrompt}`
+        reply = `${ackStr}, ${combinedSpoken}${runningTotalNote}${condimentsNote}. ${tailPrompt}`
       } else {
         if (autoResolvedRegularPrefix && rawLlmReply && !new RegExp(autoResolvedRegularPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(rawLlmReply)) {
           reply = `${this.nextAck(this.lang)}, ${autoResolvedRegularPrefix}. ${rawLlmReply}`
@@ -5892,7 +5964,7 @@ export class KoreOrderBrain {
       /(?:¿?\s*lo\s+prefiere\s+regular\s+o\s+super\s*\?|would\s+you\s+like\s+(?:that|those)\s+regular\s+or\s+super\s*\?)\s*$/i.test(reply.trim())
     ) {
       toolsExecuted.push('guard:stripped_contradictory_tier_ack')
-      reply = this.lang === 'en' ? 'Would you like that Regular or Super?' : '¿Lo prefiere Regular o Super?'
+      reply = formatRegularOrSuperQuestion(this.pending.rawDishName || '', this.pending.quantity || 1, this.lang)
     }
 
     // Guardia anti-mentira v1.6.11 (d5166671): JAMÁS permitir que el LLM confirme "one cheese mulita" u otro cambio si order.lines NO cambió o NO tiene queso!

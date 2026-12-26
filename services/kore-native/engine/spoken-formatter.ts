@@ -67,6 +67,70 @@ export const SPANISH_ACKS = ['Muy bien', 'Perfecto', 'Claro', 'Con gusto', 'Anot
 
 export const ENGLISH_ACKS = ['Got it', 'Perfect', 'Sounds good', 'Sure thing'] as const
 
+/** v1.6.24 (B19 / 36 sesiones + #397a07a4): concordancia estricta de género y número para Regular/Super. */
+export function formatRegularOrSuperQuestion(dishName: string, qty: number, lang: KoreLang): string {
+  const plural = qty > 1
+  if (lang === 'en') {
+    return plural ? 'Would you like those Regular or Super?' : 'Would you like that Regular or Super?'
+  }
+  const isFem = /\b(?:quesadillas?|mulitas?|tortas?)\b/i.test(dishName)
+  if (plural) return isFem ? '¿Las prefiere Regular o Super?' : '¿Los prefiere Regular o Super?'
+  return isFem ? '¿La prefiere Regular o Super?' : '¿Lo prefiere Regular o Super?'
+}
+
+/** v1.6.24 (B19 / #397a07a4 "cuatro tamarindos"): concordancia estricta de género y número para tamaño de bebida. */
+export function formatDrinkSizeQuestion(drinkName: string, qty: number, lang: KoreLang, askedSmall = false): string {
+  const plural = qty > 1
+  if (lang === 'en') {
+    if (askedSmall) {
+      return plural
+        ? 'Our smallest size is medium — would you like those medium or large?'
+        : 'Our smallest size is medium — would you like medium or large?'
+    }
+    return plural ? 'Medium or large for those?' : 'Medium or Large?'
+  }
+  const isMasc = /\b(?:tamarindos?|refrescos?|caf[eé]s?|iced\s*teas?|tes?|jugos?)\b/i.test(drinkName)
+  const core = plural
+    ? isMasc
+      ? '¿Los prefiere medianos o grandes?'
+      : '¿Las prefiere medianas o grandes?'
+    : isMasc
+      ? '¿Lo prefiere mediano o grande?'
+      : '¿La prefiere mediana o grande?'
+  if (askedSmall) {
+    return `La más chica que manejamos es mediana — ${core.charAt(0).toLowerCase() + core.slice(1)}`
+  }
+  return core
+}
+
+/** v1.6.24 (24.3 / B20 + #bf8dae35): limpia fugas ES/EN, typos TTS y pre-anuncio redundante "mediana. ¿Mediana o grande?". */
+export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): string {
+  let out = text.replace(/\bsuper\s+burri+to\b/gi, 'super burrito')
+  if (lang === 'es') {
+    out = out
+      .replace(/\bcon\s+On\s+the\s+side\b/gi, 'aparte')
+      .replace(/\bOn\s+the\s+side\b/gi, 'aparte')
+      .replace(/\bWith\s+beans\b/gi, 'con frijoles')
+      .replace(/\bPlain\s+and\s+or\s+anything\b/gi, 'sencillo')
+      .replace(/\band\s+or\s+anything\b/gi, '')
+      // #bf8dae35: quitar "mediana" anunciado antes de preguntar "¿Mediana o grande?"
+      .replace(
+        /((?:un[ao]?|dos|tres|cuatro|\d+)\s+(?:aguas?\s+de\s+)?(?:horchata|jamaica|tamarindo|pi[ñn]a|coca|sprite|fanta|limonada)s?)\s+median[ao]s?([.!,]\s*¿(?:la|lo|las|los|mediana?|medianos?)\s*(?:prefiere\s+)?median)/gi,
+        '$1$2'
+      )
+      .replace(
+        /((?:un[ao]?|dos|tres|cuatro|\d+)\s+(?:aguas?\s+de\s+)?(?:horchata|jamaica|tamarindo|pi[ñn]a|coca|sprite|fanta|limonada)s?)\s+median[ao]s?([.!,]\s*¿?\s*mediana\s+o\s+grande)/gi,
+        '$1$2'
+      )
+  } else {
+    out = out
+      .replace(/\bwithout\s+onion\s+or\s+tomate\b/gi, 'without onion or tomato')
+      .replace(/\btomate\b/gi, 'tomato')
+      .replace(/\bPlain\s+and\s+or\s+anything\b/gi, 'plain')
+  }
+  return out.replace(/\s{2,}/g, ' ').trim()
+}
+
 export function getPacificBusinessDate(now = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Los_Angeles',
@@ -150,6 +214,9 @@ export function sanitizeKoreSpokenReply(
       .replace(/\s*\((?:16|20|22|32|96|128|192)\s*(?:oz\.?|onzas?)\)/gi, '')
       .replace(/\s*(?:16|20|22|32|96|128|192)\s*(?:oz|onzas?)\b/gi, '')
   }
+
+  // v1.6.24 (24.3 / B20 + #bf8dae35): eliminar fugas ES/EN y pre-anuncio redundante "mediana. ¿Mediana o grande?"
+  text = sanitizeSpokenReadbackLeaks(text, lang)
 
   // En español, prohibido decir Ok/Okay/Okey/Oc/Listo/Listos/Sale/Entendido al inicio de frase (trato formal estricto)
   if (lang === 'es') {
@@ -255,15 +322,15 @@ export function buildConsolidatedConfirmScriptPure(params: {
     (order.expectedSubOrders ?? 1) >= 2 ||
     order.lines.some((l) => (l.subOrder ?? 1) >= 2)
   const hasDessertLine = order.lines.some((l) => /\b(?:flan|cheesecake)\b/i.test(l.name))
-  // v1.6.9+ Modo ágil: ampliado a <= 3 líneas / <= 10 piezas limpias (< $50, sin mods/notas/correcciones/splits/postres)
+  // v1.6.24 (24.2 / B18): modo ágil solo <= 2 líneas / <= 5 piezas (< $25); órdenes de 6+ piezas o >= $25 siempre llevan readback!
   const canUseFastSendoff =
     order.sessionKind !== 'driver_pickup' &&
     !addedInThisTurn &&
     !hasDessertLine &&
     order.lines.length >= 1 &&
-    order.lines.length <= 3 &&
-    totalPieces <= 10 &&
-    totalsNow.subtotalCents < 5000 &&
+    order.lines.length <= 2 &&
+    totalPieces <= 5 &&
+    totalsNow.subtotalCents < 2500 &&
     !hasModsOrNotes &&
     !params.hadCorrectionOrEditInSession &&
     !params.hadConfusionOrRepeatInSession &&
