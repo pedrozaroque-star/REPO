@@ -21,7 +21,7 @@ import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
 import type { KoreLang } from './types'
 
 export const DONE_PHRASE_RE =
-  /^(?:(?:y|and|so|si|sí|no|oh|ah|eh|mm|bueno|okay|ok|okey|yeah|yep|nope|uh)\s*,?\s*)*(?:ya\s+es\s+todo|ya\s+est[aá]\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|ser[aá]\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|(?:ya\s+)?solo\s+eso(?:\s*,?\s*est[aá]\s+bien)?|solamente(?:\s*,?\s*(?:eso\s+)?est[aá]\s+bien|\s+eso)?|nada\s+m[aá]s|ya\s*,?\s*no\s*m[aá]s|nom[aá]s|es\s+completo|that'?s\s+(?:it|all|everything)|that\s+is\s+(?:it|all|everything)|it'?s\s+all|that(?:'ll|\s+will|\s+would|\s+should|'?s\s+going\s+to|\s+is\s+going\s+to)\s+be\s+(?:it|all|everything)|that'?ll\s+do|we'?re\s+good|i'?m\s+good|all\s+good|as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+est[aá]\s+bien|todo\s+es\s+todo|nothing\s+else|all\s+set)(?:\s*,?\s*(?:se[ñn]orita|se[ñn]or|amigo|amiga|joven|mami|miss|ma'?am|gracias|muchas\s+gracias|por\s+favor|please|thank\s+you|thanks|¿?cu[aá]nto\s+(?:es|ser[ií]a|va\s+a\s+(?:ser|salir)|me\s+sale|me\s+cuesta|cuesta|viene\s+siendo)(?:\s+(?:mi|el)\s+total)?|¿?cu[aá]l\s+es\s+el\s+total|what'?s\s+my\s+total|how\s+much(?:\s+(?:is|will|would)\s+(?:it|that|my\s+order|everything)(?:\s+be)?)?))*[.!?]*$/i
+  /^(?:(?:y|and|so|si|sí|no|oh|ah|eh|mm|bueno|okay|ok|okey|yeah|yep|nope|uh)\s*,?\s*)*(?:ya\s+es\s+todo|ya\s+est[aá]\s+todo|es\s+todo|eso\s+es\s+todo|es\s+solamente|ser[ií]a\s+todo|ser[aá]\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|(?:ya\s+)?solo\s+eso(?:\s*,?\s*est[aá]\s+bien)?|solamente(?:\s*,?\s*(?:eso\s+)?est[aá]\s+bien|\s+eso)?|nada\s+m[aá]s|(?:ya\s*,?\s*)?no\s+m[aá]s|nom[aá]s|es\s+completo|that'?s\s+(?:it|all|everything)|that\s+is\s+(?:it|all|everything)|it'?s\s+all|that(?:'ll|\s+will|\s+would|\s+should|'?s\s+going\s+to|\s+is\s+going\s+to)\s+be\s+(?:it|all|everything)|that(?:'ll|\s+will)\s+do|we'?re\s+good|i'?m\s+good|all\s+good|as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+est[aá]\s+bien|todo\s+es\s+todo|nothing\s+else|all\s+set)(?:\s*,?\s*(?:se[ñn]orita|se[ñn]or|amigo|amiga|joven|mami|la\s+jefa|jefa|jefe|miss|ma'?am|gracias|muchas\s+gracias|por\s+favor|please|thank\s+you|thanks|¿?cu[aá]nto\s+(?:es|ser[ií]a|va\s+a\s+(?:ser|salir)|me\s+sale|me\s+cuesta|cuesta|viene\s+siendo)(?:\s+(?:mi|el)\s+total)?|¿?cu[aá]l\s+es\s+el\s+total|what'?s\s+my\s+total|how\s+much(?:\s+(?:is|will|would)\s+(?:it|that|my\s+order|everything)(?:\s+be)?)?))*[.!?]*$/i
 
 /**
  * Fix Orden #883 (v1.5.5): Muletillas puras de pausa/pensamiento ("Oh", "Ah", "Eh", "Uh", "Um", "Hmm", "Mmm", "Este", "Pues", "A ver").
@@ -37,7 +37,7 @@ export const BARE_NUMBER_ONLY_RE =
   /^(?:(?:y|and|eh|ah|uh|um|mm)\s*,?\s*)*(\d{1,2}|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s*,?\s*(?:por\s+favor|please|gracias|thanks|m[aá]s|more))?[.!?]*$/i
 
 export const BARE_NO_DRINK_REPLY_RE =
-  /^(?:(?:no|nope|nah|nel|nop)(?:\s*,?\s*(?:gracias|muchas\s+gracias|thanks|thank\s+you|por\s+ahora|ahorita\s+no|right\s+now|de\s+tomar\s+no|nada\s+de\s+tomar|nothing\s+to\s+drink|no\s+drinks?))*|(?:nada\s+de\s+tomar|de\s+tomar\s+nada|nothing\s+to\s+drink|no\s+drinks?|(?:no\s*,?\s*)?(?:as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|we'?re\s+good|i'?m\s+good|all\s+good|that'?ll\s+do))(?:\s*,?\s*(?:gracias|muchas\s+gracias|thanks|thank\s+you|as[ií]))*)[.!?]*$/i
+  /^(?:(?:no|nope|nah|nel|nop)(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|por\s+ahora|ahorita\s+no|right\s+now|de\s+tomar\s+no|nada\s+de\s+tomar|nothing\s+to\s+drink|no\s+drinks?))*|(?:nada\s+de\s+tomar|de\s+tomar\s+nada|nothing\s+to\s+drink|no\s+drinks?|(?:no[.,\s]*)?(?:as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|we'?re\s+good|i'?m\s+good|all\s+good|that(?:'ll|\s+will)\s+do))(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|as[ií]))*)[.!?]*$/i
 
 export function formatUnavailableMeatLabel(raw: string): string {
   const cleaned = raw.trim().toLowerCase()
@@ -78,11 +78,11 @@ export const STRAY_SINGLE_ARTICLE_RE =
 export const DRIVER_NAME_STOPWORDS_RE =
   /^(?:uber|uber\s*eats|eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar|delivery|pickup|pick\s*up|order|orden|go\s+forward|window|ventana|drive\s*thru|yes|yeah|yep|no|nope|ok|okay|okey|thanks|thank\s+you|gracias|hello|hola|hi|please|por\s+favor|wait|moment|minute|minuto|un\s+momento|tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|champurrados?|horchatas?|jamaicas?|cokes?|cocas?|coffee|caf[eé]|water|agua|me|my|the|here|now|today|for|para|t[aá]\s+bien|est[aá]\s+bien|as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|all\s+good|i'?m\s+good|we'?re\s+good|that'?ll\s+do|correcto|correcta)$/i
 
-export function extractDriverOrderFromText(
-  text: string,
+function extractSingleDriverOrderFromSegment(
+  rawSegment: string,
   allowBareName: boolean
 ): { customer_name?: string; order_code?: string } | null {
-  const raw = String(text || '').trim()
+  const raw = String(rawSegment || '').trim()
   if (!raw) return null
   const nameAtom = "[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*"
   const nameSpan = `(?:${nameAtom}(?:\\s+(?:and|y|&)\\s+${nameAtom}|\\s+${nameAtom}){0,2})`
@@ -94,6 +94,7 @@ export function extractDriverOrderFromText(
     ? nameMatch[1]
         .replace(/[.,!?]+$/, '')
         .replace(/\s+(?:and|y|&|please|por\s+favor|thanks|gracias)$/i, '')
+        .replace(/\s+(?:one|another|second|otra|otro)$/i, '')
         .trim()
     : ''
   const validExplicitName =
@@ -116,13 +117,56 @@ export function extractDriverOrderFromText(
   if (/^[A-Z0-9]{3,8}$/i.test(stripped) && /\d/.test(stripped)) {
     return { order_code: stripped.toUpperCase() }
   }
-  if (/^[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*){0,2}$/.test(stripped)) {
+  if (/^[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*(?:\s+(?:and|y|&)\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*|\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*){0,2}$/.test(stripped)) {
     const words = stripped.split(/\s+/)
-    if (words.every((w) => DRIVER_NAME_STOPWORDS_RE.test(w))) return null
-    const formatted = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+    const contentWords = words.filter((w) => !/^(?:and|y|&)$/i.test(w))
+    if (contentWords.length === 0 || contentWords.every((w) => DRIVER_NAME_STOPWORDS_RE.test(w))) return null
+    const formatted = words
+      .map((w) => (/^(?:and|y|&)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+      .join(' ')
     return { customer_name: formatted }
   }
   return null
+}
+
+/**
+ * v1.6.23 (B5): extrae una o MÚLTIPLES órdenes de delivery en el mismo turno
+ * (ej. "One for Samira K. and one for Denny's P.") preservando nombres compuestos ("Joe and Alex").
+ */
+export function extractDriverOrdersFromText(
+  text: string,
+  allowBareName: boolean
+): Array<{ customer_name?: string; order_code?: string }> {
+  const raw = String(text || '').trim()
+  if (!raw) return []
+  const multiSplitRe =
+    /(?:[,;.]?\s+\b(?:and|y)\s+(?:(?:one|another|a\s+second|the\s+second|otra|un[ao]\s+segund[ao]|also|tambi[eé]n)\s+)?(?=(?:for|para|code|c[oó]digo|order\s*(?:number|#|id)?|orden\s*(?:n[uú]mero|#)?)\b)|[,;.]\s+(?=(?:one\s+for|another\s+for|for|para|otra\s+para|code|c[oó]digo)\b))/i
+  const parts = raw
+    .split(multiSplitRe)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  const results: Array<{ customer_name?: string; order_code?: string }> = []
+  const seenKeys = new Set<string>()
+  for (const part of parts.length > 1 ? parts : [raw]) {
+    const hit = extractSingleDriverOrderFromSegment(part, parts.length === 1 ? allowBareName : false)
+    if (!hit) continue
+    const key = `${(hit.customer_name || '').toLowerCase()}|${(hit.order_code || '').toUpperCase()}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    results.push(hit)
+  }
+  if (results.length === 0 && parts.length > 1) {
+    const single = extractSingleDriverOrderFromSegment(raw, allowBareName)
+    if (single) results.push(single)
+  }
+  return results
+}
+
+export function extractDriverOrderFromText(
+  text: string,
+  allowBareName: boolean
+): { customer_name?: string; order_code?: string } | null {
+  return extractDriverOrdersFromText(text, allowBareName)[0] ?? null
 }
 
 export const PLURAL_MENU_NOUNS_PATTERN =
@@ -150,7 +194,7 @@ export const ISOLATED_BORRADO_RE =
 
 /** Solicitud explícita del cliente de hablar con una persona / cajera real. */
 export const HUMAN_CASHIER_REQUEST_RE =
-  /\b(?:hablar\s+con\s+(?:la\s+|el\s+|una?\s+)?(?:persona|humano|cajer[ao]|alguien\s+real)|(?:una\s+)?persona(?:\s+real)?(?:\s*,?\s*por\s+favor)?\s*,?\s*para\s+hablar|con\s+(?:una\s+)?persona(?:\s+real)?(?:\s*,?\s*por\s+favor)?|agente\s+humano|p[aá]sa(?:me)?\s+(?:con\s+)?(?:la\s+|el\s+|una?\s+)?(?:cajer[ao]|persona)|quiero\s+(?:a\s+)?(?:la\s+|el\s+|una?\s+)?(?:cajer[ao]|persona\s+real)|speak\s+(?:to|with)\s+(?:a\s+|the\s+)?(?:real\s+person|person|human|cashier|someone)|talk\s+to\s+(?:a\s+|the\s+)?(?:real\s+person|person|human|cashier|someone)|get\s+(?:me\s+)?(?:a\s+|the\s+)?(?:real\s+person|person|human|cashier)|real\s+person\s+please|a\s+person\s+please|cashier\s+please)\b/i
+  /\b(?:hablar\s+con\s+(?:la\s+|el\s+|una?\s+)?(?:persona(?:\s+en\s+vivo|\s+de\s+verdad|\s+real)?|humano|cajer[ao]|alguien\s+real)|(?:una\s+)?persona(?:\s+real|\s+en\s+vivo|\s+de\s+verdad)?(?:\s*,?\s*por\s+favor)?\s*,?\s*para\s+hablar|con\s+(?:una\s+)?persona(?:\s+real|\s+en\s+vivo|\s+de\s+verdad)?(?:\s*,?\s*por\s+favor)?|agente\s+humano|p[aá]sa(?:me)?\s+(?:con\s+)?(?:la\s+|el\s+|una?\s+)?(?:cajer[ao]|persona(?:\s+en\s+vivo|\s+real)?)|quiero\s+(?:a\s+)?(?:la\s+|el\s+|una?\s+)?(?:cajer[ao]|persona(?:\s+en\s+vivo|\s+real))|put\s+me\s+(?:through\s+to\s+|with\s+|on\s+)?(?:a\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier)|(?:have|need|want|is\s+there|give\s+me|get\s+(?:me\s+)?)\s*(?:a\s+|the\s+)?(?:live\s+person|real\s+person)|speak\s+(?:to|with)\s+(?:a\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|someone)|talk\s+to\s+(?:a\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|someone)|get\s+(?:me\s+)?(?:a\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier)|(?:live|real)\s+person(?:\s+please)?|a\s+person\s+please|cashier\s+please)\b/i
 
 /** Contenedores de bebida caliente para llevar (Orden #764: "galón de champurrado" -> Champurrado To-Go Box 96oz). */
 export const BULK_CONTAINER_RE = /\b(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|ollas?|termo|jug)\b/i
@@ -360,7 +404,52 @@ export const CUSTOMER_QUESTION_RE =
 
 /** Señal explícita de "Meat Only Burrito" ("only the meat", "just meat", "pura carne", "solo con carne", "más con carne", #34 Toast #1312, #580). */
 export const MEAT_ONLY_BURRITO_CUE_RE =
-  /\b(?:(?:only|just|all|solo|solamente|pur[oa]|nom[aá]s|no\s+m[aá]s|nada\s+m[aá]s)\s+(?:con\s+)?(?:the\s+|la\s+)?(?:meat|carne|pollo|chicken|asada|pastor|carnitas|cabeza|lengua|buche|chorizo)|(?<!\b(?:uno|una|dos|tres|cuatro|cinco|\d+|otro|otra|un\s+poco|con|tacos?|burritos?|tortas?|sopes?|mulitas?|quesadillas?)\s+)m[aá]s\s+con\s+(?:la\s+)?(?:carne|meat)|meat\s+only)\b/i
+  /\b(?:(?:only|just|all|solo|solamente|pur[oa]|nom[aá]s|no\s+m[aá]s|nada\s+m[aá]s)\s+(?:con\s+)?(?:the\s+|la\s+)?(?:meat|carne|pollo|chicken|asada|pastor|carnitas|cabeza|lengua|buche|chorizo)(?!\s+(?:y|and|con|with)\s+(?:queso|cheese|frijol(?:es)?|beans?|arroz|rice))|(?<!\b(?:uno|una|dos|tres|cuatro|cinco|\d+|otro|otra|un\s+poco|con|tacos?|burritos?|tortas?|sopes?|mulitas?|quesadillas?)\s+)m[aá]s\s+con\s+(?:la\s+)?(?:carne|meat)(?!\s+(?:y|and|con|with)\s+(?:queso|cheese|frijol(?:es)?|beans?|arroz|rice))|meat\s+only)\b/i
+
+/** v1.6.23 (B2 / S03 #3bf88727): en burritos con carne, quitar AMBOS arroz y frijol se cobra como Meat Only (+$1.20 Super / +$2.00 Regular). */
+export const NO_RICE_NO_BEANS_BURRITO_CUE_RE =
+  /(?:\b(?:no|sin|without)\s+(?:arroz|rice)[\s,;]+(?:y\s+|and\s+|ni\s+|or\s+)?(?:no\s+|sin\s+|without\s+)?(?:frijol(?:es)?|beans?)\b|\b(?:no|sin|without)\s+(?:frijol(?:es)?|beans?)[\s,;]+(?:y\s+|and\s+|ni\s+|or\s+)?(?:no\s+|sin\s+|without\s+)?(?:arroz|rice)\b)/i
+
+/** v1.6.23 (B6 / S06 #c52fa15a): detecta contradicción literal en el reply (ej. "con guacamole aparte sin guacamole"). */
+export function detectContradictoryModifierPolarity(reply: string): { es: string; en: string } | null {
+  const n = normalizeKoreText(reply)
+  const items: Array<{ re: RegExp; es: string; en: string }> = [
+    { re: /\b(?:guacamole|guac|aguacate)\b/i, es: 'guacamole', en: 'guacamole' },
+    { re: /\b(?:sour\s*cream|crema)\b/i, es: 'crema', en: 'sour cream' },
+    { re: /\b(?:onions?|cebolla)\b/i, es: 'cebolla', en: 'onions' },
+    { re: /\b(?:cilantro)\b/i, es: 'cilantro', en: 'cilantro' },
+    { re: /\b(?:cheese|queso)\b/i, es: 'queso', en: 'cheese' },
+  ]
+  for (const it of items) {
+    const src = it.re.source
+    const sideThenNo = new RegExp(`(?:con|with)?\\s*${src}\\s+(?:aparte|al\\s+lado|on\\s+the\\s+side)[^.?!]{0,18}\\b(?:sin|no|without)\\s+${src}`, 'i')
+    const noThenSide = new RegExp(`\\b(?:sin|no|without)\\s+${src}[^.?!]{0,18}(?:con|with)?\\s*${src}\\s+(?:aparte|al\\s+lado|on\\s+the\\s+side)`, 'i')
+    if (sideThenNo.test(n) || noThenSide.test(n)) {
+      return { es: it.es, en: it.en }
+    }
+  }
+  return null
+}
+
+/** v1.6.23 (B7 / #da14ee21, #67478ff6): descarta eco acústico del propio saludo greeting_v2. */
+export function isGreetingEchoTranscript(transcript: string, lastAssistantPrompt: string, elapsedSincePromptMs: number): boolean {
+  if (elapsedSincePromptMs < 0 || elapsedSincePromptMs > 8_500) return false
+  const promptNorm = normalizeKoreText(lastAssistantPrompt)
+  if (!promptNorm.includes('bienvenido a tacos gavilan')) return false
+  const trNorm = normalizeKoreText(transcript)
+  if (!trNorm || trNorm.length < 14) return false
+  if (trNorm.includes('bienvenido a tacos gavilan') && /(?:what can i get|como le puedo|started for you)/.test(trNorm)) {
+    return true
+  }
+  const promptTokens = new Set(promptNorm.split(/\s+/).filter((t) => t.length >= 2))
+  const trTokens = trNorm.split(/\s+/).filter((t) => t.length >= 2)
+  if (trTokens.length < 4) return false
+  let overlap = 0
+  for (const tok of trTokens) {
+    if (promptTokens.has(tok)) overlap++
+  }
+  return overlap / trTokens.length >= 0.72 && (trNorm.includes('tacos gavilan') || trNorm.includes('started for you'))
+}
 
 /** Introducción de recapitulación de carrito existente ("O sea, un burrito... y dos tacos... y dos champurrados", #27 Toast #1207). */
 export const RECAP_TURN_INTRO_RE =

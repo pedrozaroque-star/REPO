@@ -6670,7 +6670,7 @@ function extractPromotableCondimentsFromNotes(
     /\bMITAD\s+[A-ZÁÉÍÓÚÑ]+\s*\/\s*MITAD\b/i.test(rawNotes) ||
     /\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/i.test(rawNotes) ||
     /\bHuevo\s+aparte/i.test(rawNotes) ||
-    /\b(?:Solo\s+jalape[nñ]os\s+asados|Solo\s+cebolla\s+asada|Jalape[nñ]o\s+asado\s+separado)/i.test(rawNotes) ||
+    /\b(?:Solo\s+jalape[nñ]os\s+asados|Solo\s+cebolla\s+asada|Solo\s+cilantro|Solo\s+cebolla\b|Jalape[nñ]o\s+asado\s+separado)/i.test(rawNotes) ||
     /^Caf[eé]\s+de\s+Olla$/i.test(rawNotes.trim()) ||
     /\b\d+x\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]+/i.test(rawNotes)
   ) {

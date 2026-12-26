@@ -28,7 +28,7 @@
 
 import { EventEmitter } from 'node:events'
 import { AudioTranscriptionConfigMode, GoogleGenAI, Modality, type Session } from '@google/genai'
-import { BARE_NO_DRINK_REPLY_RE, DONE_PHRASE_RE, THANKS_ONLY_RE } from './asr-normalizer'
+import { BARE_NO_DRINK_REPLY_RE, DONE_PHRASE_RE, isGreetingEchoTranscript, THANKS_ONLY_RE } from './asr-normalizer'
 import type { KoreLang } from './types'
 
 const NON_SPEECH_TAG_RE =
@@ -349,6 +349,7 @@ export class KoreNativeTranscriber extends EventEmitter {
   private rescueInFlight = false
   private rescueAbort: AbortController | null = null
   private lastAssistantPrompt = ''
+  private lastAssistantPromptAtMs = 0
   private speechOpen = false
   private flushScheduled = false
 
@@ -373,7 +374,9 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   /** Registra la última pregunta/frase hablada por Kora para dar contexto sin inventar palabras al Oído Dual. */
   public setLastAssistantPrompt(text: string): void {
-    this.lastAssistantPrompt = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 140)
+    const cleaned = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 140)
+    this.lastAssistantPrompt = cleaned
+    this.lastAssistantPromptAtMs = cleaned ? Date.now() : 0
   }
 
   /**
@@ -1024,6 +1027,13 @@ export class KoreNativeTranscriber extends EventEmitter {
    */
   private handleFinalWithSemanticCoalesce(text: string, lang: KoreLang | null): void {
     const now = Date.now()
+    if (
+      this.lastAssistantPrompt &&
+      isGreetingEchoTranscript(text, this.lastAssistantPrompt, now - this.lastAssistantPromptAtMs)
+    ) {
+      this.opts.onLog?.(`[Transcriber] Dropped greeting echo transcript: "${text}"`)
+      return
+    }
     const prev = this.pendingCoalescedFinal
     if (this.coalesceTimer) {
       clearTimeout(this.coalesceTimer)

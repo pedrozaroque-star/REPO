@@ -1676,6 +1676,7 @@ export class KoreLaneRunner {
     const greetUttId = this.nextUtteranceId('greet')
     this.markSpeakingStarted(greetUttId)
     const greetingText = 'Bienvenido a Tacos Gavilan. What can I get started for you?'
+    this.transcriber?.setLastAssistantPrompt(greetingText)
     this.brain.history.push({
       id: `k-greet-${Date.now()}`,
       role: 'kore',
