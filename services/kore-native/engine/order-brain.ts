@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.28` (2026-12-26, emergencia `#b79b361d` `5:58 PM`): amplía `HUMAN_CASHIER_REQUEST_RE` (`representative`, `somebody`, `manager`, `supervisor`, `employee`, `team member`, `gerente`, `representante`, `alguien`), fast-path `0 ms` para `"no cheese or cream"`/`"no sour cream"` en tacos regulares (ya van solos), limpia notas huérfanas (`"or cream"`), evita estampar `"On the side"` huérfano sobre tacos cuando piden arroz/frijol, baja auto-handoff por confusión consecutiva de `3 -> 2` y transfiere de inmediato ante frustración repetida (`"no, no, no"` tras error previo).
  * - `v1.6.27` (2026-12-26): omite readback redundante en órdenes de `1` línea recién leídas textualmente en el turno previo (`#88b4ba99` `"burrito doble frijol sin arroz"`), acepta `"No, no, ya no. Gracias."` en `BARE_NO_DRINK_REPLY_RE` (`#a51fd138`) y sube `MICRO_ACK_DELAY_MS` de `900 ms` a `1,600 ms`.
  * - `v1.6.26` (2026-12-26): colapso de tartamudeos (`"dos órdenes de dos órdenes de dos platos"` `#060b3d5f`, `"Can I Can I"` `#05286c8b`), guardia `"en ese plato"`/`"on that plate"` contra `add_item` fantasma (`#060b3d5f`), no auto-agregar `1x Regular` cuando reformulan la misma carne/familia en `pending='tier'` (`#05286c8b`), `guacamole_added` en `ANTI_LIE` (`#05286c8b`), limpieza genérica `ni <ingrediente>` (`#060b3d5f`) y cierres repetidos (`"Es todo. Es todo."` `#4e6abf23`).
  * - `v1.6.25` (2026-12-26): regla directa Carlos (tacos `1..15` + `0..2` bebidas individuales saltan readback), fix `ANTI_LIE` cuando termina en `?` + traits `cilantro_y_cebolla`/`super_burrito` (`#032beb6c`, `#02dc0240`), corte de bucle `pending='tier'` (`tierAskCount >= 2` -> Regular, `#362ef317`) + preservación `Half <Meat>` en burrito mixto (`#032beb6c`), muletilla inicial en `BARE_NO_DRINK_REPLY_RE` (`"Ah, no."` `#02dc0240`), fast-path `AI_IDENTITY_QUESTION_RE` (`#f6ead452`), limpieza `con ni salsa` (`#b42c46ce`), bloqueo de reversión `confirmed -> abandoned` por comentario AI (`#e05d70bf`), `micro_ack` RAM `900 ms` y script solo-lectura `reconcile-kore-toast.ts`.
@@ -1552,6 +1553,54 @@ export class KoreOrderBrain {
               ? "I'm the virtual assistant for Tacos Gavilan. What can I get started for you?"
               : 'Soy el asistente virtual de Tacos Gavilan. ¿En qué le puedo ayudar hoy?'
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+
+    // ─── FAST-PATH #1e3 (v1.6.28 #b79b361d): "No cheese or cream" / "No sour cream" en tacos regulares (jamás crear nota rota "or cream") ───
+    if (
+      !this.pending &&
+      this.order.lines.length > 0 &&
+      /^(?:(?:no[,.\s]+)*(?:no|sin|without)\s+)+(?:(?:cheese|queso|sour\s*cream|cream|crema)(?:\s*(?:,|or|and|y|ni|o)\s*(?:no\s+|sin\s+)?(?:cheese|queso|sour\s*cream|cream|crema))*)(?:\s*,?\s*(?:please|por\s+favor|thanks|gracias))*[.!?]*$/i.test(
+        customerText.trim()
+      )
+    ) {
+      const lastFoodLine = [...this.order.lines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name))
+      const isPlainRegularTaco =
+        Boolean(lastFoodLine) &&
+        /^taco\b/i.test(lastFoodLine!.name.trim()) &&
+        !/^taco\s+plate\b/i.test(lastFoodLine!.name.trim()) &&
+        !lastFoodLine!.modifiers.some((m) => /\b(?:cheese|queso|sour\s*cream|crema)\b/i.test(m.name) && !/^no\b/i.test(m.name.trim()))
+      if (isPlainRegularTaco) {
+        toolsExecuted.push('fast:taco_no_cheese_or_cream_default')
+        const reply =
+          this.lang === 'en'
+            ? "No problem, regular tacos don't come with cheese or sour cream — just meat and tortilla. Anything else?"
+            : 'Claro, los tacos regulares de por sí no llevan queso ni crema, solo carne y tortilla. ¿Algo más?'
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+    }
+
+    // ─── FAST-PATH #1e4 (v1.6.28 #b79b361d): frustración repetida ("no, no, no") tras un error previo -> handoff inmediato ───
+    if (
+      this.sessionErrorOrCorrectionCount >= 1 &&
+      /\b(?:no[\s,.]+no[\s,.]+no|ya\s+me\s+hart[eé]|put\s+a\s+person)\b/i.test(customerText)
+    ) {
+      toolsExecuted.push('handoff:customer_frustration')
+      const reply =
+        this.lang === 'en'
+          ? 'One quick second, a team member will be right with you.'
+          : 'Permítame un segundito, enseguida le atiende mi compañera.'
+      return this.finishTurn(
+        reply,
+        toolsExecuted,
+        false,
+        undefined,
+        true,
+        t0,
+        customerAskedOunces,
+        askedTotal,
+        this.lang === 'en' ? 'handoff_en' : 'handoff_es',
+        { shouldHandoffToCashier: true, handoffReason: 'customer_frustration' }
+      )
     }
 
     // ─── FAST-PATH #1f (v1.5.5, Órdenes #924 y #901):
@@ -4349,7 +4398,7 @@ export class KoreOrderBrain {
     if (lastErrMsg) {
       this.params.onLog?.(`[Brain] LLM error/timeout: ${lastErrMsg}`)
       this.consecutiveFailureTurns += 1
-      if (this.consecutiveFailureTurns >= 3) {
+      if (this.consecutiveFailureTurns >= 2) {
         toolsExecuted.push('handoff:consecutive_llm_error')
         return {
           reply:
@@ -4718,7 +4767,10 @@ export class KoreOrderBrain {
                 : ''
         args.line_id = targetLine.lineId
         const hasAnyModArg = (Array.isArray(args.add_modifiers) && args.add_modifiers.length > 0) || (Array.isArray(args.modifiers) && args.modifiers.length > 0)
-        if (placementNote && !args.notes && (placementNote !== 'Inside' || hasAnyModArg)) args.notes = placementNote
+        // v1.6.28 (#b79b361d): jamás estampar "On the side" huérfano sobre tacos cuando piden arroz/frijol aparte
+        if (placementNote && !args.notes && (hasAnyModArg || (placementNote !== 'Inside' && placementNote !== 'On the side'))) {
+          args.notes = placementNote
+        }
         toolsExecuted.push(`update_item:rescued_target_line(${targetLine.lineId})`)
       }
 
@@ -5607,6 +5659,11 @@ export class KoreOrderBrain {
         }
       }
 
+      if (typeof args.notes === 'string' && /^\s*(?:or|and|y|o|ni)\s+(?:cream|crema|cheese|queso|salsa|tomate|cebolla|cilantro)\s*$/i.test(args.notes)) {
+        toolsExecuted.push('guard:dropped_orphan_note')
+        delete args.notes
+      }
+
       this.order = outcome.state
       toolsExecuted.push(`${toolName}:${resObj.ok === true ? 'ok' : errCode || 'err'}`)
 
@@ -6350,7 +6407,7 @@ export class KoreOrderBrain {
       this.consecutiveFailureTurns = 0
     } else if (isUnrecoveredConfusion) {
       this.consecutiveFailureTurns += 1
-      if (this.consecutiveFailureTurns >= 3) {
+      if (this.consecutiveFailureTurns >= 2) {
         toolsExecuted.push('handoff:consecutive_confusion')
         return {
           reply:

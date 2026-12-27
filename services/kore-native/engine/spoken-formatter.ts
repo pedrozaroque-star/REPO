@@ -160,6 +160,8 @@ export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): strin
       .replace(/\bwithout\s+onion\s+or\s+tomate\b/gi, 'without onion or tomato')
       .replace(/\btomate\b/gi, 'tomato')
       .replace(/\bPlain\s+and\s+or\s+anything\b/gi, 'plain')
+      // v1.6.28 (#b79b361d): jamás leer notas huérfanas como "with or cream"
+      .replace(/\s+\b(?:with|con)\s+(?:or|and)\s+(?:sour\s+)?(?:cream|cheese|salsa|guac(?:amole)?)\b/gi, '')
   }
   return out.replace(/\s{2,}/g, ' ').trim()
 }

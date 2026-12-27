@@ -78,7 +78,7 @@ const SILENCE_NUDGE_MS = 15_000
 const SILENCE_NUDGE_FINAL_MS = 16_000
 const PENDING_NUDGE_MS = 10_000
 const PENDING_NUDGE_FINAL_MS = 14_000
-const PENDING_NUDGE_RETRY_MS = 6_000
+const PENDING_NUDGE_RETRY_MS = 4_000
 const CART_IDLE_NUDGE_MS = 14_000
 const CART_IDLE_NUDGE_SECOND_MS = 16_000
 const CART_IDLE_WAIT_MOMENT_MS = 20_000
@@ -87,7 +87,7 @@ const POST_CONFIRM_SUBORDER_WINDOW_MS = 35_000
 const POST_CONFIRM_EDIT_WINDOW_MS = 35_000
 const POST_CONFIRM_CAR2_ROLLOVER_MS = 18_000
 const MAX_CART_IDLE_DEFERRALS = 3
-const MAX_PENDING_NUDGE_DEFERRALS = 2
+const MAX_PENDING_NUDGE_DEFERRALS = 1
 const MAX_IDLE_NUDGES_PER_CAR = 6
 const STORE_HOURS_REFRESH_MS = 30 * 60_000
 
@@ -149,15 +149,17 @@ export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext
     const hasSpecificHint = hint !== 'orden' && hint !== 'order'
     let text: string
     switch (ctx.pending.kind) {
-      case 'tier':
+      case 'tier': {
+        const tierPron = /\b(?:quesadillas?|mulitas?|tortas?)\b/i.test(hint) ? 'la' : 'lo'
         text = isEn
           ? hasSpecificHint
             ? `Sorry, would you like your ${hint} Regular or Super?`
             : 'Sorry, would you like that Regular or Super?'
           : hasSpecificHint
-            ? `Disculpe, ¿entonces su ${hint} lo prefiere Regular o Super?`
+            ? `Disculpe, ¿entonces su ${hint} ${tierPron} prefiere Regular o Super?`
             : 'Disculpe, ¿entonces lo prefiere Regular o Super?'
         break
+      }
       case 'meat':
         text = isEn
           ? hasSpecificHint
