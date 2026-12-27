@@ -1986,6 +1986,17 @@ function SalesPageContent() {
                                     const projectedTotal = Number(store.projectedSales || 0)
                                     const baselineProj = isActivePeriod ? projToDateVal : projectedTotal
                                     const varianceVal = storeAmount - baselineProj
+                                    const hasStoreGoal = Number.isFinite(projectedTotal) && projectedTotal > 0
+                                    const storePaceWidthPct = hasStoreGoal
+                                        ? Math.min(100, Math.max(0, (storeAmount / projectedTotal) * 100))
+                                        : 0
+                                    const storeExpectedTickPct = isActivePeriod && hasStoreGoal && projToDateVal > 0
+                                        ? Math.min(100, Math.max(0, (projToDateVal / projectedTotal) * 100))
+                                        : null
+                                    const hasStoreVar = Number.isFinite(baselineProj) && baselineProj > 0
+                                    const storeVarPct = hasStoreVar ? (varianceVal / baselineProj) * 100 : null
+                                    const isPositiveStoreVar = Math.round(varianceVal * 100) >= 0
+                                    const isManualStoreOverride = Boolean(store.manualOverride || store.manualOverrideDays > 0)
                                     const isSelectedCard = selectedStore !== 'all' && (
                                         store.storeId === selectedStore ||
                                         store.storeName === selectedStore ||
@@ -2071,31 +2082,65 @@ function SalesPageContent() {
                                                 </div>
                                             </div>
 
-                                            {(projectedTotal > 0 || baselineProj > 0) && (
-                                                <div className={`grid ${isActivePeriod ? 'grid-cols-3' : 'grid-cols-2'} gap-2 pt-2 border-t border-[#F2EDE4] dark:border-stone-800 text-xs tabular-nums`}>
-                                                    {isActivePeriod && (
-                                                        <div className="flex flex-col min-w-0">
-                                                            <span className="text-[10px] uppercase font-bold text-stone-500 dark:text-stone-400 truncate">{t('sales.table.proj_to_date')}</span>
-                                                            <span className="font-mono font-semibold truncate text-stone-600 dark:text-stone-300">
-                                                                {formatSignedUSD(projToDateVal, { decimals: 0 })}
+                                            {(hasStoreGoal || hasStoreVar) && (
+                                                <div className="pt-2.5 border-t border-[#F2EDE4] dark:border-stone-800 space-y-2 tabular-nums">
+                                                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-mono text-stone-500 dark:text-stone-400">
+                                                        {isActivePeriod && projToDateVal > 0 ? (
+                                                            <span>
+                                                                {t('sales.proj_to_date_label')}:{' '}
+                                                                <strong className="text-[#1C1917] dark:text-stone-200">
+                                                                    {formatSignedUSD(projToDateVal, { decimals: 0 })}
+                                                                </strong>
                                                             </span>
+                                                        ) : (
+                                                            <span>{t('sales.suite.pace_bar_label')}</span>
+                                                        )}
+                                                        {hasStoreGoal && (
+                                                            <span
+                                                                className={`inline-flex items-center gap-1 ${isManualStoreOverride ? 'text-[#9A6708] dark:text-amber-400' : ''}`}
+                                                                title={isManualStoreOverride ? `${t('sales.table.manual_override_tooltip')} (${t('sales.table.ai_original')}: ${formatSignedUSD(Math.round(Number(store.aiBaseSales || 0)), { decimals: 0 })})` : undefined}
+                                                            >
+                                                                {isManualStoreOverride && <Lock size={11} className="shrink-0" />}
+                                                                <span>
+                                                                    {t('sales.suite.goal_label')}:{' '}
+                                                                    <strong className={isManualStoreOverride ? 'text-[#9A6708] dark:text-amber-300' : 'text-[#1C1917] dark:text-stone-200'}>
+                                                                        {formatSignedUSD(projectedTotal, { decimals: 0 })}
+                                                                    </strong>
+                                                                </span>
+                                                            </span>
+                                                        )}
+                                                    </div>
+
+                                                    {hasStoreGoal && (
+                                                        <div className="relative h-2 w-full rounded-full bg-[#EFE9DE] dark:bg-stone-800 overflow-visible">
+                                                            <div
+                                                                className="h-full rounded-full bg-[#B91C1C] transition-all duration-500"
+                                                                style={{ width: `${storePaceWidthPct.toFixed(1)}%` }}
+                                                            />
+                                                            {storeExpectedTickPct !== null && (
+                                                                <div
+                                                                    className="absolute -top-0.5 bottom-[-2px] w-0.5 bg-[#1C1917] dark:bg-stone-200 rounded-full"
+                                                                    style={{ left: `${storeExpectedTickPct.toFixed(1)}%` }}
+                                                                    title={`${t('sales.proj_to_date_label')}: ${formatSignedUSD(projToDateVal, { decimals: 0 })}`}
+                                                                />
+                                                            )}
                                                         </div>
                                                     )}
-                                                    <div className={`flex flex-col min-w-0 ${isActivePeriod ? 'border-l border-[#F2EDE4] dark:border-stone-800 pl-2' : ''}`}>
-                                                        <span className="text-[10px] uppercase font-bold text-stone-500 dark:text-stone-400 truncate">{t('sales.table.projected_col')}</span>
-                                                        <span
-                                                            className={`font-mono font-semibold truncate inline-flex items-center gap-1 ${(store.manualOverride || store.manualOverrideDays > 0) ? 'text-[#9A6708] dark:text-amber-400' : 'text-stone-600 dark:text-stone-300'}`}
-                                                            title={(store.manualOverride || store.manualOverrideDays > 0) ? `${t('sales.table.manual_override_tooltip')} (${t('sales.table.ai_original')}: ${formatSignedUSD(Math.round(Number(store.aiBaseSales || 0)), { decimals: 0 })})` : undefined}
-                                                        >
-                                                            {(store.manualOverride || store.manualOverrideDays > 0) && <Lock size={11} className="shrink-0" />}
-                                                            {formatSignedUSD(projectedTotal, { decimals: 0 })}
+
+                                                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                                                        <span className="text-stone-500 dark:text-stone-400 font-semibold">
+                                                            {hasStoreGoal ? `${((storeAmount / projectedTotal) * 100).toFixed(1)}%` : ''}
                                                         </span>
-                                                    </div>
-                                                    <div className="flex flex-col items-end min-w-0 border-l border-[#F2EDE4] dark:border-stone-800 pl-2">
-                                                        <span className="text-[10px] uppercase font-bold text-stone-500 dark:text-stone-400 truncate">{t('sales.variance_short')}</span>
-                                                        <span className={`font-mono font-bold truncate ${Math.round(varianceVal) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'}`}>
-                                                            {formatSignedUSD(varianceVal, { decimals: 0, showPlus: true })}
-                                                        </span>
+                                                        {hasStoreVar && (
+                                                            <span className={`px-2 py-0.5 rounded-full font-bold border ${
+                                                                isPositiveStoreVar
+                                                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                                                                    : 'bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-red-200 dark:border-red-900/60'
+                                                            }`}>
+                                                                {formatSignedUSD(varianceVal, { decimals: 0, showPlus: true })}
+                                                                {storeVarPct !== null && Number.isFinite(storeVarPct) ? ` (${isPositiveStoreVar ? '+' : ''}${storeVarPct.toFixed(1)}%)` : ''}
+                                                            </span>
+                                                        )}
                                                     </div>
                                                 </div>
                                             )}
