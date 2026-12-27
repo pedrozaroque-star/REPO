@@ -37,7 +37,7 @@ export const BARE_NUMBER_ONLY_RE =
   /^(?:(?:y|and|eh|ah|uh|um|mm)\s*,?\s*)*(\d{1,2}|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s*,?\s*(?:por\s+favor|please|gracias|thanks|m[aá]s|more))?[.!?]*$/i
 
 export const BARE_NO_DRINK_REPLY_RE =
-  /^(?:(?:ah+|eh+|oh+|uh+|um+|mm+|hmm+|bueno|pues)[.,\s]+)?(?:(?:no|nope|nah|nel|nop|nada)(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|por\s+ahora|ahorita\s+no|right\s+now|de\s+tomar\s+no|nada\s+de\s+tomar|nothing\s+to\s+drink|no\s+drinks?))*|(?:nada\s+de\s+tomar|de\s+tomar\s+nada|nothing\s+to\s+drink|no\s+drinks?|(?:no[.,\s]*)?(?:as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|we'?re\s+good|i'?m\s+good|all\s+good|that(?:'ll|\s+will)\s+do))(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|as[ií]))*)[.!?]*$/i
+  /^(?:(?:ah+|eh+|oh+|uh+|um+|mm+|hmm+|bueno|pues)[.,\s]+)?(?:(?:(?:no|nope|nah|nel|nop|nada)(?:[.,\s]+(?:no|nope|nah|nel|nop|nada|ya\s+no))*|ya\s+no)(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|por\s+ahora|ahorita\s+no|right\s+now|de\s+tomar\s+no|nada\s+de\s+tomar|nothing\s+to\s+drink|no\s+drinks?))*|(?:nada\s+de\s+tomar|de\s+tomar\s+nada|nothing\s+to\s+drink|no\s+drinks?|(?:no[.,\s]*)?(?:as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|we'?re\s+good|i'?m\s+good|all\s+good|that(?:'ll|\s+will)\s+do))(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|as[ií]))*)[.!?]*$/i
 
 /** v1.6.25 (#f6ead452 / regla #9j): detecta preguntas o comentarios sobre si Kora es IA/máquina/robot. */
 export const AI_IDENTITY_QUESTION_RE =

@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.27` (2026-12-26): omite readback redundante en órdenes de `1` línea recién leídas textualmente en el turno previo (`#88b4ba99` `"burrito doble frijol sin arroz"`), acepta `"No, no, ya no. Gracias."` en `BARE_NO_DRINK_REPLY_RE` (`#a51fd138`) y sube `MICRO_ACK_DELAY_MS` de `900 ms` a `1,600 ms`.
  * - `v1.6.26` (2026-12-26): colapso de tartamudeos (`"dos órdenes de dos órdenes de dos platos"` `#060b3d5f`, `"Can I Can I"` `#05286c8b`), guardia `"en ese plato"`/`"on that plate"` contra `add_item` fantasma (`#060b3d5f`), no auto-agregar `1x Regular` cuando reformulan la misma carne/familia en `pending='tier'` (`#05286c8b`), `guacamole_added` en `ANTI_LIE` (`#05286c8b`), limpieza genérica `ni <ingrediente>` (`#060b3d5f`) y cierres repetidos (`"Es todo. Es todo."` `#4e6abf23`).
  * - `v1.6.25` (2026-12-26): regla directa Carlos (tacos `1..15` + `0..2` bebidas individuales saltan readback), fix `ANTI_LIE` cuando termina en `?` + traits `cilantro_y_cebolla`/`super_burrito` (`#032beb6c`, `#02dc0240`), corte de bucle `pending='tier'` (`tierAskCount >= 2` -> Regular, `#362ef317`) + preservación `Half <Meat>` en burrito mixto (`#032beb6c`), muletilla inicial en `BARE_NO_DRINK_REPLY_RE` (`"Ah, no."` `#02dc0240`), fast-path `AI_IDENTITY_QUESTION_RE` (`#f6ead452`), limpieza `con ni salsa` (`#b42c46ce`), bloqueo de reversión `confirmed -> abandoned` por comentario AI (`#e05d70bf`), `micro_ack` RAM `900 ms` y script solo-lectura `reconcile-kore-toast.ts`.
  * - `v1.6.24` (2026-12-26): humanización conversacional (`24.1–24.5`): historial anti-repetición de últimos 3 `acks`/`tails` (elimina monotonía `Muy bien`/`¿Algo más?`), eco acumulado (`"ya van 6 en total"`), concordancia estricta género/número (`formatRegularOrSuperQuestion`/`formatDrinkSizeQuestion` — `#397a07a4`), strip de pre-anuncio `"mediana. ¿Mediana o grande?"` (`#bf8dae35`), `Opción A` inteligente (sin freno en carritos `1` ítem `<$12` y consistente en `confirm_order` del LLM), `canUseFastSendoff` estricto (`<=2 líneas / <=5 piezas / <$25`), idioma `sticky` reforzado, sanitizador de fugas ES/EN pre-TTS y silencio respirable `4s` en `OPEN_FILLER_STARTER_RE` (`S07`).
@@ -997,6 +998,7 @@ export class KoreOrderBrain {
    *   órdenes separadas, recién agregadas en el mismo turno o con total pedido: lectura de confirmación completa.
    */
   private buildConsolidatedConfirmScript(askedTotal: boolean): string {
+    const lastKoreReply = [...this.history].reverse().find((h) => h.role === 'kore')?.text || ''
     const res = buildConsolidatedConfirmScriptPure({
       order: this.order,
       taxRatePct: this.taxRatePct,
@@ -1008,6 +1010,7 @@ export class KoreOrderBrain {
       hadConfusionOrRepeatInSession: this.hadConfusionOrRepeatInSession,
       sessionErrorOrCorrectionCount: this.sessionErrorOrCorrectionCount,
       activeSplitOrderIndex: this.activeSplitOrderIndex,
+      lastKoreReply,
     })
     this.order = res.order
     return res.script

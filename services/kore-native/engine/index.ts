@@ -73,6 +73,7 @@ import {
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
 const GREETING_DELAY_MS = 2_000
+const MICRO_ACK_DELAY_MS = 1_600
 const SILENCE_NUDGE_MS = 15_000
 const SILENCE_NUDGE_FINAL_MS = 16_000
 const PENDING_NUDGE_MS = 10_000
@@ -1786,7 +1787,7 @@ export class KoreLaneRunner {
     this.cartIdleNudgeSent = false
     this.cartIdleDeferrals = 0
 
-    // v1.6.25 (Punto B): si el cerebro LLM sigue pensando a los 900 ms, emitir micro-acuse 0 ms RAM cancelable (cero costo TTS extra).
+    // v1.6.25/v1.6.26 (Punto B): si el cerebro LLM sigue pensando a los 1,600 ms (solo turnos lentos), emitir micro-acuse 0 ms RAM cancelable.
     const microAckLang = langHint || this.brain.lang
     const microAckKey = microAckLang === 'en' ? 'micro_ack_en' : 'micro_ack_es'
     const microAckText = microAckLang === 'en' ? 'One quick sec.' : 'Un segundito.'
@@ -1805,7 +1806,7 @@ export class KoreLaneRunner {
             }
             const microUttId = this.nextUtteranceId('micro')
             this.markSpeakingStarted(microUttId, 4_000)
-            log(`[Lane ${this.lane}] MICRO-ACK (${microAckKey}) emitted at 900ms while LLM thinks`)
+            log(`[Lane ${this.lane}] MICRO-ACK (${microAckKey}) emitted at ${MICRO_ACK_DELAY_MS}ms while LLM thinks`)
             void this.voice
               .speak(this.lane, microAckText, {
                 clipKey: microAckKey,
@@ -1822,7 +1823,7 @@ export class KoreLaneRunner {
                   this.clearSpeakingAndUnmute('micro_ack_error')
                 }
               })
-          }, 900)
+          }, MICRO_ACK_DELAY_MS)
         : null
     let res: Awaited<ReturnType<KoreOrderBrain['processCustomerTurn']>>
     try {

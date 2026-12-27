@@ -17,8 +17,8 @@ import { sanitizeSpokenReadbackLeaks } from '../engine/spoken-formatter'
 import { KORE_NATIVE_ENGINE_VERSION } from '../engine/types'
 
 function main(): void {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.26')
-  console.log('PASS 1 versión 1.6.26')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(2[6-9]|[3-9]\d)$/)
+  console.log(`PASS 1 versión ${KORE_NATIVE_ENGINE_VERSION}`)
 
   // 2. #060b3d5f / #05286c8b: colapso de tartamudeos sin romper cantidades distintas
   assert.equal(

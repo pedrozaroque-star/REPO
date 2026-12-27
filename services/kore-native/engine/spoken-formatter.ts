@@ -25,6 +25,7 @@ import {
   formatKoreUsd,
   isTacoTuesdayBusinessDayPt,
   KORE_SPEAK_TOTAL_AT_SPEAKER_POST,
+  normalizeKoreText,
   type KoreOrderState,
 } from '../../../lib/drive-thru-kore-order'
 import { ANY_DRINK_LINE_RE, hasBulkDrinkContainer } from './asr-normalizer'
@@ -337,6 +338,7 @@ export function buildConsolidatedConfirmScriptPure(params: {
   hadConfusionOrRepeatInSession: boolean
   sessionErrorOrCorrectionCount?: number
   activeSplitOrderIndex: 1 | 2 | 3 | 4 | null
+  lastKoreReply?: string
 }): { order: KoreOrderState; script: string } {
   const order = consolidateIdenticalOrderLines(params.order)
   const addedInThisTurn = order.lines.some((l) => !params.turnStartLineIds.has(l.lineId))
@@ -372,7 +374,20 @@ export function buildConsolidatedConfirmScriptPure(params: {
     }
   }
   const matchesTacosFastRule = isTacosAndUpToTwoDrinks && tacoPieces >= 1 && tacoPieces <= 15 && drinkPieces <= 2
-  // v1.6.24 (24.2 / B18) + v1.6.25 (tacos + <=2 bebidas): resto sigue <= 2 líneas / <= 5 piezas (< $25).
+  // v1.6.27 (#88b4ba99): si es 1 sola línea y Kora acaba de leer exactamente ese mismo ítem en el turno anterior,
+  // no repetirlo de nuevo aunque tenga modificaciones/notas o un update_item recién hecho.
+  const lastKoreNorm = normalizeKoreText(params.lastKoreReply || '')
+  const singleLineReadbackNorm =
+    order.lines.length === 1
+      ? normalizeKoreText(
+          formatKoreSpokenOrderReadback(order, { lang: params.lang, includeTotal: false }).itemsReadback
+        )
+      : ''
+  const justReadExactSingleLine =
+    order.lines.length === 1 &&
+    Boolean(singleLineReadbackNorm) &&
+    lastKoreNorm.includes(singleLineReadbackNorm)
+  // v1.6.24 (24.2 / B18) + v1.6.25 (tacos + <=2 bebidas) + v1.6.27 (1 línea recién leída).
   const qualifiesSizeForFastSendoff =
     matchesTacosFastRule ||
     (order.lines.length >= 1 && order.lines.length <= 2 && totalPieces <= 5 && totalsNow.subtotalCents < 2500)
@@ -380,12 +395,11 @@ export function buildConsolidatedConfirmScriptPure(params: {
     order.sessionKind !== 'driver_pickup' &&
     !addedInThisTurn &&
     !hasDessertLine &&
-    qualifiesSizeForFastSendoff &&
-    !hasModsOrNotes &&
-    !params.hadCorrectionOrEditInSession &&
     !params.hadConfusionOrRepeatInSession &&
     (params.sessionErrorOrCorrectionCount ?? 0) < 2 &&
-    !hasMultiSubOrders
+    !hasMultiSubOrders &&
+    (justReadExactSingleLine ||
+      (qualifiesSizeForFastSendoff && !hasModsOrNotes && !params.hadCorrectionOrEditInSession))
 
   if (canUseFastSendoff) {
     if (shouldSpeakTotal) {

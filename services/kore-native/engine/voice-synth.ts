@@ -148,7 +148,7 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   barge_in_sorry_en: 'Sorry, did you say something?',
   ack_1_champ_box_es: 'Muy bien, una caja de champurrado para llevar con seis vasos. ¿Algo más?',
   ack_1_champ_box_en: 'Got it, one champurrado to-go box with six cups. Anything else?',
-  // v1.6.25 (Punto B): micro-acuse 0 ms RAM cancelable si LLM > 900 ms
+  // v1.6.25/v1.6.26 (Punto B): micro-acuse 0 ms RAM cancelable si LLM > 1,600 ms
   micro_ack_es: 'Un segundito.',
   micro_ack_en: 'One quick sec.',
 }
