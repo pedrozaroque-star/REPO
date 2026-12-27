@@ -37,7 +37,11 @@ export const BARE_NUMBER_ONLY_RE =
   /^(?:(?:y|and|eh|ah|uh|um|mm)\s*,?\s*)*(\d{1,2}|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s*,?\s*(?:por\s+favor|please|gracias|thanks|m[aá]s|more))?[.!?]*$/i
 
 export const BARE_NO_DRINK_REPLY_RE =
-  /^(?:(?:no|nope|nah|nel|nop)(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|por\s+ahora|ahorita\s+no|right\s+now|de\s+tomar\s+no|nada\s+de\s+tomar|nothing\s+to\s+drink|no\s+drinks?))*|(?:nada\s+de\s+tomar|de\s+tomar\s+nada|nothing\s+to\s+drink|no\s+drinks?|(?:no[.,\s]*)?(?:as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|we'?re\s+good|i'?m\s+good|all\s+good|that(?:'ll|\s+will)\s+do))(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|as[ií]))*)[.!?]*$/i
+  /^(?:(?:ah+|eh+|oh+|uh+|um+|mm+|hmm+|bueno|pues)[.,\s]+)?(?:(?:no|nope|nah|nel|nop)(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|por\s+ahora|ahorita\s+no|right\s+now|de\s+tomar\s+no|nada\s+de\s+tomar|nothing\s+to\s+drink|no\s+drinks?))*|(?:nada\s+de\s+tomar|de\s+tomar\s+nada|nothing\s+to\s+drink|no\s+drinks?|(?:no[.,\s]*)?(?:as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|we'?re\s+good|i'?m\s+good|all\s+good|that(?:'ll|\s+will)\s+do))(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|as[ií]))*)[.!?]*$/i
+
+/** v1.6.25 (#f6ead452 / regla #9j): detecta preguntas o comentarios sobre si Kora es IA/máquina/robot. */
+export const AI_IDENTITY_QUESTION_RE =
+  /\b(?:(?:usted\s+es|t[uú]\s+eres|eres|sos|es\s+usted|est[aá]\s+hablando\s+con|estaba\s+hablando\s+con|hablo\s+con)\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|inteligencia\s+artificial|computadora|sistema\s+autom[aá]tico|grabaci[oó]n|bot)|(?:are\s+you|is\s+this|am\s+i\s+talking\s+to|i\s+just\s+talked\s+to|talking\s+to)\s+(?:an?\s+|the\s+)?(?:ai|a\.i\.|robot|machine|computer|bot|automated\s+(?:system|voice)|artificial\s+intelligence))\b/i
 
 export function formatUnavailableMeatLabel(raw: string): string {
   const cleaned = raw.trim().toLowerCase()

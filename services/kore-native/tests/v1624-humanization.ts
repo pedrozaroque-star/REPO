@@ -39,8 +39,8 @@ if (fs.existsSync(envPath)) {
 }
 
 async function main(): Promise<void> {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.24')
-  console.log('PASS 1 versión 1.6.24')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(2[4-9]|[3-9]\d)$/)
+  console.log(`PASS 1 versión ${KORE_NATIVE_ENGINE_VERSION}`)
 
   // 2. B19 concordancia género y número (#397a07a4 + 36 sesiones Dec 23 AM)
   assert.equal(formatDrinkSizeQuestion('Tamarindo', 4, 'es'), '¿Los prefiere medianos o grandes?')
@@ -129,16 +129,23 @@ async function main(): Promise<void> {
   assert.match(rBig.replyText, /condimentos/i)
   console.log('PASS 5 Opción A inteligente (omite 1 burrito $9.19, sí pregunta en 5 tacos)')
 
-  // 6. 24.2 canUseFastSendoff estricto: 6 tacos SIEMPRE leen readback
-  const sixTacoOrder = applyKoreTool(
+  // 6. 24.2 canUseFastSendoff estricto (actualizado por regla v1.6.25): 6 tacos + 3 bebidas (excede <=2 bebidas) SIEMPRE leen readback
+  let sixTacoThreeDrinkOrder = applyKoreTool(
     createKoreOrderState(),
     brain.menu,
     'add_item',
     { item_name: 'Taco Asada', quantity: 6 },
     { lang: 'es', taxRatePct: brain.taxRatePct, sessionCustomerTurns: ['seis tacos de asada'], applyTacoTuesday: true, now: brain.getSessionNow() }
   ).state
+  sixTacoThreeDrinkOrder = applyKoreTool(
+    sixTacoThreeDrinkOrder,
+    brain.menu,
+    'add_item',
+    { item_name: 'Medium Coke', quantity: 3 },
+    { lang: 'es', taxRatePct: brain.taxRatePct, sessionCustomerTurns: ['tres cocas medianas'], applyTacoTuesday: true, now: brain.getSessionNow() }
+  ).state
   const confScript = buildConsolidatedConfirmScriptPure({
-    order: sixTacoOrder,
+    order: sixTacoThreeDrinkOrder,
     lang: 'es',
     taxRatePct: brain.taxRatePct,
     askedTotal: false,
@@ -149,8 +156,8 @@ async function main(): Promise<void> {
     hadConfusionOrRepeatInSession: false,
     sessionErrorOrCorrectionCount: 0,
   })
-  assert.match(confScript.script, /6 tacos de asada/i, '6 tacos debe leer readback completo')
-  console.log('PASS 6 readback obligatorio en 6+ piezas')
+  assert.match(confScript.script, /6 tacos de asada/i, '6 tacos + 3 bebidas debe leer readback completo')
+  console.log('PASS 6 readback obligatorio en 6+ piezas fuera de tacos+<=2 bebidas')
 
   // 7. 24.3 idioma sticky reforzado: frases cortas / Spanglish con platillos no voltean idioma
   brain.resetForNewCar(new Date('2026-12-26T15:10:00-08:00'))

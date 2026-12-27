@@ -148,6 +148,9 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   barge_in_sorry_en: 'Sorry, did you say something?',
   ack_1_champ_box_es: 'Muy bien, una caja de champurrado para llevar con seis vasos. ¿Algo más?',
   ack_1_champ_box_en: 'Got it, one champurrado to-go box with six cups. Anything else?',
+  // v1.6.25 (Punto B): micro-acuse 0 ms RAM cancelable si LLM > 900 ms
+  micro_ack_es: 'Un segundito.',
+  micro_ack_en: 'One quick sec.',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -257,6 +260,8 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   barge_in_sorry_en: 'en',
   ack_1_champ_box_es: 'es',
   ack_1_champ_box_en: 'en',
+  micro_ack_es: 'es',
+  micro_ack_en: 'en',
 }
 
 const PREWARMED_KEY_BY_LOWER_TEXT = new Map<string, string>(
@@ -1453,6 +1458,10 @@ export class KoreVoiceSynth {
     }
 
     return { downloaded, uploaded, hasMoreToBackfill, pausedByCar }
+  }
+
+  public hasRamClip(clipKey: string): boolean {
+    return this.ramClips.has(clipKey)
   }
 
   public cancelCurrent(): void {

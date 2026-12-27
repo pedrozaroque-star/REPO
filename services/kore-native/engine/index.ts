@@ -429,6 +429,10 @@ function computeSpeakingWatchdogMs(replyText?: string): number {
 const POST_CONFIRM_COURTESY_RE =
   /^(?:(?:ok|okay|okey|si|sí|yes|yeah|yep|alright|all\s+right|perfect|perfecto|gracias|muchas\s+gracias|thank\s+you|thanks|have\s+a\s+(?:good|great|nice)\s+(?:one|day|night)|you\s+too|igualmente|bye|adi[oó]s|hasta\s+luego|bueno|sale|órale|orale|cool|awesome|great|mami|miss|ma'?am|bro|amigo|señorita|se[ñn]or)\s*[,!.?]*\s*)+$/i
 
+/** v1.6.25 (#e05d70bf): comentarios sobre haber hablado con IA/robot tras confirmar JAMÁS deben revertir a abandoned. */
+const POST_CONFIRM_AI_COMMENT_RE =
+  /\b(?:i\s+just\s+talked\s+to\s+(?:an?\s+)?(?:ai|a\.i\.|robot|machine|bot)|that\s+was\s+(?:an?\s+)?(?:ai|robot|machine|bot)|(?:estaba|acabo\s+de)\s+habla(?:r|ndo)\s+con\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|bot)|era\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|bot))\b/i
+
 /** Plática corta de pasajeros/salida tras confirmar (sin edición ni sub-orden). */
 const PASSENGER_CHITCHAT_IGNORE_RE =
   /^(?:(?:ya\s+)?(?:v[aá]monos|vamos|avanza|maneja|p[aá]sele|listo|todo\s+bien|ya\s+es\s+todo|es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|ya\s+no|pull\s+forward|drive\s+up|let'?s\s+go|go\s+ahead|all\s+set|you'?re\s+good|that'?s\s+(?:it|all)|nothing\s+else)\s*[,!.?]*\s*)+$/i
@@ -722,7 +726,9 @@ export class KoreLaneRunner {
         const isNextSubOrder = NEXT_SUBORDER_RE.test(cleanText)
         const isEditIntent = POST_CONFIRM_EDIT_INTENT_RE.test(cleanText)
         const isCourtesyOrChatter =
-          POST_CONFIRM_COURTESY_RE.test(cleanText) || PASSENGER_CHITCHAT_IGNORE_RE.test(cleanText)
+          POST_CONFIRM_COURTESY_RE.test(cleanText) ||
+          PASSENGER_CHITCHAT_IGNORE_RE.test(cleanText) ||
+          POST_CONFIRM_AI_COMMENT_RE.test(cleanText)
 
         if (!isNextSubOrder && !isEditIntent && isCourtesyOrChatter) {
           log(`[Lane ${this.lane}] Post-confirm courtesy/chatter ignored while awaiting departure: "${text}" (${Math.round(elapsedMs / 1000)}s)`)
@@ -1746,7 +1752,50 @@ export class KoreLaneRunner {
     this.cartIdleNudgeSent = false
     this.cartIdleDeferrals = 0
 
-    const res = await this.brain.processCustomerTurn(text, langHint)
+    // v1.6.25 (Punto B): si el cerebro LLM sigue pensando a los 900 ms, emitir micro-acuse 0 ms RAM cancelable (cero costo TTS extra).
+    const microAckLang = langHint || this.brain.lang
+    const microAckKey = microAckLang === 'en' ? 'micro_ack_en' : 'micro_ack_es'
+    const microAckText = microAckLang === 'en' ? 'One quick sec.' : 'Un segundito.'
+    const microAckTimer =
+      this.cfg.mode === 'live' && this.voice
+        ? setTimeout(() => {
+            if (
+              !this.sessionActive ||
+              this.sessionEpoch !== turnEpoch ||
+              this.isCashierTakeoverActive() ||
+              this.koreSpeaking ||
+              this.orderConfirmedAwaitingDeparture ||
+              !this.voice?.hasRamClip(microAckKey)
+            ) {
+              return
+            }
+            const microUttId = this.nextUtteranceId('micro')
+            this.markSpeakingStarted(microUttId, 4_000)
+            log(`[Lane ${this.lane}] MICRO-ACK (${microAckKey}) emitted at 900ms while LLM thinks`)
+            void this.voice
+              .speak(this.lane, microAckText, {
+                clipKey: microAckKey,
+                utteranceId: microUttId,
+                lang: microAckLang,
+              })
+              .then((sp) => {
+                if (this.sessionEpoch === turnEpoch && (!sp.emittedAudio || sp.cancelled || !this.audioIo)) {
+                  this.clearSpeakingAndUnmute('micro_ack_no_audio')
+                }
+              })
+              .catch(() => {
+                if (this.sessionEpoch === turnEpoch) {
+                  this.clearSpeakingAndUnmute('micro_ack_error')
+                }
+              })
+          }, 900)
+        : null
+    let res: Awaited<ReturnType<KoreOrderBrain['processCustomerTurn']>>
+    try {
+      res = await this.brain.processCustomerTurn(text, langHint)
+    } finally {
+      if (microAckTimer) clearTimeout(microAckTimer)
+    }
     if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
 
     // Fix Orden #883 (v1.5.5): si el cerebro ignoró en silencio una muletilla pura ("Oh", "Ah", "Eh", "Mmm"),

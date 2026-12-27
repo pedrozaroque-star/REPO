@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.25` (2026-12-26): regla directa Carlos (tacos `1..15` + `0..2` bebidas individuales saltan readback), fix `ANTI_LIE` cuando termina en `?` + traits `cilantro_y_cebolla`/`super_burrito` (`#032beb6c`, `#02dc0240`), corte de bucle `pending='tier'` (`tierAskCount >= 2` -> Regular, `#362ef317`) + preservación `Half <Meat>` en burrito mixto (`#032beb6c`), muletilla inicial en `BARE_NO_DRINK_REPLY_RE` (`"Ah, no."` `#02dc0240`), fast-path `AI_IDENTITY_QUESTION_RE` (`#f6ead452`), limpieza `con ni salsa` (`#b42c46ce`), bloqueo de reversión `confirmed -> abandoned` por comentario AI (`#e05d70bf`), `micro_ack` RAM `900 ms` y script solo-lectura `reconcile-kore-toast.ts`.
  * - `v1.6.24` (2026-12-26): humanización conversacional (`24.1–24.5`): historial anti-repetición de últimos 3 `acks`/`tails` (elimina monotonía `Muy bien`/`¿Algo más?`), eco acumulado (`"ya van 6 en total"`), concordancia estricta género/número (`formatRegularOrSuperQuestion`/`formatDrinkSizeQuestion` — `#397a07a4`), strip de pre-anuncio `"mediana. ¿Mediana o grande?"` (`#bf8dae35`), `Opción A` inteligente (sin freno en carritos `1` ítem `<$12` y consistente en `confirm_order` del LLM), `canUseFastSendoff` estricto (`<=2 líneas / <=5 piezas / <$25`), idioma `sticky` reforzado, sanitizador de fugas ES/EN pre-TTS y silencio respirable `4s` en `OPEN_FILLER_STARTER_RE` (`S07`).
  * - `v1.6.23` (2026-12-26): integridad post-auditoría 3 días + 47 autos `v1.6.22` (`B1` tacos carne+queso, `B2` `Meat Only` simétrico + `"no arroz, no frijol"`, `B3` guardia universal `anti-lie` por diff real, `B4` cantidades reales/trailing close/`cilantro` en extras, `B5` `driver_pickup` multi-orden + nombres compuestos, `B6` `DONE_PHRASE_RE` + `"No. Thank you."` + compuerta `"flan"` + polaridad opuesta + bloqueo `autoConf` tras error, `B7` anti-eco saludo + `"live person"` handoff + anti-alucinación de clima + bloqueo `clarify:meat` tras extra).
  * - `v1.6.21` (2026-12-24): implementa política oficial de agua/hielo de Drive-Thru vs Dining Room (`#547` / `191d90b4`): `FAST-PATH #5g` directo `$0.00` para `Water Cup (Cortesía)` (agua o agua+hielo), `Ice Cup (Cortesía)` y `Courtesy Water Bottle (Cortesía)` (botellita chica gratis, distinta a `Bottled Water` de venta `$1.19 USD`), guardia anti-mentira de agua, mensaje honesto en `line_not_found` y rescate `Dual-ear` de 3 bloques (`>=0.020 RMS`) post-unmute para cierres cortos como `"Oh, that's it."`.
@@ -78,6 +79,7 @@ import { getOfficialStoreHolidaySchedule, getUpcomingOfficialStoreHolidays } fro
 import { shouldBlockUnconfirmedCancelOrder } from '../../../lib/kore-shared-speech'
 import {
   ADDITIVE_QTY_CUE_RE,
+  AI_IDENTITY_QUESTION_RE,
   AMBIGUOUS_SINGLE_EN_WORD_RE,
   ANY_DRINK_LINE_RE,
   BARE_HESITATION_FILLER_RE,
@@ -1527,6 +1529,27 @@ export class KoreOrderBrain {
       )
     }
 
+    // ─── FAST-PATH #1e2 (v1.6.25 #f6ead452 / regla #9j): transparencia cordial ante "¿usted es una máquina?" sin caer en bucle de extras ───
+    if (
+      AI_IDENTITY_QUESTION_RE.test(customerText) &&
+      !/\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|horchatas?|jamaicas?|tamarindos?|cokes?|cocas?|sprites?|fantas?|flans?|cheesecakes?)\b/i.test(norm)
+    ) {
+      toolsExecuted.push('fast:ai_identity_transparent')
+      const reply =
+        this.order.status === 'confirmed'
+          ? this.lang === 'en'
+            ? "I'm the virtual assistant for Tacos Gavilan. Your order is already confirmed — if you'd like a team member, just let us know at the window."
+            : 'Soy el asistente virtual de Tacos Gavilan. Su orden ya está confirmada; si gusta hablar con mi compañera, avísenos en la ventanilla.'
+          : this.order.lines.length > 0
+            ? this.lang === 'en'
+              ? "I'm the virtual assistant for Tacos Gavilan. Would you like a team member, or is your order all set?"
+              : 'Soy el asistente virtual de Tacos Gavilan. ¿Desea que le pase con mi compañera o así está bien su orden?'
+            : this.lang === 'en'
+              ? "I'm the virtual assistant for Tacos Gavilan. What can I get started for you?"
+              : 'Soy el asistente virtual de Tacos Gavilan. ¿En qué le puedo ayudar hoy?'
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+
     // ─── FAST-PATH #1f (v1.5.5, Órdenes #924 y #901):
     //   1) "carne" / "meat" suelta sin "doble/extra/más" JAMÁS agrega Double Meat a la línea previa (#924).
     //   2) "y con queso" (sin "extra") sobre un platillo que YA trae queso incluido (Super Burrito/Quesadilla/Mulita/Super Nachos)
@@ -2792,9 +2815,56 @@ export class KoreOrderBrain {
         !hasAdditiveConnector &&
         !ANY_DRINK_LINE_RE.test(norm) &&
         (pendingMeats.length === 0 || turnMeats.length === 0 || turnMeats.some((m) => pendingMeats.includes(m)))
+      const pendingTierAskCount = this.pending.tierAskCount ?? 1
+      const isMixedTwoMeatSingleBurrito =
+        /burrito/i.test(this.pending.rawDishName) &&
+        turnMeats.length === 2 &&
+        (/\b(?:mixt[oa]|mixed|half|mitad)\b/i.test(customerText) ||
+          (!/\b(?:dos|two|2)\s+burritos?\b/i.test(norm) &&
+            !/\bun[ao]?\s+de\s+\w+\s+y\s+un[ao]?\s+de\s+\w+\b/i.test(norm) &&
+            !/\b(?:un|a)\s+burrito\s+de\s+\w+\s+y\s+(?:un|a)\s+burrito\s+de\s+\w+\b/i.test(norm)))
+      if (isMixedTwoMeatSingleBurrito) {
+        const primaryMeat = pendingMeats[0] || turnMeats[0]
+        const secondaryMeat = turnMeats.find((m) => m !== primaryMeat)
+        if (secondaryMeat) {
+          const halfMod = `Half ${secondaryMeat}`
+          const curMods = Array.isArray(this.pending.modifiers) ? this.pending.modifiers : []
+          if (!curMods.some((m) => m.toLowerCase() === halfMod.toLowerCase())) {
+            this.pending = {
+              ...this.pending,
+              rawDishName: pendingMeats.length === 0 ? `Burrito ${primaryMeat}` : this.pending.rawDishName,
+              meat: primaryMeat,
+              modifiers: [...curMods, halfMod],
+            }
+            toolsExecuted.push(`pending:tier_preserved_half(${halfMod})`)
+          }
+        }
+      }
+      const isTierAskLoopCapped =
+        pendingTierAskCount >= 2 &&
+        !mentionsTierChoice &&
+        !isPendingDishCorrection &&
+        !DONE_PHRASE_RE.test(customerText) &&
+        !switchedToNewItem &&
+        !EXPLICIT_CANCEL_EXTRA_RE.test(customerText) &&
+        !/\b(?:precio|cu[aá]nto|price|how\s+much|lleva|ingredientes?|ingredients?|cambia|change|quita|remove)\b/i.test(norm)
       if (!mentionsTierChoice && isPendingDishCorrection) {
         toolsExecuted.push(`pending:tier_replaced_by_correction(${this.pending.rawDishName})`)
         this.pending = null
+      } else if (isTierAskLoopCapped) {
+        const autoRes = this.autoResolvePendingTierAsRegular(toolsExecuted)
+        if (autoRes) {
+          const addedLine = this.order.lines[this.order.lines.length - 1]
+          const spoken = addedLine
+            ? formatKoreSpokenOrderReadback(
+                { ...this.order, lines: [addedLine] },
+                { lang: this.lang, includeTotal: false }
+              ).itemsReadback
+            : autoRes.addedName
+          toolsExecuted.push('pending:tier_loop_capped_auto_regular')
+          const reply = `${this.nextAck(this.lang)}, ${spoken}. ${this.nextTailPrompt()}`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
       } else if (!mentionsTierChoice && (DONE_PHRASE_RE.test(customerText) || switchedToNewItem)) {
         const autoRes = this.autoResolvePendingTierAsRegular(toolsExecuted)
         if (autoRes) {
@@ -6056,11 +6126,18 @@ export class KoreOrderBrain {
           const hasSideOnion = /\b(?:cebolla\s+aparte|onions?\s+on\s+the\s+side)\b/i.test(l.notes || '')
           return hasNoOnion || hasSideOnion
         })
-      // v1.6.23 (B3 / S14, 49b88a67, 53dc5f6f, 661e410f, 15f2b780): guardia universal anti-mentira por diff real de carrito
+      // v1.6.23 (B3) + v1.6.25 (#032beb6c, #02dc0240): guardia universal anti-mentira evaluando la cláusula declarativa aunque termine con "¿Algo más?" / "¿Alguna bebida?"
+      const declarativeOnly = reply
+        .replace(/[,;:\s—–-]+(?:¿[^?]*|anything\s+else|any\s+drinks?|what\s+else|is\s+that\s+(?:it|all|everything)|would\s+you\s+like\b[^?]*)\?\s*$/gi, '')
+        .split(/(?<=[.!?])\s+/)
+        .filter((seg) => seg.trim() && !/\?\s*$/.test(seg.trim()))
+        .join(' ')
+        .trim()
       const hasAffirmClaim =
-        /\b(?:got\s+it|noted|added|updated|changed|removed|took\s+off|anotad[oa]|agregu[eé]|agregad[oa]|apuntad[oa]|actualic[eé]|cambi[eé]|quit[eé]|quito|perfecto|claro|muy\s+bien|con\s+gusto|sounds\s+good)\b/i.test(reply)
+        Boolean(declarativeOnly) &&
+        /\b(?:got\s+it|noted|added|updated|changed|switched|removed|took\s+off|anotad[oa]|agregu[eé]|agregad[oa]|apuntad[oa]|actualic[eé]|cambi[eé]|cambio|quit[eé]|quito|perfecto|claro|muy\s+bien|con\s+gusto|sounds\s+good)\b/i.test(declarativeOnly)
       const isNegativeDisclaimer =
-        /\b(?:a[uú]n\s+no|todav[ií]a\s+no|haven'?t|have\s+not|could\s+not|no\s+pude|no\s+vendemos|don'?t\s+sell|de\s+por\s+s[ií]\s+no\s+lleva|doesn'?t\s+come\s+with|ya\s+lleva)\b/i.test(reply)
+        /\b(?:a[uú]n\s+no|todav[ií]a\s+no|haven'?t|have\s+not|could\s+not|no\s+pude|no\s+vendemos|don'?t\s+sell|de\s+por\s+s[ií]\s+no\s+lleva|doesn'?t\s+come\s+with|ya\s+lleva)\b/i.test(declarativeOnly)
       const cartTextJoined = (lines: KoreOrderState['lines']) =>
         normalizeKoreText(
           lines
@@ -6070,7 +6147,7 @@ export class KoreOrderBrain {
       const totalCartPieces = (lines: KoreOrderState['lines']) => lines.reduce((acc, l) => acc + l.quantity, 0)
       const beforeCartText = cartTextJoined(orderBeforeTurn.lines)
       const afterCartText = cartTextJoined(this.order.lines)
-      const traitSpecs: Array<{ label: string; claimRe: RegExp; stateRe: RegExp }> = [
+      const traitSpecs: Array<{ label: string; claimRe: RegExp; stateRe: RegExp; excludeRe?: RegExp }> = [
         { label: 'lemon_lime', claimRe: /\b(?:lemon|lime|lim[oó]n(?:es)?)\b/i, stateRe: /\b(?:limes?|lemons?|limon(?:es)?)\b/i },
         { label: 'no_sour_cream', claimRe: /\b(?:no|sin|without)\s+(?:sour\s*cream|crema)\b/i, stateRe: /\bno\s+(?:sour\s*cream|crema)\b|\bsin\s+crema\b/i },
         { label: 'no_rice', claimRe: /\b(?:no|sin|without)\s+(?:rice|arroz)\b/i, stateRe: /\bno\s+(?:rice|arroz)\b|\bmeat\s+only\b/i },
@@ -6081,22 +6158,29 @@ export class KoreOrderBrain {
         { label: 'light_cream', claimRe: /\b(?:poca\s+crema|light\s+(?:sour\s*)?cream)\b/i, stateRe: /\b(?:poca\s+crema|light\s+(?:sour\s*)?cream)\b/i },
         { label: 'well_done_crispy', claimRe: /\b(?:bien\s+doradit[oa]|extra\s+crispy|sin\s+grasa|no\s+grease)\b/i, stateRe: /\b(?:dorad[oa]|crispy|well\s*done|sin\s+grasa|no\s+grease)\b/i },
         { label: 'diet_drink', claimRe: /\b(?:diet\s+coke|coca\s+de\s+dieta|dieta)\b/i, stateRe: /\bdiet\b|\bdieta\b/i },
+        { label: 'cilantro_y_cebolla', claimRe: /\b(?:cilantro\s+(?:y|and|&)\s+(?:cebollas?|onions?)|(?:cebollas?|onions?)\s+(?:y|and|&)\s+cilantro)\b/i, stateRe: /\bonions?\s*(?:&|and)\s*cilantro\b|\bcilantro\b.*\bcebolla\b|\bcebolla\b.*\bcilantro\b/i },
         { label: 'side_onion_or_cilantro', claimRe: /\b(?:onions?|cebollas?|cilantro)\b[^.?!]{0,20}\b(?:on\s+the\s+side|aparte|al\s+lado)\b|\b(?:agregu[eé]|anot[eé]|added)\b[^.?!]{0,25}\b(?:onions?|cebollas?|cilantro)\b/i, stateRe: /\bonions?\s+&?\s*cilantro\b|\bcebolla\b|\bcilantro\b/i },
+        { label: 'super_burrito', claimRe: /\bsuper\s+burritos?\b|\bburrito\s+super\b/i, stateRe: /\bsuper\s+burrito\b/i, excludeRe: /\b(?:instead\s+of|en\s+vez\s+de|not\s+a|no\s+es)\s+(?:a\s+|un\s+)?super\s+burrito\b/i },
         { label: 'salsa_verde', claimRe: /\b(?:salsa\s+verde|green\s+salsa)\b/i, stateRe: /\bsalsa\s+verde\b|\bgreen\s+salsa\b/i },
         { label: 'salsa_roja', claimRe: /\b(?:salsa\s+roja|red\s+salsa)\b/i, stateRe: /\bsalsa\s+roja\b|\bred\s+salsa\b/i },
         { label: 'jalapeno', claimRe: /\b(?:jalape[ñn]os?)\b/i, stateRe: /\bjalapeno/i },
       ]
       let universalTraitMissing: string | null = null
-      if (hasAffirmClaim && !isNegativeDisclaimer && !/\?\s*$/.test(reply.trim().split(/[.!]/).pop() || '')) {
+      if (hasAffirmClaim && !isNegativeDisclaimer) {
         for (const tr of traitSpecs) {
-          if (tr.claimRe.test(reply) && !tr.stateRe.test(afterCartText) && !tr.stateRe.test(beforeCartText)) {
+          if (
+            tr.claimRe.test(declarativeOnly) &&
+            (!tr.excludeRe || !tr.excludeRe.test(declarativeOnly)) &&
+            !tr.stateRe.test(afterCartText) &&
+            !tr.stateRe.test(beforeCartText)
+          ) {
             universalTraitMissing = tr.label
             break
           }
         }
         if (
           !universalTraitMissing &&
-          /\b(?:quit[eé]|quito|removed|took\s+off)\b[^.?!]{0,25}\b(?:taco|burrito|quesadilla|mulita|torta|sope|drink|coke|horchata)\b/i.test(reply) &&
+          /\b(?:quit[eé]|quito|removed|took\s+off)\b[^.?!]{0,25}\b(?:taco|burrito|quesadilla|mulita|torta|sope|drink|coke|horchata)\b/i.test(declarativeOnly) &&
           totalCartPieces(this.order.lines) >= totalCartPieces(orderBeforeTurn.lines)
         ) {
           universalTraitMissing = 'remove_item_noop'

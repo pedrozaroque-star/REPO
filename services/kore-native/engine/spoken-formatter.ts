@@ -12,6 +12,7 @@
  * - Extraído de `order-brain.ts` (`v1.5.9` Parte B); re-exportado desde `order-brain.ts`.
  *
  * @notes
+ * - `v1.6.25`: `canUseFastSendoff` incluye regla directa tacos (`1..15` piezas, sin `Taco Plate`) + `0..2` bebidas individuales; limpieza `con ni salsa` -> `sin salsa,` (`#b42c46ce`).
  * - `v1.6.0`: `canUseFastSendoff` ampliado a `<= 3` líneas / `<= 6` piezas limpias (`< $50`, cero splits via `expectedSubOrders` / `line.subOrder`).
  */
 
@@ -26,6 +27,7 @@ import {
   KORE_SPEAK_TOTAL_AT_SPEAKER_POST,
   type KoreOrderState,
 } from '../../../lib/drive-thru-kore-order'
+import { ANY_DRINK_LINE_RE, hasBulkDrinkContainer } from './asr-normalizer'
 import type { KoreLang } from './types'
 
 /** Mapea cualquier respuesta canónica del cerebro a su `clipKey` precalentado exacto (`PREWARMED_CLIPS` 20/20). */
@@ -122,6 +124,11 @@ export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): strin
         /((?:un[ao]?|dos|tres|cuatro|\d+)\s+(?:aguas?\s+de\s+)?(?:horchata|jamaica|tamarindo|pi[ñn]a|coca|sprite|fanta|limonada)s?)\s+median[ao]s?([.!,]\s*¿?\s*mediana\s+o\s+grande)/gi,
         '$1$2'
       )
+      // v1.6.25 (#b42c46ce): limpiar "con ni salsa sin cebolla ni cilantro" -> "sin salsa, sin cebolla ni cilantro"
+      .replace(/\bcon\s+ni\s+salsa(?=\s+sin\b)/gi, 'sin salsa,')
+      .replace(/\bcon\s+ni\s+salsa\b/gi, 'sin salsa')
+      .replace(/\(\s*ni\s+salsa\s*\)/gi, '(sin salsa)')
+      .replace(/\by\s+ni\s+salsa\b/gi, 'ni salsa')
   } else {
     out = out
       .replace(/\bwithout\s+onion\s+or\s+tomate\b/gi, 'without onion or tomato')
@@ -322,15 +329,33 @@ export function buildConsolidatedConfirmScriptPure(params: {
     (order.expectedSubOrders ?? 1) >= 2 ||
     order.lines.some((l) => (l.subOrder ?? 1) >= 2)
   const hasDessertLine = order.lines.some((l) => /\b(?:flan|cheesecake)\b/i.test(l.name))
-  // v1.6.24 (24.2 / B18): modo ágil solo <= 2 líneas / <= 5 piezas (< $25); órdenes de 6+ piezas o >= $25 siempre llevan readback!
+  // v1.6.25 (regla directa Carlos): tacos regulares (1..15 piezas, sin Taco Plate) + 0, 1 o 2 bebidas individuales (no cajas/ollas/galones) pasan sin repetir orden.
+  let isTacosAndUpToTwoDrinks = order.lines.length >= 1
+  let tacoPieces = 0
+  let drinkPieces = 0
+  for (const l of order.lines) {
+    const lineName = String(l.name || '').trim()
+    const isRegularTaco = /^taco\b/i.test(lineName) && !/^taco\s+plate\b/i.test(lineName)
+    const isSingleDrink = ANY_DRINK_LINE_RE.test(lineName) && !hasBulkDrinkContainer(lineName)
+    if (isRegularTaco) {
+      tacoPieces += Math.max(1, l.quantity || 1)
+    } else if (isSingleDrink) {
+      drinkPieces += Math.max(1, l.quantity || 1)
+    } else {
+      isTacosAndUpToTwoDrinks = false
+      break
+    }
+  }
+  const matchesTacosFastRule = isTacosAndUpToTwoDrinks && tacoPieces >= 1 && tacoPieces <= 15 && drinkPieces <= 2
+  // v1.6.24 (24.2 / B18) + v1.6.25 (tacos + <=2 bebidas): resto sigue <= 2 líneas / <= 5 piezas (< $25).
+  const qualifiesSizeForFastSendoff =
+    matchesTacosFastRule ||
+    (order.lines.length >= 1 && order.lines.length <= 2 && totalPieces <= 5 && totalsNow.subtotalCents < 2500)
   const canUseFastSendoff =
     order.sessionKind !== 'driver_pickup' &&
     !addedInThisTurn &&
     !hasDessertLine &&
-    order.lines.length >= 1 &&
-    order.lines.length <= 2 &&
-    totalPieces <= 5 &&
-    totalsNow.subtotalCents < 2500 &&
+    qualifiesSizeForFastSendoff &&
     !hasModsOrNotes &&
     !params.hadCorrectionOrEditInSession &&
     !params.hadConfusionOrRepeatInSession &&
