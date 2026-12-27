@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.30` (2026-12-26, Oído Guiado por Estado + Super Nachos inteligente + `#893`/`#85cf53c6`): integra `contextual-ear.ts` (todo el menú guía al verificador de audio), `nachos-placement.ts` (pregunta crema/guacamole/queso encima vs aparte en 1.er Super Nachos y recuerda la elección para preguntar *"¿también quiere X aparte?"* en el 2.º+), fija nombre real del platillo en `pending='tier'` cuando se agrega otro plato junto (`#85cf53c6`), y localiza `Poco guacamole`/`Poca crema`/`Poco queso`/`Partido en dos` en inglés (`#893`).
  * - `v1.6.29` (2026-12-26, agilidad + voz natural + `#f3e64ac4`/`#bca34d41`/`#57372bcc`): `systemInstruction` 100% estático para habilitar caché implícita de Gemini (`cachedContentTokenCount` en logs) + soporte opcional `KORE_LLM_SERVICE_TIER=priority`, fast-path `0 ms` de ingredientes (`"What does it have in it?"`), candado que bloquea `confirm_order` en preguntas (`"¿No le están poniendo qué, perdón?"`), `spanishFraming` ampliado, cola `queuedDrink` para no olvidar bebidas junto a `pending='tier'` (`"burrito y una jamaica"`), tope `qty` en exclusiones `$0.00` de `update_item`, voz natural `1.00x` cálida y endpointing `950 ms` en frases completas.
  * - `v1.6.28` (2026-12-26, emergencia `#b79b361d` `5:58 PM`): amplía `HUMAN_CASHIER_REQUEST_RE` (`representative`, `somebody`, `manager`, `supervisor`, `employee`, `team member`, `gerente`, `representante`, `alguien`), fast-path `0 ms` para `"no cheese or cream"`/`"no sour cream"` en tacos regulares (ya van solos), limpia notas huérfanas (`"or cream"`), evita estampar `"On the side"` huérfano sobre tacos cuando piden arroz/frijol, baja auto-handoff por confusión consecutiva de `3 -> 2` y transfiere de inmediato ante frustración repetida (`"no, no, no"` tras error previo).
  * - `v1.6.27` (2026-12-26): omite readback redundante en órdenes de `1` línea recién leídas textualmente en el turno previo (`#88b4ba99` `"burrito doble frijol sin arroz"`), acepta `"No, no, ya no. Gracias."` en `BARE_NO_DRINK_REPLY_RE` (`#a51fd138`) y sube `MICRO_ACK_DELAY_MS` de `900 ms` a `1,600 ms`.
@@ -81,6 +82,13 @@ import {
 } from '../../../lib/drive-thru-kore-order'
 import { getOfficialStoreHolidaySchedule, getUpcomingOfficialStoreHolidays } from '../../../lib/holidays'
 import { shouldBlockUnconfirmedCancelOrder } from '../../../lib/kore-shared-speech'
+import {
+  buildNachosSideNotes,
+  formatNachosPlacementQuestion,
+  formatNachosToppingsSpoken,
+  parseNachosPlacementFromText,
+  type SessionNachosPlacement,
+} from './nachos-placement'
 import {
   ADDITIVE_QTY_CUE_RE,
   AI_IDENTITY_QUESTION_RE,
@@ -385,6 +393,7 @@ export class KoreOrderBrain {
   private recentPresenceReassuranceAtMs = 0
   private sessionStartedAt: Date | null = null
   private queuedDrink: { rawName: string; quantity: number } | null = null
+  private sessionNachosPlacement: SessionNachosPlacement | null = null
 
   constructor(
     private readonly params: {
@@ -548,6 +557,7 @@ export class KoreOrderBrain {
     this.lastFailedTurnAtMs = 0
     this.recentPresenceReassuranceAtMs = 0
     this.queuedDrink = null
+    this.sessionNachosPlacement = null
     if (Date.now() - this.lastKnowledgeRefreshMs >= KNOWLEDGE_REFRESH_TTL_MS) {
       void this.refreshKnowledgeAndRulesIfNeeded(false)
     }
@@ -1580,6 +1590,49 @@ export class KoreOrderBrain {
             : 'Claro, los tacos regulares de por sí no llevan queso ni crema, solo carne y tortilla. ¿Algo más?'
         return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
+    }
+
+    // ─── FAST-PATH #1e6 (v1.6.30): respuesta a crema/guacamole/queso encima vs aparte en Super Nachos (0 ms + memoria del carro) ───
+    if (this.pending?.kind === 'nachos_placement' && this.pending.lineId) {
+      const parsedNp = parseNachosPlacementFromText(customerText, this.sessionNachosPlacement, true)
+      if (parsedNp.specified) {
+        const targetId = this.pending.lineId
+        const quesoMod = parsedNp.onSide.includes('cheese') ? 'Queso on the side' : 'Queso on the chips'
+        const sideNote = buildNachosSideNotes(parsedNp.onSide)
+        const upd = applyKoreTool(
+          this.order,
+          this.menu,
+          'update_item',
+          {
+            line_id: targetId,
+            add_modifiers: [quesoMod],
+            ...(sideNote ? { notes: sideNote } : {}),
+          },
+          this.buildToolOpts(customerText)
+        )
+        if (upd.result.ok) {
+          this.order = upd.state
+        }
+        this.sessionNachosPlacement = {
+          allOnSide: parsedNp.allOnSide,
+          onSide: [...parsedNp.onSide],
+        }
+        this.pending = null
+        toolsExecuted.push(`nachos_placement:${parsedNp.onSide.length ? parsedNp.onSide.join('+') : 'on_top'}`)
+        const ack = this.nextAck(this.lang)
+        const confirmText =
+          parsedNp.onSide.length === 0
+            ? this.lang === 'en'
+              ? `${ack}, sour cream, guacamole, and cheese on top. ${this.nextTailPrompt()}`
+              : `${ack}, la crema, el guacamole y el queso encima. ${this.nextTailPrompt()}`
+            : this.lang === 'en'
+              ? `${ack}, ${formatNachosToppingsSpoken(parsedNp.onSide, 'en')} on the side. ${this.nextTailPrompt()}`
+              : `${ack}, ${formatNachosToppingsSpoken(parsedNp.onSide, 'es')} aparte. ${this.nextTailPrompt()}`
+        return this.finishTurn(confirmText, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      // No bloquear jamás si el cliente cambió de tema o cerró sin contestar (queda default Queso on the chips).
+      this.pending = null
+      toolsExecuted.push('nachos_placement:skipped_default_on_top')
     }
 
     // ─── FAST-PATH #1e5 (v1.6.29 #57372bcc): pregunta directa de ingredientes ("What does it have in it?", "¿Qué lleva?") en 0 ms ───
@@ -6620,6 +6673,81 @@ export class KoreOrderBrain {
           .trim()
         rawReply = rawReply ? `${rawReply} ${drinkAsk}` : drinkAsk
         toolsExecuted.push(`pending:chained_queued_drink(${qd.rawName})`)
+      }
+    }
+
+    // v1.6.30: Si en este turno se agregó un Super Nachos nuevo, detectar colocación o preguntar como humano (con memoria para el 2.º+ nachos).
+    if (!shouldCloseSession && newlyAddedInTurn.length > 0) {
+      const nachosLine = [...newlyAddedInTurn].reverse().find((l) => /^super\s+nachos\b/i.test(l.name.trim()))
+      if (nachosLine) {
+        const inlineNp = parseNachosPlacementFromText(lastCustText, this.sessionNachosPlacement, false)
+        if (inlineNp.specified) {
+          const quesoMod = inlineNp.onSide.includes('cheese') ? 'Queso on the side' : 'Queso on the chips'
+          const sideNote = buildNachosSideNotes(inlineNp.onSide)
+          const upd = applyKoreTool(
+            this.order,
+            this.menu,
+            'update_item',
+            {
+              line_id: nachosLine.lineId,
+              add_modifiers: [quesoMod],
+              ...(sideNote ? { notes: sideNote } : {}),
+            },
+            this.buildToolOpts(lastCustText)
+          )
+          if (upd.result.ok) this.order = upd.state
+          this.sessionNachosPlacement = { allOnSide: inlineNp.allOnSide, onSide: [...inlineNp.onSide] }
+          toolsExecuted.push(`nachos_placement:inline(${inlineNp.onSide.length ? inlineNp.onSide.join('+') : 'on_top'})`)
+        } else if (!this.pending) {
+          const askNp = formatNachosPlacementQuestion(this.lang, this.sessionNachosPlacement)
+          this.pending = {
+            kind: 'nachos_placement',
+            lineId: nachosLine.lineId,
+            rawDishName: nachosLine.name,
+            quantity: nachosLine.quantity,
+            askedAtMs: Date.now(),
+          }
+          rawReply = rawReply
+            .replace(/(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?\s*\?|¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?\s*\?|¿\s*qu[eé]\s+m[aá]s\s+le\s+pongo\s*\?|any\s+drink(?:\s+or\s+dessert)?\s*\?|anything\s+else(?:\s+for\s+(?:you|your\s+order))?\s*\?|what\s+else\s*\?)\s*$/i, '')
+            .trim()
+          rawReply = rawReply ? `${rawReply} ${askNp}` : askNp
+          toolsExecuted.push(
+            this.sessionNachosPlacement ? 'pending:nachos_placement_followup' : 'pending:nachos_placement_1st'
+          )
+        }
+      }
+    }
+
+    // v1.6.30 (#85cf53c6): si quedó pending='tier' sobre un platillo (ej. Mulita Pollo) y la respuesta mencionó otro plato antes
+    // (ej. "1 torta de asada. ¿La prefiere Regular o Super?"), nombrar explícitamente el platillo pendiente para no confundir.
+    if (this.pending?.kind === 'tier' && this.pending.rawDishName) {
+      const pNameNorm = normalizeKoreText(this.pending.rawDishName)
+      const baseDishWord = pNameNorm.split(/\s+/)[0] || ''
+      const replyNorm = normalizeKoreText(rawReply)
+      if (
+        baseDishWord &&
+        !replyNorm.includes(baseDishWord) &&
+        /(?:¿\s*(?:la|lo|las|los)\s+prefiere\s+regular\s+o\s+super\s*\?|would\s+you\s+like\s+(?:that|it|those)\s+regular\s+or\s+super\s*\?)/i.test(
+          rawReply
+        )
+      ) {
+        const pretty = this.pending.rawDishName
+          .replace(/^burrito\s+/i, 'burrito de ')
+          .replace(/^quesadilla\s+/i, 'quesadilla de ')
+          .replace(/^mulita\s+/i, 'mulita de ')
+          .toLowerCase()
+        const isFem = /\b(?:quesadilla|mulita|torta)\b/i.test(this.pending.rawDishName)
+        const namedAsk =
+          this.lang === 'en'
+            ? `Would you like your ${this.pending.rawDishName.toLowerCase()} Regular or Super?`
+            : isFem
+              ? `¿Su ${pretty} la prefiere Regular o Super?`
+              : `¿Su ${pretty} lo prefiere Regular o Super?`
+        rawReply = rawReply.replace(
+          /(?:¿\s*(?:la|lo|las|los)\s+prefiere\s+regular\s+o\s+super\s*\?|would\s+you\s+like\s+(?:that|it|those)\s+regular\s+or\s+super\s*\?)/i,
+          namedAsk
+        )
+        toolsExecuted.push('guard:named_pending_tier_dish')
       }
     }
 

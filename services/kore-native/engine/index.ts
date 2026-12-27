@@ -52,6 +52,7 @@ import { KoreOrderBrain } from './order-brain'
 import { NEXT_SUBORDER_RE } from './sub-order-state'
 import { createTimeoutSupabaseClient, KoreTabletSync } from './tablet-sync'
 import { resolveDefaultMenuCachePath } from './menu-disk-cache'
+import { detectCustomerTurnLang } from './contextual-ear'
 import { KoreNativeTranscriber } from './transcriber'
 import {
   KORE_NATIVE_ENGINE_VERSION,
@@ -1718,6 +1719,7 @@ export class KoreLaneRunner {
     this.markSpeakingStarted(greetUttId)
     const greetingText = 'Bienvenido a Tacos Gavilan. What can I get started for you?'
     this.transcriber?.setLastAssistantPrompt(greetingText)
+    this.transcriber?.setActiveExpectation({ kind: 'open_menu', lastKoreText: greetingText, lang: 'es' })
     this.brain.history.push({
       id: `k-greet-${Date.now()}`,
       role: 'kore',
@@ -1790,7 +1792,7 @@ export class KoreLaneRunner {
     this.cartIdleDeferrals = 0
 
     // v1.6.25/v1.6.26 (Punto B): si el cerebro LLM sigue pensando a los 1,600 ms (solo turnos lentos), emitir micro-acuse 0 ms RAM cancelable.
-    const microAckLang = langHint || this.brain.lang
+    const microAckLang = detectCustomerTurnLang(text, langHint, this.brain.lang)
     const microAckKey = microAckLang === 'en' ? 'micro_ack_en' : 'micro_ack_es'
     const microAckText = microAckLang === 'en' ? 'One quick sec.' : 'Un segundito.'
     const microAckTimer =
@@ -1855,6 +1857,20 @@ export class KoreLaneRunner {
       `[Lane ${this.lane}] KORE (${res.lang}, ${res.usedFastPath ? 'FAST-PATH' : 'LLM'}, ${res.brainMs}ms, tools=[${res.toolsExecuted.join(',')}]${res.shouldHandoffToCashier ? ', AUTO-HANDOFF' : ''}): "${res.replyText}"`
     )
     this.transcriber.setLastAssistantPrompt(res.replyText)
+    const askedCloseCondimentsNow =
+      /ya\s+lleva\s+sus\s+condimentos|need\s+anything\s+extra\??|gusta\s+algo\s+extra\??/i.test(res.replyText)
+    this.transcriber.setActiveExpectation(
+      this.brain.pending
+        ? {
+            kind: this.brain.pending.kind,
+            rawDishName: this.brain.pending.rawDishName,
+            lastKoreText: res.replyText,
+            lang: res.lang,
+          }
+        : askedCloseCondimentsNow
+          ? { kind: 'close_condiments', lastKoreText: res.replyText, lang: res.lang }
+          : { kind: 'open_menu', lastKoreText: res.replyText, lang: res.lang }
+    )
     this.emitSnapshot('live')
 
     let spokenUtteranceId: string | null = null

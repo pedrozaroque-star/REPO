@@ -34,9 +34,9 @@ if (fs.existsSync(envPath)) {
 
 async function main(): Promise<void> {
   // 1. Versión y velocidad elegida por Carlos (1.16x + estilo cálido)
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.29')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(29|[3-9]\d)$/)
   assert.equal(DEFAULT_KORE_SPEECH_RATE, 1.16)
-  console.log('PASS 1 versión 1.6.29 + velocidad 1.16x')
+  console.log('PASS 1 versión >= 1.6.29 + velocidad 1.16x')
 
   // 2. Endpointing adaptativo de 4 niveles
   assert.equal(computeAdaptiveSilenceFlushMs('Es todo'), 650)

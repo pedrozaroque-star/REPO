@@ -263,7 +263,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
     // Extraer cantidad inicial (SIN límite rápido artificial — Orden #627: hasta KORE_MAX_LINE_QUANTITY = 999!)
     let qty = 1
     let body = strippedForSingle
-    const qtyLead = /^(\d+|un|una|uno|unos|unas|otro|otra|another|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|veinte|veinticinco|treinta|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|a|an)\s+(.+)$/i.exec(body)
+    const qtyLead = /^(\d+|un|una|uno|unos|unas|otro|otra|otros|otras|another|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|veinte|veinticinco|treinta|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|a|an)\s+(.+)$/i.exec(body)
     if (qtyLead) {
       const rawQ = qtyLead[1].toLowerCase()
       const parsedQ =
@@ -273,6 +273,8 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         rawQ === 'unas' ||
         rawQ === 'otro' ||
         rawQ === 'otra' ||
+        rawQ === 'otros' ||
+        rawQ === 'otras' ||
         rawQ === 'another'
           ? 1
           : NUMBER_WORD_MAP[rawQ] ?? Number.parseInt(rawQ, 10)

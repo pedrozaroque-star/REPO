@@ -29,7 +29,8 @@
 import { EventEmitter } from 'node:events'
 import { AudioTranscriptionConfigMode, GoogleGenAI, Modality, type Session } from '@google/genai'
 import { BARE_NO_DRINK_REPLY_RE, DONE_PHRASE_RE, isGreetingEchoTranscript, THANKS_ONLY_RE } from './asr-normalizer'
-import type { KoreLang } from './types'
+import { buildContextualEarSpec, isOutOfContextForActiveState } from './contextual-ear'
+import type { ActiveEarExpectation, KoreLang } from './types'
 
 const NON_SPEECH_TAG_RE =
   /^(?:\s*(?:\[[^\]]{1,40}\]|\([^)]{1,40}\)|<[^>]{1,40}>|[.,!?;:…\-—~*]+)\s*)+$/i
@@ -363,6 +364,9 @@ export class KoreNativeTranscriber extends EventEmitter {
   private rescueAbort: AbortController | null = null
   private lastAssistantPrompt = ''
   private lastAssistantPromptAtMs = 0
+  private activeExpectation: ActiveEarExpectation | null = null
+  private lastFinalRawPcm: Buffer | null = null
+  private reverifyInFlight = false
   private speechOpen = false
   private flushScheduled = false
 
@@ -390,6 +394,11 @@ export class KoreNativeTranscriber extends EventEmitter {
     const cleaned = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 140)
     this.lastAssistantPrompt = cleaned
     this.lastAssistantPromptAtMs = cleaned ? Date.now() : 0
+  }
+
+  /** v1.6.30: Registra el paso activo del menú para el Oído Guiado por Estado (*State-Aware Contextual Ear*). */
+  public setActiveExpectation(exp: ActiveEarExpectation | null): void {
+    this.activeExpectation = exp
   }
 
   /**
@@ -570,6 +579,10 @@ export class KoreNativeTranscriber extends EventEmitter {
             if (!text && rawTrText.trim().length > 0) {
               this.opts.onLog?.(`[Transcriber] Dropped non-speech inputTranscription: "${rawTrText.trim().slice(0, 60)}"`)
             }
+            if (this.turnPcmChunks.length > 0) {
+              const joined = Buffer.concat(this.turnPcmChunks)
+              this.lastFinalRawPcm = joined.length > 144_000 ? joined.subarray(joined.length - 144_000) : joined
+            }
             this.lastInterim = ''
             this.speechBlocksInTurn = 0
             this.voiceEnergyBlocksInTurn = 0
@@ -674,6 +687,9 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.voiceEnergyBlocksInTurn = 0
     this.maxVoiceRawRmsInTurn = 0
     this.ignoreUnheardUntilMs = 0
+    this.activeExpectation = null
+    this.lastFinalRawPcm = null
+    this.reverifyInFlight = false
     this.preRollChunks = []
     this.turnPcmChunks = []
     this.flushScheduled = false
@@ -784,6 +800,9 @@ export class KoreNativeTranscriber extends EventEmitter {
     const voiceBlocks = this.voiceEnergyBlocksInTurn
     const peakVoiceRms = this.maxVoiceRawRmsInTurn
     const rescuedPcm = this.turnPcmChunks.length > 0 ? Buffer.concat(this.turnPcmChunks) : null
+    if (rescuedPcm && rescuedPcm.length >= 3_200) {
+      this.lastFinalRawPcm = rescuedPcm.length > 144_000 ? rescuedPcm.subarray(rescuedPcm.length - 144_000) : rescuedPcm
+    }
     this.speechOpen = false
     this.speechBlocksInTurn = 0
     this.voiceEnergyBlocksInTurn = 0
@@ -882,11 +901,13 @@ export class KoreNativeTranscriber extends EventEmitter {
       const wavB64 = wrapPcm16MonoToWav(normalizedPcm, 16_000).toString('base64')
       // v1.5.5 (Órdenes #863 y #888 A/B verificado sobre audio real): sin ctxHint sesgado y con regla explícita
       // anti-moto/motor para jamás alucinar "Sí" ni platillos sobre escapes fuertes, preservando "Es todo" y "Gracias".
+      const activeSpec = buildContextualEarSpec(this.activeExpectation)
+      const stateContextLine = activeSpec ? ` Current conversation context: ${activeSpec.promptHint}` : ''
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber. Return ONLY words that are clearly spoken by a human in this audio clip, keeping the exact language and word count. Pay careful attention to brief real customer answers such as "No", "Sí", "Yes", "Regular", "Super", "Es todo", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else", and brief one- or two-word size, drink, or flavor answers. NEVER guess, autocomplete, expand, or invent any food item, drink, dessert, or phrase that you cannot hear. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. If a human voice is clearly present but muffled, truncated, or ambiguous, reply EXACTLY: [UNINTELLIGIBLE].`,
+          `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber. Return ONLY words that are clearly spoken by a human in this audio clip, keeping the exact language and word count. Pay careful attention to brief real customer answers such as "No", "Sí", "Yes", "Regular", "Super", "Es todo", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else", and brief one- or two-word answers.${stateContextLine} NEVER guess, autocomplete, expand, or invent any food item, drink, dessert, or phrase that you cannot hear. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. If a human voice is clearly present but muffled, truncated, or ambiguous, reply EXACTLY: [UNINTELLIGIBLE].`,
         ],
         config: {
           temperature: 0,
@@ -1069,6 +1090,93 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
 
     this.pendingCoalescedFinal = null
+    const rawSnap = this.lastFinalRawPcm
+    this.lastFinalRawPcm = null
+    if (
+      rawSnap &&
+      rawSnap.length >= 3_200 &&
+      !this.reverifyInFlight &&
+      isOutOfContextForActiveState(mergedText, this.activeExpectation)
+    ) {
+      const expSnap = this.activeExpectation!
+      void this.reverifyContextualFinal(this.connEpoch, mergedText, mergedLang, rawSnap, expSnap, now)
+      return
+    }
     this.emit('final', { text: mergedText, lang: mergedLang, receivedAtMs: now })
+  }
+
+  /**
+   * v1.6.30: Re-verifica en <= 1.8 s un turno corto fuera de contexto usando el WAV crudo en RAM
+   * y únicamente las opciones válidas del paso actual del menú (ej. "pollo" -> "corn" en `tortilla`,
+   * "banana" -> "no" en `close_condiments`). Si no coincide o vence timeout, emite el texto original.
+   */
+  private async reverifyContextualFinal(
+    expectedEpoch: number,
+    originalText: string,
+    lang: KoreLang | null,
+    pcm16: Buffer,
+    exp: ActiveEarExpectation,
+    receivedAtMs: number
+  ): Promise<void> {
+    const spec = buildContextualEarSpec(exp)
+    if (!spec) {
+      this.emit('final', { text: originalText, lang, receivedAtMs })
+      return
+    }
+    this.reverifyInFlight = true
+    const t0 = Date.now()
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 1_800)
+    try {
+      const samples = pcm16.length >> 1
+      let clipPeak = 0
+      for (let i = 0; i < samples; i++) {
+        const a = Math.abs(pcm16.readInt16LE(i * 2))
+        if (a > clipPeak) clipPeak = a
+      }
+      let normPcm = pcm16
+      if (clipPeak > 400 && clipPeak < 24_000) {
+        const flatGain = Math.min(3.5, 26_000 / clipPeak)
+        if (flatGain > 1.12) {
+          normPcm = Buffer.allocUnsafe(pcm16.length)
+          for (let i = 0; i < samples; i++) {
+            const s = Math.round(pcm16.readInt16LE(i * 2) * flatGain)
+            normPcm.writeInt16LE(Math.max(-32767, Math.min(32767, s)), i * 2)
+          }
+        }
+      }
+      const wavB64 = wrapPcm16MonoToWav(normPcm, 16_000).toString('base64')
+      const resp = await this.rescueAi.models.generateContent({
+        model: RESCUE_ASR_MODEL,
+        contents: [
+          { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
+          `${spec.promptHint} Reply with ONLY the exact words heard (no punctuation/quotes), or [OTHER] if the speaker clearly said something unrelated.`,
+        ],
+        config: { temperature: 0, maxOutputTokens: 28, abortSignal: ac.signal },
+      })
+      if (expectedEpoch !== this.connEpoch || !this.active) return
+      const candidate = cleanTranscriptFragment(
+        String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
+      )
+      const candNorm = candidate.toLowerCase().replace(/[^a-z0-9áéíóúñ\s]+/gi, ' ').trim()
+      if (
+        candidate &&
+        !/\[OTHER\]|\[NO_SPEECH\]|\[UNINTELLIGIBLE\]/i.test(candidate) &&
+        spec.matchesChoice(candNorm)
+      ) {
+        this.opts.onLog?.(
+          `[Transcriber] Contextual-ear fix (${spec.stateLabel}, ${Date.now() - t0}ms): "${originalText}" -> "${candidate}"`
+        )
+        this.emit('final', { text: candidate, lang, receivedAtMs })
+        return
+      }
+    } catch {
+      // Fall back to original transcript safely on timeout/error
+    } finally {
+      clearTimeout(timer)
+      this.reverifyInFlight = false
+    }
+    if (expectedEpoch !== this.connEpoch || !this.active) return
+    this.emit('final', { text: originalText, lang, receivedAtMs })
   }
 }

@@ -4943,6 +4943,39 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           if (/^(?:poco|poquito|light|less|menos)\s+(?:arroz|rice)$/.test(plainNorm)) {
             return lang === 'en' ? 'light rice' : 'poco arroz'
           }
+          if (/^(?:poco|poquito|light|easy|less|menos)\s+(?:guacamole|guac)$/.test(plainNorm)) {
+            return lang === 'en' ? 'light guacamole' : 'poco guacamole'
+          }
+          if (/^(?:poco|poquito|light|easy|less|menos)\s+(?:aguacate|avocado)$/.test(plainNorm)) {
+            return lang === 'en' ? 'light avocado' : 'poco aguacate'
+          }
+          if (/^(?:poc[oa]|poquit[oa]|light|easy|less|menos)\s+(?:crema|sour\s*cream|cream)$/.test(plainNorm)) {
+            return lang === 'en' ? 'light sour cream' : 'poca crema'
+          }
+          if (/^(?:poco|poquito|light|easy|less|menos)\s+(?:queso|cheese)$/.test(plainNorm)) {
+            return lang === 'en' ? 'light cheese' : 'poco queso'
+          }
+          if (/^(?:extra|mas|more|much[oa])\s+(?:guacamole|guac)$/.test(plainNorm)) {
+            return lang === 'en' ? 'extra guacamole' : 'extra guacamole'
+          }
+          if (/^(?:extra|mas|more|much[oa])\s+(?:crema|sour\s*cream|cream)$/.test(plainNorm)) {
+            return lang === 'en' ? 'extra sour cream' : 'extra crema'
+          }
+          if (/^(?:extra|mas|more|much[oa])\s+(?:queso|cheese)$/.test(plainNorm)) {
+            return lang === 'en' ? 'extra cheese' : 'extra queso'
+          }
+          if (/^(?:partido\s+en\s+dos|en\s+mitad|por\s+mitad|cut\s+in\s+half)$/.test(plainNorm)) {
+            return lang === 'en' ? 'cut in half' : 'partido en dos'
+          }
+          if (/^crema\s+y\s+guacamole\s+aparte$/.test(plainNorm)) {
+            return lang === 'en' ? 'sour cream and guacamole on the side' : 'crema y guacamole aparte'
+          }
+          if (/^crema\s+aparte$/.test(plainNorm)) {
+            return lang === 'en' ? 'sour cream on the side' : 'crema aparte'
+          }
+          if (/^guacamole\s+aparte$/.test(plainNorm)) {
+            return lang === 'en' ? 'guacamole on the side' : 'guacamole aparte'
+          }
           if (plainNorm === 'scrambled') return lang === 'en' ? 'scrambled' : 'revueltos'
           if (plainNorm === 'sunny side up') return lang === 'en' ? 'sunny-side-up' : 'estrellados'
           if (plainNorm === 'over easy') return lang === 'en' ? 'over-easy' : 'tiernos'
@@ -4979,6 +5012,8 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           localizedSubj = lang === 'en' ? 'pickled jalapeños' : 'jalapeños en vinagre'
         } else if (/^(?:limes?|limon(?:es)?)$/.test(subjNorm)) {
           localizedSubj = lang === 'en' ? 'limes' : 'limones'
+        } else if (/^(?:crema\s+y\s+guacamole|sour\s*cream\s+and\s+guacamole)$/.test(subjNorm)) {
+          localizedSubj = lang === 'en' ? 'sour cream and guacamole' : 'crema y guacamole'
         } else if (/^(?:sour\s*cream|crema)$/.test(subjNorm)) {
           localizedSubj = lang === 'en' ? 'sour cream' : 'crema'
         } else if (/^(?:guacamole|guac|aguacate)$/.test(subjNorm)) {
