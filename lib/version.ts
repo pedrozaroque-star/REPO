@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.54.0',
-    versionNumber: '2.54.0',
+    version: 'v2.55.0',
+    versionNumber: '2.55.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.54.0',
-    labelEn: 'December 2026 • SM TEG v2.54.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.55.0',
+    labelEn: 'December 2026 • SM TEG v2.55.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-23'
+    lastUpdated: '2026-12-27'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.55.0',
+        date: '27-Dic-2026',
+        titleEs: 'TEG-KoreNative v1.6.15→v1.6.37 (23 Commits: SoundHound II Audit, Turbo Agilidad WSOLA RAM Cache, Dual-Ear Voz Suave, 15k SSD Vault & Clips 1.00x), Kore Teléfono Edge v43→v44 LIVE (Detección Amenazas Armas & Auditoría Forense), Guardia Festivos Grubhub/DoorDash (b3df22d4), Gorrito Navideño Perpetuo Web & Letrero Pylon Azusa 12×6 ft (182.5h)',
+        titleEn: 'TEG-KoreNative v1.6.15→v1.6.37 (23 Commits: SoundHound II Audit, Turbo Agility WSOLA RAM Cache, Soft-Voice Dual-Ear, 15k SSD Vault & Calm 1.00x Clips), Kore Phone Edge v43→v44 LIVE (Weapon Threat Detection & Forensic Audit), Grubhub/DoorDash Holiday Guard (b3df22d4), Perpetual Web Santa Hat & Azusa 12×6 ft Pylon Sign (182.5h)',
+        highlightsEs: [
+            'TEG-KoreNative v1.6.15→v1.6.37 (23 commits 18fbae10..800e26f5): cart guards, detector adaptativo barge-in en sombra, bóveda SSD 15k, política agua/hielo, humanización conversacional 24.1–24.5, turbo agilidad 650/950ms con caché estático de prompt + WSOLA RAM cache + 2-part TTS stitch, oído contextual de menú completo (#994/#1001), clips calmados 1.00x "Tómese su tiempo", frase cortés para acercarse a pantalla (#1082..#1175) y fixes estructurales de auditoría competitiva SoundHound AI vs. Kore II (800e26f5: modificadores por cláusula, Type.INTEGER, Nachos snapshot, reverse partial split y menú dinámico)',
+            'Kore Contestadora Telefónica Edge v43→v44 ACTIVE (d0096aa8, 2969bd2a, 46deeed2): auditoría forense v43 (manejo AMBIGUOUS, eliminación de falsos bloqueos de instalaciones/condimentos, deduplicación 45m, endurecimiento de rescate y cron SLA) y despliegue v44 ACTIVE con detección de amenazas con armas, escalamiento post-recado y nota obligatoria para descartar alertas críticas',
+            'Guardia Multi-Plataforma de Festivos Grubhub/DoorDash (b3df22d4), Gorrito Navideño Perpetuo de Diciembre en Web/Espejo (e3d54af, 18c1bcd, b4e6fd77, 67b81aeb) & Letrero Pylon Azusa 12×6 ft: sincronización diaria + horaria de festivos y vísperas para Grubhub y DoorDash, gorrito navideño automático en logo/botones rojos CTA/23 tarjetas de menú y diseño maestro vectorial 1:12 Fiesta Platters para imprenta (resguardado localmente)',
+            'Consolidado Diciembre 2026 & Salud de Plataforma: Diciembre 2026 actualizado a 182.5h auditadas en 24 días activos (231/231 tablas públicas con RLS activo, 37 migraciones en Diciembre, 50 crons sin colisiones, Edge phone-live-bridge v44 ACTIVE)'
+        ],
+        highlightsEn: [
+            'TEG-KoreNative v1.6.15→v1.6.37 (23 commits 18fbae10..800e26f5): cart guards, adaptive shadow barge-in detector, 15k SSD vault, water/ice policy, conversational humanization 24.1–24.5, 650/950ms turbo agility with static prompt cache + WSOLA RAM cache + 2-part TTS stitch, full-menu contextual ear (#994/#1001), calm 1.00x "Tómese su tiempo" patience clips, polite pull-closer-to-screen prompt (#1082..#1175) & SoundHound AI vs. Kore II structural audit fixes (800e26f5: clause-scoped multi-item mods, Type.INTEGER schema, Nachos snapshot, reverse partial split & dynamic menu)',
+            'Kore AI Phone Agent Edge v43→v44 ACTIVE (d0096aa8, 2969bd2a, 46deeed2): shipped v43 forensic audit fixes (AMBIGUOUS handling, removed false facility/condiment blocks, 45m dedup, rescue hardening, SLA cron) & deployed v44 ACTIVE adding weapon threat detection, post-callback escalation & mandatory note to dismiss critical alerts',
+            'Multi-Platform Grubhub/DoorDash Holiday Guard (b3df22d4), Perpetual December Plush Santa Hat on Web/Mirror (e3d54af, 18c1bcd, b4e6fd77, 67b81aeb) & Azusa 12×6 ft Pylon Sign: daily + hourly eve/holiday guard for Grubhub & DoorDash, automatic December Santa hat on logo/red CTAs/23 menu cards & print-ready 1:12 Fiesta Platters vector master artwork (kept local)',
+            'December 2026 Ledger & Platform Health: updated December 2026 to 182.5 audited hours across 24 active days (231/231 public RLS tables, 37 December migrations, 50 collision-free crons, Edge phone-live-bridge v44 ACTIVE)'
+        ]
+    },
     {
         version: 'v2.54.0',
         date: '23-Dic-2026',
