@@ -151,6 +151,15 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   // v1.6.25/v1.6.26 (Punto B): micro-acuse 0 ms RAM cancelable si LLM > 1,600 ms
   micro_ack_es: 'Un segundito.',
   micro_ack_en: 'One quick sec.',
+  // v1.6.34 — Colas cortas completas (12/12 en RAM para 2-Part TTS Stitch < 5 ms) + saludo delivery pickup 0 ms
+  tail_more_es: '¿Algo más?',
+  tail_what_else_es: '¿Qué más le pongo?',
+  tail_more_order_es: '¿Algo más para su orden?',
+  tail_more_en: 'Anything else?',
+  tail_what_else_en: 'What else?',
+  tail_more_order_en: 'Anything else for you?',
+  ask_driver_platform_es: '¿Viene a recoger una orden de DoorDash, Uber Eats o Grubhub?',
+  ask_driver_platform_en: 'Are you picking up a delivery order for DoorDash, Uber Eats, or Grubhub?',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -262,11 +271,101 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   ack_1_champ_box_en: 'en',
   micro_ack_es: 'es',
   micro_ack_en: 'en',
+  tail_more_es: 'es',
+  tail_what_else_es: 'es',
+  tail_more_order_es: 'es',
+  tail_more_en: 'en',
+  tail_what_else_en: 'en',
+  tail_more_order_en: 'en',
+  ask_driver_platform_es: 'es',
+  ask_driver_platform_en: 'en',
 }
 
 const PREWARMED_KEY_BY_LOWER_TEXT = new Map<string, string>(
   Object.entries(PREWARMED_CLIPS).map(([k, txt]) => [txt.replace(/\s+/g, ' ').trim().toLowerCase(), k])
 )
+
+// v1.6.34: Conjunto curado de preguntas de cierre/seguimiento independientes para ensamblado local 2-part (ram_stitch).
+const STITCHABLE_TAIL_CLIP_KEYS = [
+  'tail_more_es',
+  'tail_what_else_es',
+  'tail_more_order_es',
+  'tail_more_en',
+  'tail_what_else_en',
+  'tail_more_order_en',
+  'ask_short_both_es',
+  'ask_short_both_en',
+  'ask_short_drink_es',
+  'ask_short_drink_en',
+  'ask_short_dessert_es',
+  'ask_short_dessert_en',
+  'ask_upsell_both_es',
+  'ask_upsell_both_en',
+  'ask_upsell_drink_es',
+  'ask_upsell_drink_en',
+  'ask_upsell_dessert_es',
+  'ask_upsell_dessert_en',
+  'ask_close_cond_es',
+  'ask_close_cond_en',
+  'ask_tier_es',
+  'ask_tier_en',
+  'ask_tier_plural_es',
+  'ask_tier_plural_f_es',
+  'ask_tier_plural_en',
+  'ask_size_es',
+  'ask_size_en',
+  'ask_tortilla_es',
+  'ask_tortilla_en',
+  'ask_salsa_es',
+  'ask_salsa_en',
+  'ask_placement_es',
+  'ask_placement_en',
+  'ask_meat_es',
+  'ask_meat_en',
+  'ask_meat_and_tier_es',
+  'ask_meat_and_tier_en',
+  'ask_coffee_cond_es',
+  'ask_coffee_cond_en',
+  'ask_driver_es',
+  'ask_driver_en',
+] as const
+
+const STITCH_TAIL_ENTRIES = STITCHABLE_TAIL_CLIP_KEYS
+  .map((key) => {
+    const text = PREWARMED_CLIPS[key]
+    return { key, text, lower: text.toLowerCase() }
+  })
+  .sort((a, b) => b.text.length - a.text.length)
+
+/** Pausa respiratoria natural de 110 ms entre oración declarativa y pregunta de cierre (24 kHz PCM16 mono). */
+const STITCH_PAUSE_SILENCE_BUF = Buffer.alloc(5_280)
+
+export interface TwoPartStitchSplit {
+  head: string
+  tail: string
+  tailKey: string
+}
+
+/**
+ * v1.6.34: Divide confirmaciones de 2 oraciones ("<acuse>. <pregunta de cierre pre-calentada>")
+ * para ensamblar localmente head + 110 ms silencio + tail en < 5 ms (ram_stitch) o hacer
+ * streaming únicamente del head corto + tail en RAM, multiplicando 6x el hit-rate de caché TTS.
+ */
+export function splitReplyForTwoPartCacheStitch(cleanText: string): TwoPartStitchSplit | null {
+  const text = String(cleanText || '').replace(/\s+/g, ' ').trim()
+  if (!text || text.length < 10) return null
+  const lower = text.toLowerCase()
+  for (const entry of STITCH_TAIL_ENTRIES) {
+    if (!lower.endsWith(entry.lower)) continue
+    const headRaw = text.slice(0, text.length - entry.text.length)
+    if (!/[.!]\s+$/.test(headRaw)) continue
+    const head = headRaw.trim()
+    if (head.length < 4 || head.length > 160) continue
+    if (/(?:\d|\b(?:sr|sra|dr|oz|lb))\.$/i.test(head)) continue
+    return { head, tail: entry.text, tailKey: entry.key }
+  }
+  return null
+}
 
 export const TTS_PRIMARY_MODEL = 'gemini-3.8-flash-tts'
 export const TTS_FALLBACK_MODEL = 'gemini-3.8-flash-lite-tts'
@@ -891,6 +990,7 @@ export class KoreVoiceSynth {
   private readonly laneTag: string
   private readonly ramClips = new Map<string, Buffer>()
   private readonly dynamicRamCache = new Map<string, Buffer>()
+  private readonly stretchedClipCache = new WeakMap<Buffer, { rate: number; buf: Buffer }>()
   private readonly vaultDiskIndex = new Set<string>()
   private readonly pendingUploadQueue: Array<{ lang: KoreLang; hash: string }> = []
   private readonly pendingUploadKeys = new Set<string>()
@@ -1481,6 +1581,75 @@ export class KoreVoiceSynth {
     this.cancelCurrent()
   }
 
+  /**
+   * v1.6.34: Caché O(1) en RAM (WeakMap) del PCM ya procesado con trimTrailingSilencePcm24k + timeStretchWsolaPcm24k
+   * para el speechRate actual. Elimina los 180-229 ms de CPU síncrona en cada hit de ram_cache/ssd_vault.
+   */
+  private getStretchedPcm24k(rawBuf: Buffer): Buffer {
+    const cached = this.stretchedClipCache.get(rawBuf)
+    if (cached && cached.rate === this.speechRate) {
+      return cached.buf
+    }
+    const trimmed = trimTrailingSilencePcm24k(rawBuf)
+    const stretched = timeStretchWsolaPcm24k(trimmed, this.speechRate, 24000)
+    this.stretchedClipCache.set(rawBuf, { rate: this.speechRate, buf: stretched })
+    return stretched
+  }
+
+  private emitStretchedPcmChunks(
+    lane: KoreLaneNum,
+    buf: Buffer,
+    myToken: number
+  ): { emitted: boolean; cancelled: boolean } {
+    const CHUNK = 4800 // 100 ms @ 24 kHz PCM16 mono
+    let emitted = false
+    for (let off = 0; off < buf.length; off += CHUNK) {
+      if (this.activeCancelToken !== myToken) {
+        return { emitted, cancelled: true }
+      }
+      this.opts.onAudioChunk(lane, buf.subarray(off, Math.min(buf.length, off + CHUNK)))
+      emitted = true
+    }
+    return { emitted, cancelled: this.activeCancelToken !== myToken }
+  }
+
+  private lookupDynamicOrVaultClip(
+    phrase: string,
+    lang: KoreLang
+  ): { pcm: Buffer; source: 'ram_cache' | 'ssd_vault' } | null {
+    if (!phrase || phrase.length > MAX_DYNAMIC_CACHE_CHARS) return null
+    const prewarmKey = PREWARMED_KEY_BY_LOWER_TEXT.get(phrase.toLowerCase())
+    if (prewarmKey && this.ramClips.has(prewarmKey)) {
+      return { pcm: this.ramClips.get(prewarmKey)!, source: 'ram_cache' }
+    }
+    const vHash = computePhoneVaultHash(phrase, lang, this.voiceName)
+    const vKey = this.vaultKey(lang, vHash)
+    const legacyDynKey = this.dynamicCacheHash(phrase, lang)
+    const ramHitKey = this.dynamicRamCache.has(vKey)
+      ? vKey
+      : this.dynamicRamCache.has(legacyDynKey)
+        ? legacyDynKey
+        : null
+    if (ramHitKey) {
+      const hit = this.dynamicRamCache.get(ramHitKey)!
+      this.dynamicRamCache.delete(ramHitKey)
+      this.dynamicRamCache.set(ramHitKey, hit)
+      return { pcm: hit, source: 'ram_cache' }
+    }
+    if (this.vaultDiskIndex.has(vKey)) {
+      try {
+        const diskBuf = fs.readFileSync(this.vaultClipPath(lang, vHash))
+        if (diskBuf.length >= MIN_VALID_CLIP_BYTES) {
+          this.promoteToDynamicRam(vKey, diskBuf)
+          return { pcm: diskBuf, source: 'ssd_vault' }
+        }
+      } catch {
+        this.vaultDiskIndex.delete(vKey)
+      }
+    }
+    return null
+  }
+
   private emitBufferedPcm(
     lane: KoreLaneNum,
     rawBuf: Buffer,
@@ -1489,16 +1658,10 @@ export class KoreVoiceSynth {
     t0: number,
     modelUsed: 'ram_cache' | 'ssd_vault' = 'ram_cache'
   ): SpeakResult {
-    const trimmed = trimTrailingSilencePcm24k(rawBuf)
-    const buf = timeStretchWsolaPcm24k(trimmed, this.speechRate, 24000)
-    const CHUNK = 4800 // 100 ms @ 24 kHz PCM16 mono
-    let emitted = false
-    for (let off = 0; off < buf.length; off += CHUNK) {
-      if (this.activeCancelToken !== myToken) {
-        return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: emitted, modelUsed }
-      }
-      this.opts.onAudioChunk(lane, buf.subarray(off, Math.min(buf.length, off + CHUNK)))
-      emitted = true
+    const buf = this.getStretchedPcm24k(rawBuf)
+    const { emitted, cancelled } = this.emitStretchedPcmChunks(lane, buf, myToken)
+    if (cancelled) {
+      return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: emitted, modelUsed }
     }
     if (this.activeCancelToken === myToken && emitted) {
       this.totalTurnsSpoken++
@@ -1542,7 +1705,7 @@ export class KoreVoiceSynth {
       return { utteranceId, ttfaMs: -1, fromCache: false, cancelled: false, emittedAudio: false }
     }
 
-    // Ruta 1 (0 ms): Clip pre-calentado oficial en RAM (por clipKey explícito o coincidencia exacta de texto de los 50 clips!)
+    // Ruta 1 (0–2 ms): Clip pre-calentado oficial en RAM (por clipKey explícito o coincidencia exacta de texto!)
     const exactPrewarmKey = opts?.clipKey || PREWARMED_KEY_BY_LOWER_TEXT.get(cleanText.toLowerCase())
     if (exactPrewarmKey && this.ramClips.has(exactPrewarmKey)) {
       return this.emitBufferedPcm(lane, this.ramClips.get(exactPrewarmKey)!, myToken, utteranceId, t0)
@@ -1550,36 +1713,53 @@ export class KoreVoiceSynth {
 
     const lang = inferSpokenLang(cleanText, opts?.lang)
 
-    // Ruta 2a (0–1 ms RAM): Bóveda unificada (`phone_kore38_v6`) o caché dinámica legada en RAM (hasta 1,000 clips)
-    const vHash = cleanText.length <= MAX_DYNAMIC_CACHE_CHARS ? computePhoneVaultHash(cleanText, lang, this.voiceName) : null
-    const vKey = vHash ? this.vaultKey(lang, vHash) : null
-    const legacyDynKey = cleanText.length <= MAX_DYNAMIC_CACHE_CHARS ? this.dynamicCacheHash(cleanText, lang) : null
-    const ramHitKey = vKey && this.dynamicRamCache.has(vKey)
-      ? vKey
-      : legacyDynKey && this.dynamicRamCache.has(legacyDynKey)
-        ? legacyDynKey
-        : null
-    if (ramHitKey) {
-      const hit = this.dynamicRamCache.get(ramHitKey)!
-      this.dynamicRamCache.delete(ramHitKey)
-      this.dynamicRamCache.set(ramHitKey, hit)
-      return this.emitBufferedPcm(lane, hit, myToken, utteranceId, t0, 'ram_cache')
+    // Ruta 2a/2b (0–3 ms RAM / SSD NVMe local — CERO viaje a la nube!): coincidencia exacta completa
+    const exactHit = this.lookupDynamicOrVaultClip(cleanText, lang)
+    if (exactHit) {
+      return this.emitBufferedPcm(lane, exactHit.pcm, myToken, utteranceId, t0, exactHit.source)
     }
 
-    // Ruta 2b (< 2 ms SSD NVMe local — CERO viaje a la nube!): lee de los 5,000 clips persistidos localmente
-    if (vHash && vKey && this.vaultDiskIndex.has(vKey)) {
-      try {
-        const diskBuf = fs.readFileSync(this.vaultClipPath(lang, vHash))
-        if (diskBuf.length >= MIN_VALID_CLIP_BYTES) {
-          this.promoteToDynamicRam(vKey, diskBuf)
-          return this.emitBufferedPcm(lane, diskBuf, myToken, utteranceId, t0, 'ssd_vault')
+    // Ruta 2c (v1.6.34 — < 5 ms ram_stitch local): ensambla head (RAM/SSD) + 110 ms silencio + tail pre-calentado RAM
+    const stitch = !opts?.clipKey ? splitReplyForTwoPartCacheStitch(cleanText) : null
+    const canStitchTail = Boolean(stitch && this.ramClips.has(stitch.tailKey))
+    if (canStitchTail && stitch) {
+      const headHit = this.lookupDynamicOrVaultClip(stitch.head, lang)
+      if (headHit) {
+        const headStretched = this.getStretchedPcm24k(headHit.pcm)
+        const tailStretched = this.getStretchedPcm24k(this.ramClips.get(stitch.tailKey)!)
+        const part1 = this.emitStretchedPcmChunks(lane, headStretched, myToken)
+        if (part1.cancelled) {
+          return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: part1.emitted, modelUsed: 'ram_stitch' }
         }
-      } catch {
-        this.vaultDiskIndex.delete(vKey)
+        const pauseRes = this.emitStretchedPcmChunks(lane, STITCH_PAUSE_SILENCE_BUF, myToken)
+        if (pauseRes.cancelled) {
+          return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: true, modelUsed: 'ram_stitch' }
+        }
+        const part2 = this.emitStretchedPcmChunks(lane, tailStretched, myToken)
+        if (part2.cancelled) {
+          return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: true, modelUsed: 'ram_stitch' }
+        }
+        const emitted = part1.emitted || part2.emitted
+        if (this.activeCancelToken === myToken && emitted) {
+          this.totalTurnsSpoken++
+          this.opts.onUtteranceEnd(lane, utteranceId)
+        }
+        return {
+          utteranceId,
+          ttfaMs: Date.now() - t0,
+          fromCache: true,
+          cancelled: this.activeCancelToken !== myToken,
+          emittedAudio: emitted,
+          modelUsed: 'ram_stitch',
+        }
       }
     }
 
     // Ruta 3 (~650-850 ms TTFA): Streaming HTTPS SSE verbatim sobre `gemini-3.8-flash-tts` -> respaldo `gemini-3.8-flash-lite-tts`
+    // Si la frase admite 2-part stitch, sintetiza SOLO el head más corto (guardándolo en bóveda para futuros ram_stitch < 5 ms)
+    // y pega al instante 110 ms silencio + tail desde RAM antes de emitir onUtteranceEnd.
+    const textToStream = canStitchTail && stitch ? stitch.head : cleanText
+    const vHash = textToStream.length <= MAX_DYNAMIC_CACHE_CHARS ? computePhoneVaultHash(textToStream, lang, this.voiceName) : null
     const attempts = this.buildCandidatePairs()
     for (let i = 0; i < attempts.length; i++) {
       if (this.activeCancelToken !== myToken) {
@@ -1593,7 +1773,7 @@ export class KoreVoiceSynth {
         lane,
         model,
         apiKey: key,
-        text: cleanText,
+        text: textToStream,
         lang,
         myToken,
         t0,
@@ -1612,6 +1792,19 @@ export class KoreVoiceSynth {
       }
 
       if (res.emittedAudio) {
+        let modelTag = model
+        if (canStitchTail && stitch && this.ramClips.has(stitch.tailKey)) {
+          const tailStretched = this.getStretchedPcm24k(this.ramClips.get(stitch.tailKey)!)
+          const pauseRes = this.emitStretchedPcmChunks(lane, STITCH_PAUSE_SILENCE_BUF, myToken)
+          if (pauseRes.cancelled) {
+            return { utteranceId, ttfaMs: res.ttfaMs, fromCache: false, cancelled: true, emittedAudio: true, modelUsed: `${model}+ram_stitch` }
+          }
+          const tailRes = this.emitStretchedPcmChunks(lane, tailStretched, myToken)
+          if (tailRes.cancelled) {
+            return { utteranceId, ttfaMs: res.ttfaMs, fromCache: false, cancelled: true, emittedAudio: true, modelUsed: `${model}+ram_stitch` }
+          }
+          modelTag = `${model}+ram_stitch`
+        }
         this.lastModelUsed = model
         this.totalTurnsSpoken++
         this.opts.onUtteranceEnd(lane, utteranceId)
@@ -1630,7 +1823,7 @@ export class KoreVoiceSynth {
           fromCache: false,
           cancelled: false,
           emittedAudio: true,
-          modelUsed: model,
+          modelUsed: modelTag,
         }
       }
 

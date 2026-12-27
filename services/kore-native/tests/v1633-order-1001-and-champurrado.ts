@@ -40,9 +40,9 @@ if (fs.existsSync(envPath)) {
 
 async function main(): Promise<void> {
   // 1. Versión y velocidad
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.33')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:3[3-9]|[4-9]\d)$/)
   assert.equal(DEFAULT_KORE_SPEECH_RATE, 1.16)
-  console.log('PASS 1 versión 1.6.33 + velocidad 1.16x')
+  console.log(`PASS 1 versión ${KORE_NATIVE_ENGINE_VERSION} + velocidad 1.16x`)
 
   // 2. Contextual Ear para "beans" vs "pizza" en close_condiments
   const specClose = buildContextualEarSpec({ kind: 'close_condiments' })

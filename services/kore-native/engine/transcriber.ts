@@ -38,7 +38,7 @@ const STRIP_INLINE_NOISE_TAG_RE =
   /\s*(?:\[(?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind|siren|ambulance|horn|honk|traffic|screaming|beep)\]|\((?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind|siren|ambulance|horn|honk|traffic|screaming|beep)\))\s*/gi
 
 const SHORT_TERMINAL_INTERIM_RE =
-  /^(?:(?:y|and|so|si|sí|no|ah|eh|bueno|okay|ok|okey|yeah|yep|nope)\s*,?\s*)*(?:no|nope|si|sí|yes|yeah|yep|ok|okay|okey|ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|it'?s\s+all|that(?:'ll|\s+will|\s+would)\s+be\s+(?:it|all|everything)|all\s+set|nothing\s+else|regular|super|mediana|grande|medium|large|salsa\s+verde|salsa\s+roja|green\s+(?:salsa|sauce)|red\s+(?:salsa|sauce)|las\s+dos|ambas|both|ma[ií]z|harina|corn|flour|aparte|on\s+the\s+side|(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana)|solo\s+queso|puro\s+queso|(?:solo\s+)?arroz\s+y\s+frijol(?:es)?|(?:con\s+)?poco\s+hielo|sin\s+hielo|light\s+ice|no\s+ice|burrito|gracias|muchas\s+gracias|thank\s+you|thanks)(?:\s*,?\s*(?:por\s+favor|please|gracias|thank\s+you|thanks))*[.!?]*$/i
+  /^(?:(?:y|and|so|si|sí|no|ah|eh|bueno|okay|ok|okey|yeah|yep|nope)\s*,?\s*)*(?:no|nope|si|sí|yes|yeah|yep|ok|okay|okey|ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|solamente|nada\s+m[aá]s|nada\s+gracias|est[aá]\s+bien|as[ií]\s+est[aá]\s+bien|no\s+gracias|no\s+thank\s+you|that'?s\s+(?:it|all)|it'?s\s+all|that(?:'ll|\s+will|\s+would)\s+be\s+(?:it|all|everything)|all\s+set|nothing\s+else|doordash|door\s*dash|uber\s*eats?|grubhub|grub\s*hub|regular|super|mediana|grande|medium|large|salsa\s+verde|salsa\s+roja|green\s+(?:salsa|sauce)|red\s+(?:salsa|sauce)|las\s+dos|ambas|both|ma[ií]z|harina|corn|flour|aparte|on\s+the\s+side|(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana)|solo\s+queso|puro\s+queso|(?:solo\s+)?arroz\s+y\s+frijol(?:es)?|(?:con\s+)?poco\s+hielo|sin\s+hielo|light\s+ice|no\s+ice|burrito|gracias|muchas\s+gracias|thank\s+you|thanks)(?:\s*,?\s*(?:por\s+favor|please|gracias|thank\s+you|thanks))*[.!?]*$/i
 
 const DANGLING_CLAUSE_END_RE =
   /\b(?:a|an|the|and|or|with|without|no|for|of|to|some|uh|um|uhh|umm|do|get|have|want|need|gonna|like|take|order|give|make|one|two|three|four|five|six|seven|eight|nine|ten|medium|large|mediana|mediano|grande|y|o|e|de|del|con|sin|para|un|una|unos|unas|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|el|la|los|las|me|da|dar|darme|dame|puede|puedes|podr[ií]a|podr[ií]as|ponme|regala|agarrar|quiero|quisiera|puedo|este|eh|mmm|tambi[eé]n|pero)\s*[,….]*$/i
@@ -62,17 +62,31 @@ const COMPLETE_ORDER_TAIL_RE =
 
 /**
  * Calcula el silencio óptimo antes de cerrar un turno (`audioStreamEnd`):
- * - `650 ms`: respuestas cortas completas ("Es todo", "That would be it", "Mediana", "Super")
- * - `950 ms` (v1.6.29): frase de orden completa (>=3 palabras, termina en carne/platillo/bebida/modificador/cortesía sin cláusula abierta; ahorra ~500 ms de silencio muerto)
+ * - `550 ms` vivo (`650 ms` compat default `1,450 ms`): respuestas cortas completas ("Es todo", "That would be it", "Mediana", "Super", "DoorDash", o `"No."` en pregunta binaria como `close_condiments`)
+ * - `780 ms` vivo (`950 ms` compat default `1,450 ms`): frase de orden completa (`>=3` palabras o `cantidad+platillo`, termina en carne/platillo/bebida/modificador/cortesía sin cláusula abierta)
  * - `1,550 ms`: cláusula abierta o duda a media frase ("Can I get a...", "¿Me das a...", "Y una...", "mulita or the")
- * - `1,450 ms`: frase normal o ambigua (protege pausas a media idea)
+ * - `baseFlushMs` (`1,080 ms` vivo en `v1.6.34`, `1,450 ms` compat): frase normal o ambigua
  */
-export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs = 1_450): number {
+export function computeAdaptiveSilenceFlushMs(
+  lastInterim: string,
+  baseFlushMs = 1_450,
+  activeExp?: ActiveEarExpectation | null
+): number {
   const clean = String(lastInterim || '').trim()
   if (!clean) return baseFlushMs
+  const shortFlushCap = baseFlushMs <= 1_200 ? 550 : 650
+  const completeOrderCap = baseFlushMs <= 1_200 ? 780 : 950
   if (SHORT_TERMINAL_INTERIM_RE.test(clean)) {
-    if (/^no[.!?]*$/i.test(clean)) return baseFlushMs
-    return Math.min(baseFlushMs, 650)
+    if (/^no[.!?]*$/i.test(clean)) {
+      const isBinaryCloseState =
+        activeExp?.kind === 'close_condiments' ||
+        activeExp?.kind === 'high_qty' ||
+        activeExp?.kind === 'sopes_confirm' ||
+        activeExp?.kind === 'burrito_confirm' ||
+        activeExp?.kind === 'nachos_placement'
+      return isBinaryCloseState ? Math.min(baseFlushMs, shortFlushCap) : baseFlushMs
+    }
+    return Math.min(baseFlushMs, shortFlushCap)
   }
   if (DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)) {
     return Math.max(baseFlushMs, 1_550)
@@ -87,7 +101,7 @@ export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs =
     !/\b(?:o\s+el|o\s+la|or\s+the|or\s+a|or\s+an|umm?|uhh?|ehh?|hmm?)\s*$/i.test(clean) &&
     COMPLETE_ORDER_TAIL_RE.test(clean)
   ) {
-    return Math.min(baseFlushMs, 950)
+    return Math.min(baseFlushMs, completeOrderCap)
   }
   return baseFlushMs
 }
@@ -591,7 +605,7 @@ export class KoreNativeTranscriber extends EventEmitter {
                 'interim',
                 this.pendingCoalescedFinal ? `${this.pendingCoalescedFinal.text} ${this.lastInterim}` : this.lastInterim
               )
-              this.armInterimIdleFlush(computeAdaptiveSilenceFlushMs(cleanedInterim, 1_400))
+              this.armInterimIdleFlush(computeAdaptiveSilenceFlushMs(cleanedInterim, 1_050, this.activeExpectation))
             }
           }
 
@@ -741,8 +755,8 @@ export class KoreNativeTranscriber extends EventEmitter {
   public pushPcm16(rawPcm16: Buffer, opts?: { silenceFlushMs?: number }): void {
     if (!this.active || !this.session) return
     const now = Date.now()
-    const baseFlushMs = opts?.silenceFlushMs ?? 1_450
-    const silenceFlushMs = computeAdaptiveSilenceFlushMs(this.lastInterim, baseFlushMs)
+    const baseFlushMs = opts?.silenceFlushMs ?? 1_080
+    const silenceFlushMs = computeAdaptiveSilenceFlushMs(this.lastInterim, baseFlushMs, this.activeExpectation)
 
     if (this.muted) {
       // Oído Siempre Caliente v1.4.1: seguir enviando comfort noise -60 dB (±22 PCM16) cada bloque mientras Kora habla
@@ -860,7 +874,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.lastPromotedFallback = { text: snapshotInterim, atMs: Date.now() }
         this.opts.onLog?.(`[Transcriber] Post-flush fallback promoted interim -> final: "${snapshotInterim}"`)
         this.handleFinalWithSemanticCoalesce(snapshotInterim, null)
-      }, 750)
+      }, 450)
     } else if (
       rescuedPcm &&
       ((voiceBlocks >= 4 && peakVoiceRms >= 0.030 && rescuedPcm.length >= 6_400) ||
@@ -876,8 +890,8 @@ export class KoreNativeTranscriber extends EventEmitter {
           peakVoiceRms >= 0.020 &&
           rescuedPcm.length >= 4_800))
     ) {
-      // Oído Dual v1.6.9: mínimo >= 200 ms fuerte / >= 240 ms claro / >= 400 ms suave (bloquea ráfagas cortas 80-160 ms),
-      // y espera 900 ms (después del fallback Live de 750 ms) para que gemini-transcribe-live-1 siempre tenga prioridad.
+      // Oído Dual v1.6.34: mínimo >= 200 ms fuerte / >= 240 ms claro / >= 400 ms suave (bloquea ráfagas cortas 80-160 ms),
+      // y espera 520 ms (después del fallback Live de 450 ms) para que gemini-transcribe-live-1 siempre tenga prioridad sin añadir latencia muerta.
       const durationMs = voiceBlocks * 40
       this.unheardTurnTimer = setTimeout(() => {
         this.unheardTurnTimer = null
@@ -885,7 +899,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         if (this.lastInterim.trim().length > 0 || this.speechOpen) return
         const seq = ++this.rescueSeq
         void this.runMultimodalRescue(expectedEpoch, seq, rescuedPcm, durationMs, peakVoiceRms)
-      }, 900)
+      }, 520)
     } else if (rescuedPcm && voiceBlocks >= 2 && peakVoiceRms >= 0.02) {
       this.opts.onLog?.(
         `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${voiceBlocks * 40}ms, peakRms=${peakVoiceRms.toFixed(4)}, bytes=${rescuedPcm.length})`

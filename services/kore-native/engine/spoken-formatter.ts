@@ -58,6 +58,8 @@ export function matchPrewarmedClipKey(reply: string): string | undefined {
   if (/^sorry\s*,\s*i\s+missed\s+that\s+with\s+the\s+outside\s+noise\s*,\s*could\s+you\s+repeat\s+that\s+please\??$/i.test(r)) return 'repeat_en'
   if (/^¡?perfecto\s*,\s*muchas\s+gracias\s*,\s*pase\s+a\s+la\s+ventanilla\s+por\s+favor!?$/i.test(r)) return 'fast_sendoff_es'
   if (/^all\s+set\s*,\s*thank\s+you\s+so\s+much\s*,\s*please\s+pull\s+forward\s+to\s+the\s+window!?$/i.test(r)) return 'fast_sendoff_en'
+  if (/^¿?viene\s+a\s+recoger\s+una\s+orden\s+de\s+doordash\s*,\s*uber\s+eats\s+o\s+grubhub\??$/i.test(r)) return 'ask_driver_platform_es'
+  if (/^are\s+you\s+picking\s+up\s+a\s+delivery\s+order\s+for\s+doordash\s*,\s*uber\s+eats\s*,\s*or\s+grubhub\??$/i.test(r)) return 'ask_driver_platform_en'
   return undefined
 }
 
