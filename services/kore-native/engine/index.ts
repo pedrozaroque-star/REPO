@@ -93,7 +93,7 @@ const MAX_IDLE_NUDGES_PER_CAR = 6
 const STORE_HOURS_REFRESH_MS = 30 * 60_000
 
 const CUSTOMER_WAIT_MOMENT_RE =
-  /\b(?:un\s+momento|un\s+momentito|un\s+minuto|un\s+minutito|un\s+segundo|un\s+segundito|esp[eé]reme|d[eé]jame\s+ver|d[eé]jeme\s+ver|aguanta|hold\s+on|one\s+(?:moment|second|sec|minute)|give\s+me\s+a\s+(?:sec|second|moment|minute)|let\s+me\s+(?:check|see|ask)|just\s+a\s+(?:sec|second|moment))\b/i
+  /\b(?:un\s+momento|un\s+momentito|un\s+minuto|un\s+minutito|un\s+segundo|un\s+segundito|esp[eé]r[ae]me|perm[ií]t[ae]me|d[eé]jame\s+ver|d[eé]jeme\s+ver|aguanta|hold\s+on|wait\s+a\s+(?:sec|second|moment|minute)|one\s+(?:moment|second|sec|minute)|give\s+me\s+a\s+(?:sec|second|moment|minute)|let\s+me\s+(?:check|see|ask)|just\s+a\s+(?:sec|second|moment))\b/i
 const KORE_DRINK_PROMPT_RE =
   /\b(?:algo\s+(?:de|para)\s+tomar|alguna\s+bebida|anything\s+to\s+drink|something\s+to\s+drink|any\s+drinks)\b/i
 
@@ -135,6 +135,23 @@ function cleanDishHintForNudge(raw: string | undefined, isEn: boolean): string {
 export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext): SilenceIceBreakerResult {
   const isEn = ctx.lang === 'en'
   const step = ctx.nudgeStep
+
+  // v1.6.31 (#945): si el cliente acaba de pedir tiempo ("Pero dame un segundo", "Hold on"),
+  // SIEMPRE dar 20 s de respiro aunque exista un `pending` — jamás interrumpirlo ni mutear el mic a los 10 s!
+  if (ctx.lastCustomerText && CUSTOMER_WAIT_MOMENT_RE.test(ctx.lastCustomerText)) {
+    return {
+      stage: 'wait_moment',
+      text:
+        step === 1
+          ? isEn
+            ? "No rush at all, I'm right here whenever you're ready."
+            : 'Sin prisa, cuando esté listo aquí le escucho.'
+          : isEn
+            ? "Whenever you're ready, I'm still here to take your order."
+            : 'Cuando guste, aquí sigo pendiente para tomarle su orden.',
+      delayMs: step === 1 ? CART_IDLE_WAIT_MOMENT_MS : 18_000,
+    }
+  }
 
   if (ctx.pending) {
     if (step === 2) {
@@ -956,13 +973,17 @@ export class KoreLaneRunner {
     }
     if (this.pendingNudgeCount >= 2) return
     const nextStep: 1 | 2 = this.pendingNudgeCount === 0 ? 1 : 2
+    const lastCustomerText =
+      [...this.brain.history].reverse().find((h) => h.role === 'customer')?.text || ''
+    const lastKoreText =
+      [...this.brain.history].reverse().find((h) => h.role === 'kore')?.text || ''
     const iceBreaker = resolveContextualSilenceIceBreaker({
       lang: this.brain.lang,
       orderLinesCount: this.brain.order.lines.length,
       hasAnyDrinkLine: false,
       hasCustomerTurn: true,
-      lastKoreText: '',
-      lastCustomerText: '',
+      lastKoreText,
+      lastCustomerText,
       pending: pendingNow,
       nudgeStep: nextStep,
     })

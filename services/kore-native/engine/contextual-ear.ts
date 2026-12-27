@@ -64,7 +64,7 @@ const CONFIRM_YESNO_OK_RE =
   /\b(?:si|yes|yeah|yep|yup|claro|sure|correcto|correct|ok|okay|okey|no|nope|nah|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|solo|solamente|nada)\b/i
 
 const CLOSE_EXTRA_OK_RE =
-  /\b(?:no|nope|nah|si|yes|yeah|yep|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|extra|salsa|verde|roja|green|red|frijol|beans?|cebolla|onion|cilantro|jalapeno|chiles?|limon|lime|vinagre|pickled|crema|guac|aguacate|queso|cheese|arroz|rice|tortilla|chips|nada|nothing|ningun[ao]|solo|solamente)\b/i
+  /\b(?:no|nope|nah|si|yes|yeah|yep|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|extra|salsa|verde|roja|green|red|frijol(?:es)?|beans?|cebolla|onions?|cilantro|jalapeno|chiles?|limon(?:es)?|limes?|lemons?|vinagre|pickled|crema|guac|aguacate|queso|cheese|arroz|rice|tortilla|chips|nada|nothing|ningun[ao]|solo|solamente)\b/i
 
 /** Construye la guía contextual exacta para el oído de respaldo según el paso activo del menú. */
 export function buildContextualEarSpec(exp: ActiveEarExpectation | null): ContextualEarSpec | null {
@@ -165,7 +165,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
       return {
         stateLabel: 'close_condiments',
         promptHint:
-          'The customer was just asked: "It already comes with condiments — need anything extra?" Valid short answers are often: "no", "no, thank you", "nope", "nothing else", "that\'s it", "all set", "order is all set", "es todo", "gracias", "no gracias", "yes", "sí", "salsa verde", "salsa roja", "frijoles", "cebolla asada", "jalapeños", "limones", "cebolla y cilantro". Do NOT confuse "no" or "all set" with unrelated nouns like "banana" or "quarters". Return exact spoken words; otherwise [OTHER].',
+          'The customer was just asked: "It already comes with condiments — need anything extra?" Valid short answers are often: "no", "no, thank you", "nope", "nothing else", "that\'s it", "all set", "no, I\'m all set", "order is all set", "es todo", "no, está bien", "está bien", "gracias", "no gracias", "yes", "sí", "limes", "lemons", "more limes", "limones", "salsa verde", "salsa roja", "frijoles", "cebolla asada", "jalapeños", "cebolla y cilantro". Do NOT confuse "limes"/"lemons" with "limits"/"lines", and do NOT confuse "no" or "all set" with unrelated nouns like "banana", "pizza", or "quarters". Return exact spoken words; otherwise [OTHER].',
         matchesChoice: (n) => CLOSE_EXTRA_OK_RE.test(n),
       }
     default:

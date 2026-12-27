@@ -236,6 +236,11 @@ export function sanitizeKoreSpokenReply(
 
   text = text.replace(/Tacos\s+El\s+Gavil[aá]n/gi, 'Tacos Gavilan')
   text = sanitizeCustomerStoreReferencesInText(text, lang)
+  // v1.6.31 (#945): PROHIBIDO hablar de "al carbón" / "charcoal" / "charbroiled" — Tacos Gavilan cocina a la plancha.
+  text = text
+    .replace(/\b(?:asados?\s+)?al\s+carb[oó]n\b/gi, '')
+    .replace(/\ba\s+las\s+brasas\b/gi, '')
+    .replace(/\b(?:charcoal[\s-]*grilled|char[\s-]*broiled|charbroiled|over\s+charcoal|charcoal)\b/gi, '')
   text = text.replace(/\bpapelitos?\b/gi, lang === 'en' ? 'lettuce' : 'lechuga')
   text = text.replace(/\bautoservicio\b/gi, 'Drive-Thru')
   text = text.replace(/\bpesos\b/gi, lang === 'en' ? 'dollars' : 'dólares')
@@ -341,6 +346,7 @@ export function buildConsolidatedConfirmScriptPure(params: {
   sessionErrorOrCorrectionCount?: number
   activeSplitOrderIndex: 1 | 2 | 3 | 4 | null
   lastKoreReply?: string
+  recentKoreReplies?: string[]
 }): { order: KoreOrderState; script: string } {
   const order = consolidateIdenticalOrderLines(params.order)
   const addedInThisTurn = order.lines.some((l) => !params.turnStartLineIds.has(l.lineId))
@@ -348,6 +354,36 @@ export function buildConsolidatedConfirmScriptPure(params: {
   const hasModsOrNotes = order.lines.some(
     (l) => l.modifiers.length > 0 || Boolean((l.notes || '').trim())
   )
+  // v1.6.31 (#977, 2615246b, d9a43bbf, 99441f64):
+  // - Notas de hielo en bebidas ("Sin hielo", "Poco hielo", "Light Ice", "Extra Ice") nunca fuerzan readback completo.
+  // - Modificadores/notas simples en comida (ej. "No Tomato", "Salsa Verde") también saltan readback SI Kora ya leyó esa
+  //   línea en los últimos turnos de la sesión (`recentKoreReplies`), preservando el readback cuando aún no se leyó (`v1625`).
+  const DRINK_ICE_NOTE_RE =
+    /^(?:sin\s+hielo|poco\s+hielo|extra\s+hielo|no\s+ice|light\s+ice|extra\s+ice)$/i
+  const SIMPLE_MOD_OR_NOTE_RE =
+    /^(?:no\s+(?:tomato|onion|onions|lettuce|mayo|mayonnaise|sour\s+cream|cream|cheese|beans|rice|cilantro|guacamole|avocado|jalapenos?|ice)|sin\s+(?:tomate|cebolla|lechuga|mayonesa|crema|queso|frijoles?|arroz|cilantro|guacamole|aguacate|jalapenos?|hielo)|poco\s+hielo|light\s+ice|extra\s+ice|extra\s+hielo|salsa\s+(?:verde|roja)|green\s+salsa|red\s+salsa|corn\s+tortillas?|flour\s+tortillas?|tortillas?\s+de\s+(?:maiz|harina)|queso\s+on\s+the\s+chips)$/i
+  const hasOnlyDrinkIceNotes = order.lines.every((l) => {
+    if (l.modifiers.length > 0) return false
+    const noteParts = String(l.notes || '')
+      .split(/[;|,]/)
+      .map((s) => normalizeKoreText(s))
+      .filter(Boolean)
+    if (noteParts.length === 0) return true
+    const isDrink = ANY_DRINK_LINE_RE.test(String(l.name || '').trim())
+    return isDrink && noteParts.every((p) => DRINK_ICE_NOTE_RE.test(p))
+  })
+  const hasOnlySimpleModsAndNotes = order.lines.every((l) => {
+    const modsOk =
+      l.modifiers.length <= 2 &&
+      l.modifiers.every((m) => SIMPLE_MOD_OR_NOTE_RE.test(normalizeKoreText(m.name || '')))
+    const noteParts = String(l.notes || '')
+      .split(/[;|,]/)
+      .map((s) => normalizeKoreText(s))
+      .filter(Boolean)
+    const notesOk =
+      noteParts.length <= 2 && noteParts.every((p) => SIMPLE_MOD_OR_NOTE_RE.test(p))
+    return modsOk && notesOk
+  })
   const totalsNow = computeKoreTotals(order, params.taxRatePct, {
     applyTacoTuesday: true,
     now: params.sessionNow,
@@ -360,25 +396,36 @@ export function buildConsolidatedConfirmScriptPure(params: {
   const hasDessertLine = order.lines.some((l) => /\b(?:flan|cheesecake)\b/i.test(l.name))
   // v1.6.25 (regla directa Carlos): tacos regulares (1..15 piezas, sin Taco Plate) + 0, 1 o 2 bebidas individuales (no cajas/ollas/galones) pasan sin repetir orden.
   let isTacosAndUpToTwoDrinks = order.lines.length >= 1
+  let isAllSingleDrinks = order.lines.length >= 1
   let tacoPieces = 0
   let drinkPieces = 0
   for (const l of order.lines) {
     const lineName = String(l.name || '').trim()
     const isRegularTaco = /^taco\b/i.test(lineName) && !/^taco\s+plate\b/i.test(lineName)
     const isSingleDrink = ANY_DRINK_LINE_RE.test(lineName) && !hasBulkDrinkContainer(lineName)
+    if (!isSingleDrink) {
+      isAllSingleDrinks = false
+    }
     if (isRegularTaco) {
       tacoPieces += Math.max(1, l.quantity || 1)
     } else if (isSingleDrink) {
       drinkPieces += Math.max(1, l.quantity || 1)
     } else {
       isTacosAndUpToTwoDrinks = false
-      break
     }
   }
   const matchesTacosFastRule = isTacosAndUpToTwoDrinks && tacoPieces >= 1 && tacoPieces <= 15 && drinkPieces <= 2
-  // v1.6.27 (#88b4ba99): si es 1 sola línea y Kora acaba de leer exactamente ese mismo ítem en el turno anterior,
-  // no repetirlo de nuevo aunque tenga modificaciones/notas o un update_item recién hecho.
-  const lastKoreNorm = normalizeKoreText(params.lastKoreReply || '')
+  const matchesSimpleDrinksOnlyRule =
+    isAllSingleDrinks && order.lines.length <= 2 && totalPieces <= 8 && totalsNow.subtotalCents < 2500
+  // v1.6.27 (#88b4ba99) + v1.6.31 (2615246b, 99441f64): si Kora ya leyó exactamente las líneas con mods
+  // en los turnos recientes de esta sesión sin que cambiara el carrito, no volver a leerlas al cerrar.
+  const candidateKoreReplies =
+    params.recentKoreReplies && params.recentKoreReplies.length > 0
+      ? params.recentKoreReplies
+      : params.lastKoreReply
+        ? [params.lastKoreReply]
+        : []
+  const normalizedCandidateReplies = candidateKoreReplies.map((r) => normalizeKoreText(r))
   const singleLineReadbackNorm =
     order.lines.length === 1
       ? normalizeKoreText(
@@ -388,10 +435,22 @@ export function buildConsolidatedConfirmScriptPure(params: {
   const justReadExactSingleLine =
     order.lines.length === 1 &&
     Boolean(singleLineReadbackNorm) &&
-    lastKoreNorm.includes(singleLineReadbackNorm)
-  // v1.6.24 (24.2 / B18) + v1.6.25 (tacos + <=2 bebidas) + v1.6.27 (1 línea recién leída).
+    normalizedCandidateReplies.some((r) => r.includes(singleLineReadbackNorm))
+  const modifiedLines = order.lines.filter((l) => l.modifiers.length > 0 || Boolean((l.notes || '').trim()))
+  const allSimpleModifiedLinesAlreadyRead =
+    hasOnlySimpleModsAndNotes &&
+    modifiedLines.length > 0 &&
+    normalizedCandidateReplies.length > 0 &&
+    modifiedLines.every((l) => {
+      const lineSpoken = normalizeKoreText(
+        formatKoreSpokenOrderReadback({ ...order, lines: [l] }, { lang: params.lang, includeTotal: false }).itemsReadback
+      )
+      return Boolean(lineSpoken) && normalizedCandidateReplies.some((r) => r.includes(lineSpoken))
+    })
+  // v1.6.24 (24.2 / B18) + v1.6.25 (tacos + <=2 bebidas) + v1.6.27 (1 línea recién leída) + v1.6.31 (hielo en bebida, puras bebidas y mods ya leídos).
   const qualifiesSizeForFastSendoff =
     matchesTacosFastRule ||
+    matchesSimpleDrinksOnlyRule ||
     (order.lines.length >= 1 && order.lines.length <= 2 && totalPieces <= 5 && totalsNow.subtotalCents < 2500)
   const canUseFastSendoff =
     order.sessionKind !== 'driver_pickup' &&
@@ -401,7 +460,9 @@ export function buildConsolidatedConfirmScriptPure(params: {
     (params.sessionErrorOrCorrectionCount ?? 0) < 2 &&
     !hasMultiSubOrders &&
     (justReadExactSingleLine ||
-      (qualifiesSizeForFastSendoff && !hasModsOrNotes && !params.hadCorrectionOrEditInSession))
+      (qualifiesSizeForFastSendoff &&
+        (!hasModsOrNotes || hasOnlyDrinkIceNotes || allSimpleModifiedLinesAlreadyRead) &&
+        !params.hadCorrectionOrEditInSession))
 
   if (canUseFastSendoff) {
     if (shouldSpeakTotal) {

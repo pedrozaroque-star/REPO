@@ -400,8 +400,8 @@ export default function GavilanPosEcosystemPage() {
         printEbtRemainingBalance: true,
         showQrCodeSurvey: true,
         soundKitchenBuzzer: true,
-        customFooterEs: '¡Gracias por su preferencia en Tacos Gavilan! 100% Carne Asada al Carbón.',
-        customFooterEn: 'Thank you for visiting Tacos Gavilan! Authentic Charcoal Grilled Meats.'
+        customFooterEs: '¡Gracias por su preferencia en Tacos Gavilan! Carne recién hecha a la plancha.',
+        customFooterEn: 'Thank you for visiting Tacos Gavilan! Freshly grilled meats.'
     })
 
     // Payments & Interchange++ States

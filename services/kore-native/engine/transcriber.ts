@@ -78,8 +78,11 @@ export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs =
     return Math.max(baseFlushMs, 1_550)
   }
   const wordCount = clean.split(/\s+/).filter(Boolean).length
+  const isTwoWordCompleteItem =
+    wordCount === 2 &&
+    /^(?:un|una|unos|unas|a|an|one|dos|two|tres|three|cuatro|four|cinco|five|more|extra|m[aá]s|\d+)\s+/i.test(clean)
   if (
-    wordCount >= 3 &&
+    (wordCount >= 3 || isTwoWordCompleteItem) &&
     !/[…]\s*$/.test(clean) &&
     !/\b(?:o\s+el|o\s+la|or\s+the|or\s+a|or\s+an|umm?|uhh?|ehh?|hmm?)\s*$/i.test(clean) &&
     COMPLETE_ORDER_TAIL_RE.test(clean)

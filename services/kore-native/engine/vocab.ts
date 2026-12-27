@@ -104,9 +104,9 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'sin crema',
   'sin frijoles',
   'sin arroz',
-  'plain',
-  'mitad',
-  'half',
+  'limes',
+  'lemons',
+  'limones',
   'partido en dos',
   // Tamaños, tortillas ES/EN (fix 09:32 AM "horn" -> "corn"), exclusiones y cierre
   'regular',
