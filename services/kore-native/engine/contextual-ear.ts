@@ -161,6 +161,13 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
           'The customer was just asked which dish they want at Tacos Gavilan: tacos, burrito, quesadilla, mulita, sope, torta, plato, Taco Plate, Super Nachos. Return exact spoken words; otherwise [OTHER].',
         matchesChoice: (n) => DISH_SWITCH_RE.test(n),
       }
+    case 'drink_or_dessert':
+      return {
+        stateLabel: 'drink_or_dessert',
+        promptHint:
+          'The customer was just asked: "Any drink or dessert?" Valid answers include a drink (Horchata, Jamaica, Tamarindo, Piña, Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla — usually 1 or 2 medium/large drinks; do NOT mishear "una horchata grande" + headset beep as "solo 8 te grande" or "8 iced teas"), a dessert (flan, cheesecake), another menu dish, or "no", "no gracias", "es todo", "that\'s all". Return exact spoken words; otherwise [OTHER].',
+        matchesChoice: () => true,
+      }
     case 'close_condiments':
       return {
         stateLabel: 'close_condiments',
@@ -187,8 +194,9 @@ export function isOutOfContextForActiveState(text: string, exp: ActiveEarExpecta
   const words = norm.split(/\s+/).filter(Boolean)
   if (words.length === 0 || words.length > 4) return false
 
-  // Si es una pregunta de cambio de platillo en un paso que NO sea tortilla, respetar el cambio.
-  if (exp.kind !== 'tortilla' && exp.kind !== 'close_condiments' && DISH_SWITCH_RE.test(norm)) return false
+  // Si el cliente nombra cualquier platillo principal o bebida real del menú (salvo confusión corn/pollo en tortilla),
+  // JAMÁS forzarlo a condimento (fix #1166: "el burrito de asada" -> "cebolla asada" en close_condiments).
+  if (exp.kind !== 'tortilla' && DISH_SWITCH_RE.test(norm)) return false
 
   const spec = buildContextualEarSpec(exp)
   if (!spec) return false
@@ -207,7 +215,7 @@ export function detectCustomerTurnLang(
   if (langHint === 'en' || langHint === 'es') return langHint
   const enScore = (
     text.match(
-      /\b(?:can\s+i|could\s+i|i(?:'ll|'d)\s+(?:get|like|have)|i\s+want|i\s+need|let\s+me\s+get|give\s+me|may\s+i|please|thank\s+you|thanks|with|without|no\s+ice|light\s+ice|easy|on\s+the\s+side|on\s+top|that'?s\s+(?:it|all)|nothing\s+else|large|medium|regular|chicken|steak|what\s+does|what'?s\s+in|hello|excuse\s+me|hi)\b/gi
+      /\b(?:can\s+i|could\s+i|i(?:'ll|'d)\s+(?:get|like|have)|i\s+want|i\s+need|let\s+me\s+get|give\s+me|may\s+i|have|get|one|two|three|four|five|six|only|just|them|cheese|jack\s+cheese|please|thank\s+you|thanks|with|without|no\s+ice|light\s+ice|easy|on\s+the\s+side|on\s+top|that'?s\s+(?:it|all)|all\s+set|nothing\s+else|large|medium|regular|chicken|steak|what\s+does|what'?s\s+in|hello|excuse\s+me|hi)\b/gi
     ) || []
   ).length
   const esScore = (

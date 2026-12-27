@@ -36,7 +36,7 @@ function makeSinePcm24k(durationSec: number, freqHz = 220): Buffer {
 
 async function main(): Promise<void> {
   // 1. Versión, velocidad base 1.16x y nuevos clips en PREWARMED_CLIPS
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.35')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:3[5-9]|[4-9]\d)$/)
   assert.equal(DEFAULT_KORE_SPEECH_RATE, 1.16)
   assert.equal(PREWARMED_CLIPS.silence_nudge_bilingual, 'Tómese su tiempo. Take your time, whenever you are ready.')
   assert.equal(

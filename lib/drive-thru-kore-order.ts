@@ -4526,10 +4526,13 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
   if (medLargeDrinkMatch) {
     const sz = medLargeDrinkMatch[1].toLowerCase()
     const drink = medLargeDrinkMatch[2].trim()
+    const drinkNorm = normalizeKoreText(drink)
     if (lang === 'en') {
+      if (drinkNorm === 'pina') {
+        return `${qty} ${sz} ${plural ? 'pineapple aguas frescas' : 'pineapple agua fresca'}`
+      }
       return `${qty} ${sz} ${drink}`
     }
-    const drinkNorm = normalizeKoreText(drink)
     const drinkEs =
       drinkNorm === 'pina'
         ? plural

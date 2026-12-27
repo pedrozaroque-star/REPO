@@ -44,6 +44,7 @@ import {
   type SpecialHourOverrideRow,
   type StoreSleepWakeEvaluation,
 } from '../../../lib/store-hours-schedule'
+import { PULL_CLOSER_SCREEN_EN, PULL_CLOSER_SCREEN_ES } from './asr-normalizer'
 import { AudioIoClient } from './audio-io-client'
 import { BargeInDetector, type KoreBargeInMode } from './barge-in-detector'
 import { ensureKoreNativeEnvLoaded } from './env'
@@ -849,15 +850,15 @@ export class KoreLaneRunner {
               ? 'handoff_en'
               : 'handoff_es'
             : lang === 'en'
-              ? 'repeat_en'
-              : 'repeat_es'
+              ? 'repeat_pull_screen_en'
+              : 'repeat_pull_screen_es'
           const replyText = isHandoff
             ? lang === 'en'
               ? 'One quick second, a team member will be right with you.'
               : 'Permítame un segundito, enseguida le atiende mi compañera.'
             : lang === 'en'
-              ? 'Sorry, I missed that with the outside noise, could you repeat that please?'
-              : 'Disculpe, no le escuché bien por el ruido, ¿me lo repite por favor?'
+              ? PULL_CLOSER_SCREEN_EN
+              : PULL_CLOSER_SCREEN_ES
           log(
             `[Lane ${this.lane}] SPEECH_UNHEARD (${durationMs}ms, count=${this.consecutiveUnheardCount}) -> ${isHandoff ? 'AUTO-HANDOFF' : 'REPEAT'} (${clipKey})`
           )
@@ -1882,6 +1883,10 @@ export class KoreLaneRunner {
     this.transcriber.setLastAssistantPrompt(res.replyText)
     const askedCloseCondimentsNow =
       /ya\s+lleva\s+sus\s+condimentos|need\s+anything\s+extra\??|gusta\s+algo\s+extra\??/i.test(res.replyText)
+    const askedDrinkOrDessertNow =
+      /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
+        res.replyText
+      )
     this.transcriber.setActiveExpectation(
       this.brain.pending
         ? {
@@ -1892,7 +1897,9 @@ export class KoreLaneRunner {
           }
         : askedCloseCondimentsNow
           ? { kind: 'close_condiments', lastKoreText: res.replyText, lang: res.lang }
-          : { kind: 'open_menu', lastKoreText: res.replyText, lang: res.lang }
+          : askedDrinkOrDessertNow
+            ? { kind: 'drink_or_dessert', lastKoreText: res.replyText, lang: res.lang }
+            : { kind: 'open_menu', lastKoreText: res.replyText, lang: res.lang }
     )
     this.emitSnapshot('live')
 

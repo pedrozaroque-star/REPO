@@ -56,6 +56,10 @@ export function matchPrewarmedClipKey(reply: string): string | undefined {
   if (/^one\s+quick\s+second\s*,\s*a\s+team\s+member\s+will\s+be\s+right\s+with\s+you\.?$/i.test(r)) return 'handoff_en'
   if (/^disculpe\s*,\s*no\s+le\s+escuch[eé]\s+bien\s+por\s+el\s+ruido\s*,\s*¿?me\s+lo\s+repite\s+por\s+favor\??$/i.test(r)) return 'repeat_es'
   if (/^sorry\s*,\s*i\s+missed\s+that\s+with\s+the\s+outside\s+noise\s*,\s*could\s+you\s+repeat\s+that\s+please\??$/i.test(r)) return 'repeat_en'
+  if (/^¿?podr[ií]a\s+acercarse\s+un\s+poco\s+m[aá]s\s+a\s+la\s+pantalla\s*,\s*por\s+favor\??\s+no\s+logro\s+escucharle\s+bien\.?$/i.test(r))
+    return 'repeat_pull_screen_es'
+  if (/^could\s+you\s+please\s+pull\s+a\s+little\s+closer\s+to\s+the\s+screen\??\s+i'?m\s+having\s+trouble\s+hearing\s+you\s+clearly\.?$/i.test(r))
+    return 'repeat_pull_screen_en'
   if (/^¡?perfecto\s*,\s*muchas\s+gracias\s*,\s*pase\s+a\s+la\s+ventanilla\s+por\s+favor!?$/i.test(r)) return 'fast_sendoff_es'
   if (/^all\s+set\s*,\s*thank\s+you\s+so\s+much\s*,\s*please\s+pull\s+forward\s+to\s+the\s+window!?$/i.test(r)) return 'fast_sendoff_en'
   if (/^¿?viene\s+a\s+recoger\s+una\s+orden\s+de\s+doordash\s*,\s*uber\s+eats\s+o\s+grubhub\??$/i.test(r)) return 'ask_driver_platform_es'
@@ -110,7 +114,15 @@ export function formatDrinkSizeQuestion(drinkName: string, qty: number, lang: Ko
 
 /** v1.6.24 (24.3 / B20 + #bf8dae35): limpia fugas ES/EN, typos TTS y pre-anuncio redundante "mediana. ¿Mediana o grande?". */
 export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): string {
-  let out = text.replace(/\bsuper\s+burri+to\b/gi, 'super burrito')
+  let out = text
+    .replace(/\bsuper\s+burri+to\b/gi, 'super burrito')
+    .replace(/\b(un|unos|el|los|otro|otros)\s+burritas?\b/gi, (_m, art: string) =>
+      /s$/i.test(art) ? `${art} burritos` : `${art} burrito`
+    )
+    .replace(/\bburritas\b/gi, 'mulitas')
+    .replace(/\bburrita\b/gi, 'mulita')
+    .replace(/\bcon\s+le\s+partid([oa]s?)\b/gi, 'partid$1')
+    .replace(/\ble\s+partid([oa]s?)\b/gi, 'partid$1')
   if (lang === 'es') {
     out = out
       .replace(/\bcon\s+On\s+the\s+side\b/gi, 'aparte')

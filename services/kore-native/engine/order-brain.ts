@@ -1895,11 +1895,122 @@ export class KoreOrderBrain {
       }
     }
 
-    // ─── FAST-PATH #1g (v1.5.5, Orden #982): Split parcial de modificador en línea multi-cantidad ("Deme 3 tortas de asada" -> "una sin cebolla" / "nomás una sin lechuga") ───
+    // ─── FAST-PATH #1g2 (v1.6.36, Orden #1161): Orden o recapitulación con split parcial en la misma frase ("Three asada tacos, two with jack cheese") ───
+    // Si el carrito ya tiene exactamente N de ese platillo (en 1 o 2 líneas), reconcilia/confirma en 0 ms SIN duplicar N -> 2N; si está vacío, agrega (N-M) + M[mod] en 0 ms.
+    if (!this.pending && !/^(?:y|and|also|plus|tambi[eé]n)\b/i.test(norm) && !ADDITIVE_QTY_CUE_RE.test(norm)) {
+      const inlineSplitMatch =
+        /^(?:(?:can\s+i\s+(?:have|get|do)|could\s+i\s+(?:have|get)|i(?:'ll|'d)\s+(?:have|get|take|like)|let\s+me\s+get|give\s+me|(?:me\s+)?(?:da|das|puede\s+dar|puedes\s+dar)|quiero)\s+)?(\d+|dos|tres|cuatro|cinco|seis|two|three|four|five|six)\s+(?:(carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\s+)?(tacos?|tortas?|sopes?)(?:\s+de\s+(carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))?\s*[,.;]?\s*(?:(?:and|y)\s+)?(?:(?:nom[aá]s|no\s+m[aá]s|solo|solamente|only|just)\s+)?(\d+|un|una|uno|one|dos|two|tres|three|cuatro|four|cinco|five)\s+(?:(?:de\s+(?:ellas|ellos|esas|esos)|of\s+them)\s+)?((?:(?:con|with|extra|sin|no|without)\s+(?:jack\s+cheese|sour\s+cream|queso\s+jack|[a-záéíóúñ]+)(?:\s*(?:,|y|ni|and|or)\s*(?:(?:con|with|extra|sin|no|without)\s+)?(?:jack\s+cheese|sour\s+cream|queso\s+jack|[a-záéíóúñ]+))*))(?:\s*,?\s*(?:por\s+favor|please))?[.!?]*$/i.exec(
+          norm
+        )
+      if (inlineSplitMatch) {
+        const totalQty = NUMBER_WORD_MAP[inlineSplitMatch[1].toLowerCase()] ?? (Number.parseInt(inlineSplitMatch[1], 10) || 0)
+        const rawMeat = (inlineSplitMatch[2] || inlineSplitMatch[4] || '').trim()
+        const dishFamRaw = inlineSplitMatch[3].toLowerCase()
+        const subQty = NUMBER_WORD_MAP[inlineSplitMatch[5].toLowerCase()] ?? (Number.parseInt(inlineSplitMatch[5], 10) || 0)
+        const modClause = inlineSplitMatch[6]
+        const meatCanonical = rawMeat ? CANONICAL_MEAT_LABEL[normalizeKoreText(rawMeat)] || null : null
+        const dishCanonical = dishFamRaw.startsWith('taco') ? 'Taco' : dishFamRaw.startsWith('torta') ? 'Torta' : 'Sope'
+        if (meatCanonical && totalQty >= 2 && subQty >= 1 && subQty < totalQty) {
+          const skuName = `${dishCanonical} ${meatCanonical}`
+          const menuObj = this.findMenuItem(skuName)
+          const validMods = extractTurnExplicitModifiersForItem(modClause, skuName, menuObj)
+          if (validMods.length > 0) {
+            const remQty = totalQty - subQty
+            const activeSub = this.activeSubOrder ?? 1
+            const sameSkuLines = this.order.lines.filter(
+              (l) => normalizeKoreText(l.name) === normalizeKoreText(skuName) && (l.subOrder ?? 1) === activeSub
+            )
+            const existingTotal = sameSkuLines.reduce((s, l) => s + l.quantity, 0)
+            if (existingTotal === totalQty) {
+              // Ya está dividido exactamente (ej. 1x Taco Asada + 2x Taco Asada [Jack Cheese]) -> confirmar sin duplicar!
+              const hasModSplitAlready =
+                sameSkuLines.length >= 2 &&
+                sameSkuLines.some((l) => l.quantity === subQty && l.modifiers.length > 0) &&
+                sameSkuLines.some((l) => l.quantity === remQty && l.modifiers.length === 0)
+              if (hasModSplitAlready) {
+                toolsExecuted.push(`recap:already_split_exact(${totalQty}x ${skuName})`)
+                const spokenPair = formatKoreSpokenOrderReadback(
+                  { ...this.order, lines: sameSkuLines },
+                  { lang: this.lang, includeTotal: false }
+                ).itemsReadback
+                const reply = `${this.nextAck(this.lang)}, ${spokenPair}. ${this.nextTailPrompt()}`
+                return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+              }
+              // Tenía 1 sola línea plana de cantidad N -> dividirla en (N-M) + M[validMods] sin sumar N más!
+              if (sameSkuLines.length === 1 && sameSkuLines[0].modifiers.length === 0) {
+                const anchor = sameSkuLines[0]
+                const uOut = applyKoreTool(
+                  this.order,
+                  this.menu,
+                  'update_item',
+                  { line_id: anchor.lineId, quantity: remQty },
+                  this.buildToolOpts(customerText)
+                )
+                if ((uOut.result as Record<string, unknown>).ok === true) {
+                  const aOut = applyKoreTool(
+                    uOut.state,
+                    this.menu,
+                    'add_item',
+                    { item_name: skuName, quantity: subQty, modifiers: validMods, notes: anchor.notes || '' },
+                    { ...this.buildToolOpts(`${skuName} ${modClause}`), subOrder: activeSub }
+                  )
+                  if ((aOut.result as Record<string, unknown>).ok === true) {
+                    this.order = aOut.state
+                    this.hadCorrectionOrEditInSession = true
+                    toolsExecuted.push(`recap:split_existing(${anchor.lineId}:${remQty}+${subQty}[${validMods.join(',')}])`)
+                    const updatedLines = this.order.lines.filter(
+                      (l) => normalizeKoreText(l.name) === normalizeKoreText(skuName) && (l.subOrder ?? 1) === activeSub
+                    )
+                    const spokenPair = formatKoreSpokenOrderReadback(
+                      { ...this.order, lines: updatedLines },
+                      { lang: this.lang, includeTotal: false }
+                    ).itemsReadback
+                    const reply = `${this.nextAck(this.lang)}, ${spokenPair}. ${this.nextTailPrompt()}`
+                    return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+                  }
+                }
+              }
+            } else if (existingTotal === 0) {
+              // Orden nueva en 1 solo turno ("Can I have three asada tacos, two with cheese?") -> (N-M) + M[validMods] en 0 ms!
+              const pOut = applyKoreTool(
+                this.order,
+                this.menu,
+                'add_item',
+                { item_name: skuName, quantity: remQty, modifiers: [], notes: '' },
+                { ...this.buildToolOpts(skuName), subOrder: activeSub }
+              )
+              if ((pOut.result as Record<string, unknown>).ok === true) {
+                const mOut = applyKoreTool(
+                  pOut.state,
+                  this.menu,
+                  'add_item',
+                  { item_name: skuName, quantity: subQty, modifiers: validMods, notes: '' },
+                  { ...this.buildToolOpts(`${skuName} ${modClause}`), subOrder: activeSub }
+                )
+                if ((mOut.result as Record<string, unknown>).ok === true) {
+                  this.order = mOut.state
+                  this.lastAddedAtMs = Date.now()
+                  toolsExecuted.push(`add_item:inline_split(${remQty}x ${skuName} + ${subQty}x [${validMods.join(',')}])`)
+                  const addedPair = this.order.lines.slice(-2)
+                  const spokenPair = formatKoreSpokenOrderReadback(
+                    { ...this.order, lines: addedPair },
+                    { lang: this.lang, includeTotal: false }
+                  ).itemsReadback
+                  const reply = `${this.nextAck(this.lang)}, ${spokenPair}. ${this.nextTailPrompt()}`
+                  return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // ─── FAST-PATH #1g (v1.5.5 #982 + v1.6.36 #1161): Split parcial de modificador en línea multi-cantidad ("Deme 3 tortas de asada" -> "una sin cebolla" / "Only two of them with cheese") ───
     // Parte deterministamente 3x -> 2x normal + 1x con modificador en 0 ms (JAMÁS reduce a 2 ni infla a 4 ni pone el modificador en todas!).
     if (!this.pending && this.order.lines.length > 0 && !EXTRA_DISH_ONLY_RE.test(customerText)) {
       const splitModMatch =
-        /^(?:(?:y|and|pero|but|oh|no|aj[aá]|s[ií]|si)\s*,?\s*)*(?:(?:las?\s+|los\s+)?(?:\d+|dos|tres|cuatro|two|three|four)\s+(?:regulares?|normales?|con\s+todo)\s*,?\s*(?:y|and)\s+)?(?:(?:nom[aá]s|no\s+m[aá]s|m[aá]s|solo|solamente|only|just)\s+)?(\d+|un|una|uno|one|dos|two|tres|three|cuatro|four)\s+(?:(?:de\s+(?:ellas|ellos|esas|esos)|of\s+them)\s+)?((?:(?:sin|no|without)\s+[a-záéíóúñ]+(?:\s*(?:,|y|ni|and|or)\s*(?:(?:sin|no|without)\s+)?[a-záéíóúñ]+)*))(?:\s*,?\s*(?:por\s+favor|please))?[.!?]*$/i.exec(
+        /^(?:(?:y|and|pero|but|oh|no|aj[aá]|s[ií]|si)\s*,?\s*)*(?:(?:las?\s+|los\s+)?(?:\d+|dos|tres|cuatro|two|three|four)\s+(?:regulares?|normales?|con\s+todo)\s*,?\s*(?:y|and)\s+)?(?:(?:nom[aá]s|no\s+m[aá]s|m[aá]s|solo|solamente|only|just)\s+)?(\d+|un|una|uno|one|dos|two|tres|three|cuatro|four)\s+(?:(?:de\s+(?:ellas|ellos|esas|esos)|of\s+them)\s+)?((?:(?:sin|no|without|con|with|extra)\s+(?:jack\s+cheese|sour\s+cream|queso\s+jack|[a-záéíóúñ]+)(?:\s*(?:,|y|ni|and|or)\s*(?:(?:sin|no|without|con|with|extra)\s+)?(?:jack\s+cheese|sour\s+cream|queso\s+jack|[a-záéíóúñ]+))*))(?:\s*,?\s*(?:por\s+favor|please))?[.!?]*$/i.exec(
           norm
         )
       if (splitModMatch) {
@@ -5023,7 +5134,16 @@ export class KoreOrderBrain {
       }
 
       // Si el turno SOLO trae modificadores ("onions and cilantro inside", "avocado.", "y cebolla asada") y el LLM emitió add_item, convertir a update_item sobre la línea salada más reciente
-      if (toolName === 'add_item' && modifierOnlyTurn && this.order.lines.length > 0) {
+      // Fix v1.6.36 (#1082 "on the side rice"): JAMÁS secuestrar un add_item cuando el SKU ya es un Side independiente (Rice, Beans, Side Order Carne, Chips, Guacamole, Sour Cream) o pidió orden/side aparte!
+      const rawAddSkuNorm = normalizeKoreText(String(args.item_name || args.name || ''))
+      const isStandaloneSideAdd =
+        /^(?:rice|beans|side\s+order\s+(?:beans\/rice|carne)|chips|guacamole|sour\s+cream|frijol\s+de\s+la\s+olla)/i.test(
+          rawAddSkuNorm
+        ) &&
+        /\b(?:rice|arroz|beans?|frijol(?:es)?|chips?|totopos?|side\s+of|on\s+the\s+side\s+(?:rice|beans)|orden\s+de)\b/i.test(
+          customerText
+        )
+      if (toolName === 'add_item' && modifierOnlyTurn && !isStandaloneSideAdd && this.order.lines.length > 0) {
         const targetLine =
           [...this.order.lines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name)) ||
           this.order.lines[this.order.lines.length - 1]
@@ -6437,8 +6557,20 @@ export class KoreOrderBrain {
       }
     }
 
-    // v1.6.19 (#58ef79f5): jamás confirmar "burrito regular" y re-preguntar "¿Regular o Super?" en la misma frase.
+    // v1.6.19 (#58ef79f5) + v1.6.36 (#1157): si quedó pending === 'tier' y NO se agregó ningún platillo en este turno,
+    // jamás pre-confirmar "Claro, una mulita/burrito..." antes de preguntar "¿Regular o Super?".
     if (
+      this.pending?.kind === 'tier' &&
+      !hadSuccessfulMutation &&
+      readbackLines.length === 0 &&
+      /^(?:claro|muy\s+bien|perfecto|anotado|con\s+gusto|listo|got\s+it|perfect|sure(?:\s+thing)?|sounds\s+good|noted)\b[^?]+[.!]\s*(?:¿|would\s+you\s+like\b)/i.test(
+        reply.trim()
+      ) &&
+      /regular\s+(?:o|or)\s+super\s*\?\s*$/i.test(reply.trim())
+    ) {
+      toolsExecuted.push('guard:stripped_premature_tier_ack')
+      reply = formatRegularOrSuperQuestion(this.pending.rawDishName || '', this.pending.quantity || 1, this.lang)
+    } else if (
       this.pending?.kind === 'tier' &&
       /\b(?:anotado|perfecto|listo|con\s+gusto|got\s+it|noted|sounds\s+good)\b[^?.!]{0,60}\b(?:regular|super)\b/i.test(reply) &&
       /(?:¿?\s*lo\s+prefiere\s+regular\s+o\s+super\s*\?|would\s+you\s+like\s+(?:that|those)\s+regular\s+or\s+super\s*\?)\s*$/i.test(reply.trim())
@@ -6575,6 +6707,7 @@ export class KoreOrderBrain {
         { label: 'salsa_verde', claimRe: /\b(?:salsa\s+verde|green\s+salsa)\b/i, stateRe: /\bsalsa\s+verde\b|\bgreen\s+salsa\b/i },
         { label: 'salsa_roja', claimRe: /\b(?:salsa\s+roja|red\s+salsa)\b/i, stateRe: /\bsalsa\s+roja\b|\bred\s+salsa\b/i },
         { label: 'jalapeno', claimRe: /\b(?:jalape[ñn]os?)\b/i, stateRe: /\bjalapeno/i },
+        { label: 'side_of_rice', claimRe: /\b(?:side\s+(?:order\s+)?of\s+rice|orden\s+de\s+arroz)\b/i, stateRe: /\b(?:rice|arroz)\b/i },
       ]
       let universalTraitMissing: string | null = null
       if (hasAffirmClaim && !isNegativeDisclaimer) {
@@ -6681,7 +6814,10 @@ export class KoreOrderBrain {
       !RECAP_TURN_INTRO_RE.test(customerText) &&
       (isStraySingleWordNoise ||
         (!/\b(?:no\s+manejamos|no\s+vendemos|no\s+tenemos|don'?t\s+(?:carry|serve|have|sell))\b/i.test(reply) &&
-          ((flatActions.length === 0 && (reply.length > 95 || NOISE_SERMON_REPLY_RE.test(reply))) ||
+          ((flatActions.length === 0 &&
+            (reply.length > 95 ||
+              NOISE_SERMON_REPLY_RE.test(reply) ||
+              /\b(?:no\s+le\s+entend[ií]|no\s+le\s+escuch[eé]|didn'?t\s+(?:catch|hear|understand))\b/i.test(reply))) ||
             (hadToolFailure && /\b(?:pulgadas?|inches?|cent[ií]metros?)\b/i.test(customerText)))))
     ) {
       this.hadConfusionOrRepeatInSession = true
@@ -6707,7 +6843,7 @@ export class KoreOrderBrain {
     const replySignalsConfusion =
       reply === REPEAT_NOISE_REPLY_ES ||
       reply === REPEAT_NOISE_REPLY_EN ||
-      /\b(?:no\s+le\s+escuch|no\s+entend|me\s+lo\s+repite|didn'?t\s+(?:catch|understand)|could\s+you\s+repeat|sorry.*missed)\b/i.test(reply)
+      /\b(?:no\s+le\s+escuch|no\s+logro\s+escucharle|acercarse.*pantalla|no\s+entend|me\s+lo\s+repite|didn'?t\s+(?:catch|understand)|trouble\s+hearing\s+you|closer\s+to\s+the\s+screen|could\s+you\s+repeat|sorry.*missed)\b/i.test(reply)
     const isUnrecoveredConfusion =
       !isBenignOrShortNoise &&
       ((!hadSuccessfulMutation && hadToolFailure && !this.pending && !guardOverrideReply) ||

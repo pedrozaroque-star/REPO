@@ -234,9 +234,15 @@ export const CLEAR_SINGLE_EN_WORD_RE =
 export const NOISE_SERMON_REPLY_RE =
   /\b(?:no\s+vendemos\s+(?:por|\d+\s+pulgadas?|pulgadas?)|pulgadas?|inches?|quiz[aá]s\s+buscaba|a\s+qu[eé]\s+se\s+refiere|no\s+entiendo\s+qu[eé]|por\s+metro|we\s+don'?t\s+sell\s+by|perhaps\s+you\s+meant|(?:what|did)\s+(?:do\s+)?you\s+mean|clarify\s+what\s+you\s+mean|i\s+don'?t\s+understand\s+what)\b/i
 
-export const REPEAT_NOISE_REPLY_ES = 'Disculpe, no le escuché bien por el ruido, ¿me lo repite por favor?'
+export const PULL_CLOSER_SCREEN_ES =
+  '¿Podría acercarse un poco más a la pantalla, por favor? No logro escucharle bien.'
 
-export const REPEAT_NOISE_REPLY_EN = 'Sorry, I missed that with the outside noise, could you repeat that please?'
+export const PULL_CLOSER_SCREEN_EN =
+  "Could you please pull a little closer to the screen? I'm having trouble hearing you clearly."
+
+export const REPEAT_NOISE_REPLY_ES = PULL_CLOSER_SCREEN_ES
+
+export const REPEAT_NOISE_REPLY_EN = PULL_CLOSER_SCREEN_EN
 
 /**
  * Corrige homófonos clásicos de ASR en español/inglés/Spanglish sobre bocina exterior HME (Órdenes #699, #719, #764, v1.4.1):
@@ -303,6 +309,40 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     .replace(/\b((?:un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+)(?:chuflados?|puldados?|porados?|churflados?)\b/gi, '$1champurrados')
     .replace(/\b(large|medium|med|mediana|grande|agua\s+de)\s+peanuts?\b/gi, '$1 piña')
     .replace(/\bwith\s+like\s+cheese\b/gi, 'with jack cheese')
+    // v1.6.36 (#1142, #1157, #1161, #1166): rescates fonéticos de producción en #6 LA Central
+    // #1142: beep HME + "una horchata grande" transcrito como "solo 8 te grande" / "ocho te grande"
+    .replace(
+      /\b(?:solo\s+|un\s+|una\s+)?(?:8|ocho)\s+t[eé]s?\s+(grandes?|median[ao]?s?|medium|large)\b/gi,
+      (_m, sz: string) => `una horchata ${/med/i.test(sz) ? 'mediana' : 'grande'}`
+    )
+    // #1142: autocorrección inmediata de carne en la misma frase ("de asada, oh de pastor" -> "de pastor")
+    .replace(
+      /\b((?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?)\s+de\s+)(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)\s*[,.;]*\s+\b(?:oh|no\s*,|perd[oó]n|digo|mejor)\s+(?:de\s+)?(carne\s+asada|asada|al\s+pastor|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)\b/gi,
+      '$1$2'
+    )
+    .replace(
+      /^(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo)\s*[,.;]*\s+\b(?:oh|ah|no|digo|perd[oó]n|mejor|sorry|i\s+mean|actually)\b[\s,]+(?:no\s*,\s*)?(?:mejor\s+)?(de\s+)?(carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo)\b/i,
+      '$1$2'
+    )
+    // #1157: "una burrita" (femenino) -> "una mulita"; "un burrita" (masculino) -> "un burrito"
+    .replace(
+      /\b(una|unas|la|las|otra|otras)\s+((?:super|regular|normal|sencilla)\s+)?burrit(as?)\b/gi,
+      (_m, art: string, tier: string | undefined, suf: string) => `${art} ${tier || ''}mulit${suf.toLowerCase()}`
+    )
+    .replace(
+      /\b(un|unos|el|los|otro|otros)\s+((?:super|regular|normal|sencillo)\s+)?burrit(as?)\b/gi,
+      (_m, art: string, tier: string | undefined, suf: string) =>
+        `${art} ${tier || ''}burrit${suf.length > 1 ? 'os' : 'o'}`
+    )
+    .replace(/\bburritas\b/gi, 'mulitas')
+    .replace(/\bburrita\b/gi, 'mulita')
+    // #1161: "to the cheese" / "too with cheese" / "to with cheese" -> "two with cheese"
+    .replace(/\b(?:to|too)\s+(?:the|with)\s+(jack\s+)?cheese\b/gi, (_m, jk: string | undefined) => `two with ${jk || ''}cheese`)
+    // #1166: "otra quesadilla no más (de asada)" -> "otra quesadilla normal (de asada)"
+    .replace(
+      /\b(otra|otro|una|un|dos|tres)\s+(quesadillas?|burritos?|mulitas?)\s+no\s+m[aá]s(?=\s+de\s+|\s*[.,!?]*$)/gi,
+      '$1 $2 normal'
+    )
     .replace(/\s{2,}/g, ' ')
     .trim()
 }

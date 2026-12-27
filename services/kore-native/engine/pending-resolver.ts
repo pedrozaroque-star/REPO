@@ -41,6 +41,7 @@ import {
 import {
   appendNoteUnique,
   CANONICAL_MEAT_LABEL,
+  extractCanonicalMeats,
   extractExplicitModifiers,
   extractExplicitQuantityNearDish,
   extractIceNote,
@@ -883,7 +884,9 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       if (hits.length === 1) {
         const d = hits[0]
         const q = extractExplicitQuantityNearDish(customerText)
-        const baseName = `${d.canonical} ${p.meat}`
+        const explicitTurnMeats = extractCanonicalMeats(customerText)
+        const resolvedMeat = explicitTurnMeats.length === 1 ? explicitTurnMeats[0] : p.meat
+        const baseName = `${d.canonical} ${resolvedMeat}`
         const hasSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm)
         const hasReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm)
         if (d.family && !hasSuper && !hasReg && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(baseName)) {

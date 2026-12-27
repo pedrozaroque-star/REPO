@@ -163,6 +163,9 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   // v1.6.35 — Avisos bilingües de paciencia (síntesis ES + pausa 260ms + EN calma a 1.00x sin acelerar a 1.16x)
   silence_nudge_bilingual: 'Tómese su tiempo. Take your time, whenever you are ready.',
   silence_nudge_bilingual_final: '¿Todavía está ahí? Are you still there? Go ahead when ready.',
+  // v1.6.36 — Invitación educada a acercarse a la pantalla cuando Kora no escucha bien (1.00x claro en RAM)
+  repeat_pull_screen_es: '¿Podría acercarse un poco más a la pantalla, por favor? No logro escucharle bien.',
+  repeat_pull_screen_en: "Could you please pull a little closer to the screen? I'm having trouble hearing you clearly.",
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -284,6 +287,8 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   ask_driver_platform_en: 'en',
   silence_nudge_bilingual: 'es',
   silence_nudge_bilingual_final: 'es',
+  repeat_pull_screen_es: 'es',
+  repeat_pull_screen_en: 'en',
 }
 
 const PREWARMED_KEY_BY_LOWER_TEXT = new Map<string, string>(
@@ -389,7 +394,7 @@ const TTS_TTFA_WATCHDOG_MS = 4_500
 const TTS_CHUNK_IDLE_WATCHDOG_MS = 3_200
 const TTS_PREWARM_TIMEOUT_MS = 12_000
 const MIN_VALID_CLIP_BYTES = 4_800 // >= 100 ms @ 24 kHz PCM16 mono
-const PRE_VERIFY_FLASH_BYTES = 11_520 // v1.6.29: 0.24 s @ 24 kHz PCM16 mono (~55 ms wall-clock en SSE, mantiene verificación YIN femenina segura)
+const PRE_VERIFY_FLASH_BYTES = 16_800 // v1.6.36 (#1082): 0.35 s @ 24 kHz PCM16 mono (absorbe silencio inicial ~200 ms y verifica vocal real femenina antes de emitir)
 const PRE_VERIFY_LITE_BYTES = 38_400 // 0.80 s estrictos en lite-tts
 const MAX_PRE_VERIFY_BYTES = 48_000 // 1.00 s techo anti-silencio inicial
 const MIN_FEMALE_PITCH_HZ = 124 // v1.6.11 (#1043): evita rechazos falsos +1.75 s en tomas cálidas de Kore (ej. F0=136.2Hz, p25=131.7Hz, lowMale=0.417)
@@ -416,8 +421,11 @@ const CALM_PACE_CLIP_KEYS = new Set([
   'silence_nudge_en',
   'silence_nudge_final_es',
   'silence_nudge_final_en',
+  'repeat_pull_screen_es',
+  'repeat_pull_screen_en',
 ])
-const CALM_PACE_PHRASE_RE = /\b(?:t[oó]mese\s+su\s+tiempo|take\s+your\s+time|sin\s+prisa|no\s+rush)\b/i
+const CALM_PACE_PHRASE_RE =
+  /\b(?:t[oó]mese\s+su\s+tiempo|take\s+your\s+time|sin\s+prisa|no\s+rush|acercarse\s+un\s+poco\s+m[aá]s\s+a\s+la\s+pantalla|closer\s+to\s+the\s+screen)\b/i
 const BILINGUAL_SPLIT_PREWARM_PARTS: Record<string, { es: string; en: string; pauseMs: number }> = {
   silence_nudge_bilingual: {
     es: 'Tómese su tiempo.',
@@ -568,7 +576,7 @@ export function estimateVocalPitchF0(pcmOrWav: Buffer, sampleRate = 24000): Voca
 
     const doubleMin = Math.floor(chosenTau * 1.9)
     const doubleMax = Math.min(maxLag, Math.ceil(chosenTau * 2.1))
-    if (doubleMin <= maxLag && cmndf[chosenTau] > 0.08) {
+    if (doubleMin <= maxLag && cmndf[chosenTau] > 0.025) {
       let bestDoubleVal = 999
       let bestDoubleTau = -1
       for (let t2 = doubleMin; t2 <= doubleMax; t2++) {
@@ -621,23 +629,36 @@ export function isVerifiedFemalePitch(
 ): { ok: boolean; analysis: VocalPitchAnalysis } {
   const analysis = estimateVocalPitchF0(pcmOrWav, sampleRate)
   if (analysis.voicedFrames < 8) {
-    // Fix v1.6.8: jamás aprobar ni cachear PCM mudo/silencioso (>= 0.33 s con RMS casi cero) como si fuera voz válida.
+    // Fix v1.6.8 + v1.6.36 (#1082): jamás aprobar PCM mudo NI dejar pasar sin verificar voz masculina o vocal-fry con <8 cuadros sonoros.
     const isWav =
       pcmOrWav.length > 44 &&
       pcmOrWav.toString('ascii', 0, 4) === 'RIFF' &&
       pcmOrWav.toString('ascii', 8, 12) === 'WAVE'
     const startOff = isWav ? 44 : 0
     const pcmLen = pcmOrWav.length - startOff
+    if (analysis.voicedFrames >= 3) {
+      const shortOk = strictLite
+        ? analysis.medianHz >= 172 && analysis.lowMaleRatio < 0.16
+        : analysis.medianHz >= MIN_FEMALE_PITCH_HZ && analysis.lowMaleRatio < 0.55
+      return { ok: shortOk, analysis }
+    }
     if (pcmLen >= 16_000) {
       let sumSq = 0
       let count = 0
+      let activeLoudSamples = 0
       for (let i = startOff; i + 1 < pcmOrWav.length; i += 4) {
         const s = pcmOrWav.readInt16LE(i) / 32768
         sumSq += s * s
+        if (Math.abs(s) >= 0.025) activeLoudSamples += 2
         count++
       }
       const rms = count > 0 ? Math.sqrt(sumSq / count) : 0
       if (rms < 0.004) {
+        return { ok: false, analysis }
+      }
+      // >= 0.60 s de audio fuerte activo con <3 cuadros periódicos = vocal-fry / gruñido roto (#1082 clip pastor)
+      const activeLoudBytes = activeLoudSamples * 2
+      if (pcmLen >= 38_400 && activeLoudBytes >= 28_800 && rms >= 0.018 && analysis.voicedFrames <= 1) {
         return { ok: false, analysis }
       }
     }
@@ -957,8 +978,8 @@ export function parseWavToPcm24k(wavBuf: Buffer): Buffer {
 
 function getDriveThruStylePrompt(lang: KoreLang): string {
   return lang === 'es'
-    ? 'read the exact provided Spanish text verbatim word for word without translating, paraphrasing, or adding extra words; warm, calm, clear, smiling Mexican Spanish female voice speaking at a comfortable, natural pace, crisp diction without long pauses or loud inhales, polite and welcoming, never harsh, never exaggerated and never shouting'
-    : 'read the exact provided English text verbatim word for word without translating to Spanish, paraphrasing, or adding extra words; warm, calm, clear, smiling American English female voice speaking at a comfortable, natural pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never harsh, never exaggerated and never shouting'
+    ? 'read the exact provided Spanish text verbatim word for word without translating, paraphrasing, or adding extra words; warm, gentle, clear, smiling, friendly Mexican Spanish female voice speaking at a comfortable, natural pace, crisp diction without long pauses or loud inhales, polite and welcoming, never low-pitched or creaky, never harsh, never exaggerated and never shouting'
+    : 'read the exact provided English text verbatim word for word without translating to Spanish, paraphrasing, or adding extra words; warm, gentle, clear, smiling, friendly American English female voice speaking at a comfortable, natural pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never low-pitched or creaky, never harsh, never exaggerated and never shouting'
 }
 
 function getCalmDriveThruStylePrompt(lang: KoreLang): string {

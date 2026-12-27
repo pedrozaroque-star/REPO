@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.35'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.36'
 
 export interface KoreOrderBrainSnapshot {
   order: KoreOrderState
@@ -173,7 +173,7 @@ export interface PendingClarification {
 }
 
 export interface ActiveEarExpectation {
-  kind: PendingClarification['kind'] | 'close_condiments' | 'open_menu'
+  kind: PendingClarification['kind'] | 'close_condiments' | 'drink_or_dessert' | 'open_menu'
   rawDishName?: string
   lastKoreText?: string
   lang?: KoreLang

@@ -28,6 +28,7 @@
 
 import { EventEmitter } from 'node:events'
 import { AudioTranscriptionConfigMode, GoogleGenAI, Modality, type Session } from '@google/genai'
+import { findUnavailableMeatsInText } from '../../../lib/drive-thru-kore-order'
 import { BARE_NO_DRINK_REPLY_RE, DONE_PHRASE_RE, isGreetingEchoTranscript, THANKS_ONLY_RE } from './asr-normalizer'
 import { buildContextualEarSpec, isOutOfContextForActiveState } from './contextual-ear'
 import type { ActiveEarExpectation, KoreLang } from './types'
@@ -154,7 +155,7 @@ export function shouldRescueUnderTranscribedStub(text: string, activeVoiceBlocks
 }
 
 const DUAL_EAR_RESCUE_PROMPT_BASE =
-  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor drive-thru speaker post microphone (voices may sound distant, soft, or slightly muffled). Transcribe ONLY the exact words spoken by the human customer, keeping their exact language. Pay careful attention to both full menu orders (tacos, burritos, tortas, quesadillas, aguas frescas, frijoles, cebolla, chiles, etc.) and brief replies ("No", "Sí", "Yes", "Regular", "Super", "Es todo", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else").`
+  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber for Tacos Gavilan listening to an outdoor drive-thru speaker post microphone (voices may sound distant, soft, or slightly muffled). Transcribe ONLY the exact words spoken by the human customer, keeping their exact language. Official Tacos Gavilan meats are: asada (carne asada), pastor (al pastor), pollo (chicken), carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana (we do NOT serve barbacoa, birria, suadero, or tripa — NEVER guess generic taqueria phrases like "tres tacos de barbacoa con cebolla y cilantro" from distant audio). Pay careful attention to both full menu orders (tacos, burritos, tortas, quesadillas, mulitas, sopes, nachos, aguas frescas, horchata, jamaica, tamarindo, piña, champurrado, frijoles, cebolla, chiles) and brief replies ("No", "Sí", "Yes", "Regular", "Super", "Es todo", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else").`
 
 function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
   const header = Buffer.alloc(44)
@@ -947,7 +948,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} NEVER invent words that were not spoken. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. Reply EXACTLY [UNINTELLIGIBLE] ONLY if a human voice is completely impossible to understand (zero recognizable words).`,
+          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} NEVER invent words that were not spoken. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. Reply EXACTLY [UNINTELLIGIBLE] if a human voice is too distant or muffled to clearly hear what they ordered.`,
         ],
         config: {
           temperature: 0,
@@ -997,6 +998,26 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, words=${rescueWordCount}): discarded implausible text "${cleaned.slice(0, 60)}"`
         )
+        return
+      }
+      // v1.6.36 (#1175): si Live ASR no escuchó nada y el Oído Dual sobre voz lejana devuelve >6.0 palabras/seg (>=6 palabras)
+      // o alucina una carne fuera de menú (ej. "tres tacos de barbacoa con cebolla y cilantro" en 920 ms con peakRms=0.0511),
+      // pedir educadamente al cliente que se acerque más a la pantalla en vez de decir "no manejamos barbacoa".
+      const rescueWordsPerSec = durationMs > 0 ? rescueWordCount / (durationMs / 1_000) : 99
+      const faintUnavailableMeatHallucination =
+        !isKnownShortClosing &&
+        peakVoiceRms < 0.095 &&
+        findUnavailableMeatsInText(cleaned).length > 0
+      const impossibleDistantBurst =
+        !isKnownShortClosing &&
+        durationMs >= 400 &&
+        rescueWordCount >= 6 &&
+        rescueWordsPerSec > 6.0
+      if (faintUnavailableMeatHallucination || impossibleDistantBurst) {
+        this.opts.onLog?.(
+          `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, words=${rescueWordCount}, wps=${rescueWordsPerSec.toFixed(1)}, peakRms=${peakVoiceRms.toFixed(4)}): distant hallucination "${cleaned.slice(0, 60)}" -> emitting speech_unheard`
+        )
+        this.emit('speech_unheard', { durationMs, receivedAtMs: Date.now() })
         return
       }
       this.lastPromotedFallback = { text: cleaned, atMs: Date.now() }

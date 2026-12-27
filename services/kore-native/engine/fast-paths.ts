@@ -233,9 +233,10 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
     // Exclusiones estrictas (siempre al LLM para cero regresiones)
     if (CUSTOMER_QUESTION_RE.test(customerText)) return null
     if (isModifierOnlyTurn(customerText)) return null
+    const trimmedLeadConnector = customerText.replace(/^[¿¡.,!?\s]*(?:(?:hola|hi|hello|si|sí|yes|ok|okay)\s*[,!?.]*\s*)?(?:y|and)\s+/i, '')
     if (
       /\b(?:cambia|cambiar|change|quita|quitar|remove|mejor|instead|en\s+vez|dije|no\s+dije|actually|never\s*mind|cancel|borra|elimina|otro\s+igual|same|make\s+that|hazlo|doordash|door\s+dash|uber\s*eats|grubhub|postmates|picking\s+up|recoger|driver|repartidor|delivery|order\s+for|vasos?\s+de\s+agua|cups?\s+of\s+water|water\s+cup|caf[eé]s?|coffees?|crema\s+y\s+az[uú]car|creamers?|sugars?|es\s+todo|ser[ií]a\s+todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|nothing\s+else|all\s+set|mitad|half|separad[ao]s?|aparte|on\s+the\s+side|bolsa|orden\s+\d+|order\s+\d+|con\s+todo|with\s+everything|everything|dorad[ao]|tostad[ao]|well\s+done|aluminio|partid[ao]|cut\s+in|extra\s+meat|doble\s+carne|meat\s+only|pura\s+carne|puro\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)|plato|plate|quesabirria|vampiro|alambre|desayuno|huevo|egg|chilaquiles|machaca|party\s+tray|charola|catering|combo|plus|adem[aá]s|y\s+me\s+das?|and\s+give\s+me|y\s+quiero|and\s+i\s+want|agua\s+fresca)\b/i.test(
-        customerText
+        trimmedLeadConnector
       )
     ) {
       return null
@@ -690,7 +691,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         const bodyWithoutDishAndMeat = body
           .replace(dish.re, ' ')
           .replace(/\b(?:carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|steak)\b/gi, ' ')
-          .replace(/\b(?:de|of|with|con|beef|pork)\b/gi, ' ')
+          .replace(/\b(?:super|supreme|suprem[ao]|regular|normal|sencill[ao]|de|of|with|con|beef|pork)\b/gi, ' ')
         const { mods, remaining } = extractExplicitModifiers(bodyWithoutDishAndMeat)
         if (!remaining) {
           const baseName = `${dish.canonical} ${meatLabel}`
