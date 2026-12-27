@@ -9,11 +9,12 @@
  * `employees` + `shifts` + `jobs` -> `visibleEmployees`
  * @notes
  * - [2026-11-27] Normalizadas las comparaciones de `employee_id` con `String(...)` para evitar desajustes de tipo.
+ * - [2026-12-27] Usa `resolveEmployeePrimaryRoleTitle` para resolver puesto dominante de la semana y perfil completo de Toast (`job_references` + `wage_data`) en lugar de solo `job_references[0]`.
  */
 
 import { useMemo } from 'react'
 import { Employee, Shift, Job } from '../lib/types'
-import { getRoleWeight } from '../lib/utils'
+import { getRoleWeight, resolveEmployeePrimaryRoleTitle } from '../lib/utils'
 
 export function useVisibleEmployees(employees: Employee[], shifts: Shift[], jobs: Job[]) {
     return useMemo(() => {
@@ -52,20 +53,16 @@ export function useVisibleEmployees(employees: Employee[], shifts: Shift[], jobs
             return hasAllowedRole;
         });
 
-        // 3. SORT by Role Weight (Manager -> AM -> PM)
+        // 3. SORT by Role Weight (Manager -> AM -> PM) using dominant weekly role / Toast profile fallback
         return filtered.sort((a, b) => {
-            const getTitle = (e: Employee) => {
-                const ref = e.job_references?.[0];
-                if (!ref) return '';
-                const j = jobs.find(job => job.guid === ref.guid || job.id === ref.guid);
-                return j?.title || '';
-            }
-
             const shiftsA = shifts.filter(s => !s.is_open && s.employee_id && String(s.employee_id) === String(a.id));
             const shiftsB = shifts.filter(s => !s.is_open && s.employee_id && String(s.employee_id) === String(b.id));
 
-            const weightA = getRoleWeight(getTitle(a), shiftsA);
-            const weightB = getRoleWeight(getTitle(b), shiftsB);
+            const titleA = resolveEmployeePrimaryRoleTitle(a, shiftsA, jobs);
+            const titleB = resolveEmployeePrimaryRoleTitle(b, shiftsB, jobs);
+
+            const weightA = getRoleWeight(titleA, shiftsA);
+            const weightB = getRoleWeight(titleB, shiftsB);
 
             if (weightA !== weightB) return weightA - weightB;
 

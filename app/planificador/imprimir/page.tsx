@@ -13,6 +13,7 @@
  *
  * @notes
  * - Fixed bug where averaging `start_time` alone (`avg < 17`) caused PM employees with a single 4:00 PM entry (e.g., 4pm-2am + five 5pm-1am/3am shifts = avg 16.83) to jump into the AM print table.
+ * - [2026-12-27] Replaced `min(rank)` across shifts (which caused 1 stray Cashier shift to mix 6 Prep employees into Cashiers alphabetically) and broken `ref.title` lookup with unified `resolveEmployeePrimaryRoleTitle` + `getRoleHierarchyRank`.
  */
 
 'use client'
@@ -20,7 +21,15 @@
 import { useEffect, useState, useMemo, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { getSupabaseClient } from '@/lib/supabase'
-import { addDays, formatDateISO, getLAHoursMinutes, getMonday, getRoleWeight, stringToColor } from '../lib/utils'
+import {
+    addDays,
+    formatDateISO,
+    getLAHoursMinutes,
+    getMonday,
+    getRoleHierarchyRank,
+    resolveEmployeePrimaryRoleTitle,
+    stringToColor,
+} from '../lib/utils'
 import { Printer } from 'lucide-react'
 import SurpriseLoader from '@/components/SurpriseLoader'
 
@@ -88,50 +97,20 @@ function PrintViewContent() {
 
         if (employees.length === 0) return { amEmployees: [], pmEmployees: [] }
 
-        // Strict Sorter for Hierarchy based on ACTUAL SCHEDULED SHIFTS
-        const getRank = (title: string) => {
-            const t = (title || '').toLowerCase()
-            if (t.includes('manager') && !t.includes('asst') && !t.includes('shift') && !t.includes('assist') && !t.includes('asistente')) return 1
-            if (t.includes('asst') || t.includes('assist') || t.includes('asistente')) return 2
-            if (t.includes('shift') || t.includes('leader') || t.includes('encargado')) return 3
-            if (t.includes('cashier') || t.includes('cajero') || t.includes('cajera') || t.includes('frente')) return 4
-            if (t.includes('cook') || t.includes('cocina') || t.includes('cocinero') || t.includes('prep') || t.includes('preparador') || t.includes('taquero') || t.includes('tortilla')) return 5
-            return 99
-        }
-
-        const getEmployeeBestRank = (emp: any) => {
-            // 1. Check Scheduled Shifts (Primary Source of Truth for this week)
-            const myShifts = relevantShifts.filter(s => s.employee_id === emp.id)
-            let bestRank = 99
-
-            if (myShifts.length > 0) {
-                myShifts.forEach(s => {
-                    const job = jobs.find(j => j.id === s.job_id)
-                    if (job) {
-                        const r = getRank(job.title)
-                        if (r < bestRank) bestRank = r
-                    }
-                })
-            }
-
-            // 2. If no shifts or rank still 99, check Job References (Profile)
-            if (bestRank === 99 && emp.job_references && emp.job_references.length > 0) {
-                emp.job_references.forEach((ref: any) => {
-                    const r = getRank(ref.title)
-                    if (r < bestRank) bestRank = r
-                })
-            }
-
-            return bestRank
+        // Strict Sorter for Hierarchy based on DOMINANT weekly role (hours/shift count) + Toast profile fallback
+        const getEmployeeDominantRank = (emp: any) => {
+            const myShifts = relevantShifts.filter(s => !s.is_open && String(s.employee_id || '') === String(emp.id))
+            const primaryTitle = resolveEmployeePrimaryRoleTitle(emp, myShifts, jobs)
+            return getRoleHierarchyRank(primaryTitle)
         }
 
         // Distribute into AM vs PM based on actual hours worked before vs after 5:00 PM (17:00)
         // matching getRoleWeight in lib/utils.ts (Store Manager always stays at top of AM table)
         employees.forEach(emp => {
-            const empShifts = relevantShifts.filter(s => s.employee_id === emp.id)
+            const empShifts = relevantShifts.filter(s => !s.is_open && String(s.employee_id || '') === String(emp.id))
             if (empShifts.length === 0) return
 
-            if (getEmployeeBestRank(emp) === 1) {
+            if (getEmployeeDominantRank(emp) === 1) {
                 am.push(emp)
                 return
             }
@@ -161,14 +140,14 @@ function PrintViewContent() {
         })
 
         const sorter = (a: any, b: any) => {
-            const rankA = getEmployeeBestRank(a)
-            const rankB = getEmployeeBestRank(b)
+            const rankA = getEmployeeDominantRank(a)
+            const rankB = getEmployeeDominantRank(b)
 
-            // Primary Sort: Rank
+            // Primary Sort: Dominant Role Hierarchy (Manager -> Asst Mgr -> Shift Leader -> Cashier -> Cook/Prep)
             if (rankA !== rankB) return rankA - rankB
 
             // Secondary Sort: Name
-            return a.first_name.localeCompare(b.first_name)
+            return (a.chosen_name || a.first_name || '').localeCompare(b.chosen_name || b.first_name || '')
         }
 
         return { amEmployees: am.sort(sorter), pmEmployees: pm.sort(sorter) }
@@ -216,8 +195,8 @@ function PrintViewContent() {
                                     return (
                                         <td key={i} className="py-1 px-1 text-center border border-gray-300 align-top h-[50px]">
                                             {dayShifts.map(s => {
-                                                const job = jobs.find(j => j.id === s.job_id)
-                                                const jobTitle = job?.title || emp.job_references?.[0]?.title || '?'
+                                                const job = jobs.find(j => String(j.id) === String(s.job_id) || String(j.guid) === String(s.job_id))
+                                                const jobTitle = job?.title || resolveEmployeePrimaryRoleTitle(emp, [], jobs) || '?'
 
                                                 // Use stringToColor from utils for hex
                                                 const badgeColor = stringToColor(jobTitle)

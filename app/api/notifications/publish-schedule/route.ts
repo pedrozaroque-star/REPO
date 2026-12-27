@@ -66,6 +66,7 @@ import {
 } from '@/lib/calendar-helper'
 import { syncPlannerToSchedules } from '@/lib/sync-planner-to-schedules'
 import { getServerUser, authorizeStoreScope } from '@/lib/auth-server'
+import { getRoleWeight, resolveEmployeePrimaryRoleTitle } from '@/app/planificador/lib/utils'
 import {
     escapeHtml,
     fetchCompleteRangeAssignments,
@@ -1409,63 +1410,21 @@ export async function POST(req: Request) {
 
         // 7. SEND CONSOLIDATED REPORT TO MANAGER
         if (results.email > 0 && !skipManagerReport) {
-            const getApiRoleWeight = (title: string, empShifts: any[]) => {
-                const t = (title || '').toLowerCase()
-                if (
-                    t.includes('manager') &&
-                    !t.includes('asst') &&
-                    !t.includes('assist') &&
-                    !t.includes('asistente') &&
-                    !t.includes('shift')
-                )
-                    return 10
-
-                let totalAmHours = 0
-                let totalPmHours = 0
-                empShifts.forEach((s: any) => {
-                    const start = new Date(s.start_time)
-                    const end = new Date(s.end_time)
-                    const startH = getLAHour(start) + start.getMinutes() / 60
-                    let endH = getLAHour(end) + end.getMinutes() / 60
-                    if (endH < startH) endH += 24
-                    const overlapAm = Math.max(0, Math.min(endH, 17) - startH)
-                    const overlapPm = Math.max(0, endH - Math.max(startH, 17))
-                    totalAmHours += overlapAm
-                    totalPmHours += overlapPm
-                })
-
-                const blockScore = totalPmHours > totalAmHours ? 2000 : 1000
-                let roleScore = 99
-                if (t.includes('asst') || t.includes('assist') || t.includes('asistente')) roleScore = 1
-                else if (t.includes('shift') || t.includes('leader') || t.includes('encargado')) roleScore = 2
-                else if (t.includes('cashier') || t.includes('cajera')) roleScore = 3
-                else if (
-                    t.includes('cook') ||
-                    t.includes('cocinero') ||
-                    t.includes('prep') ||
-                    t.includes('preparador') ||
-                    t.includes('taquero') ||
-                    t.includes('tortill')
-                )
-                    roleScore = 4
-                return blockScore + roleScore
-            }
-
             const allEmpIdInShifts = [...new Set(shifts.map((s: any) => s.employee_id).filter(Boolean))]
             const { data: allShiftsEmployees } = await supabase
                 .from('toast_employees')
-                .select('id, first_name, last_name, job_references')
+                .select('id, first_name, last_name, chosen_name, job_references, wage_data')
                 .in('id', allEmpIdInShifts)
 
             const empMap = (allShiftsEmployees || []).sort((a: any, b: any) => {
-                const aShifts = shifts.filter((s: any) => s.employee_id === a.id)
-                const bShifts = shifts.filter((s: any) => s.employee_id === b.id)
-                const aJob = a.job_references?.[0]?.title || ''
-                const bJob = b.job_references?.[0]?.title || ''
-                const wA = getApiRoleWeight(aJob, aShifts)
-                const wB = getApiRoleWeight(bJob, bShifts)
+                const aShifts = shifts.filter((s: any) => !s.is_open && String(s.employee_id || '') === String(a.id))
+                const bShifts = shifts.filter((s: any) => !s.is_open && String(s.employee_id || '') === String(b.id))
+                const aJob = resolveEmployeePrimaryRoleTitle(a, aShifts, allJobs)
+                const bJob = resolveEmployeePrimaryRoleTitle(b, bShifts, allJobs)
+                const wA = getRoleWeight(aJob, aShifts)
+                const wB = getRoleWeight(bJob, bShifts)
                 if (wA !== wB) return wA - wB
-                return (a.first_name || '').localeCompare(b.first_name || '')
+                return (a.chosen_name || a.first_name || '').localeCompare(b.chosen_name || b.first_name || '')
             })
 
             const reportDates = [...new Set(shifts.map((s: any) => s.shift_date))].sort()

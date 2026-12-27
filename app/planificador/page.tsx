@@ -52,6 +52,8 @@ import {
     laWallClockToDate,
     getMonday,
     getRoleWeight,
+    resolveEmployeePrimaryRoleTitle,
+    resolveTargetJobIdForEmployee,
     formatStoreName,
     getLAHoursMinutes,
     getBusinessDateISOFromTimestamp,
@@ -1891,14 +1893,14 @@ export default function SchedulePlanner() {
                 await new Promise(r => setTimeout(r, 800))
 
                 const sorted = [...employees].sort((a, b) => {
-                    const aShifts = shifts.filter(s => s.employee_id === a.id);
-                    const bShifts = shifts.filter(s => s.employee_id === b.id);
-                    const aJob = a.job_references?.[0]?.title || '';
-                    const bJob = b.job_references?.[0]?.title || '';
+                    const aShifts = shifts.filter(s => !s.is_open && s.employee_id && String(s.employee_id) === String(a.id));
+                    const bShifts = shifts.filter(s => !s.is_open && s.employee_id && String(s.employee_id) === String(b.id));
+                    const aJob = resolveEmployeePrimaryRoleTitle(a, aShifts, jobs);
+                    const bJob = resolveEmployeePrimaryRoleTitle(b, bShifts, jobs);
                     const wA = getRoleWeight(aJob, aShifts);
                     const wB = getRoleWeight(bJob, bShifts);
                     if (wA !== wB) return wA - wB;
-                    return a.first_name.localeCompare(b.first_name);
+                    return (a.chosen_name || a.first_name || '').localeCompare(b.chosen_name || b.first_name || '');
                 })
                 setEmployees(sorted)
                 const updates = sorted.map((emp, i) => ({ id: emp.id, toast_guid: emp.toast_guid, sort_order: i + 1 }))
@@ -2305,9 +2307,14 @@ export default function SchedulePlanner() {
             return
         }
 
+        const targetEmp = targetEmpId
+            ? employees.find(emp => String(emp.id) === String(targetEmpId))
+            : null
+        const resolvedDropJobId = resolveTargetJobIdForEmployee(targetEmp, shiftBeingDragged.job_id, jobs)
+
         const payload: any = {
             employee_id: targetEmpId,
-            job_id: shiftBeingDragged.job_id,
+            job_id: resolvedDropJobId,
             store_id: reqStoreGuid,
             start_time: newStart.toISOString(),
             end_time: newEnd.toISOString(),

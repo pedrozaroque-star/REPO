@@ -15,6 +15,9 @@
  *   and added pure helpers `resolveEditShiftIdsForDays`, `reconcileShiftsUpsert`, `applyRealtimeShiftPayload`, and
  *   `shiftsMatchCoreFields` so desktop/mobile state updates and Realtime `postgres_changes` (`REPLICA IDENTITY FULL`)
  *   remain deterministic without clobbering active-week edits.
+ * - [2026-12-27] Added `getRoleHierarchyRank`, `resolveEmployeePrimaryRoleTitle` (dominant weekly shift role by hours/count
+ *   with `toast_jobs` GUID lookup fallback — never broken `ref.title`), and `resolveTargetJobIdForEmployee` (prevents
+ *   Ctrl+Drag & Drop from assigning an incompatible job like `Cashier` onto a `Prep`-only employee).
  */
 
 import { Shift } from './types'
@@ -490,12 +493,167 @@ export const stringToColor = (title: string) => {
     return palette[Math.abs(hash) % palette.length];
 }
 
-export const getRoleWeight = (title: string, shifts: any[] = []) => {
+/**
+ * Jerarquía operativa canónica de puestos en Tacos Gavilan (menor número = más arriba en tabla/impresión):
+ * 1: Store Manager | 2: Asst Manager | 3: Shift Leader | 4: Cashier | 5: Cook / Prep | 99: Otros
+ */
+export const getRoleHierarchyRank = (title: string): number => {
     const t = (title || '').toLowerCase();
+    if (t.includes('manager') && !t.includes('asst') && !t.includes('assist') && !t.includes('asistente') && !t.includes('shift')) {
+        return 1;
+    }
+    if (t.includes('asst') || t.includes('assist') || t.includes('asistente')) return 2;
+    if (t.includes('shift') || t.includes('leader') || t.includes('encargado')) return 3;
+    if (t.includes('cashier') || t.includes('cajero') || t.includes('cajera') || t.includes('frente')) return 4;
+    if (t.includes('cook') || t.includes('cocina') || t.includes('cocinero') || t.includes('prep') || t.includes('preparador') || t.includes('taquero') || t.includes('tortill')) return 5;
+    return 99;
+}
+
+/**
+ * Resuelve el puesto principal de un empleado para ordenamiento por jerarquía y vista previa/impresión:
+ * 1) Puesto DOMINANTE de sus turnos programados en la semana (por horas totales; desempate: # de turnos -> jerarquía operativa).
+ *    Evita que un único turno aislado o copiado (ej. 1 día de Cashier vs 5 días de Prep) mueva al empleado de sección.
+ * 2) Respaldo desde el perfil de Toast (`job_references` + `wage_data`) cruzando `guid`/`id` contra `toast_jobs`
+ *    (jamás leyendo `ref.title`, que Toast API no persiste).
+ */
+export const resolveEmployeePrimaryRoleTitle = (
+    emp: any,
+    empShifts: any[] = [],
+    jobs: any[] = []
+): string => {
+    const lookupTitle = (idOrGuid: unknown): string => {
+        if (!idOrGuid) return '';
+        const key = String(idOrGuid).trim();
+        if (!key) return '';
+        const found = (jobs || []).find(
+            (j: any) => String(j?.id || '') === key || String(j?.guid || '') === key
+        );
+        return String(found?.title || '').trim();
+    };
+
+    // 1. Puesto dominante en los turnos programados de la semana
+    const statsByTitle = new Map<string, { title: string; hours: number; count: number; rank: number }>();
+    for (const s of empShifts || []) {
+        if (s?.is_open) continue;
+        const title = lookupTitle(s?.job_id);
+        if (!title) continue;
+        const rank = getRoleHierarchyRank(title);
+        let durHours = 1;
+        if (s.start_time && s.end_time) {
+            const ms = new Date(s.end_time).getTime() - new Date(s.start_time).getTime();
+            if (Number.isFinite(ms) && ms > 0) durHours = ms / (1000 * 60 * 60);
+        }
+        const key = title.toLowerCase();
+        const prev = statsByTitle.get(key);
+        if (prev) {
+            prev.hours += durHours;
+            prev.count += 1;
+        } else {
+            statsByTitle.set(key, { title, hours: durHours, count: 1, rank });
+        }
+    }
+
+    if (statsByTitle.size > 0) {
+        const allStats = Array.from(statsByTitle.values());
+        const operationalStats = allStats.filter(st => st.rank < 99);
+        const pool = operationalStats.length > 0 ? operationalStats : allStats;
+        pool.sort((a, b) => {
+            if (Math.abs(b.hours - a.hours) > 0.01) return b.hours - a.hours;
+            if (b.count !== a.count) return b.count - a.count;
+            return a.rank - b.rank;
+        });
+        return pool[0].title;
+    }
+
+    // 2. Respaldo desde perfil de Toast (`job_references` y `wage_data`) resolviendo contra `toast_jobs`
+    const profileCandidates: Array<{ title: string; rank: number }> = [];
+    const seenKeys = new Set<string>();
+    const addCandidate = (title: string) => {
+        const clean = (title || '').trim();
+        if (!clean) return;
+        const k = clean.toLowerCase();
+        if (seenKeys.has(k)) return;
+        seenKeys.add(k);
+        profileCandidates.push({ title: clean, rank: getRoleHierarchyRank(clean) });
+    };
+
+    if (Array.isArray(emp?.job_references)) {
+        for (const ref of emp.job_references) {
+            const resolved = lookupTitle(ref?.guid || ref?.id) || String(ref?.title || '').trim();
+            addCandidate(resolved);
+        }
+    }
+    if (Array.isArray(emp?.wage_data)) {
+        for (const w of emp.wage_data) {
+            const resolved = lookupTitle(w?.job_guid);
+            addCandidate(resolved);
+        }
+    }
+
+    if (profileCandidates.length > 0) {
+        profileCandidates.sort((a, b) => a.rank - b.rank);
+        return profileCandidates[0].title;
+    }
+
+    return '';
+}
+
+/**
+ * Al arrastrar/copiar un turno hacia otro empleado (`handleDrop`), garantiza que el `job_id` asignado
+ * sea válido para el empleado destino según su perfil en Toast POS (`job_references` / `wage_data`).
+ * Si el puesto origen (ej. `Cashier`) no pertenece al empleado destino (ej. `Prep`), resuelve
+ * automáticamente su puesto operativo principal en lugar de contaminar el turno con un puesto ajeno.
+ */
+export const resolveTargetJobIdForEmployee = (
+    targetEmp: any | null | undefined,
+    sourceJobId: string | null | undefined,
+    jobs: any[] = []
+): string | null => {
+    const cleanSource = sourceJobId ? String(sourceJobId).trim() : null;
+    if (!targetEmp) return cleanSource;
+
+    const validKeys = new Set<string>();
+    if (Array.isArray(targetEmp.job_references)) {
+        for (const ref of targetEmp.job_references) {
+            if (ref?.guid) validKeys.add(String(ref.guid));
+            if (ref?.id) validKeys.add(String(ref.id));
+        }
+    }
+    if (Array.isArray(targetEmp.wage_data)) {
+        for (const w of targetEmp.wage_data) {
+            if (w?.job_guid && String(w.job_guid) !== 'simplify-hr-sync') {
+                validKeys.add(String(w.job_guid));
+            }
+        }
+    }
+
+    if (validKeys.size === 0) return cleanSource;
+
+    const targetJobs = (jobs || []).filter(
+        (j: any) => validKeys.has(String(j?.guid || '')) || validKeys.has(String(j?.id || ''))
+    );
+    if (targetJobs.length === 0) return cleanSource;
+
+    // Si el empleado destino SÍ tiene autorizado el puesto origen, conservarlo tal cual
+    if (
+        cleanSource &&
+        targetJobs.some((j: any) => String(j?.id || '') === cleanSource || String(j?.guid || '') === cleanSource)
+    ) {
+        return cleanSource;
+    }
+
+    // Si NO lo tiene autorizado, asignar su puesto operativo principal de Toast POS
+    const ranked = [...targetJobs].sort(
+        (a: any, b: any) => getRoleHierarchyRank(a?.title || '') - getRoleHierarchyRank(b?.title || '')
+    );
+    return ranked[0]?.id ? String(ranked[0].id) : cleanSource;
+}
+
+export const getRoleWeight = (title: string, shifts: any[] = []) => {
+    const rank = getRoleHierarchyRank(title);
 
     // 1. Manager Global (Always Top, Score < 100)
-    // Must exclude 'assistant' to avoid capturing 'Assistant Manager' here
-    if (t.includes('manager') && !t.includes('asst') && !t.includes('assist') && !t.includes('asistente') && !t.includes('shift')) {
+    if (rank === 1) {
         return 10;
     }
 
@@ -520,12 +678,10 @@ export const getRoleWeight = (title: string, shifts: any[] = []) => {
             // AM Window: 6:00 AM to 5:00 PM (17:00), PM Window: >= 17:00
             const amLimit = 17;
 
-            // Overlap AM
-            // Segment 1: startH to min(endH, 17)
+            // Overlap AM: startH to min(endH, 17)
             const overlapAm = Math.max(0, Math.min(endH, amLimit) - startH);
 
-            // Overlap PM
-            // Segment 2: max(startH, 17) to endH
+            // Overlap PM: max(startH, 17) to endH
             const overlapPm = Math.max(0, endH - Math.max(startH, amLimit));
 
             totalAmHours += overlapAm;
@@ -538,12 +694,8 @@ export const getRoleWeight = (title: string, shifts: any[] = []) => {
     // Base Scores: AM=1000, PM=2000
     const blockScore = isPM ? 2000 : 1000;
 
-    // 3. Role Scores within Block
-    let roleScore = 99;
-    if (t.includes('asst') || t.includes('assist') || t.includes('asistente')) roleScore = 1;
-    else if (t.includes('shift') || t.includes('leader') || t.includes('encargado')) roleScore = 2;
-    else if (t.includes('cashier') || t.includes('cajera')) roleScore = 3;
-    else if (t.includes('cook') || t.includes('cocinero') || t.includes('prep') || t.includes('preparador') || t.includes('taquero') || t.includes('tortill')) roleScore = 4;
+    // 3. Role Scores within Block (2->1 Asst, 3->2 Shift, 4->3 Cashier, 5->4 Cook/Prep, 99->99 Other)
+    const roleScore = rank >= 2 && rank <= 5 ? rank - 1 : 99;
 
     return blockScore + roleScore;
 }
