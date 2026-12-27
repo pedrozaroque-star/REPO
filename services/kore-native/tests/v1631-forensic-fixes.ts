@@ -50,7 +50,7 @@ if (fs.existsSync(envPath)) {
 
 async function main(): Promise<void> {
   // 1. Versión, velocidad elegida por Carlos (1.16x) y vocabulario 100/100
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.31')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:3[1-9]|[4-9]\d)$/)
   assert.equal(DEFAULT_KORE_SPEECH_RATE, 1.16)
   assert.equal(CORE_TACOS_GAVILAN_VOCABULARY.length, 100)
   assert.ok(CORE_TACOS_GAVILAN_VOCABULARY.includes('limes'))

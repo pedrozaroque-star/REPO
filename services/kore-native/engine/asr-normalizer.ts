@@ -261,6 +261,11 @@ export function normalizeAsrOrderPhrases(raw: string): string {
       '$1 $2'
     )
     .replace(/\b(can\s+i|could\s+i|i\s+want|me\s+da|quiero|otro|otra)(?:\s+\1)+\b/gi, '$1')
+    // v1.6.32 (#994): colapsar repetición "<platillo> de <carne> <qty> <platillo> de <carne>" ("tacos de pollo cuatro tacos de pollo" -> "cuatro tacos de pollo")
+    .replace(
+      /\b((?:tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|platos?)\s+de\s+(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|milanesa))\s+(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+\1\b/gi,
+      '$2 $1'
+    )
     .replace(
       /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|quince|veinte|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)(?:\s+\1)+\b/gi,
       '$1'

@@ -119,9 +119,28 @@ const COMFORT_NOISE_AMP_PCM16 = 22 // ~ -60 dB / -63 dB inaudible comfort noise 
 const PREWARM_COMFORT_FRAMES = 10 // 10 × 40 ms = 400 ms de calibración VAD tras setupComplete
 const SETUP_COMPLETE_TIMEOUT_MS = 1_500
 const RESCUE_ASR_MODEL = 'gemini-3.5-flash-lite'
-const RESCUE_ASR_TIMEOUT_MS = 3_800
+const RESCUE_ASR_TIMEOUT_MS = 4_200
 const RESCUE_PREROLL_CHUNKS = 15 // 600 ms pre-roll @ 40 ms/chunk (v1.6.16: evita recortar "Es todo." / "No.")
-const RESCUE_MAX_TURN_CHUNKS = 200 // 8.0 s máx. @ 40 ms/chunk (~256 KB RAM)
+const RESCUE_MAX_TURN_CHUNKS = 300 // 12.0 s máx. @ 40 ms/chunk (~384 KB RAM — cubre frases pausadas largas como #994)
+
+/**
+ * v1.6.32 (#994): Detecta un fragmento severamente incompleto de Live ASR (ej. "chiles" o "y cebolla y"
+ * tras >= 1.6 s de voz activa continua = >= 40 bloques de energía vocal), para rescatar la frase completa
+ * con el Oído Dual sin añadir 0 ms a turnos normales.
+ */
+export function shouldRescueUnderTranscribedStub(text: string, activeVoiceBlocks: number): boolean {
+  if (activeVoiceBlocks < 40) return false
+  const clean = String(text || '').trim()
+  if (!clean || clean.length > 18) return false
+  if (DONE_PHRASE_RE.test(clean) || BARE_NO_DRINK_REPLY_RE.test(clean) || THANKS_ONLY_RE.test(clean)) {
+    return false
+  }
+  const words = clean.split(/\s+/).filter(Boolean)
+  return words.length <= 2
+}
+
+const DUAL_EAR_RESCUE_PROMPT_BASE =
+  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor drive-thru speaker post microphone (voices may sound distant, soft, or slightly muffled). Transcribe ONLY the exact words spoken by the human customer, keeping their exact language. Pay careful attention to both full menu orders (tacos, burritos, tortas, quesadillas, aguas frescas, frijoles, cebolla, chiles, etc.) and brief replies ("No", "Sí", "Yes", "Regular", "Super", "Es todo", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else").`
 
 function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
   const header = Buffer.alloc(44)
@@ -369,6 +388,7 @@ export class KoreNativeTranscriber extends EventEmitter {
   private lastAssistantPromptAtMs = 0
   private activeExpectation: ActiveEarExpectation | null = null
   private lastFinalRawPcm: Buffer | null = null
+  private lastFinalVoiceBlocks = 0
   private reverifyInFlight = false
   private speechOpen = false
   private flushScheduled = false
@@ -584,8 +604,9 @@ export class KoreNativeTranscriber extends EventEmitter {
             }
             if (this.turnPcmChunks.length > 0) {
               const joined = Buffer.concat(this.turnPcmChunks)
-              this.lastFinalRawPcm = joined.length > 144_000 ? joined.subarray(joined.length - 144_000) : joined
+              this.lastFinalRawPcm = joined.length > 384_000 ? joined.subarray(joined.length - 384_000) : joined
             }
+            this.lastFinalVoiceBlocks = this.voiceEnergyBlocksInTurn
             this.lastInterim = ''
             this.speechBlocksInTurn = 0
             this.voiceEnergyBlocksInTurn = 0
@@ -692,6 +713,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.ignoreUnheardUntilMs = 0
     this.activeExpectation = null
     this.lastFinalRawPcm = null
+    this.lastFinalVoiceBlocks = 0
     this.reverifyInFlight = false
     this.preRollChunks = []
     this.turnPcmChunks = []
@@ -804,7 +826,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     const peakVoiceRms = this.maxVoiceRawRmsInTurn
     const rescuedPcm = this.turnPcmChunks.length > 0 ? Buffer.concat(this.turnPcmChunks) : null
     if (rescuedPcm && rescuedPcm.length >= 3_200) {
-      this.lastFinalRawPcm = rescuedPcm.length > 144_000 ? rescuedPcm.subarray(rescuedPcm.length - 144_000) : rescuedPcm
+      this.lastFinalRawPcm = rescuedPcm.length > 384_000 ? rescuedPcm.subarray(rescuedPcm.length - 384_000) : rescuedPcm
+      this.lastFinalVoiceBlocks = voiceBlocks
     }
     this.speechOpen = false
     this.speechBlocksInTurn = 0
@@ -883,7 +906,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.rescueInFlight = true
     const timeoutId = setTimeout(() => ac.abort(), RESCUE_ASR_TIMEOUT_MS)
     try {
-      // Normalización plana única sobre todo el clip (<= 3.5x, cero bombeo dinámico ni amplificación 6x de ruido ambiente)
+      // Normalización plana única sobre todo el clip (<= 3.0x, techo 22,000 — probado en #994: >5x degrada ASR de voz suave)
       const samples = pcm16.length >> 1
       let clipPeak = 0
       for (let i = 0; i < samples; i++) {
@@ -892,7 +915,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
       let normalizedPcm = pcm16
       if (clipPeak > 400 && clipPeak < 24_000) {
-        const flatGain = Math.min(3.5, 26_000 / clipPeak)
+        const flatGain = Math.min(3.0, 22_000 / clipPeak)
         if (flatGain > 1.12) {
           normalizedPcm = Buffer.allocUnsafe(pcm16.length)
           for (let i = 0; i < samples; i++) {
@@ -902,19 +925,19 @@ export class KoreNativeTranscriber extends EventEmitter {
         }
       }
       const wavB64 = wrapPcm16MonoToWav(normalizedPcm, 16_000).toString('base64')
-      // v1.5.5 (Órdenes #863 y #888 A/B verificado sobre audio real): sin ctxHint sesgado y con regla explícita
-      // anti-moto/motor para jamás alucinar "Sí" ni platillos sobre escapes fuertes, preservando "Es todo" y "Gracias".
+      // v1.6.32 (#994): prompt calibrado en audio real HME (voces suaves/lejanas no deben botarse como [UNINTELLIGIBLE]
+      // salvo que haya cero palabras reconocibles; mantiene [NO_SPEECH] estricto en ruido puro de motor/calle).
       const activeSpec = buildContextualEarSpec(this.activeExpectation)
       const stateContextLine = activeSpec ? ` Current conversation context: ${activeSpec.promptHint}` : ''
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber. Return ONLY words that are clearly spoken by a human in this audio clip, keeping the exact language and word count. Pay careful attention to brief real customer answers such as "No", "Sí", "Yes", "Regular", "Super", "Es todo", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else", and brief one- or two-word answers.${stateContextLine} NEVER guess, autocomplete, expand, or invent any food item, drink, dessert, or phrase that you cannot hear. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. If a human voice is clearly present but muffled, truncated, or ambiguous, reply EXACTLY: [UNINTELLIGIBLE].`,
+          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} NEVER invent words that were not spoken. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. Reply EXACTLY [UNINTELLIGIBLE] ONLY if a human voice is completely impossible to understand (zero recognizable words).`,
         ],
         config: {
           temperature: 0,
-          maxOutputTokens: 80,
+          maxOutputTokens: 120,
           abortSignal: ac.signal,
         },
       })
@@ -1094,7 +1117,9 @@ export class KoreNativeTranscriber extends EventEmitter {
 
     this.pendingCoalescedFinal = null
     const rawSnap = this.lastFinalRawPcm
+    const finalVoiceBlocks = this.lastFinalVoiceBlocks
     this.lastFinalRawPcm = null
+    this.lastFinalVoiceBlocks = 0
     if (
       rawSnap &&
       rawSnap.length >= 3_200 &&
@@ -1105,7 +1130,88 @@ export class KoreNativeTranscriber extends EventEmitter {
       void this.reverifyContextualFinal(this.connEpoch, mergedText, mergedLang, rawSnap, expSnap, now)
       return
     }
+    if (
+      rawSnap &&
+      rawSnap.length >= 16_000 &&
+      !this.reverifyInFlight &&
+      shouldRescueUnderTranscribedStub(mergedText, finalVoiceBlocks)
+    ) {
+      void this.reverifyUnderTranscribedFinal(this.connEpoch, mergedText, mergedLang, rawSnap, finalVoiceBlocks, now)
+      return
+    }
     this.emit('final', { text: mergedText, lang: mergedLang, receivedAtMs: now })
+  }
+
+  /**
+   * v1.6.32 (#994): Si el cliente habló >= 1.6 s reales (`>= 40` bloques de voz) pero `gemini-transcribe-live-1`
+   * solo alcanzó a transcribir 1–2 palabras (ej. `"chiles"` tras pedir agua de jamaica, frijolitos, cebolla y chile),
+   * rescata la frase completa con el Oído Dual (`flatGain <= 3.0x`) sobre el WAV crudo en RAM.
+   */
+  private async reverifyUnderTranscribedFinal(
+    expectedEpoch: number,
+    originalText: string,
+    lang: KoreLang | null,
+    pcm16: Buffer,
+    voiceBlocks: number,
+    receivedAtMs: number
+  ): Promise<void> {
+    this.reverifyInFlight = true
+    const t0 = Date.now()
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), RESCUE_ASR_TIMEOUT_MS)
+    try {
+      const samples = pcm16.length >> 1
+      let clipPeak = 0
+      for (let i = 0; i < samples; i++) {
+        const a = Math.abs(pcm16.readInt16LE(i * 2))
+        if (a > clipPeak) clipPeak = a
+      }
+      let normPcm = pcm16
+      if (clipPeak > 400 && clipPeak < 24_000) {
+        const flatGain = Math.min(3.0, 22_000 / clipPeak)
+        if (flatGain > 1.12) {
+          normPcm = Buffer.allocUnsafe(pcm16.length)
+          for (let i = 0; i < samples; i++) {
+            const s = Math.round(pcm16.readInt16LE(i * 2) * flatGain)
+            normPcm.writeInt16LE(Math.max(-32767, Math.min(32767, s)), i * 2)
+          }
+        }
+      }
+      const wavB64 = wrapPcm16MonoToWav(normPcm, 16_000).toString('base64')
+      const resp = await this.rescueAi.models.generateContent({
+        model: RESCUE_ASR_MODEL,
+        contents: [
+          { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
+          `${DUAL_EAR_RESCUE_PROMPT_BASE} NEVER invent words that were not spoken. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is no human voice. Reply EXACTLY [UNINTELLIGIBLE] ONLY if zero words are recognizable.`,
+        ],
+        config: { temperature: 0, maxOutputTokens: 120, abortSignal: ac.signal },
+      })
+      if (expectedEpoch !== this.connEpoch || !this.active) return
+      const candidate = cleanTranscriptFragment(
+        String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
+      )
+      const origWords = originalText.split(/\s+/).filter(Boolean).length
+      const candWords = candidate.split(/\s+/).filter(Boolean).length
+      if (
+        candidate &&
+        candidate.length <= 220 &&
+        !/\[NO_SPEECH\]|\[UNINTELLIGIBLE\]/i.test(candidate) &&
+        candWords >= origWords + 2
+      ) {
+        this.opts.onLog?.(
+          `[Transcriber] Under-transcribed stub rescue (${voiceBlocks * 40}ms voice, ${Date.now() - t0}ms): "${originalText}" -> "${candidate}"`
+        )
+        this.emit('final', { text: candidate, lang, receivedAtMs })
+        return
+      }
+    } catch {
+      // Safe fallback to original transcript on timeout/error
+    } finally {
+      clearTimeout(timer)
+      this.reverifyInFlight = false
+    }
+    if (expectedEpoch !== this.connEpoch || !this.active) return
+    this.emit('final', { text: originalText, lang, receivedAtMs })
   }
 
   /**
