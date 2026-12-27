@@ -72,6 +72,7 @@ import {
 
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
+const GREETING_DELAY_MS = 2_000
 const SILENCE_NUDGE_MS = 15_000
 const SILENCE_NUDGE_FINAL_MS = 16_000
 const PENDING_NUDGE_MS = 10_000
@@ -629,6 +630,7 @@ export class KoreLaneRunner {
   private totalIdleNudgesThisCar = 0
   private cartIdleDeferrals = 0
   private pendingSilenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingGreetingTimer: ReturnType<typeof setTimeout> | null = null
   private pendingNudgeCount = 0
   private pendingNudgeDeferrals = 0
   private lastPendingNudgedAskedAtMs = 0
@@ -907,6 +909,13 @@ export class KoreLaneRunner {
 
   private nextUtteranceId(tag: string): string {
     return `utt-L${this.lane}-${tag}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  }
+
+  private clearPendingGreetingTimer(): void {
+    if (this.pendingGreetingTimer) {
+      clearTimeout(this.pendingGreetingTimer)
+      this.pendingGreetingTimer = null
+    }
   }
 
   private clearSilenceNudge(): void {
@@ -1591,6 +1600,7 @@ export class KoreLaneRunner {
   }
 
   public async onCarArrived(): Promise<void> {
+    this.clearPendingGreetingTimer()
     this.clearSilenceNudge()
     this.silenceNudgeCount = 0
     this.silenceNudgeSkipRetries = 0
@@ -1664,19 +1674,41 @@ export class KoreLaneRunner {
     if (this.sessionEpoch !== myEpoch || !this.sessionActive) return
     this.emitSnapshot('live')
 
-    // Serializar el saludo dentro de processingQueue para que no corra en paralelo con un turno temprano
+    // Esperar 2 s extra antes del saludo manteniendo el oído abierto; si el cliente o la cajera hablan antes, se cancela.
     if (this.cfg.mode === 'live' && this.voice && !this.isCashierTakeoverActive()) {
-      this.processingQueue = this.processingQueue
-        .then(() => this.speakGreeting(myEpoch))
-        .catch((err: unknown) => {
-          log(`[Lane ${this.lane}] Greeting queue error (recovered): ${err instanceof Error ? err.message : String(err)}`)
-          this.clearSpeakingAndUnmute('greeting_queue_error')
-        })
+      this.clearPendingGreetingTimer()
+      log(`[Lane ${this.lane}] Greeting scheduled in ${GREETING_DELAY_MS}ms (epoch=${myEpoch})`)
+      this.pendingGreetingTimer = setTimeout(() => {
+        this.pendingGreetingTimer = null
+        if (
+          !this.sessionActive ||
+          this.sessionEpoch !== myEpoch ||
+          this.isCashierTakeoverActive() ||
+          this.koreSpeaking ||
+          this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+        ) {
+          return
+        }
+        this.processingQueue = this.processingQueue
+          .then(() => this.speakGreeting(myEpoch))
+          .catch((err: unknown) => {
+            log(`[Lane ${this.lane}] Greeting queue error (recovered): ${err instanceof Error ? err.message : String(err)}`)
+            this.clearSpeakingAndUnmute('greeting_queue_error')
+          })
+      }, GREETING_DELAY_MS)
     }
   }
 
   private async speakGreeting(expectedEpoch: number): Promise<void> {
-    if (!this.sessionActive || this.sessionEpoch !== expectedEpoch || this.isCashierTakeoverActive() || !this.voice) return
+    if (
+      !this.sessionActive ||
+      this.sessionEpoch !== expectedEpoch ||
+      this.isCashierTakeoverActive() ||
+      !this.voice ||
+      this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+    ) {
+      return
+    }
 
     // Pre-generar utteranceId ANTES de markSpeakingStarted (elimina ventana activeUtteranceId === null)
     const greetUttId = this.nextUtteranceId('greet')
@@ -1718,6 +1750,8 @@ export class KoreLaneRunner {
     turnEpoch: number
   ): Promise<void> {
     if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
+    // Si el cliente empieza a hablar durante los 2 s previos al saludo, cancelar la bienvenida y atender su orden.
+    this.clearPendingGreetingTimer()
     // Respaldo verbal anti-cajera 100% por software v1.5.3 (con guarda anti-eco 1.8 s para prompts breves):
     const quietSinceKoreMs = Date.now() - this.lastKoreSpeakEndedMs
     if (
@@ -1989,6 +2023,7 @@ export class KoreLaneRunner {
     this.totalIdleNudgesThisCar = 0
     this.cartIdleNudgeSent = false
     this.cartIdleDeferrals = 0
+    this.clearPendingGreetingTimer()
     this.clearSilenceNudge()
     this.cancelPendingClose()
     this.voice?.cancelCurrent()
@@ -2028,6 +2063,7 @@ export class KoreLaneRunner {
     if (!this.sessionActive || this.sessionEpoch !== expectedEpoch) return
     this.sessionActive = false
     this.sessionEpoch++
+    this.clearPendingGreetingTimer()
     this.clearSilenceNudge()
     this.cancelPendingClose()
     this.clearSpeakingAndUnmute('finalize_session')

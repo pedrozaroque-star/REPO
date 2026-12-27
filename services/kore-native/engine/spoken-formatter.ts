@@ -129,6 +129,12 @@ export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): strin
       .replace(/\bcon\s+ni\s+salsa\b/gi, 'sin salsa')
       .replace(/\(\s*ni\s+salsa\s*\)/gi, '(sin salsa)')
       .replace(/\by\s+ni\s+salsa\b/gi, 'ni salsa')
+      // v1.6.25 (#84b76826): limpiar "con crema y ni crema sin queso" -> "sin crema, sin queso"
+      .replace(/\bcon\s+crema\s+y\s+ni\s+crema(?=\s+sin\b)/gi, 'sin crema,')
+      .replace(/\bcon\s+crema\s+y\s+ni\s+crema\b/gi, 'sin crema')
+      .replace(/\bcon\s+ni\s+crema(?=\s+sin\b)/gi, 'sin crema,')
+      .replace(/\bcon\s+ni\s+crema\b/gi, 'sin crema')
+      .replace(/\(\s*ni\s+crema\s*\)/gi, '(sin crema)')
   } else {
     out = out
       .replace(/\bwithout\s+onion\s+or\s+tomate\b/gi, 'without onion or tomato')

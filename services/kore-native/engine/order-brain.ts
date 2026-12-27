@@ -4528,6 +4528,7 @@ export class KoreOrderBrain {
     let hadRemoveSuccess = false
     let hadNonRemoveSuccess = false
     let hadToolFailure = false
+    let hadNonClarifyFailure = false
     let pendingCreatedInTurn = false
     let firstFailedToolReply: string | null = null
     const priorMeatPending = this.pending?.kind === 'meat' ? { ...this.pending } : null
@@ -4627,6 +4628,7 @@ export class KoreOrderBrain {
       )) {
         toolsExecuted.push('cancel_order:blocked_unconfirmed')
         hadToolFailure = true
+        hadNonClarifyFailure = true
         guardOverrideReply = this.lang === 'en'
           ? 'Did you mean that is all, or do you want to cancel the entire order?'
           : '¿Eso es todo o desea cancelar toda la orden?'
@@ -4636,6 +4638,7 @@ export class KoreOrderBrain {
         !DONE_PHRASE_RE.test(customerText) && !BARE_NO_DRINK_REPLY_RE.test(customerText) && !THANKS_ONLY_RE.test(customerText)) {
         toolsExecuted.push('confirm_order:blocked_extra_request')
         hadToolFailure = true
+        hadNonClarifyFailure = true
         if (!guardOverrideReply) {
           guardOverrideReply = this.lang === 'en'
             ? 'Would you like to add any extras, or is your order all set?'
@@ -4649,6 +4652,7 @@ export class KoreOrderBrain {
           (toolName === 'update_item' && !/\b(?:inside|adentro|en\s+(?:el|la)\s+(?:burrito|taco|sope|platillo))\b/i.test(customerText)))) {
         toolsExecuted.push(`${toolName}:blocked_extra_misroute`)
         hadToolFailure = true
+        hadNonClarifyFailure = true
         const alreadySaidSide = /(?:on|to)\s+the\s+side|aparte|al\s+lado/i.test(customerText)
         guardOverrideReply = this.lang === 'en'
           ? alreadySaidSide
@@ -5057,6 +5061,7 @@ export class KoreOrderBrain {
             this.pending = { ...priorMeatPending, askedAtMs: Date.now() }
             pendingCreatedInTurn = true
             hadToolFailure = true
+            hadNonClarifyFailure = true
             toolsExecuted.push(`guard:blocked_hallucinated_meat(${finalItem})`)
             if (!guardOverrideReply) {
               guardOverrideReply =
@@ -5082,6 +5087,7 @@ export class KoreOrderBrain {
             : /\b(?:flans?|flanes|plan(?:es)?|cheesecake|cheese\s*cakes?|pay\s+de\s+queso|pie\s+de\s+queso|postres?|desserts?|dulce)\b/i.test(customerText)
           if (!dessertCueInTurn && (strictPendingOpen || !(koreOfferedDessert && affReply))) {
             hadToolFailure = true
+            hadNonClarifyFailure = true
             toolsExecuted.push(`guard:blocked_hallucinated_dessert(${finalItem})`)
             if (!guardOverrideReply) {
               guardOverrideReply =
@@ -5108,6 +5114,7 @@ export class KoreOrderBrain {
         if (guardMsg) {
           if (!guardOverrideReply) guardOverrideReply = guardMsg
           hadToolFailure = true
+          if (!this.pending) hadNonClarifyFailure = true
           if (this.pending) pendingCreatedInTurn = true
           continue
         }
@@ -5172,6 +5179,7 @@ export class KoreOrderBrain {
               )
             if (!turnMentionsDishOrMeat) {
               hadToolFailure = true
+              hadNonClarifyFailure = true
               toolsExecuted.push(`guard:blocked_phantom_dedup(${finalItem})`)
               if (!guardOverrideReply) {
                 guardOverrideReply =
@@ -5427,6 +5435,7 @@ export class KoreOrderBrain {
         if (guardMsg) {
           if (!guardOverrideReply) guardOverrideReply = guardMsg
           hadToolFailure = true
+          if (!this.pending) hadNonClarifyFailure = true
           if (this.pending) pendingCreatedInTurn = true
           continue
         }
@@ -5571,6 +5580,10 @@ export class KoreOrderBrain {
 
       if (resObj.ok !== true) {
         hadToolFailure = true
+        // v1.6.25 (#1ddd434c): aclaraciones normales (tamaño, carne, Regular/Super, tortilla, salsa) NO son error/confusión.
+        if (!/^(?:clarify_|missing_)/i.test(errCode)) {
+          hadNonClarifyFailure = true
+        }
         const rawItem = String(args.item_name || args.name || '')
         if (!firstFailedToolReply) {
           firstFailedToolReply = this.buildSafeReplyFromToolError(errCode, errMsg, rawItem, args, customerText)
@@ -6278,7 +6291,7 @@ export class KoreOrderBrain {
       this.lastFailedTurnAtMs = Date.now()
       reply = this.lang === 'en' ? REPEAT_NOISE_REPLY_EN : REPEAT_NOISE_REPLY_ES
     }
-    if (hadToolFailure || findUnavailableMeatsInText(customerText).length > 0) {
+    if (hadNonClarifyFailure || findUnavailableMeatsInText(customerText).length > 0) {
       this.hadConfusionOrRepeatInSession = true
       this.sessionErrorOrCorrectionCount += 1
       this.lastFailedTurnAtMs = Date.now()

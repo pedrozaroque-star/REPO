@@ -18,7 +18,8 @@ import dns from 'node:dns'
 import fs from 'node:fs'
 import path from 'node:path'
 import { applyKoreTool, createKoreOrderState } from '../../../lib/drive-thru-kore-order'
-import { AI_IDENTITY_QUESTION_RE, BARE_NO_DRINK_REPLY_RE } from '../engine/asr-normalizer'
+import { AI_IDENTITY_QUESTION_RE, BARE_NO_DRINK_REPLY_RE, OPEN_FILLER_STARTER_RE } from '../engine/asr-normalizer'
+import { extractTurnExplicitModifiersForItem } from '../engine/modifier-extractor'
 import { KoreOrderBrain } from '../engine/order-brain'
 import { buildConsolidatedConfirmScriptPure, sanitizeSpokenReadbackLeaks } from '../engine/spoken-formatter'
 import { KORE_NATIVE_ENGINE_VERSION } from '../engine/types'
@@ -213,6 +214,8 @@ async function main(): Promise<void> {
   assert.match(brainSrc, /label: 'super_burrito'/)
   assert.match(indexSrc, /POST_CONFIRM_AI_COMMENT_RE/)
   assert.match(indexSrc, /MICRO-ACK/)
+  assert.match(indexSrc, /const GREETING_DELAY_MS = 2_000/)
+  assert.match(indexSrc, /clearPendingGreetingTimer\(\)/)
   assert.match(synthSrc, /public hasRamClip\(clipKey: string\): boolean/)
   assert.equal(PREWARMED_CLIPS.micro_ack_es, 'Un segundito.')
   assert.equal(PREWARMED_CLIPS.micro_ack_en, 'One quick sec.')
@@ -233,7 +236,29 @@ async function main(): Promise<void> {
   assert.equal(benignQ, '')
   console.log('PASS 8 ANTI_LIE trailing-? (#032beb6c/#02dc0240), POST_CONFIRM_AI_COMMENT_RE (#e05d70bf) y micro_ack RAM')
 
-  console.log('ALL_V1625_TESTS_PASSED=8/8')
+  // 9. 4 arreglos en vivo (1ddd434c, b5032123, 78e465cf, 84b76826)
+  assert.ok(
+    extractTurnExplicitModifiersForItem('one Super Burrito no cream', 'Super Burrito', brain.menu.find((m) => /Super Burrito Asada/i.test(m.name))).includes('No Sour Cream'),
+    'Debe mapear "no cream" sin "sour" a No Sour Cream (#b5032123)'
+  )
+  assert.equal(OPEN_FILLER_STARTER_RE.test('And a large'), true)
+  assert.equal(OPEN_FILLER_STARTER_RE.test('Y una mediana'), true)
+  assert.equal(OPEN_FILLER_STARTER_RE.test('And a large horchata'), false)
+  assert.equal(BARE_NO_DRINK_REPLY_RE.test('Nada.'), true)
+  assert.equal(BARE_NO_DRINK_REPLY_RE.test('Ah, nada.'), true)
+  assert.equal(
+    sanitizeSpokenReadbackLeaks('1 torta de pollo con crema y ni crema sin queso', 'es'),
+    '1 torta de pollo sin crema, sin queso'
+  )
+  assert.equal(
+    sanitizeSpokenReadbackLeaks('1 torta de pollo sin queso ni crema', 'es'),
+    '1 torta de pollo sin queso ni crema'
+  )
+  assert.match(brainSrc, /let hadNonClarifyFailure = false/)
+  assert.match(brainSrc, /if \(!\/\^\(\?:clarify_\|missing_\)\/i\.test\(errCode\)\)/)
+  console.log('PASS 9 clarify!=error (#1ddd434c), "no cream" + "And a large" (#b5032123), "Nada." (#78e465cf) y "ni crema" (#84b76826)')
+
+  console.log('ALL_V1625_TESTS_PASSED=9/9')
 }
 
 main().catch((error) => {
