@@ -56,21 +56,34 @@ export function isDanglingFinalFragment(text: string): boolean {
 const DANGLING_FINAL_COALESCE_MS = 1_550
 const MAX_COALESCE_WINDOW_MS = 3_800
 
+const COMPLETE_ORDER_TAIL_RE =
+  /\b(?:asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|jam[oó]n|salchicha|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|horchata|jamaica|tamarindo|pi[ñn]a|sprite|fanta|coca|coke|pepsi|champurrado|caf[eé]|flan|cheesecake|arroz|frijoles?|rice|beans|aguacate|guacamole|queso|cheese|crema|sour\s+cream|cebolla|onions?|cilantro|tomate|tomato|chile|salsa|hielo|ice|agua|water|mediana?s?|medium|grandes?|large|regular|super|verde|roja|green|red|aparte|on\s+the\s+side|por\s+favor|please|gracias|thank\s+you|thanks)[.!?]*$/i
+
 /**
  * Calcula el silencio óptimo antes de cerrar un turno (`audioStreamEnd`):
- * - `680 ms`: respuestas cortas completas ("Es todo", "That would be it", "Mediana", "Super")
- * - `1,550 ms`: cláusula abierta o duda a media frase ("Can I get a...", "¿Me das a...", "Y una...") — v1.6.15 restaura `1,550 ms` (con extensión viva por `isSpeechActiveRecently(1_100)` hasta `3,800 ms`) manteniendo `680 ms` en respuestas cortas
- * - `1,450 ms` (base, fix Orden #901): frase normal con platillos/modificadores (evita cortar pausas de 1.1–1.2 s como "burrito de asada... no arroz")
+ * - `650 ms`: respuestas cortas completas ("Es todo", "That would be it", "Mediana", "Super")
+ * - `950 ms` (v1.6.29): frase de orden completa (>=3 palabras, termina en carne/platillo/bebida/modificador/cortesía sin cláusula abierta; ahorra ~500 ms de silencio muerto)
+ * - `1,550 ms`: cláusula abierta o duda a media frase ("Can I get a...", "¿Me das a...", "Y una...", "mulita or the")
+ * - `1,450 ms`: frase normal o ambigua (protege pausas a media idea)
  */
 export function computeAdaptiveSilenceFlushMs(lastInterim: string, baseFlushMs = 1_450): number {
   const clean = String(lastInterim || '').trim()
   if (!clean) return baseFlushMs
   if (SHORT_TERMINAL_INTERIM_RE.test(clean)) {
     if (/^no[.!?]*$/i.test(clean)) return baseFlushMs
-    return Math.min(baseFlushMs, 680)
+    return Math.min(baseFlushMs, 650)
   }
   if (DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)) {
     return Math.max(baseFlushMs, 1_550)
+  }
+  const wordCount = clean.split(/\s+/).filter(Boolean).length
+  if (
+    wordCount >= 3 &&
+    !/[…]\s*$/.test(clean) &&
+    !/\b(?:o\s+el|o\s+la|or\s+the|or\s+a|or\s+an|umm?|uhh?|ehh?|hmm?)\s*$/i.test(clean) &&
+    COMPLETE_ORDER_TAIL_RE.test(clean)
+  ) {
+    return Math.min(baseFlushMs, 950)
   }
   return baseFlushMs
 }

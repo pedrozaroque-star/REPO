@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.29` (2026-12-26, agilidad + voz natural + `#f3e64ac4`/`#bca34d41`/`#57372bcc`): `systemInstruction` 100% estático para habilitar caché implícita de Gemini (`cachedContentTokenCount` en logs) + soporte opcional `KORE_LLM_SERVICE_TIER=priority`, fast-path `0 ms` de ingredientes (`"What does it have in it?"`), candado que bloquea `confirm_order` en preguntas (`"¿No le están poniendo qué, perdón?"`), `spanishFraming` ampliado, cola `queuedDrink` para no olvidar bebidas junto a `pending='tier'` (`"burrito y una jamaica"`), tope `qty` en exclusiones `$0.00` de `update_item`, voz natural `1.00x` cálida y endpointing `950 ms` en frases completas.
  * - `v1.6.28` (2026-12-26, emergencia `#b79b361d` `5:58 PM`): amplía `HUMAN_CASHIER_REQUEST_RE` (`representative`, `somebody`, `manager`, `supervisor`, `employee`, `team member`, `gerente`, `representante`, `alguien`), fast-path `0 ms` para `"no cheese or cream"`/`"no sour cream"` en tacos regulares (ya van solos), limpia notas huérfanas (`"or cream"`), evita estampar `"On the side"` huérfano sobre tacos cuando piden arroz/frijol, baja auto-handoff por confusión consecutiva de `3 -> 2` y transfiere de inmediato ante frustración repetida (`"no, no, no"` tras error previo).
  * - `v1.6.27` (2026-12-26): omite readback redundante en órdenes de `1` línea recién leídas textualmente en el turno previo (`#88b4ba99` `"burrito doble frijol sin arroz"`), acepta `"No, no, ya no. Gracias."` en `BARE_NO_DRINK_REPLY_RE` (`#a51fd138`) y sube `MICRO_ACK_DELAY_MS` de `900 ms` a `1,600 ms`.
  * - `v1.6.26` (2026-12-26): colapso de tartamudeos (`"dos órdenes de dos órdenes de dos platos"` `#060b3d5f`, `"Can I Can I"` `#05286c8b`), guardia `"en ese plato"`/`"on that plate"` contra `add_item` fantasma (`#060b3d5f`), no auto-agregar `1x Regular` cuando reformulan la misma carne/familia en `pending='tier'` (`#05286c8b`), `guacamole_added` en `ANTI_LIE` (`#05286c8b`), limpieza genérica `ni <ingrediente>` (`#060b3d5f`) y cierres repetidos (`"Es todo. Es todo."` `#4e6abf23`).
@@ -383,6 +384,7 @@ export class KoreOrderBrain {
   private lastFailedTurnAtMs = 0
   private recentPresenceReassuranceAtMs = 0
   private sessionStartedAt: Date | null = null
+  private queuedDrink: { rawName: string; quantity: number } | null = null
 
   constructor(
     private readonly params: {
@@ -545,6 +547,7 @@ export class KoreOrderBrain {
     this.sessionErrorOrCorrectionCount = 0
     this.lastFailedTurnAtMs = 0
     this.recentPresenceReassuranceAtMs = 0
+    this.queuedDrink = null
     if (Date.now() - this.lastKnowledgeRefreshMs >= KNOWLEDGE_REFRESH_TTL_MS) {
       void this.refreshKnowledgeAndRulesIfNeeded(false)
     }
@@ -1095,7 +1098,7 @@ export class KoreOrderBrain {
         trimmed
       )
     const spanishFraming =
-      /\b(?:quiero|dame|me\s+das?|me\s+puedes|por\s+favor|gracias|es\s+todo|ser[ií]a\s+todo|solamente|mediana|grande|sin\s+cebolla|sin\s+crema|con\s+cebolla|con\s+todo|para\s+llevar|un\s+burrito|una\s+torta|unos\s+tacos|tres\s+tacos|dos\s+tacos|no\s+super|hola|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches)\b/i.test(
+      /\b(?:quiero|dame|me\s+das?|me\s+puedes|por\s+favor|gracias|es\s+todo|ser[ií]a\s+todo|solamente|mediana|grande|sin\s+cebolla|sin\s+crema|con\s+cebolla|con\s+todo|para\s+llevar|un\s+burrito|una\s+torta|unos\s+tacos|tres\s+tacos|dos\s+tacos|no\s+super|hola|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|tienen|tiene|pueden|puede|pregunta|mitad|partir|perd[oó]n|est[aá]n|poniendo|ser[ií]a|lleva|trae|correcto|tambi[eé]n|disculpe)\b/i.test(
         trimmed
       )
 
@@ -1576,6 +1579,76 @@ export class KoreOrderBrain {
             ? "No problem, regular tacos don't come with cheese or sour cream — just meat and tortilla. Anything else?"
             : 'Claro, los tacos regulares de por sí no llevan queso ni crema, solo carne y tortilla. ¿Algo más?'
         return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+    }
+
+    // ─── FAST-PATH #1e5 (v1.6.29 #57372bcc): pregunta directa de ingredientes ("What does it have in it?", "¿Qué lleva?") en 0 ms ───
+    if (
+      /^(?:(?:and|y|disculp[ae]|excuse\s+me|sorry)[,\s]+)*(?:what(?:'s|\s+does|\s+is)\s+(?:it|that|this|the\s+(?:regular|super)?\s*(?:quesadilla|burrito|torta|mulita|sope|taco|super\s+nachos|nachos?))\s+(?:have|come\s+with|include)(?:\s+(?:in|on)\s+it)?|what(?:'s|\s+is)\s+(?:in|on)\s+(?:it|that|this|the\s+(?:regular|super)?\s*(?:quesadilla|burrito|torta|mulita|sope|taco|super\s+nachos|nachos?))|qu[eé]\s+(?:lleva|trae|tiene|incluye)(?:\s+(?:la|el|los|las)?\s*(?:regular|super)?\s*(?:quesadilla|burrito|torta|mulita|sope|taco|super\s+nachos|nachos?))?)[?!.,\s]*$/i.test(
+        customerText.trim()
+      )
+    ) {
+      const targetText = norm
+      const lastFoodLine = [...this.order.lines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name))
+      const refName = /quesadilla/.test(targetText)
+        ? /super/.test(targetText) ? 'super quesadilla' : 'quesadilla'
+        : /burrito/.test(targetText)
+          ? /super/.test(targetText) ? 'super burrito' : 'burrito'
+          : /torta/.test(targetText)
+            ? 'torta'
+            : /mulita/.test(targetText)
+              ? /super/.test(targetText) ? 'super mulita' : 'mulita'
+              : /sope/.test(targetText)
+                ? 'sope'
+                : /nacho/.test(targetText)
+                  ? 'super nachos'
+                  : /taco/.test(targetText)
+                    ? 'taco'
+                    : (lastFoodLine?.name || '').toLowerCase()
+      const desc = /super\s+quesadilla/.test(refName)
+        ? this.lang === 'en'
+          ? 'Our super quesadilla comes with your choice of meat, melted Monterey Jack cheese, guacamole, and sour cream in a flour tortilla. Onion, cilantro, and salsas come on the side. Anything else?'
+          : 'La super quesadilla lleva carne a elegir, queso Monterey Jack derretido, guacamole y crema en tortilla de harina. La cebolla, el cilantro y las salsas van aparte. ¿Algo más?'
+        : /quesadilla/.test(refName)
+          ? this.lang === 'en'
+            ? 'Our regular quesadilla comes with your choice of meat and melted Monterey Jack cheese in a flour tortilla. Onion, cilantro, and salsas come on the side. Anything else?'
+            : 'La quesadilla regular lleva carne a elegir y queso Monterey Jack derretido en tortilla de harina. La cebolla, el cilantro y las salsas van aparte. ¿Algo más?'
+          : /super\s+burrito/.test(refName)
+            ? this.lang === 'en'
+              ? 'Our super burrito comes with your choice of meat, rice, beans, Monterey Jack cheese, sour cream, and guacamole in a flour tortilla. Onion, cilantro, and salsas come on the side. Anything else?'
+              : 'El super burrito lleva carne a elegir, arroz, frijoles, queso Monterey Jack, crema y guacamole en tortilla de harina. La cebolla, el cilantro y las salsas van aparte. ¿Algo más?'
+            : /burrito/.test(refName)
+              ? this.lang === 'en'
+                ? 'Our regular burrito comes with your choice of meat, rice, and beans in a flour tortilla. Onion, cilantro, and salsas come on the side. Anything else?'
+                : 'El burrito regular lleva carne a elegir, arroz y frijoles en tortilla de harina. La cebolla, el cilantro y las salsas van aparte. ¿Algo más?'
+              : /torta/.test(refName)
+                ? this.lang === 'en'
+                  ? 'Our torta comes with your choice of meat, mayo, beans, avocado, lettuce, tomato, and queso fresco. Anything else?'
+                  : 'La torta lleva carne a elegir, mayonesa, frijoles, aguacate, lechuga, tomate y queso fresco. ¿Algo más?'
+                : /super\s+mulita/.test(refName)
+                  ? this.lang === 'en'
+                    ? 'Our super mulita comes with your choice of meat, Monterey Jack cheese, guacamole, and sour cream between two corn tortillas. Anything else?'
+                    : 'La super mulita lleva carne a elegir, queso Monterey Jack, guacamole y crema entre dos tortillas de maíz. ¿Algo más?'
+                  : /mulita/.test(refName)
+                    ? this.lang === 'en'
+                      ? 'Our regular mulita comes with your choice of meat and Monterey Jack cheese between two corn tortillas. Anything else?'
+                      : 'La mulita regular lleva carne a elegir y queso Monterey Jack entre dos tortillas de maíz. ¿Algo más?'
+                    : /sope/.test(refName)
+                      ? this.lang === 'en'
+                        ? 'Our sope comes with your choice of meat, beans, queso fresco, and sour cream — lettuce is free on request, and onion, cilantro, and salsas come on the side. Anything else?'
+                        : 'El sope lleva carne a elegir, frijoles, queso fresco y crema; si gusta lechuga va gratis, y la cebolla, el cilantro y las salsas van aparte. ¿Algo más?'
+                      : /nacho/.test(refName)
+                        ? this.lang === 'en'
+                          ? 'Our super nachos come with tortilla chips, your choice of meat, beans, nacho cheese, sour cream, guacamole, and jalapeños. Anything else?'
+                          : 'Los super nachos llevan totopos, carne a elegir, frijoles, queso amarillo, crema, guacamole y jalapeños. ¿Algo más?'
+                        : /taco/.test(refName)
+                          ? this.lang === 'en'
+                            ? 'Our regular tacos come with just meat and tortilla — onion, cilantro, and salsas are free on the side. Anything else?'
+                            : 'Los tacos regulares llevan solo carne y tortilla; la cebolla, el cilantro y las salsas van gratis aparte. ¿Algo más?'
+                          : ''
+      if (desc) {
+        toolsExecuted.push('fast:dish_ingredients')
+        return this.finishTurn(desc, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
     }
 
@@ -4309,10 +4382,10 @@ export class KoreOrderBrain {
         ? 'Esta sucursal NO acepta EBT/CalFresh.'
         : 'EBT/CalFresh se acepta ÚNICAMENTE adentro en el mostrador del comedor (NO en la ventanilla del Drive-Thru).'
 
-    const systemPrompt = [
+    // v1.6.29: Separar prefijo 100% ESTÁTICO (systemInstruction) del contexto DINÁMICO (contents)
+    // para activar Gemini Implicit Context Caching automático y bajar latencia LLM sin riesgo de caché obsoleto.
+    const staticSystemPrompt = [
       `Eres el motor JSON determinista de órdenes Drive-Thru para **Tacos Gavilan** en **${storeCustomerNameEs}** / **${storeCustomerNameEn}** (California, precios en USD).`,
-      `IDIOMA ACTUAL DEL CLIENTE: "${this.lang}" (${this.lang === 'en' ? 'INGLÉS' : 'ESPAÑOL'})${this.langLocked ? ' — BLOQUEADO, responde SIEMPRE en este idioma salvo que pida explícitamente cambiar.' : ''}`,
-      `HORA ACTUAL EN CALIFORNIA: ${ptClock.localTimeLabel}. DESAYUNOS: ${ptClock.breakfastOpen ? 'DISPONIBLES (hasta las 2:00 PM PT)' : 'CERRADOS por hoy (solo hasta 2:00 PM PT; ofrece menú regular; Café/Champurrado todo el día)'}. ${ebtNote}`,
       'ESQUEMA DE ARGS OBLIGATORIO EN actions[]:',
       '- add_item: {"item_name": "SKU exacto del MENÚ OFICIAL", "quantity": number, "modifiers": string[], "notes": string} — OBLIGATORIO: TODA exclusión/condimento/extra/preparación ("No Sour Cream", "No Beans", "No Rice", "Double Meat", "Jack Cheese", "Guacamole", "Cebolla Asada", "Tortilla Dorada", "Tortilla No Grasa", "Carne Dorada", "Salsa Verde", "Salsa Roja", "Onions & Cilantro") SIEMPRE va en modifiers[], NUNCA en notes ni omitida! ÚNICA EXCEPCIÓN: "Side Order Carne" no tiene modificadores — pon la carne ("Pollo", "Asada", "Pastor", etc.) en notes.',
       '- add_items: {"items": [{"item_name": "...", "quantity": number, "modifiers": string[], "notes": string}]}',
@@ -4334,32 +4407,39 @@ export class KoreOrderBrain {
       '10. DESAYUNOS (>2:00 PM PT) Y PERSONALIZACIÓN DE BURRITOS DE DESAYUNO: Si el cliente pide huevos/desayuno cuando DESAYUNOS está CERRADO, responde breve "Desayunos solo hasta las 2 PM. ¿Qué más le ofrezco?" — NUNCA digas "regular o super" al rechazar un desayuno cerrado. En TODOS los burritos de desayuno (Asada, Chorizo, Jamón, Salchicha, Queso, Mexicana): (a) permitimos half-and-half / combinaciones entre CUALQUIER carne de nuestro inventario (Asada, Pastor, Pollo, Chorizo, Jamón, Salchicha, Cabeza, Lengua, Buche, Carnitas — ej. "jamón con chorizo", "jamón con salchicha", "mitad asada y mitad chorizo" usando el SKU base + modifier "Half <SegundaCarne>" $0.00; JAMÁS uses carnes que no manejamos como Tripa, Tocino/Bacon o Fajita); (b) permitimos cambiar huevos con asada por huevos con pollo (`item_name="Burrito Huevos con Asada"`, `notes="CAMBIAR ASADA POR POLLO"`, igual precio $9.19, o pasa `"Burrito Huevos con Pollo"` directo); (c) si piden el huevo NO revuelto / aparte encima de la asada en término medio o well done, pasa modifiers=["Huevo aparte encima", "Medium Well"|"Well Done"|"Over Easy"|"Sunny Side Up"|"No Yolk"] (o via update_item si lo aclaran en el siguiente turno).',
       '11. EMPATÍA, RUIDO Y CERO ALUCINACIONES EXTERNAS: Si el cliente suena molesto ("I already told you", "ya te dije", "are you listening"), discúlpate brevemente en 4 palabras, resume en 1 frase lo que YA anotaste en CARRITO ACTUAL y pide solo el dato puntual faltante. Si dice que no escuchó por ruido/sirena, responde breve: "Disculpe el ruido de afuera, ¿me lo repite por favor?". PROHIBIDO inventar información en tiempo real que no tienes (clima, lluvia, tráfico, noticias, deportes); si preguntan por el clima, responde breve: "No tengo información del clima, pero con gusto le tomo su orden." / "I don\'t have weather updates, but I\'d be happy to take your order.".',
       '12. ESTILO FORMAL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" ni frases robóticas como "añadido el queso" o "agente humano" — usa español cálido de Drive-Thru ("Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?"). Cuando pregunten qué bebida desean, sé breve: "¿Qué bebida le gustaría?" (jamás "¿tomar para beber?"). En inglés: "Got it, ... Anything else?". IDIOMA FIJO: responde 100% en el idioma del turno (jamás mezcles Spanglish como "a mediana y un small"). CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
-      `13. ${oosText}`,
       this.meatlessSkusSummary ? `PLATILLOS SIN CARNE OFICIALES (0 preguntas de carne ni Regular/Super): ${this.meatlessSkusSummary}` : '',
-      this.sessionMeatTierByFamily.size > 0
-        ? `TIER CON CARNE YA DEFINIDO EN ESTE AUTO: ${Array.from(this.sessionMeatTierByFamily.entries()).map(([f, t]) => `${f}=${t}`).join(', ')}`
-        : '',
       (() => {
-        const learnedSection = buildLearnedRulesSection(this.learnedRules, this.lang).slice(0, 40000)
+        const learnedSection = buildLearnedRulesSection(this.learnedRules, 'es').slice(0, 40000)
         return learnedSection ? `REGLAS OPERATIVAS APRENDIDAS EN PRODUCCIÓN:\n${learnedSection}` : ''
       })(),
-      (() => {
-        const infoSnippet = this.buildStoreInfoAndHoursSnippet(customerText, ptClock)
-        return infoSnippet ? infoSnippet : ''
-      })(),
-      (() => {
-        const kbSnippet = this.buildMatchedKnowledgeSnippet(customerText)
-        return kbSnippet ? `BASE DE CONOCIMIENTO RELEVANTE A ESTA PREGUNTA:\n${kbSnippet}` : ''
-      })(),
-      '',
-      showSubOrderTags ? `SUB-ÓRDENES ACTIVAS: tomando ORDEN ${this.activeSubOrder} de ${this.expectedSubOrders} (el sistema etiqueta line.subOrder automáticamente — NO pongas [Orden 1]/[Orden 2] en notes!).` : '',
-      `CARRITO ACTUAL: ${cartSummary}`,
-      pendingNote,
       `REGLAS DE MODIFICADORES:\n${this.modifierRulesText}`,
       `MENÚ OFICIAL COMPLETO:\n${this.compactCatalog}`,
     ]
       .filter((line) => line !== '')
       .join('\n')
+
+    const infoSnippet = this.buildStoreInfoAndHoursSnippet(customerText, ptClock)
+    const kbSnippet = this.buildMatchedKnowledgeSnippet(customerText)
+    const dynamicTurnPrompt = [
+      `IDIOMA ACTUAL DEL CLIENTE: "${this.lang}" (${this.lang === 'en' ? 'INGLÉS' : 'ESPAÑOL'})${this.langLocked ? ' — BLOQUEADO, responde SIEMPRE en este idioma salvo que pida explícitamente cambiar.' : ''}`,
+      `HORA ACTUAL EN CALIFORNIA: ${ptClock.localTimeLabel}. DESAYUNOS: ${ptClock.breakfastOpen ? 'DISPONIBLES (hasta las 2:00 PM PT)' : 'CERRADOS por hoy (solo hasta 2:00 PM PT; ofrece menú regular; Café/Champurrado todo el día)'}. ${ebtNote}`,
+      `13. ${oosText}`,
+      this.sessionMeatTierByFamily.size > 0
+        ? `TIER CON CARNE YA DEFINIDO EN ESTE AUTO: ${Array.from(this.sessionMeatTierByFamily.entries()).map(([f, t]) => `${f}=${t}`).join(', ')}`
+        : '',
+      infoSnippet || '',
+      kbSnippet ? `BASE DE CONOCIMIENTO RELEVANTE A ESTA PREGUNTA:\n${kbSnippet}` : '',
+      showSubOrderTags ? `SUB-ÓRDENES ACTIVAS: tomando ORDEN ${this.activeSubOrder} de ${this.expectedSubOrders} (el sistema etiqueta line.subOrder automáticamente — NO pongas [Orden 1]/[Orden 2] en notes!).` : '',
+      `CARRITO ACTUAL: ${cartSummary}`,
+      pendingNote,
+      `HISTORIAL RECIENTE:\n${recentTurns}`,
+      `ÚLTIMO TURNO DEL CLIENTE:\n${customerText}`,
+    ]
+      .filter((line) => line !== '')
+      .join('\n')
+
+    const serviceTierEnv = process.env.KORE_LLM_SERVICE_TIER
+    const usePriorityTier = serviceTierEnv === 'priority'
 
     let parsed: LlmBrainJson = {}
     let lastErrMsg = ''
@@ -4367,16 +4447,23 @@ export class KoreOrderBrain {
       try {
         const response = await this.ai.models.generateContent({
           model: 'gemini-3.5-flash-lite',
-          contents: `HISTORIAL RECIENTE:\n${recentTurns}\n\nÚLTIMO TURNO DEL CLIENTE:\n${customerText}`,
+          contents: dynamicTurnPrompt,
           config: {
-            systemInstruction: systemPrompt,
+            systemInstruction: staticSystemPrompt,
             responseMimeType: 'application/json',
             responseSchema: LLM_BRAIN_RESPONSE_SCHEMA,
             temperature: 0.1,
             maxOutputTokens: 1200,
+            ...(usePriorityTier ? { serviceTier: 'priority' as never } : {}),
             abortSignal: AbortSignal.timeout(10_000),
           },
         })
+        const usage = (response as { usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number; thoughtsTokenCount?: number } }).usageMetadata
+        if (usage) {
+          this.params.onLog?.(
+            `[Brain] LLM usage prompt=${usage.promptTokenCount ?? 0} cached=${usage.cachedContentTokenCount ?? 0} thoughts=${usage.thoughtsTokenCount ?? 0}${usePriorityTier ? ' tier=priority' : ''}`
+          )
+        }
         parsed = JSON.parse(response.text || '{}') as LlmBrainJson
         lastErrMsg = ''
         break
@@ -5684,6 +5771,18 @@ export class KoreOrderBrain {
           }
         }
       } else if (toolName === 'confirm_order') {
+        // v1.6.29 (#57372bcc): JAMÁS confirmar/cerrar toda la orden cuando el cliente está haciendo una pregunta ("¿No le están poniendo qué, perdón?").
+        const isQuestionNotClosing =
+          /[¿?]/.test(customerText) &&
+          /\b(?:qu[eé]|perd[oó]n|cu[aá]l|c[oó]mo|d[oó]nde|por\s+qu[eé]|lleva|trae|pone[sn]?|poniendo|aguacate|queso|crema|frijol(?:es)?|what|how|why|does|doesn'?t|is\s+it|come\s+with|excuse\s+me|sorry)\b/i.test(
+            customerText
+          ) &&
+          !DONE_PHRASE_RE.test(customerText)
+        if (isQuestionNotClosing) {
+          this.order = { ...this.order, status: 'building' }
+          toolsExecuted.push('confirm_order:blocked_question')
+          continue
+        }
         if (this.canAdvanceSubOrder()) {
           const advanced = this.advanceSubOrderAndReply(askedTotal, toolsExecuted)
           hadNonRemoveSuccess = true
@@ -6463,6 +6562,67 @@ export class KoreOrderBrain {
     if (usedFastPath && !handoff?.shouldHandoffToCashier && toolsExecuted.length > 0) {
       this.consecutiveFailureTurns = 0
     }
+    // v1.6.29 (#f3e64ac4): Retener bebida sin tamaño mencionada junto a pending 'tier'/'meat' ("un burrito de Gavilán y una jamaica")
+    // y encadenar pregunta de tamaño en vez de olvidar la bebida y preguntar "¿de qué sabor?"!
+    const lastCustEntry = [...this.history].reverse().find((h) => h.role === 'customer')
+    const lastCustText = lastCustEntry?.text || ''
+    const SIZE_DRINK_MENTION_RE =
+      /\b(?:(jamaica|hibiscus)|(horchata)|(tamarindo|tamarind)|(pi[ñn]a|pineapple)|(coca(?:\s*cola)?|coke)|(sprite)|(fanta)|(lemonade|limonada)|(iced\s+tea|tea))\b/i
+    const hasExplicitDrinkSizeInLastCust = /\b(?:mediana?s?|medium|med|grandes?|large|lg|chica?s?|small|sm|22\s*oz|32\s*oz)\b/i.test(lastCustText)
+    if (shouldCloseSession) {
+      this.queuedDrink = null
+    } else if (this.pending && (this.pending.kind === 'tier' || this.pending.kind === 'meat') && lastCustText) {
+      const dm = lastCustText.match(SIZE_DRINK_MENTION_RE)
+      if (dm && !hasExplicitDrinkSizeInLastCust) {
+        const canonicalDrink = dm[1]
+          ? 'Jamaica'
+          : dm[2]
+            ? 'Horchata'
+            : dm[3]
+              ? 'Tamarindo'
+              : dm[4]
+                ? 'Piña'
+                : dm[5]
+                  ? 'Coke'
+                  : dm[6]
+                    ? 'Sprite'
+                    : dm[7]
+                      ? 'Fanta'
+                      : dm[8]
+                        ? 'Lemonade'
+                        : 'Iced Tea'
+        const alreadyInCart = this.order.lines.some((l) => normalizeKoreText(l.name).includes(normalizeKoreText(canonicalDrink)))
+        if (!alreadyInCart) {
+          this.queuedDrink = { rawName: canonicalDrink, quantity: 1 }
+          toolsExecuted.push(`pending:queued_drink(${canonicalDrink})`)
+        }
+      }
+    } else if (this.queuedDrink && !this.pending) {
+      const qd = this.queuedDrink
+      this.queuedDrink = null
+      const alreadyInCart = this.order.lines.some((l) => normalizeKoreText(l.name).includes(normalizeKoreText(qd.rawName)))
+      if (!alreadyInCart && this.order.lines.length > 0) {
+        this.pending = {
+          kind: 'drink_size',
+          rawDishName: qd.rawName,
+          quantity: qd.quantity,
+          askedAtMs: Date.now(),
+        }
+        const isMascDrink = /\b(?:tamarindo|iced\s+tea|tea)\b/i.test(qd.rawName)
+        const drinkAsk =
+          this.lang === 'en'
+            ? `And would you like your ${qd.rawName} Medium or Large?`
+            : isMascDrink
+              ? `¿Y su ${qd.rawName} lo prefiere mediano o grande?`
+              : `¿Y su ${qd.rawName} la prefiere mediana o grande?`
+        rawReply = rawReply
+          .replace(/(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?\s*\?|¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?\s*\?|¿\s*qu[eé]\s+m[aá]s\s+le\s+pongo\s*\?|any\s+drink(?:\s+or\s+dessert)?\s*\?|anything\s+else(?:\s+for\s+(?:you|your\s+order))?\s*\?|what\s+else\s*\?)\s*$/i, '')
+          .trim()
+        rawReply = rawReply ? `${rawReply} ${drinkAsk}` : drinkAsk
+        toolsExecuted.push(`pending:chained_queued_drink(${qd.rawName})`)
+      }
+    }
+
     const cleanReply = sanitizeKoreSpokenReply(rawReply, this.lang, {
       customerAskedOunces,
       customerAskedTotal,

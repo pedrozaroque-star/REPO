@@ -276,7 +276,7 @@ const TTS_STREAM_MODELS = [TTS_PRIMARY_MODEL, TTS_FALLBACK_MODEL] as const
 export const TTS_SESSION_MAX_AGE_MS = 7 * 60 * 1000
 export const TTS_SESSION_MAX_TURNS = 8
 export const TTS_SESSION_MAX_IDLE_MS = 95_000
-export const DEFAULT_KORE_SPEECH_RATE = 1.16 // v1.6.2: +16% más ágil/natural preservando tono F0 exacto (elegido por Carlos; ajustable vía desired_config.koreSpeechRate 0.75..1.25)
+export const DEFAULT_KORE_SPEECH_RATE = 1.16 // v1.6.29: Carlos eligió mantener 1.16x con nuevo style prompt cálido y PRE_VERIFY_FLASH_BYTES=11_520 (ajustable vía desired_config.koreSpeechRate 0.75..1.25)
 export const MIN_KORE_SPEECH_RATE = 0.75
 export const MAX_KORE_SPEECH_RATE = 1.25
 
@@ -285,7 +285,7 @@ const TTS_TTFA_WATCHDOG_MS = 4_500
 const TTS_CHUNK_IDLE_WATCHDOG_MS = 3_200
 const TTS_PREWARM_TIMEOUT_MS = 12_000
 const MIN_VALID_CLIP_BYTES = 4_800 // >= 100 ms @ 24 kHz PCM16 mono
-const PRE_VERIFY_FLASH_BYTES = 15_360 // 0.32 s @ 24 kHz PCM16 mono (~75 ms wall-clock en SSE)
+const PRE_VERIFY_FLASH_BYTES = 11_520 // v1.6.29: 0.24 s @ 24 kHz PCM16 mono (~55 ms wall-clock en SSE, mantiene verificación YIN femenina segura)
 const PRE_VERIFY_LITE_BYTES = 38_400 // 0.80 s estrictos en lite-tts
 const MAX_PRE_VERIFY_BYTES = 48_000 // 1.00 s techo anti-silencio inicial
 const MIN_FEMALE_PITCH_HZ = 124 // v1.6.11 (#1043): evita rechazos falsos +1.75 s en tomas cálidas de Kore (ej. F0=136.2Hz, p25=131.7Hz, lowMale=0.417)
@@ -814,8 +814,8 @@ export function parseWavToPcm24k(wavBuf: Buffer): Buffer {
 
 function getDriveThruStylePrompt(lang: KoreLang): string {
   return lang === 'es'
-    ? 'read the exact provided Spanish text verbatim word for word without translating, paraphrasing, or adding extra words; warm, gentle, smiling, and friendly female voice, speaking with a natural Mexican Spanish accent at an approachable, courteous drive-thru cashier pace, crisp diction without long pauses or loud inhales, polite and welcoming, never abrupt, never harsh, never exaggerated and never shouting'
-    : 'read the exact provided English text verbatim word for word without translating to Spanish, paraphrasing, or adding extra words; warm, gentle, smiling, and friendly female voice, speaking with a natural American English accent at an approachable, courteous drive-thru cashier pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never abrupt, never harsh, never exaggerated and never shouting'
+    ? 'read the exact provided Spanish text verbatim word for word without translating, paraphrasing, or adding extra words; warm, calm, clear, smiling Mexican Spanish female voice speaking at a comfortable, natural pace, crisp diction without long pauses or loud inhales, polite and welcoming, never harsh, never exaggerated and never shouting'
+    : 'read the exact provided English text verbatim word for word without translating to Spanish, paraphrasing, or adding extra words; warm, calm, clear, smiling American English female voice speaking at a comfortable, natural pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never harsh, never exaggerated and never shouting'
 }
 
 export function inferSpokenLang(text: string, hint?: KoreLang): KoreLang {

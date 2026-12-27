@@ -174,8 +174,8 @@ async function main(): Promise<void> {
 
   // 13. DANGLING_FINAL_COALESCE_MS / adaptive floor restaurado a 1550 ms
   assert.equal(computeAdaptiveSilenceFlushMs('Can I get a'), 1550)
-  assert.equal(computeAdaptiveSilenceFlushMs('That would be it'), 680)
-  console.log('PASS 13 coalesce dangling=1550 ms / short=680 ms')
+  assert.equal(computeAdaptiveSilenceFlushMs('That would be it'), 650)
+  console.log('PASS 13 coalesce dangling=1550 ms / short=650 ms')
 
   console.log('ALL_V1615_TESTS_PASSED=13/13')
 }

@@ -9885,11 +9885,23 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
         modifiers = modifiers.filter((x) => x.groupGuid !== m.groupGuid)
       }
       const existing = modifiers.find((x) => x.guid === m.guid && x.groupGuid === m.groupGuid)
+      const isNoOrPrepFreeMod =
+        m.priceCents === 0 &&
+        /^(?:no\s+|sin\s+|queso\s+on\s+the\s+|tortilla\s+|carne\s+dorada|con\s+todo|onions?\s*&\s*cilantro|partido\s+en\s+dos|poco\s+hielo|sin\s+hielo)/i.test(
+          normalizeKoreText(m.name)
+        )
       if (existing) {
-        if (m.quantity > 1) existing.quantity = Math.min(25, m.quantity)
-        else existing.quantity = Math.min(25, existing.quantity + m.quantity)
+        const cap = isNoOrPrepFreeMod ? Math.max(1, qtyParse.qty) : 25
+        if (isNoOrPrepFreeMod) {
+          existing.quantity = Math.min(cap, Math.max(existing.quantity, m.quantity))
+        } else if (m.quantity > 1) {
+          existing.quantity = Math.min(25, m.quantity)
+        } else {
+          existing.quantity = Math.min(25, existing.quantity + m.quantity)
+        }
       } else {
-        modifiers.push({ ...m, quantity: Math.min(25, m.quantity) })
+        const cap = isNoOrPrepFreeMod ? Math.max(1, qtyParse.qty) : 25
+        modifiers.push({ ...m, quantity: Math.min(cap, m.quantity) })
       }
     }
   }

@@ -32,8 +32,8 @@ if (fs.existsSync(envPath)) {
 }
 
 async function main(): Promise<void> {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.28')
-  console.log('PASS 1 versión 1.6.28')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(2[89]|[3-9]\d)$/)
+  console.log('PASS 1 versión >= 1.6.28')
 
   // 2. HUMAN_CASHIER_REQUEST_RE ampliado sin falsos positivos
   for (const phrase of [

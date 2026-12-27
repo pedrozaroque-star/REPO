@@ -1881,7 +1881,9 @@ export class KoreLaneRunner {
           utteranceId: replyUttId,
           lang: res.lang,
         })
-        log(`[Lane ${this.lane}] TTS ttfa=${sp.ttfaMs}ms model=${sp.modelUsed || '-'} cache=${sp.fromCache} emitted=${sp.emittedAudio} cancelled=${sp.cancelled}`)
+        log(
+          `[Lane ${this.lane}] TTS ttfa=${sp.ttfaMs}ms turnTotal=${Date.now() - receivedAtMs}ms (brain=${res.brainMs}ms) model=${sp.modelUsed || '-'} cache=${sp.fromCache} emitted=${sp.emittedAudio} cancelled=${sp.cancelled}`
+        )
         if (this.sessionEpoch !== turnEpoch) return
         if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
           this.clearSpeakingAndUnmute('speak_no_audio_or_cancelled')
