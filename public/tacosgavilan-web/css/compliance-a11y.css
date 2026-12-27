@@ -2170,6 +2170,41 @@ html.tg-stop-animations #tg-snow-toggle {
         drop-shadow(0 0 8px rgba(255, 255, 255, 0.22));
 }
 
+/* 3. Menu Product Cards (.menu-item across all 9 categories: Tacos, Burritos, Quesadillas, Mulitas, Sopes, Tortas, Platos, Nachos, Aguas Frescas) */
+.menu-item.tg-seasonal-card-host {
+    overflow: visible !important;
+}
+
+.menu-item.tg-seasonal-card-host > .menu-item-img {
+    border-radius: 15px 15px 0 0;
+    overflow: hidden;
+}
+
+.menu-item.tg-seasonal-card-host > .menu-item-desc {
+    border-radius: 0 0 15px 15px;
+}
+
+.tg-santa-hat--card {
+    width: 56px;
+    height: 43px;
+    top: -20px;
+    left: -14px;
+    z-index: 6;
+    pointer-events: none !important;
+    background-image: url('../img/seasonal-santa-hat.webp?v=47');
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+    transform: rotate(-12deg);
+}
+
+.menu-item.tg-seasonal-card-host:hover > .tg-santa-hat--card {
+    transform: rotate(-6deg) scale(1.08) translateY(-1.5px);
+    filter:
+        drop-shadow(0 7px 12px rgba(0, 0, 0, 0.84))
+        drop-shadow(0 0 9px rgba(255, 199, 44, 0.26));
+}
+
 .tg-santa-hat.is-hidden {
     opacity: 0 !important;
     visibility: hidden !important;
@@ -2273,6 +2308,12 @@ html.tg-stop-animations .tg-santa-hat {
         width: 36px;
         top: -14px;
         left: -9px;
+    }
+    .tg-santa-hat--card {
+        width: 44px;
+        height: 34px;
+        top: -16px;
+        left: -11px;
     }
     #tg-hat-greeting {
         font-size: 11.5px;

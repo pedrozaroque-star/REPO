@@ -3626,6 +3626,7 @@
         '.store-modal-btn-order',
         '.map-fallback-btn-order'
     ].join(', ');
+    var MENU_CARD_SELECTOR = '.menu-item';
 
     var snowCanvas = null;
     var snowCtx = null;
@@ -3676,11 +3677,11 @@
                 var idx = src.indexOf('js/compliance-a11y.js');
                 if (idx !== -1) {
                     var prefix = src.slice(0, idx);
-                    return prefix + 'img/seasonal-santa-hat.webp?v=46';
+                    return prefix + 'img/seasonal-santa-hat.webp?v=47';
                 }
             }
         } catch (e) {}
-        return '/img/seasonal-santa-hat.webp?v=46';
+        return '/img/seasonal-santa-hat.webp?v=47';
     }
 
     function getCaliforniaYearAndMonth(refDate) {
@@ -4233,11 +4234,11 @@
     }
 
     function classifyRedButtonHatSize(btnEl) {
-        var cls = btnEl.className || '';
-        if (/(btn-lg|map-cta-btn|btn-order-toast)/.test(cls)) {
-            return { mod: 'tg-santa-hat--btn-lg', w: 54, h: 41 };
+        var cl = btnEl.classList;
+        if (cl && (cl.contains('btn-lg') || cl.contains('map-cta-btn') || cl.contains('btn-order-toast'))) {
+            return { mod: 'tg-santa-hat--btn-lg', w: 52, h: 40 };
         }
-        if (/(btn-header-cta|btn-sticky-order|map-popup-btn-order|map-fallback-btn-order|btn-sm)/.test(cls)) {
+        if (cl && (cl.contains('btn-header-cta') || cl.contains('btn-sticky-order') || cl.contains('map-popup-btn-order') || cl.contains('map-fallback-btn-order') || cl.contains('btn-sm'))) {
             return { mod: 'tg-santa-hat--btn-compact', w: 42, h: 32 };
         }
         return { mod: 'tg-santa-hat--btn-md', w: 46, h: 35 };
@@ -4268,6 +4269,23 @@
         }
     }
 
+    function decorateAllMenuCards() {
+        var cards = document.querySelectorAll(MENU_CARD_SELECTOR);
+        var hideNow = !isWinterSnowSeasonActive() || snowUserHidden;
+        for (var i = 0; i < cards.length; i++) {
+            var card = cards[i];
+            if (card.classList.contains('tg-seasonal-card-host') && card.querySelector('.tg-santa-hat--card')) {
+                continue;
+            }
+            card.classList.add('tg-seasonal-card-host');
+            // Render via CSS background-image (zero extra <img> inside .menu-item so Dish Lightbox card.querySelector('img') always grabs the dish photo!)
+            var cardHat = document.createElement('span');
+            cardHat.className = 'tg-santa-hat tg-santa-hat--card' + (hideNow ? ' is-hidden' : '');
+            cardHat.setAttribute('aria-hidden', 'true');
+            card.appendChild(cardHat);
+        }
+    }
+
     function ensureRedButtonObserver() {
         if (redBtnObserver || typeof MutationObserver === 'undefined' || !document.body) return;
         redBtnObserver = new MutationObserver(function (mutations) {
@@ -4288,6 +4306,7 @@
                 redBtnMutationRaf = 0;
                 if (isWinterSnowSeasonActive()) {
                     decorateAllRedButtons();
+                    decorateAllMenuCards();
                 }
             });
         });
@@ -4307,6 +4326,10 @@
 
         // 2. Every Red Button across the entire site (static + dynamic popups/modals)
         decorateAllRedButtons(hatSrc);
+
+        // 3. Every Menu Product Card (.menu-item across all 9 categories)
+        decorateAllMenuCards();
+
         ensureRedButtonObserver();
     }
 
