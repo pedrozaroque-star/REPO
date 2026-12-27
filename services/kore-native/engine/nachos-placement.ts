@@ -12,14 +12,9 @@
  */
 
 import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
-import type { KoreLang } from './types'
+import type { KoreLang, NachosTopping, SessionNachosPlacement } from './types'
 
-export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
-
-export interface SessionNachosPlacement {
-  allOnSide: boolean
-  onSide: NachosTopping[]
-}
+export type { NachosTopping, SessionNachosPlacement }
 
 export interface ParsedNachosPlacement {
   specified: boolean

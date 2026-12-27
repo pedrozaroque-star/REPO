@@ -341,6 +341,11 @@ export const EXPLICIT_MODIFIER_RULES: ReadonlyArray<{ re: RegExp; mod: string }>
 export function extractExplicitModifiers(text: string): { mods: string[]; remaining: string } {
   const mods: string[] = []
   let work = normalizeKoreText(text)
+    // v1.6.37 (SH-1): expandir negaciones encadenadas ("sin crema ni cebolla", "no sour cream or onion")
+    .replace(
+      /\b(sin|no|without)\s+(nada\s+de\s+)?(sour\s+cream|crema|queso|cheese|guacamole|guac|aguacate|avocado|arroz|rice|frijol(?:es)?|beans?|cebollas?|onions?|cilantro|tomates?|jitomates?|tomato(?:es)?|mayonesa|mayo|lechuga|lettuce)\s+(?:ni|or|and\s+no|y\s+sin)\s+(?!sin\b|no\b|without\b)/gi,
+      '$1 $2$3 $1 '
+    )
   // Quitar primero negaciones explícitas para no agregarlas como positivas
   const negGreenSalsa = /\b(?:sin|no|without)\s+(?:salsa\s+verde|green\s+(?:salsa|sauce))\b/i.test(work)
   const negRedSalsa = /\b(?:sin|no|without)\s+(?:salsa\s+roja|red\s+(?:salsa|sauce))\b/i.test(work)
@@ -449,6 +454,94 @@ export function extractExplicitQuantityNearDish(customerText: string, targetDish
  * mencionados en `customerText` para un platillo salado específico — elimina el 100% de confirmaciones fantasma donde el LLM dice
  * "añadido doble carne / jack cheese / guacamole / cebolla asada / tortilla dorada / tortilla sin grasa" omitiéndolo en `actions[]`.
  */
+const ITEM_CLAUSE_ANCHOR_RE =
+  /(?<!\b(?:sin|no|without|not|like|como)\s+)\b(?:(?:(?:\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|quince|veinte|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|another|otro|otra)\s+)?(?:(?:super|supreme|suprem[ao]|regular|normal|meat\s+only|medium|large|mediana?s?|grandes?|chica?s?|pequena?s?|hot|iced)\s+){0,2}(?:(?:carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|jamon|ham)\s+)?)(taco\s+plates?|platos?\s+de\s+(?:tres\s+|3\s+)?tacos?|(?:super\s+)?nachos?|(?:ollas?\s+)?cafes?\s+de\s+olla|aguas?\s+(?:frescas?\s+|naturales?\s+)?(?:de\s+)?(?:horchata|jamaica|pina|pineapple|tamarindo)|(?:sides?|orders?|ordenes?)\s+(?:of|de)\s+(?:rice|arroz|beans?|frijol(?:es)?|guacamole|meat|carne)|burritos?|tacos?|taquitos?|quesadillas?|mulitas?|sopes?|tortas?|platos?|plates?|horchatas?|jamaicas?|tamarindos?|pinas?|pineapples?|diet\s+cokes?|coke\s+zeros?|mexican\s+cokes?|cocas?|cokes?|sprites?|fantas?|lemonades?|limonadas?|iced\s+teas?|champurrados?|cafes?|coffees?|flans?|flanes?|cheesecakes?|jarritos?|bottled\s+waters?)\b/gi
+
+function resolveItemFamilyClausePattern(normItem: string): RegExp | null {
+  if (/\btaco\s+plate\b/.test(normItem)) return /\b(?:taco\s+plates?|platos?\s+de\s+(?:tres|3)\s+tacos?)\b/i
+  if (/\bnachos?\b/.test(normItem)) return /\bnachos?\b/i
+  if (/\bburritos?\b/.test(normItem)) return /\bburritos?\b/i
+  if (/\bquesadillas?\b/.test(normItem)) return /\bquesadillas?\b/i
+  if (/\bmulitas?\b/.test(normItem)) return /\bmulitas?\b/i
+  if (/\bsopes?\b/.test(normItem)) return /\bsopes?\b/i
+  if (/\btortas?\b/.test(normItem)) return /\btortas?\b/i
+  if (/\b(?:platos?|plates?)\b/.test(normItem)) return /\b(?:platos?|plates?)\b/i
+  if (/\btacos?\b/.test(normItem)) return /\b(?:tacos?|taquitos?)\b/i
+  if (/\bhorchata\b/.test(normItem)) return /\bhorchatas?\b/i
+  if (/\bjamaica\b/.test(normItem)) return /\bjamaicas?\b/i
+  if (/\btamarindo\b/.test(normItem)) return /\btamarindos?\b/i
+  if (/\b(?:pina|pineapple)\b/.test(normItem)) return /\b(?:pinas?|pineapples?)\b/i
+  if (/\b(?:coke|coca)\b/.test(normItem)) return /\b(?:cokes?|cocas?)\b/i
+  if (/\bsprite\b/.test(normItem)) return /\bsprites?\b/i
+  if (/\bfanta\b/.test(normItem)) return /\bfantas?\b/i
+  if (/\blemonade\b/.test(normItem)) return /\b(?:lemonades?|limonadas?)\b/i
+  if (/\biced\s+tea\b/.test(normItem)) return /\b(?:iced\s+teas?|te\s+helados?|teas?)\b/i
+  if (/\bchampurrado\b/.test(normItem)) return /\bchampurrados?\b/i
+  if (/\b(?:coffee|cafe)\b/.test(normItem)) return /\b(?:cafes?|coffees?)\b/i
+  if (/\bflan\b/.test(normItem)) return /\b(?:flans?|flanes?)\b/i
+  if (/\bcheesecake\b/.test(normItem)) return /\bcheesecakes?\b/i
+  if (/\b(?:bottled\s+water|water)\b/.test(normItem)) return /\b(?:waters?|aguas?)\b/i
+  return null
+}
+
+/**
+ * v1.6.37 (SH-1): Segmenta oraciones multi-ítem ("two super burritos de asada no sour cream no onion,
+ * four tacos al pastor con todo, and a large pina light ice") en la cláusula local perteneciente a `itemName`,
+ * rescatando modificadores y notas de hielo por ítem sin contaminar otros platillos del mismo turno.
+ */
+export function extractScopedItemClause(customerText: string, itemName: string): string {
+  const normItem = normalizeKoreText(itemName)
+  if (!normItem || !customerText.trim()) return ''
+  const folded = customerText
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+  ITEM_CLAUSE_ANCHOR_RE.lastIndex = 0
+  const starts: number[] = []
+  let m: RegExpExecArray | null
+  while ((m = ITEM_CLAUSE_ANCHOR_RE.exec(folded)) !== null) {
+    starts.push(m.index)
+  }
+  if (starts.length <= 1) return customerText
+
+  const famRe = resolveItemFamilyClausePattern(normItem)
+  if (!famRe) return ''
+
+  const itemMeats = extractCanonicalMeats(normItem)
+  const itemIsSuper = /\bsuper\b/.test(normItem)
+  const itemIsLarge = /\blarge\b/.test(normItem)
+  const itemIsMedium = /\bmedium\b/.test(normItem)
+
+  const clauses: Array<{ text: string; score: number }> = []
+  for (let i = 0; i < starts.length; i++) {
+    const segStart = i === 0 ? 0 : starts[i]
+    const segEnd = i + 1 < starts.length ? starts[i + 1] : folded.length
+    const rawSeg = folded
+      .slice(segStart, segEnd)
+      .replace(/[,;\s]+(?:and|y|e|plus|also|tambien|ademas)\s*$/i, '')
+      .trim()
+    const segNorm = normalizeKoreText(rawSeg)
+    if (!segNorm || !famRe.test(segNorm)) continue
+    const segMeats = extractCanonicalMeats(segNorm)
+    if (itemMeats.length > 0 && segMeats.length > 0 && !itemMeats.some((mt) => segMeats.includes(mt))) {
+      continue
+    }
+    let score = 2
+    if (itemMeats.length > 0 && segMeats.some((mt) => itemMeats.includes(mt))) score += 5
+    if (itemIsSuper && /\b(?:super|supreme|suprem[ao])\b/.test(segNorm)) score += 2
+    else if (!itemIsSuper && /\b(?:regular|normal|sencill[ao])\b/.test(segNorm)) score += 2
+    if (itemIsLarge && /\b(?:large|grandes?)\b/.test(segNorm)) score += 2
+    else if (itemIsMedium && /\b(?:medium|mediana?s?)\b/.test(segNorm)) score += 2
+    clauses.push({ text: rawSeg, score })
+  }
+  if (clauses.length === 0) return ''
+  const bestScore = Math.max(...clauses.map((c) => c.score))
+  return clauses
+    .filter((c) => c.score === bestScore)
+    .map((c) => c.text)
+    .join(' ')
+}
+
 export function extractTurnExplicitModifiersForItem(
   customerText: string,
   itemName: string,

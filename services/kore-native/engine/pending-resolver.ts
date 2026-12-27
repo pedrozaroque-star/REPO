@@ -869,8 +869,8 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       return null
     }
 
-    // 0c3) Respuesta de platillo tras carne suelta ("carnitas" -> "¿Qué platillo?" -> "a sope" / "dos tacos", fix Orden #222) -> 0 ms!
-    if (p.kind === 'dish_for_meat' && p.meat && !/\b(?:change|instead|actually|en\s+vez|cambia|cambiar|mejor)\b/i.test(norm)) {
+    // 0c3) Respuesta de platillo tras carne(s) suelta(s) ("carnitas" o "uno de lengua y uno de cabeza" -> "¿Qué platillo?" -> "dos tacos", fix #222 + v1.6.37 #1a6412f3) -> 0 ms!
+    if ((p.kind === 'dish_for_meat' || p.kind === 'dish') && (p.meat || (p.partialSelectedMeats && p.partialSelectedMeats.length > 0) || extractCanonicalMeats(p.rawDishName).length > 0) && !/\b(?:change|instead|actually|en\s+vez|cambia|cambiar|mejor)\b/i.test(norm)) {
       const dfmDishes: ReadonlyArray<{ re: RegExp; canonical: string; family?: 'burrito' | 'quesadilla' | 'mulita' }> = [
         { re: /\btacos?\b/i, canonical: 'Taco' },
         { re: /\bsopes?\b/i, canonical: 'Sope' },
@@ -883,12 +883,76 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       const hits = dfmDishes.filter((d) => d.re.test(norm))
       if (hits.length === 1) {
         const d = hits[0]
+        const hasSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm)
+        const hasReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm)
+        const multiMeatsFromPending =
+          p.partialSelectedMeats && p.partialSelectedMeats.length >= 2
+            ? p.partialSelectedMeats
+            : extractCanonicalMeats(p.rawDishName).length >= 2
+              ? extractCanonicalMeats(p.rawDishName).map((mt) => ({ meat: mt, qty: 1 }))
+              : null
+        if (multiMeatsFromPending && extractCanonicalMeats(customerText).length === 0) {
+          const sampleBase = `${d.canonical} ${multiMeatsFromPending[0].meat}`
+          const inheritedTier = d.family ? ctx.sessionMeatTierByFamily.get(d.family) : undefined
+          if (d.family && !hasSuper && !hasReg && !inheritedTier && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(sampleBase)) {
+            const totalMultiQty = multiMeatsFromPending.reduce((s, e) => s + e.qty, 0)
+            ctx.pending = {
+              kind: 'tier',
+              rawDishName: d.canonical,
+              quantity: totalMultiQty,
+              partialSelectedMeats: multiMeatsFromPending,
+              tierAskCount: 1,
+              askedAtMs: Date.now(),
+            }
+            return {
+              reply: ctx.lang === 'en' ? 'Would you like those Regular or Super?' : '¿Los prefiere Regular o Super?',
+              clipKey: ctx.lang === 'en' ? 'ask_tier_plural_en' : 'ask_tier_plural_es',
+            }
+          }
+          const chosenMultiTier = d.family ? (hasSuper ? 'super' : inheritedTier || 'regular') : null
+          let nextOrder = ctx.order
+          const addedMultiLines = []
+          let allMultiOk = true
+          for (const entry of multiMeatsFromPending) {
+            const baseSku = `${d.canonical} ${entry.meat}`
+            const finalSku =
+              chosenMultiTier === 'super' && ctx.itemHasSuperCounterpart(baseSku) ? `Super ${baseSku}` : baseSku
+            const mods = d.canonical === 'Super Nachos' ? ['Queso on the chips'] : []
+            const outM = applyKoreTool(
+              nextOrder,
+              ctx.menu,
+              'add_item',
+              { item_name: finalSku, quantity: entry.qty, modifiers: mods, notes: '' },
+              ctx.buildToolOpts(`${finalSku} ${chosenMultiTier || ''}`.trim())
+            )
+            if (outM.result.ok) {
+              nextOrder = outM.state
+              toolsExecuted.push(`add_item:dish_for_multi_meat(${entry.qty}x ${finalSku})`)
+              const lastAdded = nextOrder.lines[nextOrder.lines.length - 1]
+              if (lastAdded) addedMultiLines.push(lastAdded)
+            } else {
+              allMultiOk = false
+              break
+            }
+          }
+          if (allMultiOk && addedMultiLines.length > 0) {
+            ctx.order = nextOrder
+            ctx.pending = null
+            if (d.family) ctx.recordTierPreferenceIfMeat(addedMultiLines[0].name)
+            ctx.lastAddedLineId = addedMultiLines[addedMultiLines.length - 1].lineId
+            ctx.lastAddedAtMs = Date.now()
+            const spoken = formatKoreSpokenOrderReadback(
+              { ...ctx.order, lines: addedMultiLines },
+              { lang: ctx.lang, includeTotal: false }
+            ).itemsReadback
+            return { reply: `${ctx.ackForLines(addedMultiLines, ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+          }
+        }
         const q = extractExplicitQuantityNearDish(customerText)
         const explicitTurnMeats = extractCanonicalMeats(customerText)
         const resolvedMeat = explicitTurnMeats.length === 1 ? explicitTurnMeats[0] : p.meat
+        if (!resolvedMeat) return null
         const baseName = `${d.canonical} ${resolvedMeat}`
-        const hasSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm)
-        const hasReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm)
         if (d.family && !hasSuper && !hasReg && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(baseName)) {
           const inherited = ctx.sessionMeatTierByFamily.get(d.family)
           if (!inherited) {

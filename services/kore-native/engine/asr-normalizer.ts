@@ -351,10 +351,16 @@ export function normalizeAsrOrderPhrases(raw: string): string {
  * Respuestas instantáneas (`0 ms`, `< 95` chars, inmunes al filtro anti-ruido) para el Top 15 de productos
  * que piden clientes reales en #6 LA Central (4,387 audios HME) y Tacos Gavilan NO maneja, ofreciendo nuestra alternativa real.
  */
-export function matchUnavailableNonMenuFast(customerText: string, lang: KoreLang): string | null {
+export function matchUnavailableNonMenuFast(
+  customerText: string,
+  lang: KoreLang,
+  menuItems?: ReadonlyArray<{ name: string }>
+): string | null {
   const norm = normalizeKoreText(customerText)
   if (!norm) return null
   const isEn = lang === 'en'
+  const menuHas = (re: RegExp): boolean =>
+    Boolean(menuItems && menuItems.length > 0 && menuItems.some((it) => re.test(normalizeKoreText(it.name))))
   const hasRealCoreMenuWord =
     /\b(?:tacos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|champurrados?|horchatas?|jamaicas?|tamarindos?|pinas?|cokes?|cocas?|sprites?|fantas?|lemonades?|flans?|cheesecakes?)\b/i.test(
       norm
@@ -362,7 +368,7 @@ export function matchUnavailableNonMenuFast(customerText: string, lang: KoreLang
 
   // 1) "sopa de <carne>" -> confirmar sope
   const sopaMeat = /\bsopas?\s+de\s+(asada|carne\s+asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.exec(norm)
-  if (sopaMeat) {
+  if (sopaMeat && !menuHas(/\bsopas?\b/i)) {
     const m = sopaMeat[1]
     return isEn
       ? `Sorry, we don't carry soup — did you mean a ${m} sope?`
@@ -370,14 +376,14 @@ export function matchUnavailableNonMenuFast(customerText: string, lang: KoreLang
   }
 
   // 2) "asada fries" / "papas fritas" / "french fries" -> ofrecer Super Nachos
-  if (/\b(?:asada\s+fries|carne\s+asada\s+fries|papas\s+fritas|french\s+fries|orden\s+de\s+papas)\b/i.test(norm)) {
+  if (/\b(?:asada\s+fries|carne\s+asada\s+fries|papas\s+fritas|french\s+fries|orden\s+de\s+papas)\b/i.test(norm) && !menuHas(/\b(?:fries|papas\s+fritas)\b/i)) {
     return isEn
       ? "Sorry, we don't carry fries, but we have Super Nachos with carne asada. Would you like those?"
       : 'Disculpe, no manejamos papas fritas, pero tenemos Super Nachos de asada. ¿Le gustaría unos?'
   }
 
   // 3) "california burrito"
-  if (/\bcalifornia\s+burritos?\b/i.test(norm)) {
+  if (/\bcalifornia\s+burritos?\b/i.test(norm) && !menuHas(/\bcalifornia\s+burritos?\b/i)) {
     return isEn
       ? "Sorry, we don't have California burritos, but we have Regular or Super burritos. Would you like one?"
       : 'Disculpe, no manejamos California burrito, pero tenemos burritos Regular o Super. ¿Le gustaría uno?'
@@ -386,14 +392,14 @@ export function matchUnavailableNonMenuFast(customerText: string, lang: KoreLang
   if (hasRealCoreMenuWord) return null
 
   // 4) "elote(s)" (09:32 AM: puede ser elote literal o mishear de "el plato")
-  if (/\belotes?\b/i.test(norm)) {
+  if (/\belotes?\b/i.test(norm) && !menuHas(/\belotes?\b/i)) {
     return isEn
       ? "Sorry, we don't carry elote — or did you mean a plato? We have tacos, burritos, and plates."
       : 'Disculpe, no manejamos elote — ¿o se refería a un plato? Tenemos tacos, burritos y platos.'
   }
 
   // 5) "atole" -> ofrecer Champurrado
-  if (/\batoles?\b/i.test(norm)) {
+  if (/\batoles?\b/i.test(norm) && !menuHas(/\batoles?\b/i)) {
     return isEn
       ? "Sorry, we don't carry atole, but we have hot Champurrado. Would you like one?"
       : 'Disculpe, no manejamos atole, pero tenemos Champurrado bien calientito. ¿Le gustaría uno?'
@@ -402,14 +408,17 @@ export function matchUnavailableNonMenuFast(customerText: string, lang: KoreLang
   // 6) Sodas que no manejamos (Pepsi, Dr Pepper, Mountain Dew, Root Beer, 7Up)
   const sodaHit = /\b(pepsi|dr\.?\s*pepper|doctor\s+pepper|mountain\s+dew|mtn\s+dew|root\s+beer|mr\.?\s*pibb|7\s*up)\b/i.exec(norm)
   if (sodaHit) {
-    const label = sodaHit[1].replace(/\s+/g, ' ').replace(/^./, (c) => c.toUpperCase())
-    return isEn
-      ? `Sorry, we don't carry ${label}. We have Coke, Diet Coke, Coke Zero, Sprite, Fanta, Lemonade, and Aguas Frescas.`
-      : `Disculpe, no manejamos ${label}. Tenemos Coca-Cola, Diet Coke, Coke Zero, Sprite, Fanta, Limonada y Aguas Frescas.`
+    const sodaNorm = normalizeKoreText(sodaHit[1]).replace(/\s+/g, '\\s+')
+    if (!menuHas(new RegExp(`\\b${sodaNorm}\\b`, 'i'))) {
+      const label = sodaHit[1].replace(/\s+/g, ' ').replace(/^./, (c) => c.toUpperCase())
+      return isEn
+        ? `Sorry, we don't carry ${label}. We have Coke, Diet Coke, Coke Zero, Sprite, Fanta, Lemonade, and Aguas Frescas.`
+        : `Disculpe, no manejamos ${label}. Tenemos Coca-Cola, Diet Coke, Coke Zero, Sprite, Fanta, Limonada y Aguas Frescas.`
+    }
   }
 
   // 7) Tés saborizados (Raspberry Tea, Fuze Tea, Sweet Tea, Peach Tea)
-  if (/\b(?:raspberry\s+(?:iced\s+)?tea|fuze\s+tea|sweet\s+tea|peach\s+tea|green\s+tea)\b/i.test(norm)) {
+  if (/\b(?:raspberry\s+(?:iced\s+)?tea|fuze\s+tea|sweet\s+tea|peach\s+tea|green\s+tea)\b/i.test(norm) && !menuHas(/\b(?:raspberry|fuze|sweet|peach|green)\s+(?:iced\s+)?tea\b/i)) {
     return isEn
       ? 'Sorry, just regular Iced Tea. Would you like one?'
       : 'Solo tenemos Iced Tea regular. ¿Le gustaría uno?'
@@ -417,11 +426,16 @@ export function matchUnavailableNonMenuFast(customerText: string, lang: KoreLang
 
   // 8) Antojitos/platillos/bebidas que no vendemos (Tamales, Churros, Menudo, Pozole, Gorditas, Ensaladas, Decaf, Cerveza)
   // Fix v1.5.7 (20:56 PT): "Sin ensalada" / "No salad" es exclusión de guarnición en un Plato, JAMÁS platillo no disponible!
+  // Fix v1.6.37 (SH-9): si la tienda da de alta el SKU en Toast POS (ej. Churros, Tamales), NO bloquearlo jamás.
   const miscHit = /\b(tamales?|churros?|menudo|pozole|gorditas?|ensaladas?|salads?|descafeinado|decaf|cervezas?|beers?|arroz\s+con\s+leche)\b/i.exec(
     norm
   )
   if (miscHit && !(/^(?:ensaladas?|salads?)$/i.test(miscHit[1]) && /\b(?:sin|no|without|menos)\s+(?:la\s+|the\s+)?(?:ensaladas?|salads?)\b/i.test(norm))) {
     const label = miscHit[1].toLowerCase()
+    const stem = normalizeKoreText(label).replace(/(?:es|s)$/, '')
+    if (stem.length >= 3 && menuHas(new RegExp(`\\b${stem}\\w*\\b`, 'i'))) {
+      return null
+    }
     if (/churros?|arroz\s+con\s+leche/i.test(label)) {
       return isEn
         ? `Sorry, we don't carry ${label}, but we have Flan and Cheesecake for dessert. Would you like one?`

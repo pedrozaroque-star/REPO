@@ -7714,7 +7714,15 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
   }
   // Postres no vendidos (churros, tres leches, arroz con leche, rice pudding, nieve, pastel de cumpleaños) -> ofrecer solo Flan y Cheesecake (M2-#9)
   const normRawForDessert = normalizeKoreText(rawName)
+  const dessertStem = normRawForDessert.replace(/(?:es|s)$/, '')
+  const menuExplicitlyCarriesDessert =
+    normRawForDessert.length >= 3 &&
+    menu.some((m) => {
+      const mn = normalizeKoreText(m.name)
+      return mn === normRawForDessert || (dessertStem.length >= 3 && mn.replace(/(?:es|s)$/, '') === dessertStem)
+    })
   if (
+    !menuExplicitlyCarriesDessert &&
     /\b(?:churros?|tres\s+leches|arroz\s+con\s+leche|rice\s+pudding|nieves?|(?<!\b(?:te|tea|cafe|coffee|agua|bebida)\s+)helados?|ice\s+cream|sopapillas?|brownies?|pastel(?:es)?\s+de\s+(?:cumpleanos|chocolate|vainilla|fresa|tres\s+leches)|birthday\s+cakes?|chocolate\s+cakes?|cupcakes?|donuts?|donas?|pan\s+dulce|conchas?|gelatina|jello|bunuelos?)\b/i.test(
       normRawForDessert
     )
@@ -9552,7 +9560,15 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
       activeItem = baseDrinkVariants.gallonItem
       switchedSkuManually = true
     } else {
+      const reqDessertStem = normReqDrink.replace(/(?:es|s)$/, '')
+      const menuCarriesReqDessert =
+        normReqDrink.length >= 3 &&
+        menu.some((m) => {
+          const mn = normalizeKoreText(m.name)
+          return mn === normReqDrink || (reqDessertStem.length >= 3 && mn.replace(/(?:es|s)$/, '') === reqDessertStem)
+        })
       if (
+        !menuCarriesReqDessert &&
         /\b(?:churros?|tres\s+leches|arroz\s+con\s+leche|rice\s+pudding|nieves?|(?<!\b(?:te|tea|cafe|coffee|agua|bebida)\s+)helados?|ice\s+cream|sopapillas?|brownies?|pastel(?:es)?\s+de\s+(?:cumpleanos|chocolate|vainilla|fresa|tres\s+leches)|birthday\s+cakes?|chocolate\s+cakes?|cupcakes?|donuts?|donas?|pan\s+dulce|conchas?|gelatina|jello|bunuelos?)\b/i.test(
           normReqDrink
         )

@@ -17,7 +17,14 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.36'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.37'
+
+export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
+
+export interface SessionNachosPlacement {
+  allOnSide: boolean
+  onSide: NachosTopping[]
+}
 
 export interface KoreOrderBrainSnapshot {
   order: KoreOrderState
@@ -26,6 +33,9 @@ export interface KoreOrderBrainSnapshot {
   pending: PendingClarification | null
   history: TranscriptEntry[]
   ackCounter: number
+  recentAcks?: string[]
+  recentTails?: string[]
+  lastSilentFillerHoldAtMs?: number
   sessionMeatTierByFamily: Array<['burrito' | 'quesadilla' | 'mulita', 'regular' | 'super']>
   askedDrinkPrompt: boolean
   askedDessertPrompt?: boolean
@@ -45,6 +55,10 @@ export interface KoreOrderBrainSnapshot {
   explicitLangLock?: boolean
   sessionErrorOrCorrectionCount?: number
   lastFailedTurnAtMs?: number
+  recentPresenceReassuranceAtMs?: number
+  queuedDrink?: { rawName: string; quantity: number } | null
+  sessionNachosPlacement?: SessionNachosPlacement | null
+  consecutiveNonLockedLangTurns?: number
   sessionStartedAt: string | null
 }
 

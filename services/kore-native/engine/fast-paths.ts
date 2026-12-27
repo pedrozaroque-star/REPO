@@ -31,6 +31,7 @@ import {
 } from '../../../lib/drive-thru-kore-order'
 import {
   ADDITIVE_QTY_CUE_RE,
+  ANY_DRINK_LINE_RE,
   CUSTOMER_QUESTION_RE,
   DONE_PHRASE_RE,
   EXTRA_DISH_ONLY_RE,
@@ -655,6 +656,23 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
                 return { reply }
               }
             }
+            // v1.6.37 (SH-7): si el turno previo agregó N piezas combinadas de esa familia (ej. 1x Taco Lengua + 1x Taco Cabeza = 2)
+            // y el cliente confirma "dos tacos", reafirmar en 0 ms sin abrir pending='meat' para otros 2 tacos.
+            const recentSameFamilyAll = ctx.order.lines.filter((l) => {
+              const isRecentLine = hasRecentTurnLines
+                ? ctx.lastTurnAddedLineIds.has(l.lineId)
+                : l.lineId === ctx.lastAddedLineId
+              return isRecentLine && (l.subOrder ?? 1) === (ctx.activeSubOrder ?? 1) && bareDish.re.test(l.name)
+            })
+            const recentCombinedQty = recentSameFamilyAll.reduce((s, l) => s + l.quantity, 0)
+            if (recentSameFamilyAll.length >= 2 && recentCombinedQty === qty) {
+              toolsExecuted.push(`reaffirm:multi_meat_same_qty(${qty}x ${bareDish.canonical})`)
+              const spoken = formatKoreSpokenOrderReadback(
+                { ...ctx.order, lines: recentSameFamilyAll },
+                { lang: ctx.lang, includeTotal: false }
+              ).itemsReadback
+              return { reply: `${ctx.ackForLines(recentSameFamilyAll, ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+            }
           }
           const rawDishName =
             hasSuperWord && bareDish.supportsSuper ? `Super ${bareDish.canonical}` : bareDish.canonical
@@ -779,6 +797,30 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       if (!sideMeatResidue) {
         const res = tryCommitFastItem('Side Order Carne', [], matchedMeats[0], customerText)
         if (res) return res
+      }
+    }
+
+    // 8) v1.6.37 (SH-9): Fast-Path data-driven 0 ms para SKUs autónomos dados de alta en Toast POS
+    // (ej. nuevos postres o artículos de tamaño único sin grupos requeridos ni contraparte Super).
+    if (matchedMeats.length === 0 && !hasSuperWord && !hasRegularWord) {
+      const cleanBody = body
+        .replace(/\b(?:un|una|unos|unas|el|la|los|las|a|an|some|de|of|por\s+favor|please)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (cleanBody.length >= 3) {
+        const cleanStem = cleanBody.replace(/(?:es|s)$/i, '')
+        const candidates = ctx.menu.filter((it) => {
+          if (ANY_DRINK_LINE_RE.test(it.name) || ctx.itemHasSuperCounterpart(it.name)) return false
+          if (it.modifierGroups.some((g) => g.required)) return false
+          const itNorm = normalizeKoreText(it.name)
+          if (!itNorm || /\(cortesia\)|separator|side\s+order/i.test(itNorm)) return false
+          const itStem = itNorm.replace(/(?:es|s)$/i, '')
+          return itNorm === cleanBody || (cleanStem.length >= 3 && itStem === cleanStem)
+        })
+        if (candidates.length === 1) {
+          const res = tryCommitFastItem(candidates[0].name, [], '', customerText)
+          if (res) return res
+        }
       }
     }
 

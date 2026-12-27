@@ -86,7 +86,7 @@ function makeAperiodicFryPcm24k(durationSec: number): Buffer {
 
 async function main(): Promise<void> {
   // 1. Versión 1.6.36 y frase oficial educada de acercarse a la pantalla
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.36')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:3[6-9]|[4-9]\d)$/)
   assert.equal(
     PULL_CLOSER_SCREEN_ES,
     '¿Podría acercarse un poco más a la pantalla, por favor? No logro escucharle bien.'
