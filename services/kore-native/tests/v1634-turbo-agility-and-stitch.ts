@@ -60,7 +60,7 @@ function phoneVaultHash(text: string, lang: 'es' | 'en', voice = 'Kore'): string
 
 async function main(): Promise<void> {
   // 1. Versión, velocidad y 8 nuevos clips pre-calentados
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.34')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:3[4-9]|[4-9]\d)$/)
   assert.equal(DEFAULT_KORE_SPEECH_RATE, 1.16)
   assert.ok(Object.keys(PREWARMED_CLIPS).length >= 116, `expected >=116 clips, got ${Object.keys(PREWARMED_CLIPS).length}`)
   for (const k of [

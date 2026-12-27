@@ -273,11 +273,13 @@ export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext
         ? {
             stage: 'pre_order',
             text: 'Tómese su tiempo. Take your time, whenever you are ready.',
+            clipKey: 'silence_nudge_bilingual',
             delayMs: SILENCE_NUDGE_MS,
           }
         : {
             stage: 'pre_order',
             text: '¿Todavía está ahí? Are you still there? Go ahead when ready.',
+            clipKey: 'silence_nudge_bilingual_final',
             delayMs: SILENCE_NUDGE_FINAL_MS,
           }
     }

@@ -160,6 +160,9 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   tail_more_order_en: 'Anything else for you?',
   ask_driver_platform_es: '¿Viene a recoger una orden de DoorDash, Uber Eats o Grubhub?',
   ask_driver_platform_en: 'Are you picking up a delivery order for DoorDash, Uber Eats, or Grubhub?',
+  // v1.6.35 — Avisos bilingües de paciencia (síntesis ES + pausa 260ms + EN calma a 1.00x sin acelerar a 1.16x)
+  silence_nudge_bilingual: 'Tómese su tiempo. Take your time, whenever you are ready.',
+  silence_nudge_bilingual_final: '¿Todavía está ahí? Are you still there? Go ahead when ready.',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -279,6 +282,8 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   tail_more_order_en: 'en',
   ask_driver_platform_es: 'es',
   ask_driver_platform_en: 'en',
+  silence_nudge_bilingual: 'es',
+  silence_nudge_bilingual_final: 'es',
 }
 
 const PREWARMED_KEY_BY_LOWER_TEXT = new Map<string, string>(
@@ -402,6 +407,45 @@ const VAULT_SUBDIR = 'vault'
 const DISK_CACHE_PREFIX = 'kore38b_'
 const POLITE_V2_DISK_PREFIX = 'kore38c_'
 const POLITE_V2_CLIP_KEYS = new Set(['ask_meat_es', 'ask_meat_en', 'ask_meat_and_tier_es', 'ask_meat_and_tier_en'])
+// v1.6.35: Prefijo kore38d_ invalida los viejos clips acelerados de paciencia en SSD/bóveda y fuerza ritmo calmo 1.00x
+const CALM_V3_DISK_PREFIX = 'kore38d_'
+const CALM_PACE_CLIP_KEYS = new Set([
+  'silence_nudge_bilingual',
+  'silence_nudge_bilingual_final',
+  'silence_nudge_es',
+  'silence_nudge_en',
+  'silence_nudge_final_es',
+  'silence_nudge_final_en',
+])
+const CALM_PACE_PHRASE_RE = /\b(?:t[oó]mese\s+su\s+tiempo|take\s+your\s+time|sin\s+prisa|no\s+rush)\b/i
+const BILINGUAL_SPLIT_PREWARM_PARTS: Record<string, { es: string; en: string; pauseMs: number }> = {
+  silence_nudge_bilingual: {
+    es: 'Tómese su tiempo.',
+    en: 'Take your time, whenever you are ready.',
+    pauseMs: 260,
+  },
+  silence_nudge_bilingual_final: {
+    es: '¿Todavía está ahí?',
+    en: 'Are you still there? Go ahead when ready.',
+    pauseMs: 260,
+  },
+}
+
+/**
+ * v1.6.35: Calcula la velocidad efectiva de reproducción para un turno o clip.
+ * Mantiene el speechRate ágil (1.16x) para la toma de órdenes, pero reproduce SIEMPRE a <= 1.00x natural
+ * los avisos de paciencia ("Tómese su tiempo", "Take your time", "Sin prisa", "No rush") para claridad total.
+ */
+export function getEffectivePlaybackRateForClip(
+  baseSpeechRate: number,
+  clipKey?: string,
+  text?: string
+): number {
+  const isCalm =
+    (clipKey ? CALM_PACE_CLIP_KEYS.has(clipKey) : false) ||
+    (text ? CALM_PACE_PHRASE_RE.test(text) : false)
+  return isCalm ? Math.min(1.0, baseSpeechRate) : baseSpeechRate
+}
 const LEGACY_KORE38_DISK_PREFIX = 'kore38_'
 const DYNAMIC_DISK_PREFIX = 'kore38b_dyn_'
 const STORAGE_BUCKET = 'order-ready-tts'
@@ -917,6 +961,12 @@ function getDriveThruStylePrompt(lang: KoreLang): string {
     : 'read the exact provided English text verbatim word for word without translating to Spanish, paraphrasing, or adding extra words; warm, calm, clear, smiling American English female voice speaking at a comfortable, natural pace, crisp diction without long pauses or loud inhales, pronouncing Gavilan cleanly as Gah-vee-lahn, polite and welcoming, never harsh, never exaggerated and never shouting'
 }
 
+function getCalmDriveThruStylePrompt(lang: KoreLang): string {
+  return lang === 'es'
+    ? 'read the exact provided Spanish text verbatim word for word without translating or adding extra words; warm, calm, friendly Mexican Spanish female voice speaking at a relaxed, unhurried, natural conversational pace with clear pronunciation, polite and welcoming, never rushed and never shouting'
+    : 'read the exact provided English text verbatim word for word without translating or adding extra words; warm, calm, friendly American English female voice speaking at a relaxed, unhurried, natural conversational pace with clear pronunciation, polite and welcoming, never rushed and never shouting'
+}
+
 export function inferSpokenLang(text: string, hint?: KoreLang): KoreLang {
   if (hint === 'es' || hint === 'en') return hint
   if (/[¿¡áéíóúñü]/i.test(text)) return 'es'
@@ -1051,7 +1101,11 @@ export class KoreVoiceSynth {
   }
 
   private diskClipPath(key: string): string {
-    const prefix = POLITE_V2_CLIP_KEYS.has(key) ? POLITE_V2_DISK_PREFIX : DISK_CACHE_PREFIX
+    const prefix = CALM_PACE_CLIP_KEYS.has(key)
+      ? CALM_V3_DISK_PREFIX
+      : POLITE_V2_CLIP_KEYS.has(key)
+        ? POLITE_V2_DISK_PREFIX
+        : DISK_CACHE_PREFIX
     return path.join(this.opts.cacheDir, `${prefix}${key}.pcm24k`)
   }
 
@@ -1235,7 +1289,12 @@ export class KoreVoiceSynth {
           continue
         }
       }
-      if (key !== 'silence_nudge_es' && !POLITE_V2_CLIP_KEYS.has(key)) {
+      if (CALM_PACE_CLIP_KEYS.has(key)) {
+        // v1.6.35: jamás cargar versiones viejas aceleradas desde kore38_/vault/ para avisos de paciencia;
+        // prewarmMissingClips los genera limpios bajo kore38d_ con ritmo calmo y división ES/EN nativa.
+        continue
+      }
+      if (!POLITE_V2_CLIP_KEYS.has(key)) {
         const legacyP = this.legacyKore38DiskClipPath(key)
         if (fs.existsSync(legacyP)) {
           const buf = fs.readFileSync(legacyP)
@@ -1303,7 +1362,7 @@ export class KoreVoiceSynth {
       // noop
     }
 
-    const missingKeys = Object.keys(PREWARMED_CLIPS).filter((k) => !this.ramClips.has(k))
+    const missingKeys = Object.keys(PREWARMED_CLIPS).filter((k) => !this.ramClips.has(k) && !CALM_PACE_CLIP_KEYS.has(k))
     if (missingKeys.length > 0 && (this.opts.supabaseClient || (this.opts.supabaseUrl && this.opts.supabaseServiceKey))) {
       await this.hydrateMissingClipsFromStorage(missingKeys)
     }
@@ -1362,14 +1421,47 @@ export class KoreVoiceSynth {
     for (const [key, text] of Object.entries(PREWARMED_CLIPS)) {
       if (this.ramClips.has(key)) continue
       const lang: KoreLang = PREWARMED_CLIP_LANG[key] || 'es'
+      const isCalmClip = CALM_PACE_CLIP_KEYS.has(key)
       try {
-        const { pcm, completedNormally } = await this.synthesizeToBuffer(text, lang)
+        const bilingualSpec = BILINGUAL_SPLIT_PREWARM_PARTS[key]
+        if (bilingualSpec) {
+          const esRes = await this.synthesizeToBuffer(bilingualSpec.es, 'es', true)
+          const enRes = await this.synthesizeToBuffer(bilingualSpec.en, 'en', true)
+          const esTrim = trimTrailingSilencePcm24k(esRes.pcm)
+          const enTrim = trimTrailingSilencePcm24k(enRes.pcm)
+          const pitchEs = isVerifiedFemalePitch(esTrim, 24000, false)
+          const pitchEn = isVerifiedFemalePitch(enTrim, 24000, false)
+          // Compuerta anti-prisa: parte ES >= 0.80 s (38,400 B) y parte EN >= 1.00 s (48,000 B)
+          if (
+            esRes.completedNormally &&
+            enRes.completedNormally &&
+            esTrim.length >= 38_400 &&
+            enTrim.length >= 48_000 &&
+            pitchEs.ok &&
+            pitchEn.ok
+          ) {
+            const pauseBuf = Buffer.alloc(Math.round(24000 * (bilingualSpec.pauseMs / 1000)) * 2)
+            const combined = Buffer.concat([esTrim, pauseBuf, enTrim])
+            writeFileAtomic(this.diskClipPath(key), combined)
+            this.ramClips.set(key, combined)
+            this.opts.onLog?.(
+              `${this.laneTag} Cached calm bilingual Kore 3.8 clip '${key}' (ES=${(esTrim.length / 48000).toFixed(2)}s F0=${pitchEs.analysis.medianHz}Hz + ${bilingualSpec.pauseMs}ms + EN=${(enTrim.length / 48000).toFixed(2)}s F0=${pitchEn.analysis.medianHz}Hz = ${(combined.length / 48000).toFixed(2)}s @1.00x)`
+            )
+          } else {
+            this.opts.onLog?.(
+              `${this.laneTag} Prewarm bilingual '${key}' rejected (esBytes=${esTrim.length} pitchEs=${pitchEs.ok} enBytes=${enTrim.length} pitchEn=${pitchEn.ok})`
+            )
+          }
+          continue
+        }
+
+        const { pcm, completedNormally } = await this.synthesizeToBuffer(text, lang, isCalmClip)
         const pitch = isVerifiedFemalePitch(pcm, 24000, false)
         if (completedNormally && pcm.length >= MIN_VALID_CLIP_BYTES && pitch.ok) {
           writeFileAtomic(this.diskClipPath(key), pcm)
           this.ramClips.set(key, pcm)
           this.opts.onLog?.(
-            `${this.laneTag} Cached Kore 3.8 clip '${key}' (${(pcm.length / 48000).toFixed(2)}s, F0=${pitch.analysis.medianHz}Hz)`
+            `${this.laneTag} Cached${isCalmClip ? ' calm' : ''} Kore 3.8 clip '${key}' (${(pcm.length / 48000).toFixed(2)}s, F0=${pitch.analysis.medianHz}Hz)`
           )
         } else {
           this.opts.onLog?.(
@@ -1585,14 +1677,15 @@ export class KoreVoiceSynth {
    * v1.6.34: Caché O(1) en RAM (WeakMap) del PCM ya procesado con trimTrailingSilencePcm24k + timeStretchWsolaPcm24k
    * para el speechRate actual. Elimina los 180-229 ms de CPU síncrona en cada hit de ram_cache/ssd_vault.
    */
-  private getStretchedPcm24k(rawBuf: Buffer): Buffer {
+  private getStretchedPcm24k(rawBuf: Buffer, rateOverride?: number): Buffer {
+    const targetRate = rateOverride ?? this.speechRate
     const cached = this.stretchedClipCache.get(rawBuf)
-    if (cached && cached.rate === this.speechRate) {
+    if (cached && cached.rate === targetRate) {
       return cached.buf
     }
     const trimmed = trimTrailingSilencePcm24k(rawBuf)
-    const stretched = timeStretchWsolaPcm24k(trimmed, this.speechRate, 24000)
-    this.stretchedClipCache.set(rawBuf, { rate: this.speechRate, buf: stretched })
+    const stretched = Math.abs(targetRate - 1.0) < 0.01 ? trimmed : timeStretchWsolaPcm24k(trimmed, targetRate, 24000)
+    this.stretchedClipCache.set(rawBuf, { rate: targetRate, buf: stretched })
     return stretched
   }
 
@@ -1656,9 +1749,10 @@ export class KoreVoiceSynth {
     myToken: number,
     utteranceId: string,
     t0: number,
-    modelUsed: 'ram_cache' | 'ssd_vault' = 'ram_cache'
+    modelUsed: 'ram_cache' | 'ssd_vault' = 'ram_cache',
+    rateOverride?: number
   ): SpeakResult {
-    const buf = this.getStretchedPcm24k(rawBuf)
+    const buf = this.getStretchedPcm24k(rawBuf, rateOverride)
     const { emitted, cancelled } = this.emitStretchedPcmChunks(lane, buf, myToken)
     if (cancelled) {
       return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: emitted, modelUsed }
@@ -1707,8 +1801,10 @@ export class KoreVoiceSynth {
 
     // Ruta 1 (0–2 ms): Clip pre-calentado oficial en RAM (por clipKey explícito o coincidencia exacta de texto!)
     const exactPrewarmKey = opts?.clipKey || PREWARMED_KEY_BY_LOWER_TEXT.get(cleanText.toLowerCase())
+    const effectiveRate = getEffectivePlaybackRateForClip(this.speechRate, exactPrewarmKey, cleanText)
+    const isCalmTurn = effectiveRate < this.speechRate || CALM_PACE_PHRASE_RE.test(cleanText)
     if (exactPrewarmKey && this.ramClips.has(exactPrewarmKey)) {
-      return this.emitBufferedPcm(lane, this.ramClips.get(exactPrewarmKey)!, myToken, utteranceId, t0)
+      return this.emitBufferedPcm(lane, this.ramClips.get(exactPrewarmKey)!, myToken, utteranceId, t0, 'ram_cache', effectiveRate)
     }
 
     const lang = inferSpokenLang(cleanText, opts?.lang)
@@ -1716,7 +1812,7 @@ export class KoreVoiceSynth {
     // Ruta 2a/2b (0–3 ms RAM / SSD NVMe local — CERO viaje a la nube!): coincidencia exacta completa
     const exactHit = this.lookupDynamicOrVaultClip(cleanText, lang)
     if (exactHit) {
-      return this.emitBufferedPcm(lane, exactHit.pcm, myToken, utteranceId, t0, exactHit.source)
+      return this.emitBufferedPcm(lane, exactHit.pcm, myToken, utteranceId, t0, exactHit.source, effectiveRate)
     }
 
     // Ruta 2c (v1.6.34 — < 5 ms ram_stitch local): ensambla head (RAM/SSD) + 110 ms silencio + tail pre-calentado RAM
@@ -1778,6 +1874,8 @@ export class KoreVoiceSynth {
         myToken,
         t0,
         deadlineMs,
+        rateOverride: effectiveRate,
+        calmPace: isCalmTurn,
       })
 
       if (this.activeCancelToken !== myToken) {
@@ -1862,6 +1960,8 @@ export class KoreVoiceSynth {
     myToken: number
     t0: number
     deadlineMs: number
+    rateOverride?: number
+    calmPace?: boolean
   }): Promise<{
     emittedAudio: boolean
     ttfaMs: number
@@ -1869,7 +1969,7 @@ export class KoreVoiceSynth {
     fullPcm: Buffer
     failReason?: string
   }> {
-    const { lane, model, apiKey, text, lang, myToken, t0, deadlineMs } = params
+    const { lane, model, apiKey, text, lang, myToken, t0, deadlineMs, rateOverride, calmPace } = params
     const isLite = model.includes('lite')
     const ctrl = new AbortController()
     this.activeAbortCtrl = ctrl
@@ -1918,7 +2018,7 @@ export class KoreVoiceSynth {
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
     try {
-      const stylePrompt = getDriveThruStylePrompt(lang)
+      const stylePrompt = calmPace ? getCalmDriveThruStylePrompt(lang) : getDriveThruStylePrompt(lang)
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
         {
@@ -1964,7 +2064,7 @@ export class KoreVoiceSynth {
       let pendingChunks: Buffer[] = []
       let pendingBytes = 0
       const requiredPreVerify = isLite ? PRE_VERIFY_LITE_BYTES : PRE_VERIFY_FLASH_BYTES
-      const streamWsola = new StreamingWsolaPcm24k(this.speechRate, 24000)
+      const streamWsola = new StreamingWsolaPcm24k(rateOverride ?? this.speechRate, 24000)
 
       const emitChunk = (buf: Buffer) => {
         if (buf.length === 0 || this.activeCancelToken !== myToken) return
@@ -2165,11 +2265,15 @@ export class KoreVoiceSynth {
   }
 
   /** Pre-sintetiza un clip completo en memoria usando exclusivamente `gemini-3.8-flash-tts` verbatim. */
-  private async synthesizeToBuffer(text: string, lang: KoreLang): Promise<{ pcm: Buffer; completedNormally: boolean }> {
+  private async synthesizeToBuffer(
+    text: string,
+    lang: KoreLang,
+    calmPace = false
+  ): Promise<{ pcm: Buffer; completedNormally: boolean }> {
     const apiKey = this.keyPool[0]
     if (!apiKey) return { pcm: Buffer.alloc(0), completedNormally: false }
 
-    const stylePrompt = getDriveThruStylePrompt(lang)
+    const stylePrompt = calmPace ? getCalmDriveThruStylePrompt(lang) : getDriveThruStylePrompt(lang)
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${TTS_PRIMARY_MODEL}:generateContent`,
       {
