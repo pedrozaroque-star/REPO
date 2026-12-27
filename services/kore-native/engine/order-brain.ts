@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.26` (2026-12-26): colapso de tartamudeos (`"dos órdenes de dos órdenes de dos platos"` `#060b3d5f`, `"Can I Can I"` `#05286c8b`), guardia `"en ese plato"`/`"on that plate"` contra `add_item` fantasma (`#060b3d5f`), no auto-agregar `1x Regular` cuando reformulan la misma carne/familia en `pending='tier'` (`#05286c8b`), `guacamole_added` en `ANTI_LIE` (`#05286c8b`), limpieza genérica `ni <ingrediente>` (`#060b3d5f`) y cierres repetidos (`"Es todo. Es todo."` `#4e6abf23`).
  * - `v1.6.25` (2026-12-26): regla directa Carlos (tacos `1..15` + `0..2` bebidas individuales saltan readback), fix `ANTI_LIE` cuando termina en `?` + traits `cilantro_y_cebolla`/`super_burrito` (`#032beb6c`, `#02dc0240`), corte de bucle `pending='tier'` (`tierAskCount >= 2` -> Regular, `#362ef317`) + preservación `Half <Meat>` en burrito mixto (`#032beb6c`), muletilla inicial en `BARE_NO_DRINK_REPLY_RE` (`"Ah, no."` `#02dc0240`), fast-path `AI_IDENTITY_QUESTION_RE` (`#f6ead452`), limpieza `con ni salsa` (`#b42c46ce`), bloqueo de reversión `confirmed -> abandoned` por comentario AI (`#e05d70bf`), `micro_ack` RAM `900 ms` y script solo-lectura `reconcile-kore-toast.ts`.
  * - `v1.6.24` (2026-12-26): humanización conversacional (`24.1–24.5`): historial anti-repetición de últimos 3 `acks`/`tails` (elimina monotonía `Muy bien`/`¿Algo más?`), eco acumulado (`"ya van 6 en total"`), concordancia estricta género/número (`formatRegularOrSuperQuestion`/`formatDrinkSizeQuestion` — `#397a07a4`), strip de pre-anuncio `"mediana. ¿Mediana o grande?"` (`#bf8dae35`), `Opción A` inteligente (sin freno en carritos `1` ítem `<$12` y consistente en `confirm_order` del LLM), `canUseFastSendoff` estricto (`<=2 líneas / <=5 piezas / <$25`), idioma `sticky` reforzado, sanitizador de fugas ES/EN pre-TTS y silencio respirable `4s` en `OPEN_FILLER_STARTER_RE` (`S07`).
  * - `v1.6.23` (2026-12-26): integridad post-auditoría 3 días + 47 autos `v1.6.22` (`B1` tacos carne+queso, `B2` `Meat Only` simétrico + `"no arroz, no frijol"`, `B3` guardia universal `anti-lie` por diff real, `B4` cantidades reales/trailing close/`cilantro` en extras, `B5` `driver_pickup` multi-orden + nombres compuestos, `B6` `DONE_PHRASE_RE` + `"No. Thank you."` + compuerta `"flan"` + polaridad opuesta + bloqueo `autoConf` tras error, `B7` anti-eco saludo + `"live person"` handoff + anti-alucinación de clima + bloqueo `clarify:meat` tras extra).
@@ -2808,13 +2809,22 @@ export class KoreOrderBrain {
         EXTRA_DISH_ONLY_RE.test(customerText) &&
         (!mentionsSamePendingFamily || mentionsDifferentMeat || explicitNewItemCue)
       const hasAdditiveConnector = /\b(?:y|and|also|tambi[eé]n|adem[aá]s|plus)\b/i.test(norm)
+      // v1.6.26 (#05286c8b): si reformula la misma familia/carne con nueva cantidad o modificadores ("Can I get two steak burritos with just meat and guacamole?"),
+      // liberar pending sin auto-agregar el 1x Regular viejo para evitar duplicar (1 regular + N super).
+      const hasExplicitAnotherCue = /\b(?:otro|otra|another|also|tambi[eé]n|adem[aá]s)\b/i.test(norm)
+      const isSameDishTierReformulation =
+        mentionsSamePendingFamily &&
+        !mentionsDifferentMeat &&
+        !hasExplicitAnotherCue &&
+        /\b(?:dos|tres|cuatro|cinco|two|three|four|five|[2-9]|meat\s+only|just\s+meat|pura\s+carne|sin\s+\w+|no\s+\w+|with\s+\w+|con\s+\w+)\b/i.test(norm)
       const isPendingDishCorrection =
-        switchedToNewItem &&
-        !mentionsSamePendingFamily &&
-        !explicitNewItemCue &&
-        !hasAdditiveConnector &&
-        !ANY_DRINK_LINE_RE.test(norm) &&
-        (pendingMeats.length === 0 || turnMeats.length === 0 || turnMeats.some((m) => pendingMeats.includes(m)))
+        isSameDishTierReformulation ||
+        (switchedToNewItem &&
+          !mentionsSamePendingFamily &&
+          !explicitNewItemCue &&
+          !hasAdditiveConnector &&
+          !ANY_DRINK_LINE_RE.test(norm) &&
+          (pendingMeats.length === 0 || turnMeats.length === 0 || turnMeats.some((m) => pendingMeats.includes(m))))
       const pendingTierAskCount = this.pending.tierAskCount ?? 1
       const isMixedTwoMeatSingleBurrito =
         /burrito/i.test(this.pending.rawDishName) &&
@@ -4709,6 +4719,25 @@ export class KoreOrderBrain {
         toolsExecuted.push(`update_item:rescued_target_line(${targetLine.lineId})`)
       }
 
+      // v1.6.26 (#060b3d5f): "en ese plato no..." / "en el segundo plato" / "on that plate" jamás puede agregar un plato nuevo.
+      if (
+        toolName === 'add_item' &&
+        this.order.lines.length > 0 &&
+        /\b(?:en\s+es[ea]\s+(?:platillo|plato|burrito|taco|torta|sope|quesadilla|mulita)|en\s+el\s+(?:primer|segundo|tercer)\s+(?:platillo|plato|burrito|taco|torta|sope|quesadilla|mulita)|on\s+that\s+(?:plate|one|burrito|taco|torta|sope|quesadilla|mulita)|on\s+the\s+(?:first|second|third)\s+(?:plate|one|burrito|taco|torta|sope|quesadilla|mulita))\b/i.test(customerText) &&
+        !/\b(?:otro|otra|another|agrega|agregar|add|also|tambi[eé]n|plus|adem[aá]s)\b/i.test(customerText)
+      ) {
+        toolsExecuted.push('add_item:blocked_existing_item_ref')
+        hadToolFailure = true
+        hadNonClarifyFailure = true
+        if (!guardOverrideReply) {
+          guardOverrideReply =
+            this.lang === 'en'
+              ? "Sorry, I didn't catch what change you wanted on that item — could you repeat it please?"
+              : 'Disculpe, no alcancé a escuchar qué cambio desea en ese plato — ¿me lo repite por favor?'
+        }
+        continue
+      }
+
       // Frenar confirm_order si una acción anterior de este mismo turno falló o disparó una guardia
       if (toolName === 'confirm_order' && (hadToolFailure || guardOverrideReply)) {
         toolsExecuted.push('confirm_order:blocked_by_prior_error')
@@ -6168,6 +6197,7 @@ export class KoreOrderBrain {
         { label: 'no_cilantro', claimRe: /\b(?:no|sin|without)\s+cilantro\b/i, stateRe: /\bno\s+cilantro\b|\bsin\s+cilantro\b/i },
         { label: 'no_onion', claimRe: /\b(?:no|sin|without)\s+(?:onions?|cebollas?)\b/i, stateRe: /\bno\s+(?:onions?|cebolla)\b|\bsin\s+cebolla\b/i },
         { label: 'no_guac', claimRe: /\b(?:no|sin|without)\s+(?:guacamole|guac|aguacate)\b/i, stateRe: /\bno\s+(?:guacamole|guac)\b|\bsin\s+(?:guacamole|aguacate)\b/i },
+        { label: 'guacamole_added', claimRe: /\b(?:guacamole|guac|aguacate)\b[^.?!]{0,20}\b(?:added|agregad[oa]|on\s+both|en\s+ambos)\b|\b(?:added|agregu[eé]|anot[eé])\b[^.?!]{0,25}\b(?:guacamole|guac|aguacate)\b/i, stateRe: /\b(?:guacamole|guac|aguacate)\b/i, excludeRe: /\b(?:no|sin|without)\s+(?:guacamole|guac|aguacate)\b/i },
         { label: 'light_cream', claimRe: /\b(?:poca\s+crema|light\s+(?:sour\s*)?cream)\b/i, stateRe: /\b(?:poca\s+crema|light\s+(?:sour\s*)?cream)\b/i },
         { label: 'well_done_crispy', claimRe: /\b(?:bien\s+doradit[oa]|extra\s+crispy|sin\s+grasa|no\s+grease)\b/i, stateRe: /\b(?:dorad[oa]|crispy|well\s*done|sin\s+grasa|no\s+grease)\b/i },
         { label: 'diet_drink', claimRe: /\b(?:diet\s+coke|coca\s+de\s+dieta|dieta)\b/i, stateRe: /\bdiet\b|\bdieta\b/i },

@@ -124,17 +124,36 @@ export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): strin
         /((?:un[ao]?|dos|tres|cuatro|\d+)\s+(?:aguas?\s+de\s+)?(?:horchata|jamaica|tamarindo|pi[ñn]a|coca|sprite|fanta|limonada)s?)\s+median[ao]s?([.!,]\s*¿?\s*mediana\s+o\s+grande)/gi,
         '$1$2'
       )
-      // v1.6.25 (#b42c46ce): limpiar "con ni salsa sin cebolla ni cilantro" -> "sin salsa, sin cebolla ni cilantro"
-      .replace(/\bcon\s+ni\s+salsa(?=\s+sin\b)/gi, 'sin salsa,')
-      .replace(/\bcon\s+ni\s+salsa\b/gi, 'sin salsa')
-      .replace(/\(\s*ni\s+salsa\s*\)/gi, '(sin salsa)')
+      // v1.6.25/v1.6.26 (#b42c46ce, #84b76826, #060b3d5f): limpieza genérica de "con ni <ingrediente>", "con X y ni X" y "y ni X sin Y ni X"
+      .replace(
+        /\bcon\s+(salsa|crema|tomate|jitomate|cebolla|cilantro|queso|lechuga|mayonesa|guacamole|frijol(?:es)?|arroz|chile|jalape[ñn]o)\s+y\s+ni\s+\1(?=\s+sin\b)/gi,
+        'sin $1,'
+      )
+      .replace(
+        /\bcon\s+(salsa|crema|tomate|jitomate|cebolla|cilantro|queso|lechuga|mayonesa|guacamole|frijol(?:es)?|arroz|chile|jalape[ñn]o)\s+y\s+ni\s+\1\b/gi,
+        'sin $1'
+      )
+      .replace(
+        /\bcon\s+ni\s+(salsa|crema|tomate|jitomate|cebolla|cilantro|queso|lechuga|mayonesa|guacamole|frijol(?:es)?|arroz|chile|jalape[ñn]o)(?=\s+sin\b)/gi,
+        'sin $1,'
+      )
+      .replace(
+        /\bcon\s+ni\s+(salsa|crema|tomate|jitomate|cebolla|cilantro|queso|lechuga|mayonesa|guacamole|frijol(?:es)?|arroz|chile|jalape[ñn]o)\b/gi,
+        'sin $1'
+      )
+      .replace(
+        /\s+y\s+ni\s+(salsa|crema|tomate|jitomate|cebolla|cilantro|queso|lechuga|mayonesa|guacamole|frijol(?:es)?|arroz|chile|jalape[ñn]o)(?=\s+sin\b[^.!?,]*\bni\s+\1\b)/gi,
+        ''
+      )
+      .replace(
+        /\s+y\s+ni\s+(salsa|crema|tomate|jitomate|cebolla|cilantro|queso|lechuga|mayonesa|guacamole|frijol(?:es)?|arroz|chile|jalape[ñn]o)(?=\s+sin\b)/gi,
+        ' sin $1,'
+      )
+      .replace(
+        /\(\s*ni\s+(salsa|crema|tomate|jitomate|cebolla|cilantro|queso|lechuga|mayonesa|guacamole|frijol(?:es)?|arroz|chile|jalape[ñn]o)\s*\)/gi,
+        '(sin $1)'
+      )
       .replace(/\by\s+ni\s+salsa\b/gi, 'ni salsa')
-      // v1.6.25 (#84b76826): limpiar "con crema y ni crema sin queso" -> "sin crema, sin queso"
-      .replace(/\bcon\s+crema\s+y\s+ni\s+crema(?=\s+sin\b)/gi, 'sin crema,')
-      .replace(/\bcon\s+crema\s+y\s+ni\s+crema\b/gi, 'sin crema')
-      .replace(/\bcon\s+ni\s+crema(?=\s+sin\b)/gi, 'sin crema,')
-      .replace(/\bcon\s+ni\s+crema\b/gi, 'sin crema')
-      .replace(/\(\s*ni\s+crema\s*\)/gi, '(sin crema)')
   } else {
     out = out
       .replace(/\bwithout\s+onion\s+or\s+tomate\b/gi, 'without onion or tomato')

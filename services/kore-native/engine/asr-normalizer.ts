@@ -21,7 +21,7 @@ import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
 import type { KoreLang } from './types'
 
 export const DONE_PHRASE_RE =
-  /^(?:(?:y|and|so|si|sí|no|oh|ah|eh|mm|bueno|okay|ok|okey|yeah|yep|nope|uh)\s*,?\s*)*(?:ya\s+es\s+todo|ya\s+est[aá]\s+todo|es\s+todo|eso\s+es\s+todo|es\s+solamente|ser[ií]a\s+todo|ser[aá]\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|(?:ya\s+)?solo\s+eso(?:\s*,?\s*est[aá]\s+bien)?|solamente(?:\s*,?\s*(?:eso\s+)?est[aá]\s+bien|\s+eso)?|nada\s+m[aá]s|(?:ya\s*,?\s*)?no\s+m[aá]s|nom[aá]s|es\s+completo|that'?s\s+(?:it|all|everything)|that\s+is\s+(?:it|all|everything)|it'?s\s+all|that(?:'ll|\s+will|\s+would|\s+should|'?s\s+going\s+to|\s+is\s+going\s+to)\s+be\s+(?:it|all|everything)|that(?:'ll|\s+will)\s+do|we'?re\s+good|i'?m\s+good|all\s+good|as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+est[aá]\s+bien|todo\s+es\s+todo|nothing\s+else|all\s+set)(?:\s*,?\s*(?:se[ñn]orita|se[ñn]or|amigo|amiga|joven|mami|la\s+jefa|jefa|jefe|miss|ma'?am|gracias|muchas\s+gracias|por\s+favor|please|thank\s+you|thanks|¿?cu[aá]nto\s+(?:es|ser[ií]a|va\s+a\s+(?:ser|salir)|me\s+sale|me\s+cuesta|cuesta|viene\s+siendo)(?:\s+(?:mi|el)\s+total)?|¿?cu[aá]l\s+es\s+el\s+total|what'?s\s+my\s+total|how\s+much(?:\s+(?:is|will|would)\s+(?:it|that|my\s+order|everything)(?:\s+be)?)?))*[.!?]*$/i
+  /^(?:(?:y|and|so|si|sí|no|oh|ah|eh|mm|bueno|okay|ok|okey|yeah|yep|nope|uh)\s*,?\s*)*(?:ya\s+es\s+todo|ya\s+est[aá]\s+todo|es\s+todo|eso\s+es\s+todo|es\s+solamente|ser[ií]a\s+todo|ser[aá]\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|(?:ya\s+)?solo\s+eso(?:\s*,?\s*est[aá]\s+bien)?|solamente(?:\s*,?\s*(?:eso\s+)?est[aá]\s+bien|\s+eso)?|nada\s+m[aá]s|(?:ya\s*,?\s*)?no\s+m[aá]s|nom[aá]s|es\s+completo|that'?s\s+(?:it|all|everything)|that\s+is\s+(?:it|all|everything)|it'?s\s+all|that(?:'ll|\s+will|\s+would|\s+should|'?s\s+going\s+to|\s+is\s+going\s+to)\s+be\s+(?:it|all|everything)|that(?:'ll|\s+will)\s+do|we'?re\s+good|i'?m\s+good|all\s+good|as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+est[aá]\s+bien|todo\s+es\s+todo|nothing\s+else|all\s+set)(?:[\s.,!]*(?:se[ñn]orita|se[ñn]or|amigo|amiga|joven|mami|la\s+jefa|jefa|jefe|miss|ma'?am|gracias|muchas\s+gracias|por\s+favor|please|thank\s+you|thanks|ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|nada\s+m[aá]s|that'?s\s+(?:it|all)|nothing\s+else|¿?cu[aá]nto\s+(?:es|ser[ií]a|va\s+a\s+(?:ser|salir)|me\s+sale|me\s+cuesta|cuesta|viene\s+siendo)(?:\s+(?:mi|el)\s+total)?|¿?cu[aá]l\s+es\s+el\s+total|what'?s\s+my\s+total|how\s+much(?:\s+(?:is|will|would)\s+(?:it|that|my\s+order|everything)(?:\s+be)?)?))*[.!?]*$/i
 
 /**
  * Fix Orden #883 (v1.5.5): Muletillas puras de pausa/pensamiento ("Oh", "Ah", "Eh", "Uh", "Um", "Hmm", "Mmm", "Este", "Pues", "A ver").
@@ -251,8 +251,18 @@ export const REPEAT_NOISE_REPLY_EN = 'Sorry, I missed that with the outside nois
 export function normalizeAsrOrderPhrases(raw: string): string {
   return String(raw || '')
     .replace(/^[.,!?;:…\-—~*\s]+/, '')
+    // v1.6.26 (#060b3d5f, #05286c8b): colapsar tartamudeos ("dos órdenes de dos órdenes de dos platos", "Can I Can I", "otro otro")
     .replace(
-      /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|quince|veinte|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\s+\1\b/gi,
+      /\b((?:un[ao]?|dos|tres|cuatro|cinco|\d+)\s+[oó]rdenes\s+de)(?:\s+\1)+\b/gi,
+      '$1'
+    )
+    .replace(
+      /\b(un[ao]?|dos|tres|cuatro|cinco|\d+)\s+[oó]rdenes\s+de\s+\1\s+(platos?|burritos?|tacos?|tortas?|quesadillas?|mulitas?|sopes?|tamales?|plates?|orders?)\b/gi,
+      '$1 $2'
+    )
+    .replace(/\b(can\s+i|could\s+i|i\s+want|me\s+da|quiero|otro|otra)(?:\s+\1)+\b/gi, '$1')
+    .replace(
+      /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|quince|veinte|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)(?:\s+\1)+\b/gi,
       '$1'
     )
     .replace(/\b(de\s+(?:carne\s+)?)asado\b/gi, '$1asada')
