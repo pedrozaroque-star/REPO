@@ -1235,7 +1235,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.reverifyInFlight = true
     const t0 = Date.now()
     const ac = new AbortController()
-    const timer = setTimeout(() => ac.abort(), 1_800)
+    const timer = setTimeout(() => ac.abort(), 2_400)
     try {
       const samples = pcm16.length >> 1
       let clipPeak = 0
@@ -1245,7 +1245,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
       let normPcm = pcm16
       if (clipPeak > 400 && clipPeak < 24_000) {
-        const flatGain = Math.min(3.5, 26_000 / clipPeak)
+        const flatGain = Math.min(3.0, 22_000 / clipPeak)
         if (flatGain > 1.12) {
           normPcm = Buffer.allocUnsafe(pcm16.length)
           for (let i = 0; i < samples; i++) {

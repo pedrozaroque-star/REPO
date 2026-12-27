@@ -165,7 +165,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
       return {
         stateLabel: 'close_condiments',
         promptHint:
-          'The customer was just asked: "It already comes with condiments — need anything extra?" Valid short answers are often: "no", "no, thank you", "nope", "nothing else", "that\'s it", "all set", "no, I\'m all set", "order is all set", "es todo", "no, está bien", "está bien", "gracias", "no gracias", "yes", "sí", "limes", "lemons", "more limes", "limones", "salsa verde", "salsa roja", "frijoles", "cebolla asada", "jalapeños", "cebolla y cilantro". Do NOT confuse "limes"/"lemons" with "limits"/"lines", and do NOT confuse "no" or "all set" with unrelated nouns like "banana", "pizza", or "quarters". Return exact spoken words; otherwise [OTHER].',
+          'The customer was just asked: "It already comes with condiments — need anything extra?" Valid short answers are often: "no", "no, thank you", "nope", "nothing else", "that\'s it", "all set", "no, I\'m all set", "order is all set", "es todo", "no, está bien", "está bien", "gracias", "no gracias", "yes", "sí", "beans", "side of beans", "free beans", "frijoles", "limes", "lemons", "more limes", "limones", "salsa verde", "salsa roja", "green salsa", "red salsa", "grilled onions", "cebolla asada", "jalapeños", "pickled jalapeños", "onions and cilantro", "cebolla y cilantro", "sour cream", "guacamole", "cheese". Do NOT confuse "beans" with "pizza" or "peas", do NOT confuse "limes"/"lemons" with "limits"/"lines", and do NOT confuse "no" or "all set" with unrelated nouns like "banana" or "quarters". Return exact spoken words; otherwise [OTHER].',
         matchesChoice: (n) => CLOSE_EXTRA_OK_RE.test(n),
       }
     default:

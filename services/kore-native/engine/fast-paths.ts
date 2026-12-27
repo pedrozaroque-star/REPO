@@ -249,7 +249,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       .replace(/\b(?:tambien|also)\b/gi, ' ')
       .replace(/\s{2,}/g, ' ')
       .trim()
-      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|i(?:'d|'ll)\s+(?:like|have|take)|i\s+want|let\s+me\s+(?:get|have|do)|(?:can|could)\s+i\s+do|i(?:'d|'ll)\s+(?:do|get)|i\s+need|i\s+would\s+like|give\s+me)\s+)+/i, '')
+      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|(?:no\s*,?\s*)?can\s+it\s+be|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|(?:i\s+)?might\s+(?:get|have|do)|i(?:'d|'ll)\s+(?:like|have|take)|i\s+want|let\s+me\s+(?:get|have|do)|(?:can|could)\s+i\s+do|i(?:'d|'ll)\s+(?:do|get)|i\s+need|i\s+would\s+like|give\s+me)\s+)+/i, '')
       .replace(/^(?:otros?|otras?)\s+(?=\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)/i, '')
       .replace(/\b(?:por\s+favor|please|gracias|thanks|thank\s+you)\b/gi, '')
       .replace(/\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less|sin|no|without|cero|zero|nada\s+de|extra|mucho|mas|more|aparte|on\s+the\s+side|al\s+lado)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
@@ -424,13 +424,13 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       return { reply: prefixSpoken(spoken, addedLine) }
     }
 
-    // 1) Champurrado sencillo (tamaño único — absorbe "champurrado mediano/grande" 58x reales sin error!)
+    // 1) Champurrado sencillo (tamaño único — absorbe "champurrado mediano/grande/larger" sin error ni duplicado! Fix v1.6.33 c1bdede5)
     if (
-      /^(?:(?:mediano|mediana|medium|med|grande|large|lg|chico|chica|small|regular|normal)\s+)?champurrados?(?:\s+(?:mediano|mediana|medium|med|grande|large|lg|chico|chica|small|regular|normal))?$/i.test(
+      /^(?:(?:mediano|mediana|medium|med|grande|large|larger|bigger|lg|chico|chica|small|smaller|regular|normal)\s+)?champurrados?(?:\s+(?:mediano|mediana|medium|med|grande|large|larger|bigger|lg|chico|chica|small|smaller|regular|normal))?$/i.test(
         body
       )
     ) {
-      const askedExplicitSize = /\b(?:mediano|mediana|medium|med|grande|large|lg|chico|chica|small)\b/i.test(body)
+      const askedExplicitSize = /\b(?:mediano|mediana|medium|med|grande|large|larger|bigger|lg|chico|chica|small|smaller)\b/i.test(body)
       const res = tryCommitFastItem('Champurrado', [], '', customerText)
       if (res && askedExplicitSize) {
         const singleSizeNote =
@@ -552,11 +552,22 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       }
     }
 
-    // 4) Torta Cubana simple (sin carne adicional)
-    if (/\btortas?\s+cubanas?\b/i.test(body) && matchedMeats.length === 0) {
-      const { mods, remaining } = extractExplicitModifiers(body.replace(/\btortas?\s+cubanas?\b/i, ' '))
+    // 4) Torta Cubana y Torta Milanesa simples (ES/EN: "torta cubana", "cubana torta", "torta de milanesa", "milanesa torta" — Fix v1.6.33 #1001)
+    if (/(?:\btortas?\s+(?:de\s+)?cubanas?|\bcubanas?\s+tortas?)\b/i.test(body) && matchedMeats.length === 0) {
+      const { mods, remaining } = extractExplicitModifiers(
+        body.replace(/(?:\btortas?\s+(?:de\s+)?cubanas?|\bcubanas?\s+tortas?)\b/i, ' ')
+      )
       if (!remaining) {
         const res = tryCommitFastItem('Torta Cubana', mods, '', customerText)
+        if (res) return res
+      }
+    }
+    if (/(?:\btortas?\s+(?:de\s+)?milanesas?|\bmilanesas?\s+tortas?)\b/i.test(body) && matchedMeats.length === 0) {
+      const { mods, remaining } = extractExplicitModifiers(
+        body.replace(/(?:\btortas?\s+(?:de\s+)?milanesas?|\bmilanesas?\s+tortas?)\b/i, ' ')
+      )
+      if (!remaining) {
+        const res = tryCommitFastItem('Torta Milanesa', mods, '', customerText)
         if (res) return res
       }
     }

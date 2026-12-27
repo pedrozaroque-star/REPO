@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.33` (2026-12-26, Auditoría Forense Orden #1001 + `c1bdede5`): agrega `"beans"`/`"side of beans"`/`"free beans"` y anti-confusión `"beans" vs "pizza"` en `contextual-ear.ts` (`close_condiments`, timeout `2,400 ms`, `flatGain <= 3.0x` — probado `1,401 ms` en WAV real de `#1001`); bloquea respuestas tipo `"We don't serve pizza here"` ante palabras sueltas mal oídas tras `close_condiments` pidiendo aclaración de extras en `0 ms`; rescata `"no veces"`/`"no ves"` -> `"No, that's it."` en sesiones en inglés (`#1001`); agrega `Torta Milanesa`/`milanesa torta`, `cubana torta`, `might get` y `larger/bigger champurrado` + `can it be` en `fast-paths.ts` (`0 ms`, evitando `"One quick sec."` y duplicado de Champurrado en `c1bdede5`).
  * - `v1.6.32` (2026-12-26, Auditoría Forense Orden #994): calibra el Oído Dual (`flatGain <= 3.0x`, buffer `12 s`, prompt de micrófono exterior suave que decodifica 5/5 el audio real de `#994` con 0 falsos positivos en ruido) + rescate automático `reverifyUnderTranscribedFinal` cuando el cliente habla `>= 1.6 s` reales pero Live ASR solo capta `1-2` palabras (ej. `"chiles"` tras pedir jamaica + frijolitos + cebolla + chiles); fast-path `0 ms` para `"chiles"` suelto (`"¿Chiles asados con cebolla o en vinagre?"`, jamás `"en su platillo"`) y `"chile serrano"`/`"chile asado"` -> `Cebolla Asada (Cortesía)`; y colapso de repetición `"tacos de pollo cuatro tacos de pollo"` -> `0 ms` fast-path.
  * - `v1.6.31` (2026-12-26, Auditoría Forense #941/#945/#962/#977 + live v1.6.30): prohíbe alucinación "al carbón" en prompt + sanitizador pre-TTS + fast-path `0 ms` de menú general (`¿Qué hay?`/`¿Qué tienen?`) y hora PT correcta (`>= 7 PM` = Buenas noches); honra `"Pero dame un segundo"` antes del nudge `pending` (`20 s` en vez de `10 s`); acepta `"No, está bien."`/`"Está bien."`/`"Así está bien la orden."`/`"No, me habrían space."` cerrando en `0 ms` sin doble pregunta ni envenenar `hadConfusionOrRepeatInSession`; corrige coma en `MEAT_ONLY_BURRITO_CUE_RE` (`#962` `"nomás la carne, arroz y frijoles"` ya no sobrecobra `+$2.00`); corrige `CLOSE_EXTRA_OK_RE` (`limes?`/`lemons?`/`limon(?:es)?`) + rescate `limits`/`lines` -> `Limes` en `close_condiments` + `vocab.ts` + `NOISE_SERMON_REPLY_RE` + `consecutiveFailureTurns` + `2` turnos consecutivos ES para destrabar idioma (`#941`); omite readback en órdenes sencillas de `1-2` líneas con mods triviales/bebidas y busca en últimos `4` turnos de Kora (`#977`, `2615246b`, `d9a43bbf`, `9e6eb408`); y protege `696c571e` (`"pizza"` suelta en `close_condiments`).
  * - `v1.6.30` (2026-12-26, Oído Guiado por Estado + Super Nachos inteligente + `#893`/`#85cf53c6`): integra `contextual-ear.ts` (todo el menú guía al verificador de audio), `nachos-placement.ts` (pregunta crema/guacamole/queso encima vs aparte en 1.er Super Nachos y recuerda la elección para preguntar *"¿también quiere X aparte?"* en el 2.º+), fija nombre real del platillo en `pending='tier'` cuando se agrega otro plato junto (`#85cf53c6`), y localiza `Poco guacamole`/`Poca crema`/`Poco queso`/`Partido en dos` en inglés (`#893`).
@@ -3691,7 +3692,35 @@ export class KoreOrderBrain {
       }
     }
 
-    if ((DONE_PHRASE_RE.test(customerText) || isClosingThanks || isTotalConfirmClose || isClippedEsTodo) && hasConfirmableOrder && !this.pending) {
+    // v1.6.33 (#1001): en sesiones en inglés, "no veces" / "no ves" es mishear clásico de "No, that's it." -> cerrar en 0 ms!
+    const isEnNoThatsItMishear =
+      this.lang === 'en' &&
+      hasConfirmableOrder &&
+      !this.pending &&
+      /^(?:no\s+veces|no\s+ves|no\s+beces|no\s+dese)[.,!?]*$/i.test(norm)
+
+    // v1.6.33 (#1001): si tras "need anything extra?" llega 1 sola palabra ajena al menú (ej. "pizza" por "beans"),
+    // JAMÁS dejarla pasar al LLM para decir "We don't serve pizza here" — pedir aclaración breve de extras en 0 ms!
+    if (
+      lastAskedForCloseCondiments &&
+      !this.pending &&
+      hasConfirmableOrder &&
+      !DONE_PHRASE_RE.test(customerText) &&
+      !BARE_NO_DRINK_REPLY_RE.test(customerText) &&
+      !THANKS_ONLY_RE.test(customerText) &&
+      !EXTRA_DISH_ONLY_RE.test(customerText) &&
+      norm.split(/\s+/).filter(Boolean).length === 1 &&
+      /^(?:pizza|pizzas|banana|bananas|quarters|burger|burgers|fries|wings|sushi|pasta|hotdog|salad|salads)$/i.test(norm)
+    ) {
+      toolsExecuted.push(`guard:close_condiments_non_menu_mishear(${norm})`)
+      const reply =
+        this.lang === 'en'
+          ? "Sorry, I didn't quite catch that — did you want extra salsa, beans, or limes on the side?"
+          : 'Disculpe, no alcancé a escuchar bien — ¿desea salsa, frijoles o algún extra aparte?'
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+
+    if ((DONE_PHRASE_RE.test(customerText) || isClosingThanks || isTotalConfirmClose || isClippedEsTodo || isEnNoThatsItMishear) && hasConfirmableOrder && !this.pending) {
       // Fix v1.5.9/v1.6.0 (S3): jamás cerrar la sesión mientras falten sub-órdenes (activeSubOrder < expectedSubOrders)!
       if (this.canAdvanceSubOrder()) {
         const advanced = this.advanceSubOrderAndReply(askedTotal, toolsExecuted)

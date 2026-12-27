@@ -40,7 +40,7 @@ if (fs.existsSync(envPath)) {
 
 async function main(): Promise<void> {
   // 1. Versión y velocidad
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.32')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:3[2-9]|[4-9]\d)$/)
   assert.equal(DEFAULT_KORE_SPEECH_RATE, 1.16)
   console.log('PASS 1 versión 1.6.32 + velocidad 1.16x')
 
