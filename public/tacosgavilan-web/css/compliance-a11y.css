@@ -2014,3 +2014,268 @@ html.tg-stop-animations #tg-snow-toggle {
 }
 
 #cookie-banner { z-index: 1008 !important; }
+
+/* ==========================================================================
+   PERPETUAL DECEMBER PLUSH SANTA HAT ("GORRITO") — LOGO (AL RAS) & RED BUTTONS
+   ========================================================================== */
+.header .logo.tg-seasonal-logo-host {
+    position: relative !important;
+    display: inline-flex;
+    align-items: center;
+    overflow: visible !important;
+}
+
+/* Red buttons hosting the top-left corner plush Santa hat */
+.tg-seasonal-redbtn-host {
+    position: relative !important;
+    overflow: visible !important;
+}
+
+/* Preserve diagonal hover shine inside button bounds without clipping the Santa hat */
+.tg-seasonal-redbtn-host.btn::before {
+    display: none !important;
+}
+
+.tg-seasonal-redbtn-host .tg-btn-shine-clip {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+}
+
+.tg-seasonal-redbtn-host .tg-btn-shine-clip::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 60%;
+    height: 100%;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(255, 255, 255, 0.25) 50%,
+        transparent 100%
+    );
+    transform: skewX(-25deg);
+    transition: left 0.75s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tg-seasonal-redbtn-host:hover .tg-btn-shine-clip::before {
+    left: 140%;
+}
+
+/* Comfortable breathing room between ES circle and Header "Order Now" hat pom-pom */
+.header-actions .btn-header-cta.tg-seasonal-redbtn-host {
+    margin-left: 6px;
+}
+
+/* Base Photorealistic Plush Red-Velvet & White-Sherpa Santa Hat ("Gorrito") */
+.tg-santa-hat {
+    position: absolute;
+    display: block;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transform-origin: 50% 50%;
+    filter:
+        drop-shadow(0 4px 7px rgba(0, 0, 0, 0.72))
+        drop-shadow(0 1.5px 2.5px rgba(0, 0, 0, 0.52));
+    transition:
+        opacity 0.25s ease,
+        transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1),
+        filter 0.22s ease;
+    will-change: transform, opacity;
+}
+
+.tg-santa-hat img {
+    display: block;
+    width: 100% !important;
+    height: auto !important;
+    pointer-events: none;
+    transform: none !important;
+}
+
+/* 1. Brand Logo Medallion Hat — 100% Flush "al ras del círculo blanco" (zero overlap onto sombrero!) */
+.tg-santa-hat--logo {
+    width: 48px;
+    top: -14.5px;
+    left: -11px;
+    z-index: 1005;
+    cursor: pointer;
+    transform: rotate(-20deg) scale(1);
+    animation: tgHatSwayLogoFlush 6.4s ease-in-out infinite;
+}
+
+.tg-santa-hat--logo:hover {
+    animation-play-state: paused;
+    transform: rotate(-16deg) scale(1.07) translateY(-1px);
+    filter:
+        drop-shadow(0 6px 11px rgba(0, 0, 0, 0.82))
+        drop-shadow(0 0 9px rgba(255, 199, 44, 0.3));
+}
+
+.tg-santa-hat--logo.is-booping {
+    animation: tgHatBoopLogoFlush 0.58s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
+}
+
+/* 2. Red Button Hats — 100% click-through (pointer-events: none) so ordering clicks never miss! */
+.tg-santa-hat--btn {
+    z-index: 5;
+    pointer-events: none !important;
+}
+
+/* Compact Red Buttons: Header "Order Now", Sticky Bar, Map Popup */
+.tg-santa-hat--btn-compact {
+    width: 42px;
+    top: -17px;
+    left: -13px;
+    transform: rotate(-8deg);
+}
+
+/* Standard Red Buttons: Store Cards, Contact Submit, Lightbox, Drawer, Modals */
+.tg-santa-hat--btn-md {
+    width: 46px;
+    top: -18px;
+    left: -14px;
+    transform: rotate(-8deg);
+}
+
+/* Large Rectangular-Radius Red CTAs: Map CTA & Fiesta Toast CTA */
+.tg-santa-hat--btn-lg {
+    width: 52px;
+    top: -20px;
+    left: -14px;
+    transform: rotate(-8deg);
+}
+
+/* Full-Capsule Pill Red CTAs (.btn-lg has border-radius: 50px -> hug the curved left shoulder flush!) */
+.btn-lg > .tg-santa-hat--btn {
+    width: 52px;
+    top: -18px;
+    left: -5px;
+    transform: rotate(-16deg);
+}
+
+.btn-lg.tg-seasonal-redbtn-host:hover > .tg-santa-hat--btn {
+    transform: rotate(-11deg) scale(1.07) translateY(-1.5px);
+}
+
+/* Playful cozy tilt when hovering any red button */
+.tg-seasonal-redbtn-host:hover .tg-santa-hat--btn {
+    transform: rotate(-3deg) scale(1.07) translateY(-1.5px);
+    filter:
+        drop-shadow(0 6px 10px rgba(0, 0, 0, 0.8))
+        drop-shadow(0 0 8px rgba(255, 255, 255, 0.22));
+}
+
+.tg-santa-hat.is-hidden {
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
+@keyframes tgHatSwayLogoFlush {
+    0%, 100% { transform: rotate(-20deg) translateY(0); }
+    50% { transform: rotate(-17.8deg) translateY(-1px); }
+}
+
+@keyframes tgHatBoopLogoFlush {
+    0%   { transform: rotate(-20deg) scale(1); }
+    26%  { transform: rotate(-28deg) scale(1.16) translateY(-4px); }
+    54%  { transform: rotate(-12deg) scale(0.95) translateY(1px); }
+    78%  { transform: rotate(-22deg) scale(1.04) translateY(-1px); }
+    100% { transform: rotate(-20deg) scale(1); }
+}
+
+/* Sleek Obsidian & Gold Bilingual Holiday Greeting Toast (on Logo hat click) */
+#tg-hat-greeting {
+    position: fixed;
+    z-index: 1015;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100vw - 24px);
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: rgba(14, 12, 10, 0.95);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 199, 44, 0.58);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.72), 0 0 16px rgba(255, 199, 44, 0.16);
+    color: #ffffff;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: 0.01em;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+    transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#tg-hat-greeting.is-visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+}
+
+#tg-hat-greeting .tg-hat-greeting-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #FFC72C;
+    box-shadow: 0 0 8px rgba(255, 199, 44, 0.85);
+}
+
+body.menu-open #tg-hat-greeting {
+    opacity: 0 !important;
+}
+
+html.tg-stop-animations .tg-santa-hat {
+    animation: none !important;
+    transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .tg-santa-hat {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
+@media (max-width: 768px) {
+    /* Exact 74/92 = 0.804x proportional flush fit on mobile 74px circular logo */
+    .tg-santa-hat--logo {
+        width: 39px;
+        top: -11.5px;
+        left: -9px;
+    }
+    .tg-santa-hat--btn-lg {
+        width: 44px;
+        top: -17px;
+        left: -11px;
+    }
+    .btn-lg > .tg-santa-hat--btn {
+        width: 44px;
+        top: -15px;
+        left: -4px;
+        transform: rotate(-16deg);
+    }
+    .tg-santa-hat--btn-md {
+        width: 40px;
+        top: -15px;
+        left: -10px;
+    }
+    .tg-santa-hat--btn-compact {
+        width: 36px;
+        top: -14px;
+        left: -9px;
+    }
+    #tg-hat-greeting {
+        font-size: 11.5px;
+        padding: 6px 12px;
+    }
+}

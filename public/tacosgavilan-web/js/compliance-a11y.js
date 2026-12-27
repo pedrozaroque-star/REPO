@@ -61,6 +61,15 @@
                 var secureFlag = (window.location && window.location.protocol === 'https:') ? ';Secure' : '';
                 document.cookie = key + '=' + encodeURIComponent(value) + ';expires=' + d.toUTCString() + ';path=/;SameSite=Lax' + secureFlag;
             } catch (e) {}
+        },
+        removeItem: function (key) {
+            try {
+                localStorage.removeItem(key);
+            } catch (e) {}
+            try {
+                var secureFlag = (window.location && window.location.protocol === 'https:') ? ';Secure' : '';
+                document.cookie = key + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/;SameSite=Lax' + secureFlag;
+            } catch (e) {}
         }
     };
 
@@ -191,11 +200,16 @@
             dnsToggleLabel: 'Optar por no vender/compartir mi información personal',
             btnSavePrefs: 'Guardar Preferencias',
 
-            // Seasonal Snow Pill
+            // Seasonal Snow Pill & Plush Santa Hat Surprise
             snowHide: 'Ocultar nieve',
             snowShow: 'Mostrar nieve',
-            snowHideAria: 'Ocultar efecto de nieve invernal',
-            snowShowAria: 'Mostrar efecto de nieve invernal',
+            snowHideAria: 'Ocultar efecto invernal de diciembre',
+            snowShowAria: 'Mostrar efecto invernal de diciembre',
+            hatGreetings: [
+                '¡Felices Fiestas te desea Tacos Gavilan!',
+                'Diciembre sabe mejor con tacos recién hechos · Ya está.',
+                'Tradición desde 1992 · ¡Felices Fiestas!'
+            ],
 
             // Footer injection
             footerDnsLink: 'No Vender Ni Compartir Mi Información Personal',
@@ -328,11 +342,16 @@
             dnsToggleLabel: 'Do Not Sell or Share My Personal Information',
             btnSavePrefs: 'Save Preferences',
 
-            // Seasonal Snow Pill
+            // Seasonal Snow Pill & Plush Santa Hat Surprise
             snowHide: 'Hide snow',
             snowShow: 'Show snow',
-            snowHideAria: 'Hide winter snow effect',
-            snowShowAria: 'Show winter snow effect',
+            snowHideAria: 'Hide December winter effect',
+            snowShowAria: 'Show December winter effect',
+            hatGreetings: [
+                'Happy Holidays from Tacos Gavilan!',
+                'December tastes better with fresh tacos · Ya está.',
+                'Tradition Since 1992 · Warm Holiday Wishes!'
+            ],
 
             // Footer injection
             footerDnsLink: 'Do Not Sell or Share My Personal Information',
@@ -3595,14 +3614,25 @@
 
 
     /* ==========================================================================
-       13. DISCREET SEASONAL SNOW + SUBTLE 10-18px BOTTOM ACCUMULATION & ICE BEADS
+       13. PERPETUAL DECEMBER SNOW + PLUSH SANTA HAT ON LOGO (AL RAS) & RED BUTTONS
        ========================================================================== */
     var SNOW_STORAGE_KEY = 'tg_hide_seasonal_snow';
+    var RED_BUTTON_SELECTOR = [
+        '.btn-primary:not(#cookie-accept-btn)',
+        '.map-cta-btn',
+        '.btn-store-order',
+        '.btn-order-toast',
+        '.map-popup-btn-order',
+        '.store-modal-btn-order',
+        '.map-fallback-btn-order'
+    ].join(', ');
+
     var snowCanvas = null;
     var snowCtx = null;
     var snowToggleBtn = null;
     var snowFlakes = [];
     var snowSparkles = [];
+    var snowBurstParticles = [];
     var snowPile = null;      // Float32Array[width+1]: live height (px) of subtle white snow at bottom
     var snowIceBeads = [];    // Organic frozen ice droplets glistening along the subtle snow edge
     var snowRafId = 0;
@@ -3615,9 +3645,42 @@
     var snowHoverHideTimer = 0;
     var snowReducedMotionQuery = null;
 
+    // Plush Santa Hat ("Gorrito") state: Logo (flush al ras) + Every Red Button
+    var seasonalLogoEl = null;
+    var seasonalLogoHatEl = null;
+    var seasonalGreetingEl = null;
+    var seasonalGreetingTimer = 0;
+    var seasonalGreetingIdx = 0;
+    var redBtnObserver = null;
+    var redBtnMutationRaf = 0;
+
     function seededSnowRand(s) {
         var x = Math.sin(s * 12.9898 + 78.233) * 43758.5453;
         return x - Math.floor(x);
+    }
+
+    function getEffectiveSiteLang() {
+        if (typeof document !== 'undefined' && document.documentElement) {
+            var dl = (document.documentElement.getAttribute('lang') || '').toLowerCase();
+            if (dl.indexOf('es') === 0) return 'es';
+            if (dl.indexOf('en') === 0) return 'en';
+        }
+        return currentLang === 'es' ? 'es' : 'en';
+    }
+
+    function resolveSeasonalHatAssetUrl() {
+        try {
+            var scripts = document.getElementsByTagName('script');
+            for (var i = scripts.length - 1; i >= 0; i--) {
+                var src = scripts[i].getAttribute('src') || '';
+                var idx = src.indexOf('js/compliance-a11y.js');
+                if (idx !== -1) {
+                    var prefix = src.slice(0, idx);
+                    return prefix + 'img/seasonal-santa-hat.webp?v=46';
+                }
+            }
+        } catch (e) {}
+        return '/img/seasonal-santa-hat.webp?v=46';
     }
 
     function getCaliforniaYearAndMonth(refDate) {
@@ -3664,7 +3727,6 @@
         var isMobile = w <= 768;
         var nextPile = new Float32Array(w + 1);
         for (var x = 0; x <= w; x++) {
-            // Starts as a delicate 8.5–12.5px pure white snow border, accumulating gently up to ~18px
             var base = isMobile ? 7.5 : 9.8;
             var undul = Math.sin(x * 0.013 + 0.6) * 1.9 + Math.sin(x * 0.034 + 2.1) * 1.2 + Math.cos(x * 0.078) * 0.65;
             var edgeDist = Math.min(x, Math.max(0, w - x));
@@ -3673,7 +3735,6 @@
         }
         snowPile = nextPile;
 
-        // Build subtle frozen ice droplets / beads nestled along the white snow edge (no blue bar!)
         snowIceBeads = [];
         var cx = 14;
         var idx = 1;
@@ -3716,7 +3777,6 @@
     function drawSubtleBottomSnowPile(ctx, tSec) {
         if (!snowPile || !snowWidth) return;
 
-        // 1. Pure white snow cushion along the very bottom edge (0..18px, NO blue strip!)
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(0, snowHeight);
@@ -3731,7 +3791,6 @@
         ctx.lineTo(snowWidth, snowHeight);
         ctx.closePath();
 
-        // Soft dark contrast shadow ONLY upward (2.5px) so white snow edge is crisp on both bright photos & black sections
         ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
         ctx.shadowBlur = 5;
         ctx.shadowOffsetY = -1.5;
@@ -3744,7 +3803,6 @@
         ctx.fill();
         ctx.restore();
 
-        // 2. Subtle refrozen glaze contour & glistening ice droplets ("gotitas de hielo congeladas") inside the white snow edge
         ctx.save();
         for (var i = 0; i < snowIceBeads.length; i++) {
             var b = snowIceBeads[i];
@@ -3758,7 +3816,6 @@
             var tipY = topY + maxDrop;
             var rBulb = Math.min(b.bulbR, maxDrop * 0.45);
 
-            // Delicate icy shadow relief under the frozen droplet so it reads as translucent 3D ice against white snow
             ctx.beginPath();
             ctx.moveTo(b.x - b.w * 0.85, topY);
             ctx.quadraticCurveTo(b.x - b.w * 0.35, topY + maxDrop * 0.55, b.x - rBulb * 0.7, tipY - rBulb * 0.2);
@@ -3768,7 +3825,6 @@
             ctx.fillStyle = 'rgba(138, 178, 218, 0.44)';
             ctx.fill();
 
-            // Translucent crystal ice droplet body
             var dGrad = ctx.createLinearGradient(0, topY, 0, tipY + rBulb);
             dGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
             dGrad.addColorStop(0.55, 'rgba(214, 236, 255, 0.92)');
@@ -3783,7 +3839,6 @@
             ctx.fillStyle = dGrad;
             ctx.fill();
 
-            // Crisp specular glint on the frozen ice bead (gentle shimmer)
             var glintAlpha = 0.78 + Math.sin(tSec * 1.8 + b.phase) * 0.18;
             ctx.beginPath();
             ctx.arc(b.x - rBulb * 0.28, tipY - rBulb * 0.22, Math.max(0.75, rBulb * 0.36), 0, Math.PI * 2);
@@ -3791,7 +3846,6 @@
             ctx.fill();
         }
 
-        // Crisp pure-white top snow highlight rim
         ctx.beginPath();
         ctx.moveTo(0, snowHeight - snowPile[0] + 0.6);
         for (var xr = 4; xr <= snowWidth; xr += 4) {
@@ -3801,6 +3855,22 @@
         ctx.lineWidth = 1.4;
         ctx.stroke();
         ctx.restore();
+    }
+
+    function drawFourPointStar(ctx, cx, cy, outerR, alpha, colorRgb) {
+        var innerR = outerR * 0.32;
+        ctx.beginPath();
+        for (var p = 0; p < 8; p++) {
+            var rad = (p % 2 === 0) ? outerR : innerR;
+            var ang = (p * Math.PI) / 4;
+            var px = cx + Math.cos(ang) * rad;
+            var py = cy + Math.sin(ang) * rad;
+            if (p === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(' + colorRgb + ', ' + alpha.toFixed(3) + ')';
+        ctx.fill();
     }
 
     function createMicroFlake(w, h, scatterAnywhereY) {
@@ -3907,7 +3977,7 @@
 
             if (f.y + f.r >= surfaceY + 1.2) {
                 depositSnowAt(f.x, f.r);
-                if (snowSparkles.length < 24 && Math.random() < 0.5) {
+                if (snowSparkles.length < 28 && Math.random() < 0.5) {
                     snowSparkles.push({ x: f.x, y: surfaceY + 0.8, life: 0.48, maxLife: 0.48, r: 1.1 + Math.random() * 0.8 });
                 }
                 var next = createMicroFlake(snowWidth, snowHeight, false);
@@ -3936,10 +4006,10 @@
         }
         snowCtx.restore();
 
-        // 2. Subtle 10–18px pure white snow accumulation edge + frozen ice droplets (no blue bar!)
+        // 2. Subtle 10–18px pure white snow accumulation edge + frozen ice droplets
         drawSubtleBottomSnowPile(snowCtx, tSec);
 
-        // 3. Soft freeze sparkles where flakes just settled
+        // 3. Soft freeze sparkles where flakes settled
         for (var s = snowSparkles.length - 1; s >= 0; s--) {
             var spk = snowSparkles[s];
             spk.life -= dt;
@@ -3952,6 +4022,32 @@
             snowCtx.arc(spk.x, spk.y, spk.r, 0, Math.PI * 2);
             snowCtx.fillStyle = 'rgba(255, 255, 255, ' + sa.toFixed(3) + ')';
             snowCtx.fill();
+        }
+
+        // 4. Interactive Santa Hat ("Gorrito") pom-pom burst particles (snowflakes + Tacos Gavilan gold stars)
+        if (snowBurstParticles.length > 0) {
+            snowCtx.save();
+            snowCtx.shadowColor = 'rgba(0, 0, 0, 0.48)';
+            snowCtx.shadowBlur = 4;
+            for (var bp = snowBurstParticles.length - 1; bp >= 0; bp--) {
+                var pt = snowBurstParticles[bp];
+                pt.life -= dt;
+                if (pt.life <= 0) {
+                    snowBurstParticles.splice(bp, 1);
+                    continue;
+                }
+                pt.vy += 155 * dt;
+                pt.vx *= 0.975;
+                pt.x += pt.vx * dt;
+                pt.y += pt.vy * dt;
+                var pAlpha = Math.min(1, (pt.life / pt.maxLife) * 1.25);
+                if (pt.isGoldStar) {
+                    drawFourPointStar(snowCtx, pt.x, pt.y, pt.r * 1.75, pAlpha, '255, 199, 44');
+                } else {
+                    drawFourPointStar(snowCtx, pt.x, pt.y, pt.r * 1.35, pAlpha * 0.95, '255, 255, 255');
+                }
+            }
+            snowCtx.restore();
         }
 
         snowRafId = window.requestAnimationFrame(renderSnowFrame);
@@ -3969,7 +4065,8 @@
 
     function updateSnowToggleButtonUI() {
         if (!snowToggleBtn) return;
-        var t = I18N[currentLang] || I18N.en;
+        var lang = getEffectiveSiteLang();
+        var t = I18N[lang] || I18N.en;
         var labelSpan = document.getElementById('tg-snow-toggle-label');
         var closeIcon = document.getElementById('tg-snow-toggle-x');
         if (snowUserHidden) {
@@ -4000,18 +4097,240 @@
         }, durationMs || 5000);
     }
 
+    function triggerSantaHatSurprise(hatEl, ev) {
+        if (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+        }
+        if (!hatEl || snowUserHidden || !isWinterSnowSeasonActive()) return;
+
+        var reduced = (a11yState && a11yState.stopAnim) || prefersReducedMotionNow();
+        if (!reduced) {
+            hatEl.classList.remove('is-booping');
+            void hatEl.offsetWidth;
+            hatEl.classList.add('is-booping');
+            window.setTimeout(function () {
+                if (hatEl) hatEl.classList.remove('is-booping');
+            }, 620);
+        }
+
+        var rect = hatEl.getBoundingClientRect();
+        var pomX = rect.left + rect.width * 0.14;
+        var pomY = rect.top + rect.height * 0.62;
+
+        if (!reduced && snowCanvas && snowBurstParticles.length < 70) {
+            for (var k = 0; k < 20; k++) {
+                var ang = -Math.PI * 0.92 + (k / 19) * Math.PI * 1.45 + (Math.random() - 0.5) * 0.25;
+                var spd = 48 + Math.random() * 98;
+                var life = 0.85 + Math.random() * 0.65;
+                snowBurstParticles.push({
+                    x: pomX + (Math.random() - 0.5) * 8,
+                    y: pomY + (Math.random() - 0.5) * 8,
+                    vx: Math.cos(ang) * spd,
+                    vy: Math.sin(ang) * spd - 24,
+                    r: 1.8 + Math.random() * 1.6,
+                    life: life,
+                    maxLife: life,
+                    isGoldStar: (k % 3 === 0)
+                });
+            }
+            if (!snowRafId && shouldRunSnowLoop()) {
+                snowLastTs = 0;
+                snowRafId = window.requestAnimationFrame(renderSnowFrame);
+            }
+        }
+
+        if (!seasonalGreetingEl) {
+            seasonalGreetingEl = document.createElement('div');
+            seasonalGreetingEl.id = 'tg-hat-greeting';
+            seasonalGreetingEl.setAttribute('aria-hidden', 'true');
+            document.body.appendChild(seasonalGreetingEl);
+        }
+
+        var lang = getEffectiveSiteLang();
+        var dict = I18N[lang] || I18N.en;
+        var list = dict.hatGreetings || I18N.en.hatGreetings;
+        var msg = list[seasonalGreetingIdx % list.length];
+        seasonalGreetingIdx++;
+
+        seasonalGreetingEl.innerHTML =
+            '<span class="tg-hat-greeting-dot"></span>' +
+            '<span class="tg-hat-greeting-text"></span>';
+        var txtNode = seasonalGreetingEl.querySelector('.tg-hat-greeting-text');
+        if (txtNode) txtNode.textContent = msg;
+
+        seasonalGreetingEl.classList.add('is-visible');
+
+        var vw = Math.max(window.innerWidth || 0, 320);
+        var pillW = Math.min(vw - 24, seasonalGreetingEl.offsetWidth || 290);
+        var targetLeft = Math.round(rect.left);
+        if (targetLeft + pillW > vw - 12) targetLeft = vw - pillW - 12;
+        if (targetLeft < 12) targetLeft = 12;
+        var targetTop = Math.round(Math.max(18, rect.bottom + 54));
+
+        seasonalGreetingEl.style.left = targetLeft + 'px';
+        seasonalGreetingEl.style.top = targetTop + 'px';
+
+        if (seasonalGreetingTimer) window.clearTimeout(seasonalGreetingTimer);
+        seasonalGreetingTimer = window.setTimeout(function () {
+            seasonalGreetingTimer = 0;
+            if (seasonalGreetingEl) seasonalGreetingEl.classList.remove('is-visible');
+        }, 3300);
+    }
+
+    function createSantaHatNode(variantClass, w, h, hatSrc, interactiveEasterEgg) {
+        var wrap = document.createElement('span');
+        wrap.className = 'tg-santa-hat ' + variantClass;
+        wrap.setAttribute('aria-hidden', 'true');
+        if (!isWinterSnowSeasonActive() || snowUserHidden) {
+            wrap.classList.add('is-hidden');
+        }
+        var img = document.createElement('img');
+        img.src = hatSrc;
+        img.alt = '';
+        img.width = w;
+        img.height = h;
+        img.decoding = 'async';
+        img.draggable = false;
+        wrap.appendChild(img);
+        if (interactiveEasterEgg) {
+            wrap.addEventListener('click', function (ev) {
+                triggerSantaHatSurprise(wrap, ev);
+            });
+        }
+        return wrap;
+    }
+
+    function protectButtonI18nLabel(btnEl) {
+        // Ensure main.js applyTranslations() updates only a dedicated label <span> and never wipes child hat/shine spans
+        if (btnEl.hasAttribute('data-en') && btnEl.hasAttribute('data-es') && btnEl.children.length === 0) {
+            var enVal = btnEl.getAttribute('data-en');
+            var esVal = btnEl.getAttribute('data-es');
+            var lbl = document.createElement('span');
+            lbl.className = 'tg-btn-i18n-label';
+            lbl.setAttribute('data-en', enVal);
+            lbl.setAttribute('data-es', esVal);
+            lbl.textContent = btnEl.textContent;
+            btnEl.textContent = '';
+            btnEl.removeAttribute('data-en');
+            btnEl.removeAttribute('data-es');
+            btnEl.appendChild(lbl);
+            return;
+        }
+
+        if (btnEl.hasAttribute('data-i18n') && !btnEl.querySelector('span:not([aria-hidden="true"])')) {
+            for (var i = 0; i < btnEl.childNodes.length; i++) {
+                var n = btnEl.childNodes[i];
+                if (n.nodeType === 3 && n.nodeValue && n.nodeValue.trim().length > 0) {
+                    var span = document.createElement('span');
+                    span.className = 'tg-btn-i18n-label';
+                    span.textContent = n.nodeValue.trim();
+                    btnEl.replaceChild(span, n);
+                    break;
+                }
+            }
+        }
+    }
+
+    function classifyRedButtonHatSize(btnEl) {
+        var cls = btnEl.className || '';
+        if (/(btn-lg|map-cta-btn|btn-order-toast)/.test(cls)) {
+            return { mod: 'tg-santa-hat--btn-lg', w: 54, h: 41 };
+        }
+        if (/(btn-header-cta|btn-sticky-order|map-popup-btn-order|map-fallback-btn-order|btn-sm)/.test(cls)) {
+            return { mod: 'tg-santa-hat--btn-compact', w: 42, h: 32 };
+        }
+        return { mod: 'tg-santa-hat--btn-md', w: 46, h: 35 };
+    }
+
+    function decorateAllRedButtons(hatSrc) {
+        var src = hatSrc || resolveSeasonalHatAssetUrl();
+        var buttons = document.querySelectorAll(RED_BUTTON_SELECTOR);
+        for (var i = 0; i < buttons.length; i++) {
+            var btn = buttons[i];
+            if (btn.classList.contains('tg-seasonal-redbtn-host') && btn.querySelector('.tg-santa-hat--btn')) {
+                continue;
+            }
+            protectButtonI18nLabel(btn);
+            btn.classList.add('tg-seasonal-redbtn-host');
+
+            // Preserve diagonal hover shine inside a rounded inner clipper while allowing the Santa hat to extend outside
+            if ((btn.classList.contains('btn') || btn.classList.contains('map-cta-btn')) && !btn.querySelector('.tg-btn-shine-clip')) {
+                var shine = document.createElement('span');
+                shine.className = 'tg-btn-shine-clip';
+                shine.setAttribute('aria-hidden', 'true');
+                btn.insertBefore(shine, btn.firstChild);
+            }
+
+            var spec = classifyRedButtonHatSize(btn);
+            var hatNode = createSantaHatNode('tg-santa-hat--btn ' + spec.mod, spec.w, spec.h, src, false);
+            btn.appendChild(hatNode);
+        }
+    }
+
+    function ensureRedButtonObserver() {
+        if (redBtnObserver || typeof MutationObserver === 'undefined' || !document.body) return;
+        redBtnObserver = new MutationObserver(function (mutations) {
+            var hasAddedElement = false;
+            for (var i = 0; i < mutations.length; i++) {
+                var added = mutations[i].addedNodes;
+                for (var j = 0; j < added.length; j++) {
+                    if (added[j] && added[j].nodeType === 1 && !added[j].classList.contains('tg-santa-hat') && !added[j].classList.contains('tg-btn-shine-clip')) {
+                        hasAddedElement = true;
+                        break;
+                    }
+                }
+                if (hasAddedElement) break;
+            }
+            if (!hasAddedElement) return;
+            if (redBtnMutationRaf) return;
+            redBtnMutationRaf = window.requestAnimationFrame(function () {
+                redBtnMutationRaf = 0;
+                if (isWinterSnowSeasonActive()) {
+                    decorateAllRedButtons();
+                }
+            });
+        });
+        redBtnObserver.observe(document.body, { childList: true, subtree: true });
+    }
+
+    function mountSeasonalSantaHats() {
+        var hatSrc = resolveSeasonalHatAssetUrl();
+
+        // 1. Brand Logo Medallion (.header .logo) — Flush "al ras del círculo blanco" (0px overlap on sombrero!)
+        seasonalLogoEl = document.querySelector('.header .logo');
+        if (seasonalLogoEl && !seasonalLogoHatEl) {
+            seasonalLogoEl.classList.add('tg-seasonal-logo-host');
+            seasonalLogoHatEl = createSantaHatNode('tg-santa-hat--logo', 48, 37, hatSrc, true);
+            seasonalLogoEl.appendChild(seasonalLogoHatEl);
+        }
+
+        // 2. Every Red Button across the entire site (static + dynamic popups/modals)
+        decorateAllRedButtons(hatSrc);
+        ensureRedButtonObserver();
+    }
+
     function syncSeasonalSnowState() {
         if (!snowCanvas) return;
         var inSeason = isWinterSnowSeasonActive();
-        var active = !snowUserHidden && !(a11yState && a11yState.stopAnim) && !prefersReducedMotionNow() && inSeason;
-        snowCanvas.classList.toggle('is-hidden', !active);
+        var showDecor = inSeason && !snowUserHidden;
+        var animateSnow = showDecor && !(a11yState && a11yState.stopAnim) && !prefersReducedMotionNow();
+
+        snowCanvas.classList.toggle('is-hidden', !animateSnow);
+
+        var allHats = document.querySelectorAll('.tg-santa-hat');
+        for (var i = 0; i < allHats.length; i++) {
+            allHats[i].classList.toggle('is-hidden', !showDecor);
+        }
+        if (!showDecor && seasonalGreetingEl) seasonalGreetingEl.classList.remove('is-visible');
+
         if (snowToggleBtn) {
             snowToggleBtn.style.display = inSeason ? '' : 'none';
             if (!inSeason) snowToggleBtn.classList.remove('is-visible');
         }
         updateSnowToggleButtonUI();
 
-        if (active && (!document.visibilityState || document.visibilityState === 'visible')) {
+        if (animateSnow && (!document.visibilityState || document.visibilityState === 'visible')) {
             if (!snowRafId) {
                 snowLastTs = 0;
                 snowRafId = window.requestAnimationFrame(renderSnowFrame);
@@ -4076,6 +4395,7 @@
             '</span>';
         document.body.appendChild(snowToggleBtn);
 
+        mountSeasonalSantaHats();
         updateSnowToggleButtonUI();
         resizeSnowCanvas();
 
@@ -4119,6 +4439,22 @@
                 }
             }
         }, { passive: true });
+
+        window.addEventListener('scroll', function () {
+            if (seasonalGreetingEl && seasonalGreetingEl.classList.contains('is-visible')) {
+                seasonalGreetingEl.classList.remove('is-visible');
+            }
+        }, { passive: true });
+
+        var siteLangBtn = document.getElementById('lang-toggle');
+        if (siteLangBtn) {
+            siteLangBtn.addEventListener('click', function () {
+                window.setTimeout(function () {
+                    updateSnowToggleButtonUI();
+                    decorateAllRedButtons();
+                }, 30);
+            });
+        }
 
         var resizeTimer = 0;
         window.addEventListener('resize', function () {
