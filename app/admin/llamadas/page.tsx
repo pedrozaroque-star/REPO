@@ -4113,8 +4113,15 @@ export default function ContestadoraIaPage() {
     if (resolvingCallbackIdsRef.current.has(cb.id)) return
     const note = (callbackNotes[cb.id] || '').trim()
     const selectedOutcome = (callbackOutcomes[cb.id] || '').trim()
-    const isCondiment = String(cb.reason_category || '').toLowerCase() === 'condiments_note'
+    const categoryNorm = String(cb.reason_category || '').toLowerCase()
+    const isCondiment = categoryNorm === 'condiments_note'
     const urgencyNorm = String(cb.urgency || '').toLowerCase()
+    const needsWrittenDismissNote =
+      nextStatus === 'dismissed' && (urgencyNorm === 'critical' || categoryNorm === 'safety_emergency')
+    if (needsWrittenDismissNote && note.length < 6) {
+      showFeedback('err', t('phone_agent.dismiss_note_required_critical_err'))
+      return
+    }
     const needsOutcomeOrNote =
       nextStatus !== 'pending' &&
       !isCondiment &&
@@ -4141,6 +4148,9 @@ export default function ContestadoraIaPage() {
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
+        if (err?.code === 'DISMISS_NOTE_REQUIRED_CRITICAL') {
+          throw new Error(t('phone_agent.dismiss_note_required_critical_err'))
+        }
         if (err?.code === 'OUTCOME_OR_NOTE_REQUIRED') {
           throw new Error(t('phone_agent.outcome_required_high_err'))
         }

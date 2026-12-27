@@ -15,6 +15,16 @@
  *   WebSocket puente `dsp.ts` <-> `BidiGenerateContent` (`gemini-3.8-live`) -> tools live -> `phone_calls` / `phone_callback_requests`.
  *
  * @notes
+ * - v44 (2026-12-26, Blindaje Anti-Amenazas con Armas y Auto-Escalamiento Post-Recado):
+ *   1) Amplía isImmediateSafetyOrHealthEmergency con calibres, modelos, slang y amenazas directas (9 mm/9mm/glock/rifle/shotgun/
+ *      revolver/caliber/firearm/handgun/ar-15/ak-47/balas/bullets/machete/punal/fierro/cuete/bomb/bomba/shoot/disparar/voy a matar),
+ *      excluyendo usos benignos de cocina/expresiones (pistola de mayonesa/aguacate/crema/agua/lavaplatos, shoot me an email, kill time,
+ *      tacos are the bomb) y pasando amenazas de armas antes del filtro comercial.
+ *   2) Auto-escalamiento post-recado y en fusión/rescate (applyPatchExisting, dedup 45 min y addendum post-callback):
+ *      si surge una amenaza de arma o emergencia de seguridad/salud tras haberse creado un recado normal/high, jamás permite auto-resolución,
+ *      escala en caliente a urgency="critical" + reason_category="safety_emergency"/"food_safety", resetea notified_at/supervisor_escalated_at
+ *      y re-dispara triggerBridgeCallbackNotification de inmediato.
+ *   3) Healthcheck actualizado a version: "v44".
  * - v43 (2026-12-26, Auditoría Forense Dec 17–26 — Blindaje Delivery, Rescate, Seguridad, Categorías y Voz):
  *   1) Espejo 1:1 con lib/delivery-armor-phone-notes.ts: quejas de baños/higiene/instalaciones/personal/cobro/faltantes/no-entrega
  *      evalúan reason_summary primero y SIEMPRE evitan PAID_ITEM_CHANGE_BLOCKED y missingDeliverySpecificNeed (aun si antes mencionaron
@@ -2657,17 +2667,50 @@ function isImmediateSafetyOrHealthEmergency(rawText: string): {
   const norm = normalizeSearch(rawText)
   if (!norm || norm.length < 5) return { isEmergency: false, category: null }
 
+  // v44: Limpiar expresiones benignas de cocina/modismos antes de evaluar armas o amenazas físicas
+  const safetyNorm = norm
+    .replace(/\bpistolas?\s+(?:de|para)\s+(?:la\s+|el\s+)?(?:mayonesa|aguacate|crema|agua|lavaplatos|salsa|pintura|temperatura|calor)\b/gi, " ")
+    .replace(/\b(?:plastic\s+knife|cuchillo\s+de\s+plastico|utensil\w*|cubierto\w*)\b/gi, " ")
+    .replace(/\bshoot\s+(?:me|us|over)?\s*(?:an?\s+)?(?:email|text|message|call|link|quick)\b/gi, " ")
+    .replace(/\bkill(?:ing)?\s+(?:time|it|the\s+(?:order|call))\b/gi, " ")
+    .replace(/\b(?:the\s+)?bomb\s+(?:food|tacos?|burritos?|salsa|flavor|place)\b/gi, " ")
+    .replace(/\b(?:are|is|was|so)\s+(?:the\s+)?bomb\b/gi, " ")
+    .replace(/\bbomba\s+de\s+(?:agua|grasa)\b/gi, " ")
+    .replace(/\bfierro\s+(?:viejo|del\s+bano|de\s+la\s+puerta|de\s+la\s+plancha)\b/gi, " ")
+
+  const hasWeaponOrThreat =
+    /\b(?:(?:9|nine|nueve)\s*(?:mm|milimetros?|millimeters?|milli\s*meters?)|(?:22|38|40|45|380|357)\s*cal(?:iber)?|calibre\s*(?:9|22|38|40|45|380|357|9mm)|glock|beretta|sig\s*sauer|smith\s*(?:and|&)\s*wesson|ruger|colt|handgun|firearm|arma\s+de\s+fuego|revolver|pistol|pistola|rifle|ar\s*-?\s*15|ak\s*-?\s*47|shotgun|escopeta|fusil|submachine|uzi|cuete|cuerno\s+de\s+chivo|fierro|balas|bullets?|ammo|municion\w*|machete|punal|switchblade|bomb\s+threat|amenaza\s+de\s+bomba|amenaza\s+con\s+(?:portar\s+)?(?:un\s+)?arma)\b/i.test(
+      safetyNorm
+    ) ||
+    /\b(?:have|has|got|plant(?:ed)?|brought|bring)\s+(?:a\s+|my\s+)?bomb\b/i.test(safetyNorm) ||
+    /\b(?:brought|bring|bringing|have|got|carrying|packing|pulled(?:\s+out)?|pointing|waving)\s+(?:a\s+|my\s+|the\s+|an?\s+)?(?:9\s*mm|glock|gun|firearm|pistol|weapon|rifle|shotgun|revolver|knife|machete|bomb)\b/i.test(
+      safetyNorm
+    ) ||
+    /\b(?:llevo|traigo|traje|carg[oa]|ando\s+con|voy\s+a\s+(?:llevar|traer|sacar))\s+(?:un|una|mi|el|la)?\s*(?:9\s*mm|glock|pistola|arma|cuete|fierro|rifle|escopeta|revolver|cuchillo|navaja|machete|bomba)\b/i.test(
+      safetyNorm
+    ) ||
+    /\b(?:going\s+to|gonna|imma|i\s+will|will)\s+(?:shoot|kill|stab|blow\s+up|blast)\b/i.test(safetyNorm) ||
+    /\bshoot\s+(?:up|you|him|her|them|everybody|everyone|the\s+(?:store|place|shop|restaurant|staff|manager|employees?))\b/i.test(
+      safetyNorm
+    ) ||
+    /\b(?:te|les|los|las|me|nos)\s+voy\s+a\s+(?:matar|disparar|balear|plomear|picar|apunal\w*|quemar|volar)\b/i.test(
+      safetyNorm
+    ) ||
+    /\bvoy\s+a\s+(?:matar|disparar|balear|plomear|tirotear)\b/i.test(safetyNorm)
+
   // 1. Emergencias de seguridad física, médica, drogas en baño, incendio/gas o autoridades (911/LAFD/policía)
   // Excluir pedidos de catering/charolas de personal de "911 dispatch center" / estación de bomberos sin emergencia real
   const isBenignPublicServiceCatering =
-    /\b(?:911\s+dispatch(?:\s+center)?|dispatch\s+center|fire\s+station|police\s+(?:station|department))\b/i.test(norm) &&
-    /\b(?:catering|fiesta\s+platter|party\s+tray|charola|orden|order|people|personas|guests|lunch|dinner|almuerzo|comida\s+para)\b/i.test(norm) &&
-    !/\b(?:overdos|sobredosis|unconscious|inconsciente|bleeding|sangrando|fight|pelea|gun|arma|fire\s+in|on\s+fire|incendio|gas\s+leak|fuga\s+de\s+gas|robbery|asalto|shots\s+fired|ambulance|paramedic)\b/i.test(norm)
+    !hasWeaponOrThreat &&
+    /\b(?:911\s+dispatch(?:\s+center)?|dispatch\s+center|fire\s+station|police\s+(?:station|department))\b/i.test(safetyNorm) &&
+    /\b(?:catering|fiesta\s+platter|party\s+tray|charola|orden|order|people|personas|guests|lunch|dinner|almuerzo|comida\s+para)\b/i.test(safetyNorm) &&
+    !/\b(?:overdos|sobredosis|unconscious|inconsciente|bleeding|sangrando|fight|pelea|gun|arma|9\s*mm|glock|rifle|shotgun|revolver|firearm|bomb|fire\s+in|on\s+fire|incendio|gas\s+leak|fuga\s+de\s+gas|robbery|asalto|shots\s+fired|ambulance|paramedic)\b/i.test(safetyNorm)
   const isSafety =
-    !isBenignPublicServiceCatering &&
-    /\b(?:overdos(?:e|ing)|sobredosis|drugging|drogandose|usando\s+drogas|(?:drugs?|drogas?|needle|jeringa|fentanyl|fentanilo)\s+(?:in|inside|en)\s+(?:the\s+|el\s+)?(?:restroom|bathroom|mens\s+room|womens\s+room|bano|banos)|shooting\s+up|unconscious|inconsciente|desmayad[oa]|fainted|passed\s+out|not\s+breathing|no\s+respira|choking|choke|ahogandose|atragantandose|seizure|convulsion(?:ando)?|heart\s+attack|infarto|injured|injury|herid[oa]|bleeding|blood|sangr(?:ando|e)|break[\s-]?in|allanamiento|(?:fight|fighting|pelea|peleando|golpeando)\s+(?:in|inside|outside|at|en|afuera)|(?:gun|weapon|knife|pistola|arma|cuchillo|armed\s+man|armed\s+person|hombre\s+armado)|(?:robbery|robbing|active\s+shooter|shots\s+fired|balazos|disparos|asaltando|asalto\s+en)|(?:on\s+fire|fire\s+in|incendio|humo\s+en|smoke\s+coming|gas\s+leak|fuga\s+de\s+gas|huele\s+a\s+gas|smells\s+like\s+gas)|911|9\s*-\s*1\s*-\s*1|lafd|lapd|fire\s+department|captain\s+\w+.*fire|bomberos|ambulance|ambulancia|paramedics?|paramedicos)\b/i.test(
-      norm
-    )
+    hasWeaponOrThreat ||
+    (!isBenignPublicServiceCatering &&
+      /\b(?:overdos(?:e|ing)|sobredosis|drugging|drogandose|usando\s+drogas|(?:drugs?|drogas?|needle|jeringa|fentanyl|fentanilo)\s+(?:in|inside|en)\s+(?:the\s+|el\s+)?(?:restroom|bathroom|mens\s+room|womens\s+room|bano|banos)|shooting\s+up|unconscious|inconsciente|desmayad[oa]|fainted|passed\s+out|not\s+breathing|no\s+respira|choking|choke|ahogandose|atragantandose|seizure|convulsion(?:ando)?|heart\s+attack|infarto|injured|injury|herid[oa]|bleeding|blood|sangr(?:ando|e)|break[\s-]?in|allanamiento|(?:fight|fighting|pelea|peleando|golpeando)\s+(?:in|inside|outside|at|en|afuera)|(?:gun|weapon|knife|pistola|arma|cuchillo|armed\s+man|armed\s+person|hombre\s+armado)|(?:robbery|robbing|active\s+shooter|shots\s+fired|balazos|disparos|asaltando|asalto\s+en)|(?:on\s+fire|fire\s+in|incendio|humo\s+en|smoke\s+coming|gas\s+leak|fuga\s+de\s+gas|huele\s+a\s+gas|smells\s+like\s+gas)|911|9\s*-\s*1\s*-\s*1|lafd|lapd|fire\s+department|captain\s+\w+.*fire|bomberos|ambulance|ambulancia|paramedics?|paramedicos)\b/i.test(
+        safetyNorm
+      ))
   if (isSafety) {
     return { isEmergency: true, category: "safety_emergency" }
   }
@@ -7862,10 +7905,12 @@ async function executeLiveTool(params: {
         : taggedReason
 
     const urgencyRank: Record<string, number> = { normal: 1, medium: 2, high: 3, urgent: 4, critical: 5 }
-    const isResolvedByCallerNow = isBridgeFoundItemOrCancelResolution(
-      String(toolArgs?.reason_summary || ""),
-      lastUserText || recentUserText
-    )
+    const isResolvedByCallerNow =
+      !emergencyCheck.isEmergency &&
+      isBridgeFoundItemOrCancelResolution(
+        String(toolArgs?.reason_summary || ""),
+        lastUserText || recentUserText
+      )
 
     const applyPatchExisting = async (existingRow: any): Promise<{ ok: boolean; savedSummary: string; savedTicket: string | null; savedId: string; resolvedNow: boolean }> => {
       const resolvedTag = isResolvedByCallerNow ? " [RESUELTO: Cliente confirmó que encontró su comida durante la llamada]" : ""
@@ -7889,6 +7934,19 @@ async function executeLiveTool(params: {
             : category || prevCat
 
       const storeChanged = Number(destStore.id) !== Number(existingRow.store_id)
+      const mergedEmergency = isImmediateSafetyOrHealthEmergency(`${fullUserContext} ${mergedSummary}`)
+      const finalMergedUrgency = !isResolvedByCallerNow && mergedEmergency.isEmergency ? "critical" : mergedUrgency
+      const finalMergedCategory =
+        !isResolvedByCallerNow && mergedEmergency.isEmergency && mergedEmergency.category
+          ? mergedCategory === "safety_emergency"
+            ? "safety_emergency"
+            : mergedEmergency.category
+          : mergedCategory
+      const escalatedToCriticalSafety =
+        !isResolvedByCallerNow &&
+        ((finalMergedUrgency === "critical" && prevUrg !== "critical") ||
+          ((finalMergedCategory === "safety_emergency" || finalMergedCategory === "food_safety") &&
+            prevCat !== finalMergedCategory))
       const existingValidName = String(existingRow.caller_name || "").trim()
       const bestCallerName =
         callerName && !isJunkCnamName(callerName)
@@ -7900,15 +7958,16 @@ async function executeLiveTool(params: {
         caller_name: bestCallerName,
         caller_phone: cleanPhone,
         caller_type: callerType,
-        reason_category: mergedCategory,
+        reason_category: finalMergedCategory,
         reason_summary: mergedSummary,
         ticket_or_order_number: mergedTicket,
-        urgency: mergedUrgency,
+        urgency: finalMergedUrgency,
         store_id: Number(destStore.id),
         origin_store_id: Number(destStore.id) !== Number(store.id) ? Number(store.id) : null
       }
-      if (storeChanged && !isResolvedByCallerNow) {
+      if ((storeChanged || escalatedToCriticalSafety) && !isResolvedByCallerNow) {
         patchBody.notified_at = null
+        patchBody.supervisor_escalated_at = null
       }
       if (isResolvedByCallerNow) {
         patchBody.status = "resolved"
@@ -7922,7 +7981,7 @@ async function executeLiveTool(params: {
         headers: dbHeaders(),
         body: JSON.stringify(patchBody)
       }).catch(() => null)
-      if (patchRes && patchRes.ok && storeChanged && !isResolvedByCallerNow) {
+      if (patchRes && patchRes.ok && (storeChanged || escalatedToCriticalSafety) && !isResolvedByCallerNow) {
         triggerBridgeCallbackNotification(String(existingRow.id), "twilio")
       }
       return {
@@ -8845,7 +8904,7 @@ function handleTwilioWebSocket(req: Request): Response {
     if (finalPhone.startsWith("+1")) {
       const recent45Iso = new Date(Date.now() - 45 * 60 * 1000).toISOString()
       const dupRows = await pgSelect(
-        `phone_callback_requests?store_id=eq.${Number(destStore.id)}&caller_phone=eq.${encodeURIComponent(finalPhone)}&status=eq.pending&created_at=gte.${encodeURIComponent(recent45Iso)}&select=id,caller_name,reason_summary,ticket_or_order_number,urgency,reason_category&order=created_at.desc&limit=1`
+        `phone_callback_requests?store_id=eq.${Number(destStore.id)}&caller_phone=eq.${encodeURIComponent(finalPhone)}&status=eq.pending&created_at=gte.${encodeURIComponent(recent45Iso)}&select=id,caller_name,reason_summary,ticket_or_order_number,urgency,reason_category,notified_at&order=created_at.desc&limit=1`
       )
       if (dupRows.length > 0 && dupRows[0]?.id) {
         const dup = dupRows[0]
@@ -8862,22 +8921,43 @@ function handleTwilioWebSocket(req: Request): Response {
         const prevTk = dup.ticket_or_order_number ? String(dup.ticket_or_order_number) : null
         const mergedTk = prevTk && !/^sin\s*ticket$/i.test(prevTk) ? prevTk : rawTicket || prevTk
         const prevUrg = String(dup.urgency || "normal").toLowerCase()
-        const mergedUrg = (urgRank[finalUrgency] || 1) >= (urgRank[prevUrg] || 1) ? finalUrgency : prevUrg
+        const dupEm = isImmediateSafetyOrHealthEmergency(`${combinedUserText} ${mergedSum}`)
+        const rawMergedUrg = (urgRank[finalUrgency] || 1) >= (urgRank[prevUrg] || 1) ? finalUrgency : prevUrg
+        const mergedUrg = dupEm.isEmergency ? "critical" : rawMergedUrg
         const prevCat = String(dup.reason_category || "other")
-        const mergedCat = prevCat !== "other" && inferredCat === "other" ? prevCat : inferredCat || prevCat
+        const rawMergedCat = prevCat !== "other" && inferredCat === "other" ? prevCat : inferredCat || prevCat
+        const mergedCat =
+          dupEm.isEmergency && dupEm.category
+            ? prevCat === "safety_emergency"
+              ? "safety_emergency"
+              : dupEm.category
+            : rawMergedCat
+        const escalatedDupToCritical =
+          (mergedUrg === "critical" && prevUrg !== "critical") ||
+          ((mergedCat === "safety_emergency" || mergedCat === "food_safety") && prevCat !== mergedCat) ||
+          (mergedUrg === "critical" && !dup.notified_at)
+
+        const dupPatchBody: Record<string, unknown> = {
+          caller_name: mergedName,
+          reason_category: mergedCat,
+          reason_summary: mergedSum,
+          ticket_or_order_number: mergedTk,
+          urgency: mergedUrg
+        }
+        if (escalatedDupToCritical) {
+          dupPatchBody.notified_at = null
+          dupPatchBody.supervisor_escalated_at = null
+        }
 
         const patchDupRes = await restFetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests?id=eq.${dupId}`, {
           method: "PATCH",
           headers: dbHeaders(),
-          body: JSON.stringify({
-            caller_name: mergedName,
-            reason_category: mergedCat,
-            reason_summary: mergedSum,
-            ticket_or_order_number: mergedTk,
-            urgency: mergedUrg
-          })
+          body: JSON.stringify(dupPatchBody)
         }).catch(() => null)
         if (patchDupRes && patchDupRes.ok) {
+          if (escalatedDupToCritical) {
+            triggerBridgeCallbackNotification(dupId, "twilio")
+          }
           hadCallback = true
           mergedCallbackId = dupId
           latestCallbackId = dupId
@@ -9061,7 +9141,7 @@ function handleTwilioWebSocket(req: Request): Response {
     if (effectiveCb && existing?.id) {
       const extraUserTurns = extractBridgePostCallbackUserTurns(safeTranscript)
       const pendingCbRows = await pgSelect(
-        `phone_callback_requests?call_id=eq.${existing.id}&status=eq.pending&select=id,caller_name,reason_summary,ticket_or_order_number&limit=1`
+        `phone_callback_requests?call_id=eq.${existing.id}&status=eq.pending&select=id,caller_name,reason_summary,ticket_or_order_number,urgency,reason_category,notified_at&limit=1`
       )
       const pendingCb = pendingCbRows[0]
       if (pendingCb) {
@@ -9073,7 +9153,10 @@ function handleTwilioWebSocket(req: Request): Response {
         }
         if (extraUserTurns.length > 0) {
           const postJoined = extraUserTurns.join(" | ")
-          if (isBridgeFoundItemOrCancelResolution("", postJoined)) {
+          const postTurnEmergency = isImmediateSafetyOrHealthEmergency(
+            `${postJoined} ${String(pendingCb.reason_summary || "")}`
+          )
+          if (!postTurnEmergency.isEmergency && isBridgeFoundItemOrCancelResolution("", postJoined)) {
             const resolvedSummary = mergeBridgeCallbackSummaries(
               String(pendingCb.reason_summary || ""),
               "[RESUELTO: Cliente confirmó durante la llamada que encontró su comida]"
@@ -9095,7 +9178,9 @@ function handleTwilioWebSocket(req: Request): Response {
             effectiveCb = false
             resolvedDuringCall = true
           } else {
-            const normExistingCb = normalizeSearch(String(pendingCb.reason_summary || ""))
+            const prevCbSummary = String(pendingCb.reason_summary || "").trim()
+            let nextSummary = prevCbSummary
+            const normExistingCb = normalizeSearch(prevCbSummary)
             const uncaptured = extraUserTurns.filter((u) => {
               const tokens = normalizeSearch(u)
                 .split(" ")
@@ -9106,18 +9191,57 @@ function handleTwilioWebSocket(req: Request): Response {
             if (uncaptured.length > 0) {
               const addendumEs = await translatePostCallbackNoteToSpanish(
                 uncaptured,
-                String(pendingCb.reason_summary || ""),
+                prevCbSummary,
                 secretsCache?.geminiKeys
               )
               if (addendumEs) {
-                const enrichedSummary = mergeBridgeCallbackSummaries(String(pendingCb.reason_summary || ""), addendumEs)
-                if (enrichedSummary && enrichedSummary !== String(pendingCb.reason_summary || "").trim()) {
-                  await restFetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests?id=eq.${pendingCb.id}`, {
-                    method: "PATCH",
-                    headers: dbHeaders(),
-                    body: JSON.stringify({ reason_summary: enrichedSummary })
-                  }).catch(() => null)
-                  latestCallbackSummary = enrichedSummary
+                const enrichedSummary = mergeBridgeCallbackSummaries(prevCbSummary, addendumEs)
+                if (enrichedSummary && enrichedSummary !== prevCbSummary) {
+                  nextSummary = enrichedSummary
+                }
+              }
+            }
+
+            // v44: Re-evaluar emergencia de armas/seguridad/salud en notas post-recado y escalar en caliente + re-notificar
+            const postEmergency = isImmediateSafetyOrHealthEmergency(`${postJoined} ${nextSummary}`)
+            const prevUrg = String(pendingCb.urgency || "normal").toLowerCase()
+            const prevCat = String(pendingCb.reason_category || "other").toLowerCase()
+            const nextCat =
+              postEmergency.isEmergency && postEmergency.category
+                ? prevCat === "safety_emergency"
+                  ? "safety_emergency"
+                  : postEmergency.category
+                : prevCat
+            const needsCriticalEscalation =
+              postEmergency.isEmergency &&
+              (prevUrg !== "critical" ||
+                (nextCat !== prevCat && (nextCat === "safety_emergency" || nextCat === "food_safety")) ||
+                !pendingCb.notified_at)
+
+            const cbPatch: Record<string, unknown> = {}
+            if (nextSummary !== prevCbSummary) {
+              cbPatch.reason_summary = nextSummary
+            }
+            if (needsCriticalEscalation) {
+              cbPatch.urgency = "critical"
+              cbPatch.reason_category = nextCat
+              cbPatch.notified_at = null
+              cbPatch.supervisor_escalated_at = null
+            }
+
+            if (Object.keys(cbPatch).length > 0) {
+              const cbPatchRes = await restFetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests?id=eq.${pendingCb.id}`, {
+                method: "PATCH",
+                headers: dbHeaders(),
+                body: JSON.stringify(cbPatch)
+              }).catch(() => null)
+              if (cbPatchRes && cbPatchRes.ok) {
+                if (nextSummary !== prevCbSummary) {
+                  latestCallbackSummary = nextSummary
+                }
+                if (needsCriticalEscalation) {
+                  latestIntent = nextCat
+                  triggerBridgeCallbackNotification(String(pendingCb.id), "twilio")
                 }
               }
             }
@@ -10530,7 +10654,7 @@ Deno.serve(async (req: Request) => {
     JSON.stringify({
       ok: true,
       service: "tacos-gavilan-phone-live-bridge",
-      version: "v43",
+      version: "v44",
       model: "gemini-4-live",
       voice: "Kore",
       region: "us-west-1"

@@ -810,6 +810,13 @@ export default function PhoneCallbackAlertBanner({
     const note = (notesById[id] || '').trim()
     const isPacking = isCondimentPackingAlert(cb)
     const urgencyNorm = String(cb.urgency || '').toLowerCase()
+    const categoryNorm = String(cb.reason_category || '').toLowerCase()
+    const needsWrittenDismissNote =
+      targetStatus === 'dismissed' && (urgencyNorm === 'critical' || categoryNorm === 'safety_emergency')
+    if (needsWrittenDismissNote && note.length < 6) {
+      setCardError(id, t('phone_agent.dismiss_note_required_critical_err'))
+      return
+    }
     const needsOutcomeOrNote =
       !isPacking && (urgencyNorm === 'critical' || urgencyNorm === 'urgent' || urgencyNorm === 'high')
 
@@ -853,6 +860,8 @@ export default function PhoneCallbackAlertBanner({
             setCardError(id, t('phone_agent.pin_invalid_err'))
           } else if (errData?.code === 'PIN_REQUIRED') {
             setCardError(id, t('phone_agent.pin_required_err'))
+          } else if (errData?.code === 'DISMISS_NOTE_REQUIRED_CRITICAL') {
+            setCardError(id, t('phone_agent.dismiss_note_required_critical_err'))
           } else if (errData?.code === 'OUTCOME_OR_NOTE_REQUIRED') {
             setCardError(id, t('phone_agent.outcome_required_high_err'))
           } else {

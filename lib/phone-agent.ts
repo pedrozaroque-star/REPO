@@ -759,7 +759,8 @@ export async function mergeIntoExistingPendingCallback(
         : null
   }
   const urgencyRank: Record<string, number> = { normal: 1, high: 2, urgent: 3, critical: 4 }
-  const prevRank = urgencyRank[String(winner.urgency || 'normal').toLowerCase()] ?? 1
+  const prevUrgNorm = String(winner.urgency || 'normal').toLowerCase()
+  const prevRank = urgencyRank[prevUrgNorm] ?? 1
   const nextRank = urgencyRank[String(payload.urgency || 'normal').toLowerCase()] ?? 1
   if (nextRank > prevRank) {
     patch.urgency = payload.urgency
@@ -773,9 +774,31 @@ export async function mergeIntoExistingPendingCallback(
     nextCat !== 'other'
   ) {
     patch.reason_category = nextCat
-    if (!patch.urgency && prevCat === 'condiments_note' && (urgencyRank[String(winner.urgency || 'normal').toLowerCase()] ?? 1) < 2) {
+    if (!patch.urgency && prevCat === 'condiments_note' && prevRank < 2) {
       patch.urgency = payload.urgency === 'critical' ? 'critical' : 'high'
     }
+  }
+  // v44: Re-evaluar amenazas de armas / emergencias de seguridad o inocuidad al fusionar datos nuevos
+  const mergedEmergency = isImmediateSafetyOrHealthEmergency(
+    `${prevSummary} ${String(payload.reason_summary || '')}`
+  )
+  if (mergedEmergency.isEmergency && mergedEmergency.category) {
+    if (prevUrgNorm !== 'critical') {
+      patch.urgency = 'critical'
+    }
+    const targetSafetyCat = prevCat === 'safety_emergency' ? 'safety_emergency' : mergedEmergency.category
+    if (prevCat !== targetSafetyCat) {
+      patch.reason_category = targetSafetyCat
+    }
+  }
+  const finalUrgNorm = String(patch.urgency || prevUrgNorm).toLowerCase()
+  const finalCatNorm = String(patch.reason_category || prevCat).toLowerCase()
+  const escalatedToCritical =
+    (finalUrgNorm === 'critical' && prevUrgNorm !== 'critical') ||
+    ((finalCatNorm === 'safety_emergency' || finalCatNorm === 'food_safety') && prevCat !== finalCatNorm)
+  if (escalatedToCritical) {
+    patch.notified_at = null
+    patch.supervisor_escalated_at = null
   }
   if (Object.keys(patch).length === 0) {
     return { ...winner, _wasDeduplicated: true }
@@ -789,7 +812,13 @@ export async function mergeIntoExistingPendingCallback(
   if (mergeErr) {
     throw new Error(`Error al actualizar recado existente: ${mergeErr.message}`)
   }
-  return { ...(merged || { ...winner, ...patch }), _wasDeduplicated: true }
+  if (escalatedToCritical && String(winner.source || payload.source || 'twilio').toLowerCase() !== 'simulator') {
+    const escalatedId = String((merged || winner).id)
+    await import('@/lib/phone-callback-notifications')
+      .then((m) => m.notifyPhoneCallbackCreated(escalatedId))
+      .catch(() => {})
+  }
+  return { ...(merged || { ...winner, ...patch }), _wasDeduplicated: true, ...(escalatedToCritical ? { _escalatedToCritical: true } : {}) }
 }
 
 /**
@@ -6863,22 +6892,60 @@ export function isImmediateSafetyOrHealthEmergency(rawText: string | null | unde
   if (!raw) return { isEmergency: false, category: null, requires911Advice: false }
   const norm = normalizeSearchText(raw)
 
-  // v43: Una mención aislada de "emergency"/"emergencia" o servicios comerciales ("emergency grease-pump")
-  // JAMÁS dispara alerta crítica de seguridad sin peligro concreto médico, policial, incendio o arma.
-  if (SALES_COLD_CALL_RE.test(norm)) {
+  // v44: Limpiar expresiones benignas de cocina/modismos antes de evaluar armas o amenazas físicas
+  const safetyNorm = norm
+    .replace(/\bpistolas?\s+(?:de|para)\s+(?:la\s+|el\s+)?(?:mayonesa|aguacate|crema|agua|lavaplatos|salsa|pintura|temperatura|calor)\b/gi, ' ')
+    .replace(/\b(?:plastic\s+knife|cuchillo\s+de\s+plastico|utensil\w*|cubierto\w*|cut\s+in\s+half|partido\s+en\s+dos)\b/gi, ' ')
+    .replace(/\bshoot\s+(?:me|us|over)?\s*(?:an?\s+)?(?:email|text|message|call|link|quick)\b/gi, ' ')
+    .replace(/\bkill(?:ing)?\s+(?:time|it|the\s+(?:order|call))\b/gi, ' ')
+    .replace(/\b(?:the\s+)?bomb\s+(?:food|tacos?|burritos?|salsa|flavor|place)\b/gi, ' ')
+    .replace(/\b(?:are|is|was|so)\s+(?:the\s+)?bomb\b/gi, ' ')
+    .replace(/\bbomba\s+de\s+(?:agua|grasa)\b/gi, ' ')
+    .replace(/\bfierro\s+(?:viejo|del\s+bano|de\s+la\s+puerta|de\s+la\s+plancha)\b/gi, ' ')
+
+  const hasWeaponOrThreat =
+    /\b(?:(?:9|nine|nueve)\s*(?:mm|milimetros?|millimeters?|milli\s*meters?)|(?:22|38|40|45|380|357)\s*cal(?:iber)?|calibre\s*(?:9|22|38|40|45|380|357|9mm)|glock|beretta|sig\s*sauer|smith\s*(?:and|&)\s*wesson|ruger|colt|handgun|firearm|arma\s+de\s+fuego|revolver|pistol|pistola|rifle|ar\s*-?\s*15|ak\s*-?\s*47|shotgun|escopeta|fusil|submachine|uzi|cuete|cuerno\s+de\s+chivo|fierro|balas|bullets?|ammo|municion\w*|machete|punal|switchblade|bomb\s+threat|amenaza\s+de\s+bomba|amenaza\s+con\s+(?:portar\s+)?(?:un\s+)?arma)\b/i.test(
+      safetyNorm
+    ) ||
+    /\b(?:have|has|got|plant(?:ed)?|brought|bring)\s+(?:a\s+|my\s+)?bomb\b/i.test(safetyNorm) ||
+    /\b(?:brought|bring|bringing|have|got|carrying|packing|pulled(?:\s+out)?|pointing|waving)\s+(?:a\s+|my\s+|the\s+|an?\s+)?(?:9\s*mm|glock|gun|firearm|pistol|weapon|rifle|shotgun|revolver|knife|machete|bomb)\b/i.test(
+      safetyNorm
+    ) ||
+    /\b(?:llevo|traigo|traje|carg[oa]|ando\s+con|voy\s+a\s+(?:llevar|traer|sacar))\s+(?:un|una|mi|el|la)?\s*(?:9\s*mm|glock|pistola|arma|cuete|fierro|rifle|escopeta|revolver|cuchillo|navaja|machete|bomba)\b/i.test(
+      safetyNorm
+    ) ||
+    /\b(?:going\s+to|gonna|imma|i\s+will|will)\s+(?:shoot|kill|stab|blow\s+up|blast)\b/i.test(safetyNorm) ||
+    /\bshoot\s+(?:up|you|him|her|them|everybody|everyone|the\s+(?:store|place|shop|restaurant|staff|manager|employees?))\b/i.test(
+      safetyNorm
+    ) ||
+    /\b(?:te|les|los|las|me|nos)\s+voy\s+a\s+(?:matar|disparar|balear|plomear|picar|apunal\w*|quemar|volar)\b/i.test(
+      safetyNorm
+    ) ||
+    /\bvoy\s+a\s+(?:matar|disparar|balear|plomear|tirotear)\b/i.test(safetyNorm)
+
+  // v44: Una amenaza real de arma o violencia física SIEMPRE supera el filtro de ventas frías
+  if (!hasWeaponOrThreat && SALES_COLD_CALL_RE.test(norm)) {
     return { isEmergency: false, category: null, requires911Advice: false }
   }
 
   // 1) Emergencias de vida / seguridad física en sucursal (sobredosis/drogas en baño, persona inconsciente/sangrando/ahogándose, arma/pelea/robo, incendio/fuga de gas, 911/LAFD/policía/ambulancia)
+  // Excluir pedidos de catering/charolas de personal de "911 dispatch center" / estación de bomberos sin emergencia real
+  const isBenignPublicServiceCatering =
+    !hasWeaponOrThreat &&
+    /\b(?:911\s+dispatch(?:\s+center)?|dispatch\s+center|fire\s+station|police\s+(?:station|department))\b/i.test(safetyNorm) &&
+    /\b(?:catering|fiesta\s+platter|party\s+tray|charola|orden|order|people|personas|guests|lunch|dinner|almuerzo|comida\s+para)\b/i.test(safetyNorm) &&
+    !/\b(?:overdos|sobredosis|unconscious|inconsciente|bleeding|sangrando|fight|pelea|gun|arma|9\s*mm|glock|rifle|shotgun|revolver|firearm|bomb|fire\s+in|on\s+fire|incendio|gas\s+leak|fuga\s+de\s+gas|robbery|asalto|shots\s+fired|ambulance|paramedic)\b/i.test(safetyNorm)
   const isLifeOrStoreSafety =
-    /\b(drugging|overdos\w*|sobredosis|drogandose|usando\s+drogas|consumiendo\s+drogas|shooting\s+up|fentanyl|fentanilo|narcan|jeringa\w*|needles?)\b/i.test(norm) ||
-    (/\b(drugs?|drogas?)\b/i.test(norm) && /\b(restroom|bathroom|bano|sanitario|tienda|parking|estacionamiento|adentro|inside)\b/i.test(norm)) ||
-    /\b(unconscious|inconsciente|desmayad\w*|passed\s+out|fainted|not\s+breathing|no\s+respira|choking|ahogandose|asfixia\w*|seizure|convulsion\w*|heart\s+attack|infarto|bleeding\s+heavily|sangrando\s+mucho)\b/i.test(norm) ||
-    (/\b(bleeding|sangrando)\b/i.test(norm) && /\b(person|someone|somebody|man|woman|customer|employee|alguien|persona|hombre|mujer|cliente|empleado|bano|restroom|bathroom|floor|piso)\b/i.test(norm)) ||
-    /\b(active\s+shooter|gunshot\w*|disparo\w*|balazo\w*|armed\s+robbery|robbing|asalto|asaltando|robo\s+en\s+curso|stabb\w*|apunal\w*)\b/i.test(norm) ||
-    (/\b(fight(?:ing)?|pelea(?:ndo)?|golpeando|weapon|gun|pistola|arma|knife|cuchillo)\b/i.test(norm) &&
-      !/\b(plastic\s+knife|cuchillo\s+de\s+plastico|utensil\w*|cubierto\w*|cut\s+in\s+half|partido\s+en\s+dos)\b/i.test(norm)) ||
-    /\b(gas\s+leak|fuga\s+de\s+gas|on\s+fire|incendio|se\s+esta\s+quemando|smoke\s+in\s+the|humo\s+en\s+(?:la\s+tienda|cocina|el\s+bano)|911|lafd|lapd|fire\s+department|departamento\s+de\s+bomberos|bomberos|ambulance|ambulancia|paramedic\w*|paramedico\w*)\b/i.test(norm)
+    hasWeaponOrThreat ||
+    (!isBenignPublicServiceCatering && (
+      /\b(drugging|overdos\w*|sobredosis|drogandose|usando\s+drogas|consumiendo\s+drogas|shooting\s+up|fentanyl|fentanilo|narcan|jeringa\w*|needles?)\b/i.test(safetyNorm) ||
+      (/\b(drugs?|drogas?)\b/i.test(safetyNorm) && /\b(restroom|bathroom|bano|sanitario|tienda|parking|estacionamiento|adentro|inside)\b/i.test(safetyNorm)) ||
+      /\b(unconscious|inconsciente|desmayad\w*|passed\s+out|fainted|not\s+breathing|no\s+respira|choking|ahogandose|asfixia\w*|seizure|convulsion\w*|heart\s+attack|infarto|bleeding\s+heavily|sangrando\s+mucho)\b/i.test(safetyNorm) ||
+      (/\b(bleeding|sangrando)\b/i.test(safetyNorm) && /\b(person|someone|somebody|man|woman|customer|employee|alguien|persona|hombre|mujer|cliente|empleado|bano|restroom|bathroom|floor|piso)\b/i.test(safetyNorm)) ||
+      /\b(active\s+shooter|gunshot\w*|disparo\w*|balazo\w*|armed\s+robbery|robbing|asalto|asaltando|robo\s+en\s+curso|stabb\w*|apunal\w*)\b/i.test(safetyNorm) ||
+      /\b(fight(?:ing)?|pelea(?:ndo)?|golpeando|weapon|gun|pistola|arma|knife|cuchillo)\b/i.test(safetyNorm) ||
+      /\b(gas\s+leak|fuga\s+de\s+gas|on\s+fire|incendio|se\s+esta\s+quemando|smoke\s+in\s+the|humo\s+en\s+(?:la\s+tienda|cocina|el\s+bano)|911|lafd|lapd|fire\s+department|departamento\s+de\s+bomberos|bomberos|ambulance|ambulancia|paramedic\w*|paramedico\w*)\b/i.test(safetyNorm)
+    ))
 
   if (isLifeOrStoreSafety) {
     return { isEmergency: true, category: 'safety_emergency', requires911Advice: true }

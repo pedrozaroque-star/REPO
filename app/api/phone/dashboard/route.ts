@@ -1384,8 +1384,24 @@ export async function PATCH(request: NextRequest) {
           ? String(body.resolution_notes).trim().slice(0, 1000)
           : ''
 
-      const isCondimentNote = String(existingCb.reason_category || '').toLowerCase() === 'condiments_note'
+      const categoryNorm = String(existingCb.reason_category || '').toLowerCase()
+      const isCondimentNote = categoryNorm === 'condiments_note'
       const urgencyNorm = String(existingCb.urgency || '').toLowerCase()
+
+      // v44: Descartar un recado crítico o de emergencia de seguridad SIEMPRE exige nota escrita (>= 6 caracteres), aunque elija chip
+      const requiresWrittenDismissNote =
+        status === 'dismissed' && (urgencyNorm === 'critical' || categoryNorm === 'safety_emergency')
+      if (requiresWrittenDismissNote && rawNote.length < 6) {
+        return NextResponse.json(
+          {
+            error:
+              'Para descartar un recado crítico o de emergencia de seguridad debes escribir una nota de al menos 6 caracteres explicando el motivo.',
+            code: 'DISMISS_NOTE_REQUIRED_CRITICAL'
+          },
+          { status: 400 }
+        )
+      }
+
       const requiresOutcomeOrNote =
         (status === 'resolved' || status === 'dismissed') &&
         !isCondimentNote &&

@@ -2335,7 +2335,7 @@ export async function finalizePhoneKoreLiveCall(params: {
   if (hadCallback && existing?.id) {
     const { data: pendingCb } = await supabaseAdmin
       .from('phone_callback_requests')
-      .select('id, caller_name, reason_summary, ticket_or_order_number')
+      .select('id, caller_name, reason_summary, ticket_or_order_number, urgency, reason_category, source, notified_at')
       .eq('call_id', existing.id)
       .eq('status', 'pending')
       .maybeSingle()
@@ -2344,7 +2344,8 @@ export async function finalizePhoneKoreLiveCall(params: {
       const extraUserTurns = extractSubstantivePostCallbackUserTurns(cleanTranscript)
       if (extraUserTurns.length > 0) {
         const postJoined = extraUserTurns.join(' | ')
-        if (isFoundItemOrCancelResolution('', postJoined)) {
+        const postTurnEm = isImmediateSafetyOrHealthEmergency(`${postJoined} ${cbSummary}`)
+        if (!postTurnEm.isEmergency && isFoundItemOrCancelResolution('', postJoined)) {
           cbSummary = mergeCallbackReasonSummaries(
             cbSummary,
             '[RESUELTO: Cliente confirmó durante la llamada que encontró su comida]'
@@ -2362,6 +2363,7 @@ export async function finalizePhoneKoreLiveCall(params: {
             .eq('id', pendingCb.id)
           resolvedCallbackDuringCall = true
         } else {
+          const prevCbSummary = cbSummary
           const normExisting = normalizeSearchText(cbSummary)
           const uncaptured = extraUserTurns.filter((u) => {
             const tokens = normalizeSearchText(u)
@@ -2374,10 +2376,42 @@ export async function finalizePhoneKoreLiveCall(params: {
             const merged = mergeCallbackReasonSummaries(cbSummary, addendum)
             if (merged && merged !== cbSummary) {
               cbSummary = merged
-              await supabaseAdmin
-                .from('phone_callback_requests')
-                .update({ reason_summary: cbSummary })
-                .eq('id', pendingCb.id)
+            }
+          }
+          // v44: Auto-escalar a critical / safety_emergency si aparece amenaza con arma/peligro en turnos post-recado
+          const postEmergency = isImmediateSafetyOrHealthEmergency(`${postJoined} ${cbSummary}`)
+          const prevUrg = String(pendingCb.urgency || 'normal').toLowerCase()
+          const prevCat = String(pendingCb.reason_category || 'other').toLowerCase()
+          const nextCat =
+            postEmergency.isEmergency && postEmergency.category
+              ? prevCat === 'safety_emergency'
+                ? 'safety_emergency'
+                : postEmergency.category
+              : prevCat
+          const needsCriticalEscalation =
+            postEmergency.isEmergency &&
+            (prevUrg !== 'critical' ||
+              (nextCat !== prevCat && (nextCat === 'safety_emergency' || nextCat === 'food_safety')) ||
+              !pendingCb.notified_at)
+          const updatePayload: Record<string, unknown> = {}
+          if (cbSummary !== prevCbSummary) {
+            updatePayload.reason_summary = cbSummary
+          }
+          if (needsCriticalEscalation) {
+            updatePayload.urgency = 'critical'
+            updatePayload.reason_category = nextCat
+            updatePayload.notified_at = null
+            updatePayload.supervisor_escalated_at = null
+          }
+          if (Object.keys(updatePayload).length > 0) {
+            await supabaseAdmin
+              .from('phone_callback_requests')
+              .update(updatePayload)
+              .eq('id', pendingCb.id)
+            if (needsCriticalEscalation && String(pendingCb.source || 'twilio').toLowerCase() !== 'simulator') {
+              await import('@/lib/phone-callback-notifications')
+                .then((m) => m.notifyPhoneCallbackCreated(String(pendingCb.id)))
+                .catch(() => {})
             }
           }
         }
