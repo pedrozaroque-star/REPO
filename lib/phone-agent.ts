@@ -350,6 +350,448 @@ export function invalidatePhoneRoutingDirectoryCache() {
   phoneRoutingDirInFlight = null
 }
 
+const PHONE_PROFANITY_PHRASE_RE =
+  /(?<![\p{L}\p{N}_])(?:son\s+of\s+a\s+bitch|piece\s+of\s+shit|mother\s*fuck(?:er|ers|ing)?|no\s+mames?|hij[oa]s?\s+de\s+(?:la\s+)?(?:puta|chingada|perra)|chinga\s+(?:tu|a\s+tu|su)\s+madre|vete\s+a\s+la\s+(?:verga|chingada|mierda)|a\s+la\s+(?:verga|chingada)|what\s+the\s+fuck|shut\s+the\s+fuck\s+up)(?![\p{L}\p{N}_])/giu
+
+const PHONE_PROFANITY_WORD_RE =
+  /(?<![\p{L}\p{N}_])(?:fuck(?:ing|ed|er|ers|s|tard)?|shit(?:ty|head|heads|s|ting)?|bullshit|bitch(?:es|ing|y)?|asshole(?:s)?|dumbass(?:es)?|jackass(?:es)?|dick(?:head|heads|s)?|pussy|cunt(?:s)?|bastard(?:s)?|wtf|stfu|f\*+k(?:ing)?|sh\*+t|b\*+ch|put[oa]s?|pendej[oa]s?|pinch[ea]s?|cabr[oó]n(?:es|a|as)?|verga(?:s)?|chinga(?:r|d[oa]s?|deras?|te|me|n|ndo|mos)?|jod[ei](?:r|te|d[oa]s?|me)?|culer[oa]s?|malparid[oa]s?|mierda(?:s)?|co[ñn]os?)(?![\p{L}\p{N}_])/giu
+
+const PHONE_PROFANITY_TAG = '[lenguaje ofensivo omitido]'
+
+/**
+ * Redacta lenguaje ofensivo explícito en español o inglés antes de guardar resúmenes de auto-rescate
+ * sin censurar palabras legítimas del menú o conversación (asada, passed, class, computadora, disculpa).
+ */
+export function redactPhoneProfanity(raw: string | null | undefined): string {
+  const txt = String(raw || '')
+  if (!txt) return ''
+  return txt
+    .replace(PHONE_PROFANITY_PHRASE_RE, PHONE_PROFANITY_TAG)
+    .replace(PHONE_PROFANITY_WORD_RE, PHONE_PROFANITY_TAG)
+    .replace(/(\[lenguaje ofensivo omitido\](?:[\s,.;:!¡?¿-]+\[lenguaje ofensivo omitido\])+)/gi, PHONE_PROFANITY_TAG)
+}
+
+const BOGUS_CALLER_NAMES_EXACT = new Set([
+  'cliente',
+  'customer',
+  'valued customer',
+  'loyal customer',
+  'guest',
+  'client',
+  'caller',
+  'unknown',
+  'persona',
+  'usuario',
+  'n/a',
+  'na',
+  'none',
+  'anonymous',
+  'anonimo',
+  'desconocido',
+  'not provided',
+  'driver',
+  'cliente en linea',
+  'no proporcionado',
+  'mi madre',
+  'madre',
+  'mi mama',
+  'mama',
+  'mi papa',
+  'papa',
+  'my mom',
+  'my dad',
+  'my mother',
+  'my father',
+  'goza',
+  'alias t',
+  'alias',
+  'indy',
+  'tech',
+  'tech representative',
+  'picture representative',
+  'representative',
+  'representante',
+  'manager',
+  'gerente',
+  'supervisor',
+  'support',
+  'service',
+  'customer service',
+  'operator',
+  'operador',
+  'assistant',
+  'asistente',
+  'emergency',
+  'emergencia',
+  'help',
+  'ayuda',
+  'hello',
+  'hola',
+  'hey',
+  'yes',
+  'no',
+  'ok',
+  'okay',
+  'thanks',
+  'gracias',
+  'please',
+  'por favor',
+  'order',
+  'orden',
+  'ticket',
+  'recibo',
+  'burrito',
+  'taco',
+  'tacos',
+  'asada',
+  'pastor',
+  'pollo',
+  'uber',
+  'doordash',
+  'grubhub',
+  'postmates',
+  'delivery',
+  'phone',
+  'telefono',
+  'number',
+  'numero',
+  'sorry',
+  'disculpa',
+  'what',
+  'que',
+  'who',
+  'quien',
+  'test',
+  'testing',
+  'prueba',
+  'sir',
+  'maam',
+  'miss',
+  'senor',
+  'senora',
+  'amigo',
+  'friend',
+  'spanish',
+  'espanol',
+  'english',
+  'ingles',
+  'still',
+  'already',
+  'just',
+  'here',
+  'there',
+  'this',
+  'that'
+])
+
+/**
+ * Rechaza nombres genéricos o falsos capturados por STT (ej. "Mi Madre", "Goza", "Alias T", "Indy", "Tech",
+ * "Tech representative", "Cliente en línea") sin descartar nombres reales de clientes.
+ */
+export function isBogusCallerName(raw: string | null | undefined): boolean {
+  const norm = normalizeSearchText(String(raw || '').replace(/[,.;:!?]+/g, ' '))
+  if (!norm || norm.length < 2 || norm.length > 60) return true
+  if (/\d/.test(norm)) return true
+  if (BOGUS_CALLER_NAMES_EXACT.has(norm)) return true
+  if (/^caller\s+\d+$/i.test(norm) || /^alias\s+[a-z0-9]$/i.test(norm)) return true
+  if (
+    /^(?:mi|my|tu|your|su|our)\s+(?:madre|mama|papa|padre|hermano|hermana|esposo|esposa|amigo|amiga|mother|mom|dad|father|brother|sister|wife|husband|friend|order|orden|taco|burrito|name|nombre)\b/i.test(
+      norm
+    )
+  ) {
+    return true
+  }
+  if (/\b(?:representative|representante|customer\s+service|tech\s+rep|little\s+picture|picture\s+rep)\b/i.test(norm)) {
+    return true
+  }
+  return false
+}
+
+const SALES_COLD_CALL_RE =
+  /\b(?:google\s+listing|seo|merchant\s+cash|prestamo\s+comercial|extended\s+warranty|solar\s+panels?|paneles\s+solares|business\s+insurance|grease[\s-]pump|grease\s+trap|trampa\s+de\s+grasa|all\s+in\s+sanitation|sanitation\s+services?|hood\s+cleaning|pest\s+control\s+sales|credit\s+card\s+processing|lower\s+your\s+(?:bills?|rates?)|offering\s+(?:our\s+)?services?|cold\s+call|sales\s+(?:call|pitch)|emergency\s+[a-z\s-]{1,28}\s+services?)\b/i
+
+const STRICT_VENDOR_ARRIVAL_RE =
+  /\b(?:delivery\s+truck|camion\s+de\s+(?:entrega|reparto)|driver\s+(?:from|with)|chofer\s+de|estoy\s+(?:afuera|aqui|llegando)|i\s*(?:am|'m)\s+(?:here|outside|arriving)|here\s+to\s+(?:deliver|drop\s+off|fix|repair|service)|vengo\s+a\s+(?:entregar|reparar|revisar|dar\s+mantenimiento)|scheduled\s+(?:delivery|maintenance|service|repair)|toast\s+(?:support|technician)|soporte\s+de\s+toast|mantenimiento\s+programado|refrigeracion|plomero\s+en\s+camino|viele|sysco|us\s+foods|restaurant\s+depot|bimbo|coca[\s-]cola|pepsi|bodega\s+central|mi\s+entrega\s+de\s+mercancia|factura\s+de\s+proveedor|proveedor\s+(?:de|actual|autorizado))\b/i
+
+/**
+ * Clasificador estricto v43 para recados telefónicos:
+ * - Jamás etiqueta "Tech representative" ni llamadas de ventas (ej. "All In Sanitation" grease-pump) como `vendor_arrival`.
+ * - Degrada `safety_emergency` cuando NO existe peligro concreto confirmado por `isImmediateSafetyOrHealthEmergency`.
+ * - Mapea `food_safety`, `employee_callout`, `catering_lead` y `billing_refund` en lugar de acumularlos en `other`.
+ */
+export function classifyPhoneCallbackCategory(params: {
+  userText: string
+  summaryText?: string
+  requestedCategory?: string | null
+  emergency?: ImmediateEmergencyDetection
+}): {
+  category: string
+  callerType: string
+  isSalesColdCall: boolean
+  urgencyCap?: 'high'
+} {
+  const userNorm = normalizeSearchText(params.userText || '')
+  const combinedNorm = normalizeSearchText(`${params.userText || ''} ${params.summaryText || ''}`)
+  const reqCat = String(params.requestedCategory || '').trim().toLowerCase()
+  const emergency = params.emergency || isImmediateSafetyOrHealthEmergency(`${params.userText || ''} ${params.summaryText || ''}`)
+
+  if (emergency.isEmergency && emergency.category) {
+    return { category: emergency.category, callerType: 'customer', isSalesColdCall: false }
+  }
+
+  const isSalesColdCall = SALES_COLD_CALL_RE.test(combinedNorm)
+  const hasCustomerFoodContext =
+    /\b(?:comi|ate|tacos?|burritos?|mulitas?|comida|food|mi\s+orden|mi\s+pedido|my\s+order|my\s+food)\b/i.test(userNorm)
+
+  // Seguridad alimentaria / alergias (sin peligro vital inmediato)
+  const isFoodSafetyNonVital =
+    /\b(?:allerg(?:y|ies|ic|en\w*)|alergi\w*|lactos\w*|gluten|dairy|lacteo\w*|pork\s+lard|manteca|intoxic\w*|food\s+poison\w*|sick\s+after|enferm\w*\s+(?:por|despues)|raw\s+(?:chicken|meat|pork)|pollo\s+crudo|carne\s+cruda|spoiled|echad[oa]\s+a\s+perder|podrid[oa]|foreign\s+object|objeto\s+extrano|hair\s+in|cabello\s+en|pelo\s+en|glass\s+in|vidrio\s+en|bug\s+in|insecto\s+en)\b/i.test(
+      combinedNorm
+    ) && !/\b(?:que\s+lleva|trae|tiene|includes?|contain)\b/i.test(userNorm)
+
+  const hasExplicitWorkContext =
+    /\b(?:soy\s+emplead\w*|trabajo\s+(?:ahi|en\s+la\s+sucursal|aqui|contigo)|i\s+work\s+(?:at|here|there)|mi\s+turno|my\s+shift|callout|call\s+out|calling\s+in\s+sick|call\s+in\s+sick|sick\s+today|no\s+(?:voy\s+a\s+)?(?:poder\s+)?ir\s+a\s+trabajar|can\s*t\s+come\s+in|won\s*t\s+make\s+(?:it\s+to\s+)?(?:my\s+)?shift|horario\s+de\s+trabajo|work\s+schedule|my\s+schedule|cheque|paycheck|payroll|nomina|w[\s-]?2|onboarding|uniforme|uniform|cover\s+my\s+shift|cubrir\s+mi\s+turno|dia\s+libre|day\s+off|vacaciones|vacation|employee|recursos\s+humanos|human\s+resources|\bhr\b|hiring|application|aplicar|solicitud\s+de\s+empleo|interview|entrevista)\b/i.test(
+      combinedNorm
+    )
+  const isEmployeeCallout =
+    hasExplicitWorkContext ||
+    (/\b(?:llegar\s+tarde|voy\s+a\s+llegar\s+tarde|estoy\s+enferm[oa]|running\s+late)\b/i.test(userNorm) && !hasCustomerFoodContext)
+
+  const isCatering =
+    /\b(?:catering|charola\w*|fiesta\s+platter\w*|party\s+tray\w*|corporate|evento\w*|empresa|oficina|escuela|school|church|iglesia|boda|wedding|quinceanera|graduaci\w*|banquet\w*|bulk\s+order|large\s+order|(?:[2-9]\d|1\d{2})\s+(?:personas|people|guests|invitados))\b/i.test(
+      combinedNorm
+    )
+  const isBillingRefund =
+    /\b(?:cobro|cobraron|cobro\s+doble|double\s+charge\w*|charged\s+twice|overcharg\w*|refund\w*|reembols\w*|reintegro|cargo\s+no\s+reconocido|unauthorized\s+charge|dispute|disputa|factur\w*|invoice|bank\s+statement|estado\s+de\s+cuenta|chargeback|no\s+me\s+devolvieron|dinero\s+de\s+vuelta|money\s+back)\b/i.test(
+      combinedNorm
+    )
+  const isWrongStore =
+    /\b(?:wrong\s+store|wrong\s+location|wrong\s+branch|sucursal\s+equivocad\w*|tienda\s+equivocad\w*|otra\s+sucursal|other\s+location)\b/i.test(
+      combinedNorm
+    )
+  const isDelivery =
+    /\b(?:doordash|door\s+dash|doradash|dortmund|todash|ordash|caviar|uber(?:\s+eats)?|grubhub|postmates)\b/i.test(combinedNorm)
+  const isMissingOrWrong =
+    /\b(?:falto|faltaron|incomplet\w*|equivocad\w*|equivocaron|missing|wrong\s+order|messed\s+up|left\s+out|forgot\s+my|no\s+venia\w*|no\s+traia\w*|no\s+me\s+pusieron|me\s+dieron\s+mal|no\s+se\s+ha\s+entregado|no\s+me\s+la\s+entregaron|not\s+delivered|never\s+got)\b/i.test(
+      combinedNorm
+    )
+  const isLostItem =
+    /\b(?:olvide|deje\s+mi|deje\s+un[oa]|perdi\s+mi|lost\s+my|left\s+my|forgot\s+my|cartera|wallet|purse|llaves|keys|backpack|mochila|jacket|chamarra|lentes|glasses)\b/i.test(
+      combinedNorm
+    )
+  const isStrictVendorArrival =
+    !isSalesColdCall &&
+    !/\b(?:tech|picture|customer|store)?\s*representative\b/i.test(userNorm) &&
+    STRICT_VENDOR_ARRIVAL_RE.test(combinedNorm)
+
+  const downgradedFakeEmergency = reqCat === 'safety_emergency'
+  const blockedFakeVendor = reqCat === 'vendor_arrival' && !isStrictVendorArrival
+
+  if (reqCat === 'condiments_note' && !isFoodSafetyNonVital && !isMissingOrWrong && !isBillingRefund && !isEmployeeCallout) {
+    return { category: 'condiments_note', callerType: 'customer', isSalesColdCall: false }
+  }
+  if (isFoodSafetyNonVital) {
+    return { category: 'food_safety', callerType: 'customer', isSalesColdCall: false }
+  }
+  if (isEmployeeCallout) {
+    return { category: 'employee_callout', callerType: 'employee', isSalesColdCall: false }
+  }
+  if (isStrictVendorArrival) {
+    return { category: 'vendor_arrival', callerType: 'vendor', isSalesColdCall: false }
+  }
+  if (isWrongStore) {
+    return { category: 'wrong_store_order', callerType: 'customer', isSalesColdCall }
+  }
+  if (isCatering && !isBillingRefund && !isMissingOrWrong) {
+    return { category: 'catering_lead', callerType: 'corporate', isSalesColdCall }
+  }
+  if (isDelivery && !isBillingRefund) {
+    return {
+      category: 'delivery_issue',
+      callerType: 'customer',
+      isSalesColdCall,
+      ...(downgradedFakeEmergency ? { urgencyCap: 'high' as const } : {})
+    }
+  }
+  if (isBillingRefund) {
+    return {
+      category: 'billing_refund',
+      callerType: 'customer',
+      isSalesColdCall,
+      ...(downgradedFakeEmergency ? { urgencyCap: 'high' as const } : {})
+    }
+  }
+  if (isMissingOrWrong) {
+    return {
+      category: 'missing_or_wrong_item',
+      callerType: 'customer',
+      isSalesColdCall,
+      ...(downgradedFakeEmergency ? { urgencyCap: 'high' as const } : {})
+    }
+  }
+  if (isLostItem) {
+    return {
+      category: 'lost_item',
+      callerType: 'customer',
+      isSalesColdCall,
+      ...(downgradedFakeEmergency ? { urgencyCap: 'high' as const } : {})
+    }
+  }
+
+  // Preservar categoría solicitada válida salvo safety_emergency sin peligro real o vendor_arrival falso
+  const safeRequested =
+    reqCat &&
+    !downgradedFakeEmergency &&
+    !blockedFakeVendor &&
+    [
+      'food_safety',
+      'catering_lead',
+      'condiments_note',
+      'wrong_store_order',
+      'delivery_issue',
+      'missing_or_wrong_item',
+      'lost_item',
+      'employee_callout',
+      'vendor_arrival',
+      'billing_refund',
+      'other'
+    ].includes(reqCat)
+      ? reqCat
+      : 'other'
+
+  return {
+    category: safeRequested,
+    callerType:
+      safeRequested === 'catering_lead'
+        ? 'corporate'
+        : safeRequested === 'employee_callout'
+          ? 'employee'
+          : safeRequested === 'vendor_arrival'
+            ? 'vendor'
+            : 'customer',
+    isSalesColdCall,
+    ...(downgradedFakeEmergency ? { urgencyCap: 'high' as const } : {})
+  }
+}
+
+const CALLBACK_DEDUP_SCALAR_COLUMNS =
+  'id, call_id, store_id, origin_store_id, source, caller_name, caller_phone, caller_type, urgency, reason_category, reason_summary, ticket_or_order_number, status, created_at'
+
+/**
+ * Busca un recado pendiente reciente para la misma sucursal y teléfono real (ventana de 45 min por defecto)
+ * para consolidar llamadas repetidas en lugar de duplicar filas en `phone_callback_requests`.
+ */
+export async function findRecentPendingCallbackByPhone(params: {
+  storeId: number
+  source: 'twilio' | 'simulator'
+  callerPhone: string
+  windowMinutes?: number
+}): Promise<Record<string, any> | null> {
+  const targetTen = normalizeUsPhoneDigits10(params.callerPhone)
+  if (!targetTen || !Number.isFinite(params.storeId) || params.storeId <= 0) return null
+
+  const windowMin = Math.max(5, Math.min(180, Number(params.windowMinutes || 45)))
+  const cutoffIso = new Date(Date.now() - windowMin * 60_000).toISOString()
+
+  const { data: rows, error } = await supabaseAdmin
+    .from('phone_callback_requests')
+    .select(CALLBACK_DEDUP_SCALAR_COLUMNS)
+    .eq('store_id', params.storeId)
+    .eq('source', params.source)
+    .eq('status', 'pending')
+    .gte('created_at', cutoffIso)
+    .order('created_at', { ascending: false })
+    .limit(15)
+
+  if (error || !Array.isArray(rows) || rows.length === 0) {
+    if (error) {
+      console.warn('[phone-agent] 45m phone dedup lookup warning:', error.message)
+    }
+    return null
+  }
+
+  for (const row of rows as Array<Record<string, any>>) {
+    if (normalizeUsPhoneDigits10(row.caller_phone) === targetTen) {
+      return row
+    }
+  }
+  return null
+}
+
+/**
+ * Fusiona datos nuevos dentro de un recado pendiente existente sin degradar urgencia,
+ * nombre válido, categoría específica ni ticket real.
+ */
+export async function mergeIntoExistingPendingCallback(
+  winner: Record<string, any>,
+  payload: Record<string, any>
+): Promise<Record<string, any>> {
+  const patch: Record<string, any> = {}
+  const prevSummary = String(winner.reason_summary || '')
+  if (payload.reason_summary) {
+    const mergedSummary = mergeCallbackReasonSummaries(prevSummary, String(payload.reason_summary))
+    if (mergedSummary && mergedSummary !== prevSummary.trim()) {
+      patch.reason_summary = mergedSummary
+    }
+  }
+  if (
+    payload.caller_phone &&
+    normalizeUsPhoneDigits10(String(payload.caller_phone))
+  ) {
+    patch.caller_phone = String(payload.caller_phone).trim()
+  }
+  if (payload.caller_name && !isBogusCallerName(String(payload.caller_name))) {
+    patch.caller_name = String(payload.caller_name).trim()
+  }
+  if (payload.ticket_or_order_number) {
+    const prevTk = String(winner.ticket_or_order_number || '').trim()
+    const prevIsRealTk = Boolean(prevTk) && !/\b(?:sin|no)\s*ticket\b/i.test(normalizeSearchText(prevTk))
+    const nextIsNoTk = /\b(?:sin|no)\s*ticket\b/i.test(normalizeSearchText(String(payload.ticket_or_order_number)))
+    if (!(prevIsRealTk && nextIsNoTk)) {
+      patch.ticket_or_order_number = String(payload.ticket_or_order_number).trim()
+    }
+  }
+  if (payload.store_id && Number(payload.store_id) !== Number(winner.store_id)) {
+    patch.store_id = payload.store_id
+    patch.origin_store_id =
+      payload.origin_store_id && Number(payload.origin_store_id) !== Number(payload.store_id)
+        ? payload.origin_store_id
+        : null
+  }
+  const urgencyRank: Record<string, number> = { normal: 1, high: 2, urgent: 3, critical: 4 }
+  const prevRank = urgencyRank[String(winner.urgency || 'normal').toLowerCase()] ?? 1
+  const nextRank = urgencyRank[String(payload.urgency || 'normal').toLowerCase()] ?? 1
+  if (nextRank > prevRank) {
+    patch.urgency = payload.urgency
+  }
+  const prevCat = String(winner.reason_category || 'other').toLowerCase()
+  const nextCat = String(payload.reason_category || '').toLowerCase()
+  if (
+    (prevCat === 'condiments_note' || prevCat === 'other') &&
+    nextCat &&
+    nextCat !== 'condiments_note' &&
+    nextCat !== 'other'
+  ) {
+    patch.reason_category = nextCat
+    if (!patch.urgency && prevCat === 'condiments_note' && (urgencyRank[String(winner.urgency || 'normal').toLowerCase()] ?? 1) < 2) {
+      patch.urgency = payload.urgency === 'critical' ? 'critical' : 'high'
+    }
+  }
+  if (Object.keys(patch).length === 0) {
+    return { ...winner, _wasDeduplicated: true }
+  }
+  const { data: merged, error: mergeErr } = await supabaseAdmin
+    .from('phone_callback_requests')
+    .update(patch)
+    .eq('id', winner.id)
+    .select(CALLBACK_DEDUP_SCALAR_COLUMNS)
+    .maybeSingle()
+  if (mergeErr) {
+    throw new Error(`Error al actualizar recado existente: ${mergeErr.message}`)
+  }
+  return { ...(merged || { ...winner, ...patch }), _wasDeduplicated: true }
+}
+
 /**
  * Red determinista post-llamada (Capa 2): verifica TODOS los turnos del asistente en `phone_calls.transcript`,
  * intentos rechazados de `create_manager_callback` y emergencias de seguridad/salud. Si existen `0` filas en
@@ -383,9 +825,39 @@ export async function rescueUnfulfilledCallbackForCallSid(
   }
 
   const tr: TranscriptEntry[] = Array.isArray(callRow.transcript) ? callRow.transcript : []
-  const promisedAssistantTurn = tr.find((t) => t?.role === 'assistant' && isUnbackedAlertPromiseTurn(t.text))
+
+  // v43: No duplicar si la herramienta en esta llamada ya actualizó o creó un recado existente (ej. updatedExisting: true)
+  const toolAlreadyHandledCallback = tr.some(
+    (t) =>
+      t?.role === 'tool' &&
+      t?.toolName === 'create_manager_callback' &&
+      !/"routedToDeliveryArmorOnly"\s*:\s*true/i.test(String(t.text || '')) &&
+      (/"(?:updatedExisting|alreadySent)"\s*:\s*true/i.test(String(t.text || '')) ||
+        (/"success"\s*:\s*true/i.test(String(t.text || '')) && /"callbackId"\s*:\s*"[^"]+"/i.test(String(t.text || ''))))
+  )
+  if (toolAlreadyHandledCallback) {
+    return { rescued: false }
+  }
+
+  // v43: Si hubo cierre limpio con end_call, solo rescatar si la promesa/rechazo ocurrió en los últimos turnos sustantivos
+  let hasCleanEndCall = false
+  for (let i = tr.length - 1; i >= 0; i--) {
+    const t = tr[i]
+    if (
+      t?.role === 'tool' &&
+      t?.toolName === 'end_call' &&
+      /"(?:endingCall|shouldEndCall|ok)"\s*:\s*true/i.test(String(t.text || ''))
+    ) {
+      hasCleanEndCall = true
+      break
+    }
+  }
+  const assistantTurns = tr.filter((t) => t?.role === 'assistant')
+  const promisePool = hasCleanEndCall ? assistantTurns.slice(-2) : assistantTurns
+  const promisedAssistantTurn = promisePool.find((t) => isUnbackedAlertPromiseTurn(t.text))
   const assistantPromisedAlert = Boolean(promisedAssistantTurn)
-  const hadRejectedCallbackTool = tr.some(
+  const rejectedPool = hasCleanEndCall ? tr.slice(-6) : tr
+  const hadRejectedCallbackTool = rejectedPool.some(
     (t) =>
       t?.role === 'tool' &&
       t?.toolName === 'create_manager_callback' &&
@@ -406,34 +878,52 @@ export async function rescueUnfulfilledCallbackForCallSid(
   }
   if (!userJoinedText) return { rescued: false }
 
+  const rowSource: 'twilio' | 'simulator' = callRow.source === 'simulator' ? 'simulator' : 'twilio'
   const guardExtract = inspectMissingCallbackGuard({
     replyText: 'Ya envié una alerta prioritaria al gerente en turno.',
     transcript: tr,
     blockedStoreTenDigits: [],
-    source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
+    source: rowSource,
     callerNumber: callRow.caller_number || null,
-    allowDev555: callRow.source === 'simulator' && /^TEST_SMOKE_/i.test(cleanSid)
+    allowDev555: rowSource === 'simulator' && /^TEST_SMOKE_/i.test(cleanSid)
   })
 
   const cleanCnam = cleanAndHumanizeCnam(callRow.caller_name)
+  const safeExtractedName = guardExtract.callerName && !isBogusCallerName(guardExtract.callerName) ? guardExtract.callerName : ''
+  const safeCnamName = cleanCnam && !isBogusCallerName(cleanCnam) ? cleanCnam : ''
   const resolvedName =
-    guardExtract.callerName && guardExtract.callerName !== 'Cliente en línea'
-      ? guardExtract.callerName
-      : cleanCnam || (emergency.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea')
+    safeExtractedName ||
+    safeCnamName ||
+    (emergency.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea')
 
   const validCallerTen = normalizeUsPhoneDigits10(callRow.caller_number)
   const resolvedPhone =
     guardExtract.callerPhone ||
     (validCallerTen ? `+1${validCallerTen}` : emergency.isEmergency ? 'EMERGENCIA SIN CALLER ID' : 'No proporcionado')
 
-  if (!emergency.isEmergency && resolvedPhone === 'No proporcionado') {
+  // v43: No rescatar llamadas sin teléfono real marcable ni rechazos/groserías salvo emergencia real de seguridad/salud
+  if (
+    !emergency.isEmergency &&
+    (!normalizeUsPhoneDigits10(resolvedPhone) ||
+      /^(?:no proporcionado|unknown|anonymous|restricted)/i.test(resolvedPhone) ||
+      /SIN\s+CALLER\s+ID/i.test(resolvedPhone))
+  ) {
+    return { rescued: false }
+  }
+
+  const redactedUserText = redactPhoneProfanity(userJoinedText)
+  const hasProfanity = redactedUserText !== userJoinedText
+  const callerRefusedCallback =
+    /\b(?:no\s+quiero\s+(?:dejar|dar)\s+(?:mi\s+)?(?:numero|telefono|nombre)|no\s+te\s+voy\s+a\s+dar|don'?t\s+want\s+to\s+leave|not\s+giving\s+(?:you\s+)?my\s+(?:number|name)|leave\s+me\s+alone|stop\s+calling|hang\s+up)\b/i.test(
+      normalizeSearchText(userJoinedText)
+    )
+  if (!emergency.isEmergency && hasProfanity && callerRefusedCallback) {
     return { rescued: false }
   }
 
   const promisedText = String(promisedAssistantTurn?.text || '')
-  const normUserAll = normalizeSearchText(userJoinedText)
   const normPromised = normalizeSearchText(promisedText)
-  // v42: Analizar condimentos/mods ÚNICAMENTE desde lo dicho por el cliente (jamás raspar palabras de Kore como "mitad y mitad")
+  // v42/v43: Analizar condimentos/mods ÚNICAMENTE desde lo dicho por el cliente (jamás raspar palabras de Kore)
   const deliveryIntent = analyzeDeliverySelfServiceIntent(userJoinedText)
   const rescuePlatform = deliveryIntent.platform
   const rescuedConds = deliveryIntent.condiments
@@ -445,7 +935,7 @@ export async function rescueUnfulfilledCallbackForCallSid(
     )
   const isNonKitchenComplaint = deliveryIntent.isPostDeliveryDefectOrStoreIssue
 
-  // v41/v42 Blindaje Delivery Self-Service: NUNCA rescatar al PC del gerente cambios/artículos con costo o cancel/dirección 3P.
+  // v41/v42/v43 Blindaje Delivery Self-Service: NUNCA rescatar al PC del gerente cambios/artículos con costo o cancel/dirección 3P.
   // Si además pidió condimentos gratis ($0.00) en orden identificable ya puesta, enviar ÚNICAMENTE esos condimentos a Delivery Armor.
   if (
     !emergency.isEmergency &&
@@ -461,17 +951,17 @@ export async function rescueUnfulfilledCallbackForCallSid(
       modifications: []
     })
     if (rescuedConds.length > 0 && freeSafe.allowed) {
-      const freeOnlySummary = `[AUTO-RESCATE IA] Agregar ${rescuedConds.join(', ')}`.slice(0, 480)
+      const freeOnlySummary = redactPhoneProfanity(`[AUTO-RESCATE IA] Agregar ${rescuedConds.join(', ')}`).slice(0, 480)
       const daRes = await createOrUpdateDeliveryArmorPhoneNote({
         storeId: Number(callRow.store_id),
-        source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
+        source: rowSource,
         callSid: cleanSid,
         callId: callRow.id,
         callbackId: null,
         platform: rescuePlatform || 'DOORDASH',
         customerName: resolvedName,
         orderCode: guardExtract.ticketNumber || null,
-        orderedItemsHint: userJoinedText.slice(0, 220),
+        orderedItemsHint: redactedUserText.slice(0, 220),
         callerName: resolvedName,
         callerPhone: resolvedPhone,
         requestType: 'condiments',
@@ -503,7 +993,9 @@ export async function rescueUnfulfilledCallbackForCallSid(
     (deliveryIntent.isFreeCondimentOrNoCostMod ||
       (promisedKitchenUpdate && (Boolean(rescuePlatform) || rescuedConds.length > 0 || rescuedMods.length > 0)))
 
-  const rawBaseSummary = normalizePhoneCallbackReasonToSpanish(guardExtract.summary || userJoinedText.slice(0, 650))
+  const rawBaseSummary = redactPhoneProfanity(
+    normalizePhoneCallbackReasonToSpanish(guardExtract.summary || userJoinedText.slice(0, 650))
+  )
   const cleanArmorBody =
     rescuedConds.length > 0 || rescuedMods.length > 0
       ? [
@@ -513,7 +1005,7 @@ export async function rescueUnfulfilledCallbackForCallSid(
           .filter(Boolean)
           .join(' | ')
       : rawBaseSummary
-  const armorSummaryEs = `[AUTO-RESCATE IA] ${cleanArmorBody}`.slice(0, 480)
+  const armorSummaryEs = redactPhoneProfanity(`[AUTO-RESCATE IA] ${cleanArmorBody}`).slice(0, 480)
   const armorReqType =
     rescuedConds.length > 0 && rescuedMods.length > 0
       ? 'both'
@@ -521,8 +1013,7 @@ export async function rescueUnfulfilledCallbackForCallSid(
         ? 'item_modification'
         : 'condiments'
 
-  // v41/v42 Red de seguridad Delivery Armor: toda nota de condimentos/ajuste sin costo de Delivery va DIRECTO y SOLO a la tableta,
-  // bloqueando alertas anónimas ("Cliente en línea"), órdenes aún no colocadas o sin acción concreta.
+  // v41/v42/v43 Red de seguridad Delivery Armor: nunca convertir AMBIGUOUS / ALREADY_DELIVERED / PAID en recado falso
   if (isDeliveryPackingRescue) {
     const armorSafe = canSafelyPostDeliveryArmorAutoRescue({
       customerName: resolvedName,
@@ -536,14 +1027,14 @@ export async function rescueUnfulfilledCallbackForCallSid(
     }
     const daRes = await createOrUpdateDeliveryArmorPhoneNote({
       storeId: Number(callRow.store_id),
-      source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
+      source: rowSource,
       callSid: cleanSid,
       callId: callRow.id,
       callbackId: null,
-      platform: rescuePlatform || 'TOAST_ONLINE',
+      platform: rescuePlatform || 'OTHER',
       customerName: resolvedName,
       orderCode: guardExtract.ticketNumber || null,
-      orderedItemsHint: userJoinedText.slice(0, 220),
+      orderedItemsHint: redactedUserText.slice(0, 220),
       callerName: resolvedName,
       callerPhone: resolvedPhone,
       requestType: armorReqType,
@@ -566,6 +1057,7 @@ export async function rescueUnfulfilledCallbackForCallSid(
       return { rescued: true, callbackId: null }
     }
     if (
+      daRes?.outcome === 'AMBIGUOUS' ||
       daRes?.outcome === 'ALREADY_DELIVERED' ||
       daRes?.outcome === 'PAID_ITEM_CHANGE_BLOCKED' ||
       daRes?.outcome === 'ALREADY_PREPARED_NO_ITEM_MOD'
@@ -574,42 +1066,60 @@ export async function rescueUnfulfilledCallbackForCallSid(
     }
   }
 
-  const category = emergency.isEmergency && emergency.category
-    ? emergency.category
-    : isDeliveryPackingRescue
-      ? 'condiments_note'
-      : /\b(catering|charola\w*|fiesta\s+platter\w*|party\s+tray\w*|corporate|evento|empresa|oficina)\b/i.test(normUserAll)
-        ? 'catering_lead'
-        : /\b(wrong\s+store|wrong\s+location|sucursal\s+equivocada|otra\s+sucursal)\b/i.test(normUserAll)
-          ? 'wrong_store_order'
-          : /\b(doordash|door\s+dash|doradash|dortmund|todash|ordash|caviar|uber(?:\s+eats)?|grubhub|postmates)\b/i.test(normUserAll)
-            ? 'delivery_issue'
-            : /\b(falto|faltaron|incomplet\w*|equivocad\w*|missing|wrong\s+order|messed\s+up)\b/i.test(normUserAll)
-              ? 'missing_or_wrong_item'
-              : /\b(olvide|perdi|lost|left\s+my|cartera|wallet|llaves|keys|telefono|phone)\b/i.test(normUserAll)
-                ? 'lost_item'
-                : /\b(soy\s+emplead\w*|mi\s+turno|my\s+shift|callout|llegar\s+tarde)\b/i.test(normUserAll)
-                  ? 'employee_callout'
-                  : /\b(proveedor|vendor|support|toast|tecnico|technician)\b/i.test(normUserAll)
-                    ? 'vendor_arrival'
-                    : /\b(cobro|cobraron|refund|reembolso|overcharged)\b/i.test(normUserAll)
-                      ? 'billing_refund'
-                      : 'other'
+  const classified = classifyPhoneCallbackCategory({
+    userText: userJoinedText,
+    summaryText: rawBaseSummary,
+    requestedCategory: isDeliveryPackingRescue ? 'condiments_note' : null,
+    emergency
+  })
+  if (!emergency.isEmergency && classified.isSalesColdCall) {
+    return { rescued: false }
+  }
 
+  const category = classified.category
   const urgency = emergency.isEmergency ? 'critical' : category === 'condiments_note' ? 'normal' : 'high'
-  const rescueSummary = `[AUTO-RESCATE IA] ${rawBaseSummary}`.slice(0, 950)
+  const rescueSummary = redactPhoneProfanity(`[AUTO-RESCATE IA] ${rawBaseSummary}`).slice(0, 950)
+  const rescueTicket = guardExtract.ticketNumber || (emergency.isEmergency ? 'SIN TICKET (EMERGENCIA)' : null)
+
+  // v43: Fusionar con cualquier recado pendiente de la misma tienda + teléfono dentro de 45 min
+  const existingRecentByPhone = await findRecentPendingCallbackByPhone({
+    storeId: Number(callRow.store_id),
+    source: rowSource,
+    callerPhone: resolvedPhone,
+    windowMinutes: 45
+  })
+  if (existingRecentByPhone) {
+    const merged = await mergeIntoExistingPendingCallback(existingRecentByPhone, {
+      store_id: Number(callRow.store_id),
+      caller_name: resolvedName,
+      caller_phone: resolvedPhone,
+      urgency,
+      reason_category: category,
+      reason_summary: rescueSummary,
+      ticket_or_order_number: rescueTicket
+    })
+    await supabaseAdmin
+      .from('phone_calls')
+      .update({
+        status: 'callback_requested',
+        resolved_by_ai: false,
+        primary_intent: merged.reason_category || category
+      })
+      .eq('id', callRow.id)
+    return { rescued: false, callbackId: merged?.id ? String(merged.id) : String(existingRecentByPhone.id) }
+  }
 
   const created = await createManagerCallbackRequest({
     callId: callRow.id,
     storeId: Number(callRow.store_id),
-    source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
+    source: rowSource,
     callerName: resolvedName,
     callerPhone: resolvedPhone,
-    callerType: category === 'catering_lead' ? 'corporate' : category === 'employee_callout' ? 'employee' : category === 'vendor_arrival' ? 'vendor' : 'customer',
+    callerType: classified.callerType,
     urgency,
     reasonCategory: category,
     reasonSummary: rescueSummary,
-    ticketOrOrderNumber: guardExtract.ticketNumber || (emergency.isEmergency ? 'SIN TICKET (EMERGENCIA)' : null)
+    ticketOrOrderNumber: rescueTicket
   })
 
   await supabaseAdmin
@@ -624,14 +1134,14 @@ export async function rescueUnfulfilledCallbackForCallSid(
   if (isDeliveryPackingRescue) {
     await createOrUpdateDeliveryArmorPhoneNote({
       storeId: Number(callRow.store_id),
-      source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
+      source: rowSource,
       callSid: cleanSid,
       callId: callRow.id,
       callbackId: created?.id ? String(created.id) : null,
-      platform: rescuePlatform || 'TOAST_ONLINE',
+      platform: rescuePlatform || 'OTHER',
       customerName: resolvedName,
       orderCode: guardExtract.ticketNumber || null,
-      orderedItemsHint: userJoinedText.slice(0, 220),
+      orderedItemsHint: redactedUserText.slice(0, 220),
       callerName: resolvedName,
       callerPhone: resolvedPhone,
       requestType: armorReqType,
@@ -642,7 +1152,10 @@ export async function rescueUnfulfilledCallbackForCallSid(
     }).catch(() => null)
   }
 
-  return { rescued: true, callbackId: created?.id ? String(created.id) : null }
+  return {
+    rescued: !Boolean((created as any)?._wasDeduplicated),
+    callbackId: created?.id ? String(created.id) : null
+  }
 }
 
 export function invalidateStorePhoneContextCache(storeId?: number) {
@@ -5010,6 +5523,19 @@ export async function createManagerCallbackRequest(params: {
     payload.origin_store_id = Number(params.originStoreId)
   }
 
+  // v43: Deduplicación por tienda + teléfono real dentro de 45 min para consolidar llamadas repetidas
+  if (normalizeUsPhoneDigits10(payload.caller_phone)) {
+    const recentSamePhone = await findRecentPendingCallbackByPhone({
+      storeId: Number(payload.store_id),
+      source: payload.source === 'simulator' ? 'simulator' : 'twilio',
+      callerPhone: String(payload.caller_phone),
+      windowMinutes: 45
+    })
+    if (recentSamePhone) {
+      return mergeIntoExistingPendingCallback(recentSamePhone, payload)
+    }
+  }
+
   const { data: inserted, error } = await supabaseAdmin
     .from('phone_callback_requests')
     .insert(payload)
@@ -5021,7 +5547,7 @@ export async function createManagerCallbackRequest(params: {
     if (error.code === '23505' && payload.call_id) {
       const { data: winner, error: winErr } = await supabaseAdmin
         .from('phone_callback_requests')
-        .select('*')
+        .select(CALLBACK_DEDUP_SCALAR_COLUMNS)
         .eq('call_id', payload.call_id)
         .eq('status', 'pending')
         .order('created_at', { ascending: false })
@@ -5050,63 +5576,7 @@ export async function createManagerCallbackRequest(params: {
         return retried
       }
 
-      const patch: Record<string, any> = {}
-      const prevSummary = String(winner.reason_summary || '')
-      if (payload.reason_summary) {
-        const mergedSummary = mergeCallbackReasonSummaries(prevSummary, payload.reason_summary)
-        if (mergedSummary && mergedSummary !== prevSummary.trim()) {
-          patch.reason_summary = mergedSummary
-        }
-      }
-      if (payload.caller_phone && payload.caller_phone !== 'No proporcionado' && extractPhoneDigits(payload.caller_phone).length >= 10) {
-        patch.caller_phone = payload.caller_phone
-      }
-      if (
-        payload.caller_name &&
-        !/^(cliente|customer|cliente en linea|caller|unknown)$/i.test(normalizeSearchText(payload.caller_name))
-      ) {
-        patch.caller_name = payload.caller_name
-      }
-      if (payload.ticket_or_order_number) {
-        const prevTk = String(winner.ticket_or_order_number || '').trim()
-        const prevIsRealTk = Boolean(prevTk) && !/\b(?:sin|no)\s*ticket\b/i.test(normalizeSearchText(prevTk))
-        const nextIsNoTk = /\b(?:sin|no)\s*ticket\b/i.test(normalizeSearchText(payload.ticket_or_order_number))
-        if (!(prevIsRealTk && nextIsNoTk)) {
-          patch.ticket_or_order_number = payload.ticket_or_order_number
-        }
-      }
-      if (payload.store_id && Number(payload.store_id) !== Number(winner.store_id)) {
-        patch.store_id = payload.store_id
-        patch.origin_store_id =
-          payload.origin_store_id && Number(payload.origin_store_id) !== Number(payload.store_id)
-            ? payload.origin_store_id
-            : null
-      }
-      const urgencyRank: Record<string, number> = { normal: 1, high: 2, urgent: 3, critical: 4 }
-      const prevRank = urgencyRank[String(winner.urgency || 'normal').toLowerCase()] ?? 1
-      const nextRank = urgencyRank[String(payload.urgency || 'normal').toLowerCase()] ?? 1
-      if (nextRank > prevRank) {
-        patch.urgency = payload.urgency
-      }
-      if (winner.reason_category === 'condiments_note' && payload.reason_category && payload.reason_category !== 'condiments_note') {
-        patch.reason_category = payload.reason_category
-        if (!patch.urgency || (urgencyRank[String(patch.urgency)] ?? 1) < 2) {
-          patch.urgency = payload.urgency === 'critical' ? 'critical' : 'high'
-        }
-      }
-      if (Object.keys(patch).length > 0) {
-        const { data: merged, error: mergeErr } = await supabaseAdmin
-          .from('phone_callback_requests')
-          .update(patch)
-          .eq('id', winner.id)
-          .select()
-          .maybeSingle()
-        if (mergeErr) {
-          throw new Error(`Error al actualizar recado existente: ${mergeErr.message}`)
-        }
-        return { ...(merged || { ...winner, ...patch }), _wasDeduplicated: true }
-      }
-      return { ...winner, _wasDeduplicated: true }
+      return mergeIntoExistingPendingCallback(winner, payload)
     }
     throw new Error(`Error al guardar recado para el gerente: ${error.message}`)
   }
@@ -5604,6 +6074,7 @@ export function sanitizePhoneReplyText(rawText: string, lang: PhoneLang = 'es'):
   const preCleaned = sanitizeCustomerStoreReferencesInText(
     sanitizeSpokenPapelito(
       rawText
+        .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
         .replace(/[*#_`~]/g, '')
         .replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan')
     ),
@@ -5658,7 +6129,7 @@ export function sanitizePhoneReplyText(rawText: string, lang: PhoneLang = 'es'):
       (_m, offset: number) => `${offset === 0 ? 'Disculpa' : 'disculpa'}, no tomamos órdenes`
     )
     .replace(
-      /\b(?:por|debido\s+a|siguiendo|seg[uú]n)\s+(?:nuestras?\s+|las?\s+|una\s+)?(?:pol[ií]ticas?|p[oó]lizas?|reglamentos?|normas?)(?:\s+(?:internas?|oficiales?|estrictas?))?(?:\s+de\s+Tacos\s+Gavil[aá]n)?,?\s*(no\s+(?:transferimos|desviamos)\s+llamadas)/gi,
+      /\b(?:por|debido\s+a|siguiendo|seg[uú]n)\s+(?:nuestras?\s+|las?\s+|una\s+)?(?:pol[ií]ticas?|p[oó]lizas?|reglamentos?|normas?)(?:\s+(?:internas?|oficiales?|estrictas?))?(?:\s+de\s+(?:atenci[oó]n|servicio|la\s+(?:empresa|tienda|sucursal)|Tacos\s+Gavil[aá]n))?,?\s*((?:no\s+(?:transferimos|desviamos)\s+llamadas|esta\s+l[ií]nea\s+no\s+transfiere))/gi,
       (_m, phrase: string, offset: number) => (offset === 0 ? phrase.charAt(0).toUpperCase() + phrase.slice(1) : phrase.toLowerCase())
     )
     .replace(
@@ -6392,6 +6863,12 @@ export function isImmediateSafetyOrHealthEmergency(rawText: string | null | unde
   if (!raw) return { isEmergency: false, category: null, requires911Advice: false }
   const norm = normalizeSearchText(raw)
 
+  // v43: Una mención aislada de "emergency"/"emergencia" o servicios comerciales ("emergency grease-pump")
+  // JAMÁS dispara alerta crítica de seguridad sin peligro concreto médico, policial, incendio o arma.
+  if (SALES_COLD_CALL_RE.test(norm)) {
+    return { isEmergency: false, category: null, requires911Advice: false }
+  }
+
   // 1) Emergencias de vida / seguridad física en sucursal (sobredosis/drogas en baño, persona inconsciente/sangrando/ahogándose, arma/pelea/robo, incendio/fuga de gas, 911/LAFD/policía/ambulancia)
   const isLifeOrStoreSafety =
     /\b(drugging|overdos\w*|sobredosis|drogandose|usando\s+drogas|consumiendo\s+drogas|shooting\s+up|fentanyl|fentanilo|narcan|jeringa\w*|needles?)\b/i.test(norm) ||
@@ -6445,6 +6922,41 @@ export function isImmediateSafetyOrHealthEmergency(rawText: string | null | unde
 }
 
 const missingCallerNameAttemptsByCallSid = new Map<string, { count: number; ts: number }>()
+const missingCallerPhoneAttemptsByCallSid = new Map<string, { count: number; ts: number }>()
+
+export function hasPriorMissingCallerPhoneAttempt(
+  callSid: string | null | undefined,
+  transcript?: ReadonlyArray<{ role?: string; text?: string; toolName?: string }> | null
+): boolean {
+  const sid = String(callSid || '').trim()
+  if (sid) {
+    const entry = missingCallerPhoneAttemptsByCallSid.get(sid)
+    if (entry && Date.now() - entry.ts < 30 * 60_000 && entry.count >= 1) {
+      return true
+    }
+  }
+  if (Array.isArray(transcript)) {
+    return transcript.some(
+      (t) => t?.role === 'tool' && String(t?.text || '').includes('"missingCallerPhone":true')
+    )
+  }
+  return false
+}
+
+export function recordMissingCallerPhoneAttempt(callSid: string | null | undefined): number {
+  const sid = String(callSid || '').trim()
+  if (!sid) return 1
+  const now = Date.now()
+  if (missingCallerPhoneAttemptsByCallSid.size > 400) {
+    for (const [k, v] of missingCallerPhoneAttemptsByCallSid.entries()) {
+      if (now - v.ts > 30 * 60_000) missingCallerPhoneAttemptsByCallSid.delete(k)
+    }
+  }
+  const prev = missingCallerPhoneAttemptsByCallSid.get(sid)
+  const nextCount = (prev && now - prev.ts < 30 * 60_000 ? prev.count : 0) + 1
+  missingCallerPhoneAttemptsByCallSid.set(sid, { count: nextCount, ts: now })
+  return nextCount
+}
 
 export function hasPriorMissingCallerNameAttempt(
   callSid: string | null | undefined,
@@ -6731,7 +7243,7 @@ export function inspectMissingCallbackGuard(params: {
       .replace(/\b(?:de|del|en|por|para|con|y|mi|my|and|tel[eé]fono|phone|n[uú]mero|number|porque|because|que|un|una|el|la|empleado|empleada|cliente|manager|gerente|calling|missing|about|from)\b.*$/i, '')
       .trim()
     const firstWord = normalizeSearchText(cleaned.split(/\s+/)[0] || '')
-    if (cleaned.length >= 2 && firstWord && !nonNameTokens.test(firstWord)) {
+    if (cleaned.length >= 2 && firstWord && !nonNameTokens.test(firstWord) && !isBogusCallerName(cleaned)) {
       detectedName = cleaned
       break
     }
@@ -6976,7 +7488,11 @@ function inferCallMetadata(
       detectedLang
     }
   }
-  if (/\b(proveedor|tecnico|mantenimiento|bodega|plomero|refrigeracion|vendor|delivery truck|technician)\b/i.test(norm)) {
+  if (
+    !SALES_COLD_CALL_RE.test(norm) &&
+    !/\b(?:tech|picture|customer|store)?\s*representative\b/i.test(norm) &&
+    STRICT_VENDOR_ARRIVAL_RE.test(norm)
+  ) {
     return {
       callerCategory: 'vendor',
       primaryIntent: 'vendor_service',
@@ -9663,14 +10179,14 @@ export async function processPhoneAgentTurn(params: {
       ? `- CALENDARIO REAL DE LOS PRÓXIMOS 7 DÍAS (FESTIVOS YA APLICADOS — PRIORIDAD ABSOLUTA SOBRE HORARIO SEMANAL REGULAR):\n` +
         next7Days
           .slice(0, 3)
-          .map((d) => `  * ${d.isSpecial ? '⚠️ ' : ''}${turnLangGuess === 'en' ? d.summaryEn : d.summaryEs}`)
+          .map((d) => `  * ${d.isSpecial ? '[ESPECIAL] ' : ''}${turnLangGuess === 'en' ? d.summaryEn : d.summaryEs}`)
           .join('\n') +
         `\n  * Resto de la semana: ` +
         next7Days
           .slice(3)
           .map((d) =>
             d.isSpecial
-              ? `⚠️ ${turnLangGuess === 'en' ? d.summaryEn : d.summaryEs}`
+              ? `[ESPECIAL] ${turnLangGuess === 'en' ? d.summaryEn : d.summaryEs}`
               : `${turnLangGuess === 'en' ? d.dayEn : d.dayEs} ${d.dateStr}: ${d.isClosedAllDay ? (turnLangGuess === 'en' ? 'CLOSED' : 'CERRADO') : `${turnLangGuess === 'en' ? d.openFmtEn : d.openFmtEs}-${turnLangGuess === 'en' ? d.closeFmtEn : d.closeFmtEs}`}`
           )
           .join(' | ')
@@ -9891,7 +10407,7 @@ export async function processPhoneAgentTurn(params: {
    - **Si llama un REPARTIDOR**: ${store.has_drive_thru ? `En esta sucursal (${customerBranchDisplay}), mientras el comedor esté abierto recogen en el mostrador; si el comedor ya cerró pero el Drive-Thru sigue abierto, pueden recoger por la ventanilla del Drive-Thru mostrando el nombre y código de la orden. Si la sucursal ya está totalmente cerrada, díselo con claridad.` : `En esta sucursal (${customerBranchDisplay}) NO tenemos Drive-Thru, por lo que todas las órdenes de DoorDash y Uber Eats se recogen en el mostrador dentro del horario de la tienda (usa el "Estado actual en vivo" de arriba). Si tiene algún inconveniente, ofrécele avisar en vivo al gerente.`}
    - **Si llama un CLIENTE sobre su orden de Uber Eats / DoorDash / Grubhub**:
      * **Modificar platillos pagados, agregar comida con costo, cambiar dirección o pedir reembolso**: Explica con claridad y empatía que, como el pago se procesó por esa aplicación externa, la sucursal **no puede modificar platillos con costo, cambiar la dirección ni emitir reembolsos**; debe gestionarlo o cancelarlo directo en su aplicación en la sección **Ayuda (Help)**.
-     * **Condimentos gratis o quitar/modificar ingredientes sin costo según estatus de preparación**: Si la orden de DoorDash/Uber Eats/Grubhub/Online sigue en **estatus PREPARACIÓN (\`IN_KITCHEN\`)**, SÍ se permite **quitar/modificar ingredientes del platillo** (ej. **sin frijol en el burrito**, sin queso, sin cebolla, sin cilantro, sin arroz, sin crema, tortillas de harina/maíz) **Y** **agregar/editar condimentos gratis** (salsas, chiles, limones, cebollas, servilletas). Si ya salió de cocina (\`READY\`/\`PACKED_AND_SEALED\`), ya NO se pueden quitar ingredientes cocinados del platillo, pero SÍ agregar/editar condimentos gratis antes de entregarla al chofer. Pide **plataforma, nombre en la orden, código de la app o 1–2 platillos (opcional si ya dio nombre), y el cambio/condimentos exactos** (NO pidas confirmar teléfono de contacto ni uses \`create_manager_callback\` para notas de delivery), y **EJECUTA DE INMEDIATO \`send_delivery_armor_order_note\` EN SILENCIO** (pasa \`replace_condiments: true\` si edita condimentos previos) ANTES de responder. **ESTÁ ESTRICTAMENTE PROHIBIDO** decir "ya envié la nota" o "la cajera de empaque ya tiene la nota" sin haber invocado primero \`send_delivery_armor_order_note\`.
+     * **Condimentos gratis o quitar/modificar ingredientes sin costo según estatus de preparación**: Si la orden de DoorDash/Uber Eats/Grubhub/Online sigue en **estatus PREPARACIÓN (\`IN_KITCHEN\`)**, SÍ se permite **quitar/modificar ingredientes del platillo** (ej. **sin frijol en el burrito**, sin queso, sin cebolla, sin cilantro, sin arroz, sin crema, tortillas de harina/maíz) **Y** **agregar/editar condimentos gratis** (salsas, chiles, limones, cebollas, servilletas). Si ya salió de cocina (\`READY\`/\`PACKED_AND_SEALED\`), ya NO se pueden quitar ingredientes cocinados del platillo, pero SÍ agregar/editar condimentos gratis antes de entregarla al chofer. Pide **plataforma, nombre en la orden, código de la app o 1–2 platillos (opcional si ya dio nombre), y el cambio/condimentos exactos** (NO pidas confirmar teléfono de contacto ni uses \`create_manager_callback\` para notas de delivery), y **EJECUTA DE INMEDIATO \`send_delivery_armor_order_note\` EN SILENCIO** (pasa \`replace_condiments: true\` si edita condimentos previos) ANTES de responder. **ESTÁ ESTRICTAMENTE PROHIBIDO** decir "ya envié la nota" o "la cajera de empaque ya tiene la nota" sin haber invocado primero \`send_delivery_armor_order_note\` **Y** recibir \`ok: true\`. Si la herramienta devuelve \`AMBIGUOUS\`, \`NOT_FOUND\`, \`ALREADY_DELIVERED\`, \`ALREADY_PREPARED_NO_ITEM_MOD\` o \`PAID_ITEM_CHANGE_BLOCKED\`, explica con total honestidad que la nota **NO se envió** todavía y pide confirmar el código o platillos exactos (jamás pidas teléfono de 10 dígitos para notas de delivery).
      * **La orden NO ha llegado aún (retraso)**: Explica que la entrega física depende del repartidor asignado e invítalo a revisar el estado en su app; si lleva mucho tiempo esperando repartidor, ofrece tomar nombre, teléfono de 10 dígitos y código de orden para enviar aviso a tienda (\`reason_category: "delivery_issue"\`) y revisar si la bolsa sigue en el mostrador.
      * **La orden LLEGÓ EQUIVOCADA o INCOMPLETA**: Pide disculpas sinceras, indícale reportarlo en la sección **Ayuda** de Uber Eats / DoorDash / Grubhub para recibir su reembolso o crédito directo, y además ofrece tomar nombre, teléfono de 10 dígitos y código/detalle (\`reason_category: "delivery_issue"\` o \`"missing_or_wrong_item"\`) para avisar en vivo al Gerente.
 6. **Condimentos Gratis, Sucursal Equivocada, Reclamos Directos, Objetos Olvidados, Empleados o Proveedores**:
@@ -9969,7 +10485,7 @@ ${next7CalendarBlock ? next7CalendarBlock + '\n' : ''}${holidaysContextLine ? ho
     typeof scheduleEval.minutesUntilClose === 'number' &&
     scheduleEval.minutesUntilClose > 0 &&
     scheduleEval.minutesUntilClose <= 30
-      ? `\n- ⚠️ AVISO DE CIERRE PRÓXIMO (FALTAN ${scheduleEval.minutesUntilClose} MIN PARA CERRAR A LAS ${scheduleEval.todayCloseFormattedEs}): Los pedidos en línea (tacosgavilan.com, Uber Eats, DoorDash, Grubhub) cierran recepción ~20-30 min antes del cierre. Si el cliente desea alcanzar a comprar hoy, recomiéndale pasar DIRECTO al mostrador${store.has_drive_thru ? ' o al Drive-Thru' : ''} antes de las ${scheduleEval.todayCloseFormattedEs}.`
+      ? `\n- [AVISO] CIERRE PRÓXIMO (FALTAN ${scheduleEval.minutesUntilClose} MIN PARA CERRAR A LAS ${scheduleEval.todayCloseFormattedEs}): Los pedidos en línea (tacosgavilan.com, Uber Eats, DoorDash, Grubhub) cierran recepción ~20-30 min antes del cierre. Si el cliente desea alcanzar a comprar hoy, recomiéndale pasar DIRECTO al mostrador${store.has_drive_thru ? ' o al Drive-Thru' : ''} antes de las ${scheduleEval.todayCloseFormattedEs}.`
       : ''
   }
 - BEBIDAS CALIENTES (TODO EL DÍA, 2 TAMAÑOS: 16 OZ Y CAJA 96 OZ CON 6 VASOS DE 16 OZ): Café Regular 16 oz ($2.59), Café de Olla 16 oz ($3.79), Olla Café de Olla 96 oz ($25.39), Champurrado 16 oz ($4.09), Olla/Caja Champurrado 96 oz ($27.89 tienda/online, $33.49 apps; 2+ cajas = 40 min prep).
@@ -10012,13 +10528,13 @@ MAPA DE EJECUCIÓN DE ESCENARIOS Y REGLAS ESTRICTAS DE DIÁLOGO:
    - Usa la sección CHAROLAS de tu contexto (si ya calculó \`CÁLCULO EXACTO\` para >40 personas, responde directo sin tool call).
    - **Si el cliente necesita comida para su grupo en MENOS de 1 hora** (ej. \`"ya los quiero para ahorita en media hora"\`, \`"¿qué hago?"\`): JAMÁS cierres la venta ni despidas la llamada. Ofrécele proactivamente **2 soluciones reales**: **(a)** pasar directo al mostrador${store.has_drive_thru ? ' o al Drive-Thru' : ''} para prepararles al momento órdenes individuales recién hechas de tacos, burritos, mulitas o platos, **O (b)** tomar su nombre y teléfono de 10 dígitos con \`create_manager_callback\` (\`urgency: "high"\`) para que el gerente en turno revise de inmediato la capacidad de cocina.
    - **CAPTURA PROACTIVA DE CATERING CORPORATIVO / EVENTOS GRANDES (catering_lead, $300–$2,000+ USD)**: Si llaman de una empresa, escuela, iglesia u organizan un evento/fiesta grande (>= 1h o fecha futura), además de dar los precios de Fiesta Platters y opciones con 1h de anticipación, **ofréceles proactivamente registrar un Recado VIP de Catering** (create_manager_callback con reason_category: "catering_lead", caller_type: "corporate", urgency: "high") con fecha del evento, número de personas, empresa/nombre y teléfono para seguimiento personal del gerente.
-   - **EMERGENCIAS DE SEGURIDAD O SALUD EN TIENDA (BYPASS INMEDIATO)**: Ante emergencias en tienda (sobredosis/drogas en baño, persona inconsciente/herida, pelea/arma, incendio/fuga de gas o contaminación aguda en comida como vidrio/cabello/intoxicación), ejecuta create_manager_callback DE INMEDIATO sin bloquear por nombre ni ticket (urgency: "critical"), y si hay riesgo vital inmediato sugiere marcar **911**.
+   - **EMERGENCIAS DE SEGURIDAD O SALUD EN TIENDA (BYPASS INMEDIATO)**: Ante emergencias CONCRETAS en tienda (sobredosis/drogas en baño, persona inconsciente/herida, pelea/arma, incendio/fuga de gas o contaminación aguda en comida como vidrio/cabello/intoxicación), ejecuta create_manager_callback DE INMEDIATO sin bloquear por nombre ni ticket (urgency: "critical"), y si hay riesgo vital inmediato sugiere marcar **911**. Si el cliente solo dice **"emergency" / "emergencia"** sin explicar qué pasa, recomienda 911 por precaución y pregunta brevemente qué ocurre (**PROHIBIDO** marcar \`safety_emergency\` / \`critical\` sin peligro concreto).
 4. **Pedidos por Teléfono (CERO ÓRDENES — DETENER DE RAÍZ EN LA PRIMERA FRASE)**:
-   - Si el cliente intenta hacer un pedido diciendo \`"quiero dos tacos y dos burritos"\`, \`"voy a querer..."\`, \`"dame..."\`, \`"puedo pedir..."\`, etc., **EN TU PRIMERA ORACIÓN** explica amablemente que no tomamos órdenes por teléfono e invítalo a pedir en tacosgavilan.com para pasar a recoger${store.has_drive_thru ? ' o directamente en caja o por el Drive-Thru' : ' o directamente en caja'}. **ESTRICTAMENTE PROHIBIDO** actuar como cajera o preguntar *"¿Regular o Super?"*, *"¿qué carne?"* o *"¿algo más de tu orden?"* (**PROHIBIDO** mencionar "políticas", "política", "pólizas", "reglamentos", "policy" o "policies"). Solo informa precios unitarios directos en USD si aportan utilidad informativa (dando ambos precios Regular y Super sin tomar pedido).
+   - Si el cliente intenta hacer un pedido diciendo \`"quiero dos tacos y dos burritos"\`, \`"voy a querer..."\`, \`"dame..."\`, \`"puedo pedir..."\`, etc., **EN TU PRIMERA ORACIÓN** explica amablemente que no tomamos órdenes por teléfono e invítalo a pedir en tacosgavilan.com para pasar a recoger${store.has_drive_thru ? ' o directamente en caja o por el Drive-Thru' : ' o directamente en caja'}. **ESTRICTAMENTE PROHIBIDO** actuar como cajera, decir *"tomar tu pedido"*, *"take your order"*, *"please call ahead"*, *"connect you"*, *"this is our direct phone number"* o preguntar *"¿Regular o Super?"*, *"¿qué carne?"* o *"¿algo más de tu orden?"* (**PROHIBIDO** mencionar "políticas", "política", "pólizas", "reglamentos", "policy" o "policies"). Solo informa precios unitarios directos en USD si aportan utilidad informativa (dando ambos precios Regular y Super sin tomar pedido).
    - EXCEPCIÓN: Si el cliente ya hizo una orden y llama para agregar **condimentos gratis**, reportar **sucursal equivocada** o un **problema/retraso de entrega**, NO apliques esta regla de pedido nuevo: atiende según las reglas 5 y 6.
 ${postOrderRulesBlock}
 7. **Idioma y Agilidad Telefónica (REGLA CRÍTICA DE VELOCIDAD)**:
-   - Idioma detectado del cliente: ${turnLangGuess === 'en' ? 'Inglés' : 'Español'}. Responde SIEMPRE en el mismo idioma de su último mensaje (español cálido y natural del Sur de California con precios SIEMPRE en dólares y centavos, o inglés natural).
+   - Idioma detectado del cliente: ${turnLangGuess === 'en' ? 'Inglés' : 'Español'}. Responde SIEMPRE en el mismo idioma de su último mensaje (español cálido y natural del Sur de California con precios SIEMPRE en dólares y centavos EXACTOS del catálogo — ej. Champurrado 96 oz = $27.89 dólares, JAMÁS $27.90 ni $27.79 ni omitir centavos —, o inglés natural). **NUNCA** digas "Good morning!" / "Buenos días!" por la tarde o noche: respeta la hora real en California (${liveBreakfastWin.localTimeLabel}). Si el cliente usa lenguaje ofensivo sostenido sin emergencia real, pon un límite breve y respetuoso una sola vez sin crear recado si no proporciona teléfono.
    - **RESPUESTAS ULTRA ÁGILES (8 a 20 palabras, 1–2 oraciones cortas)**: Ya dijiste la sucursal al saludar; NO repitas el nombre largo ni las esquinas en cada respuesta a menos que pregunten ubicación, dirección o sucursal${isLosAngelesCrossStore ? (turnLangGuess === 'en' ? ` (in that case ALWAYS explicitly include "Los Angeles" along with the street and cross streets "${customerBranchCrossStreets}")` : ` (y si la preguntan incluye SIEMPRE explícitamente "Los Ángeles" junto con la calle y entrecalles "${customerBranchCrossStreets}")`) : ''}. Responde directo el dato pedido más una pregunta breve de cierre (ej. \`"Hoy cerramos a las 2:00 AM. ¿Te puedo ayudar con algo más?"\`, \`"Cada taco de asada cuesta $2.29 dólares. ¿Algo más?"\`). Excepciones autorizadas hasta **65–75 palabras**: (a) calendario completo de los **7 festivos** (cerrados Viernes Santo y Navidad 25 dic; cierre 4 PM Thanksgiving, Nochebuena 24 dic y Fin de Año 31 dic; apertura 11 AM Año Nuevo 1 ene y Black Friday); (b) varias sucursales a la vez; o (c) cotización de 2 o más platillos del menú (o una bebida con todos sus tamaños disponibles) con precios y subtotal (hasta ~65 palabras). Sin comerciales de relleno, viñetas, emojis ni markdown.
 8. **Filtro Anti-Spam / Ventas Comerciales**:
    - Si llaman para vender servicios comerciales (SEO/Google, préstamos, paneles solares, garantías), declina con cortesía en una oración breve indicando que en sucursal no recibimos ofertas comerciales y NO ejecutes \`create_manager_callback\`.
@@ -10102,7 +10618,7 @@ ${postOrderRulesBlock}
       const rawMods = Array.isArray(toolArgs?.item_modifications)
         ? toolArgs.item_modifications.map((x: any) => String(x || '').trim()).filter(Boolean)
         : []
-      return createOrUpdateDeliveryArmorPhoneNote({
+      const daRes = await createOrUpdateDeliveryArmorPhoneNote({
         storeId: destStoreId,
         source,
         callSid,
@@ -10120,6 +10636,14 @@ ${postOrderRulesBlock}
         replaceCondiments: Boolean(toolArgs?.replace_condiments),
         confirmSaveUnmatched: Boolean(toolArgs?.confirm_save_unmatched)
       })
+      if (!daRes?.ok || daRes?.outcome === 'AMBIGUOUS') {
+        return {
+          ...daRes,
+          doNotClaimSent: true,
+          doNotAskCallbackPhone: true
+        }
+      }
+      return daRes
     }
     if (toolName === 'request_toast_pickup_time_change') {
       const reqTargetId = Number(toolArgs?.target_store_id)
@@ -10372,6 +10896,30 @@ ${postOrderRulesBlock}
             (normArgDigits.length >= 4 && normArgDigits.length <= 10 && callerDirectParsed.tenDigits.includes(normArgDigits)))
       )
       const emergencyDetect = isImmediateSafetyOrHealthEmergency(`${reasonSummary} ${allUserTurnsText}`)
+      // v43 Blindaje Delivery Self-Service (paridad con phone-live-kore / bridge v43)
+      const deliverySelfIntent = analyzeDeliverySelfServiceIntent(
+        allUserTurnsText,
+        reasonSummary,
+        String(toolArgs?.reason_category || '')
+      )
+      if (
+        !emergencyDetect.isEmergency &&
+        deliverySelfIntent.isThirdPartyDelivery &&
+        !deliverySelfIntent.isPostDeliveryDefectOrStoreIssue &&
+        !deliverySelfIntent.isNonDeliverySpecialCategory &&
+        (deliverySelfIntent.isPaidItemSwapOrAdd || deliverySelfIntent.isPlatformOnlyCancelRefundOrAddress)
+      ) {
+        return {
+          ok: false,
+          success: false,
+          handledByDeliveryPlatform: true,
+          doNotClaimSent: true,
+          outcome: deliverySelfIntent.isPaidItemSwapOrAdd ? 'PAID_ITEM_CHANGE_BLOCKED' : 'DELIVERY_PLATFORM_SELF_SERVICE_ONLY',
+          freeCondimentsAlsoDetected: deliverySelfIntent.condiments,
+          message:
+            'NO crees recado al gerente. Cambios con costo, cancelaciones, reembolsos o cambio de dirección en DoorDash/Uber Eats/Grubhub se hacen directo en Ayuda (Help) de la app.'
+        }
+      }
       const callerAuthorizedSameLine =
         emergencyDetect.isEmergency ||
         argPhoneRaw.toUpperCase() === 'CALLER_ID' ||
@@ -10423,7 +10971,7 @@ ${postOrderRulesBlock}
           patch.caller_phone = cleanCallbackPhone
         }
         const candidateName = String(toolArgs?.caller_name || '').trim()
-        if (candidateName && !/^(cliente|customer|cliente en linea|caller|unknown)$/i.test(normalizeSearchText(candidateName))) {
+        if (candidateName && !isBogusCallerName(candidateName)) {
           patch.caller_name = candidateName
         }
         const updTicket = toolArgs?.ticket_or_order_number ? String(toolArgs.ticket_or_order_number).trim() : ''
@@ -10516,11 +11064,16 @@ ${postOrderRulesBlock}
       // Validación estricta: exigir teléfono válido de 10 dígitos SALVO emergencia inmediata de seguridad/salud (P0.2)
       const effectiveCallbackPhone = cleanCallbackPhone || (emergencyDetect.isEmergency ? 'EMERGENCIA SIN CALLER ID' : '')
       if (!effectiveCallbackPhone) {
+        const repeatedMissingPhone = hasPriorMissingCallerPhoneAttempt(callSid, transcript)
+        recordMissingCallerPhoneAttempt(callSid)
         return {
           success: false,
           missingCallerPhone: true,
-          message:
-            'Aún NO cuentas con un número telefónico real válido de 10 dígitos con código de área. Pídele amablemente su nombre y su número de teléfono de 10 dígitos antes de registrar el recado.'
+          doNotClaimSent: true,
+          ...(repeatedMissingPhone ? { stopLooping: true } : {}),
+          message: repeatedMissingPhone
+            ? 'Ya se solicitó el teléfono antes y sigue faltando un número válido de 10 dígitos. NO digas que enviaste la alerta ni vuelvas a entrar en bucle: informa con honestidad que sin un número válido no puedes registrar el recado e invítalo a pasar a la sucursal o llamar cuando tenga un número.'
+            : 'Aún NO cuentas con un número telefónico real válido de 10 dígitos con código de área. NO digas que enviaste la alerta; pídele amablemente su nombre y su número de teléfono de 10 dígitos antes de registrar el recado.'
         }
       }
 
@@ -10533,47 +11086,39 @@ ${postOrderRulesBlock}
         /\b(falto|faltaron|incomplet[oa]s?|equivocad[oa]s?|equivocaron|me dieron mal|salio mal|venia mal|vino mal|hicieron mal|prepararon mal|me cambiaron|no era lo que pedi|no me pusieron|no me dieron|no venia|no traia|orden mal|pedido mal|queja|reclamo|wrong order|got my order wrong|messed up|missing|incomplete|left out|forgot my|mistake)\b/i.test(
           normAllUserForScope
         )
-      let normalizedCategory = VALID_REASON.has(rawReasonCategory) ? rawReasonCategory : ''
-      if (!normalizedCategory || (normalizedCategory === 'other' && rawReasonCategory !== 'other')) {
-        if (/^(complaint_missing_item|wrong_or_missing_order|wrong_order|missing_item|incomplete_order)$/.test(rawReasonCategory)) {
-          normalizedCategory = userExplicitWrongOrderEvidence ? 'missing_or_wrong_item' : 'other'
-        } else {
-          const fallbackMeta = inferCallMetadata(`${reasonSummary} ${allUserTurnsText}`, toolsUsed, true)
-          normalizedCategory =
-            fallbackMeta.primaryIntent === 'condiments_note'
-              ? 'condiments_note'
-              : fallbackMeta.primaryIntent === 'wrong_store_order'
-                ? 'wrong_store_order'
-                : fallbackMeta.primaryIntent === 'delivery_issue'
-                  ? 'delivery_issue'
-                  : fallbackMeta.primaryIntent === 'complaint_missing_item'
-                    ? /\b(cobro|cobraron|reembolso|refund|overcharged|billing)\b/i.test(normalizeSearchText(reasonSummary))
-                      ? 'billing_refund'
-                      : userExplicitWrongOrderEvidence
-                        ? 'missing_or_wrong_item'
-                        : 'other'
-                    : fallbackMeta.primaryIntent === 'lost_and_found'
-                      ? 'lost_item'
-                      : fallbackMeta.primaryIntent === 'employee_callout'
-                        ? 'employee_callout'
-                        : fallbackMeta.primaryIntent === 'vendor_service'
-                          ? 'vendor_arrival'
-                          : 'other'
-        }
-      }
-      if (emergencyDetect.isEmergency && emergencyDetect.category) {
-        normalizedCategory = emergencyDetect.category
-      } else if (normalizedCategory === 'missing_or_wrong_item' && !userExplicitWrongOrderEvidence) {
+      const aliasedRawCategory = /^(complaint_missing_item|wrong_or_missing_order|wrong_order|missing_item|incomplete_order)$/.test(
+        rawReasonCategory
+      )
+        ? userExplicitWrongOrderEvidence
+          ? 'missing_or_wrong_item'
+          : 'other'
+        : VALID_REASON.has(rawReasonCategory)
+          ? rawReasonCategory
+          : ''
+      const strictCls = classifyPhoneCallbackCategory({
+        userText: allUserTurnsText,
+        summaryText: reasonSummary,
+        requestedCategory: aliasedRawCategory || null,
+        emergency: emergencyDetect
+      })
+      let normalizedCategory = strictCls.category
+      if (!emergencyDetect.isEmergency && normalizedCategory === 'missing_or_wrong_item' && !userExplicitWrongOrderEvidence) {
         normalizedCategory = 'other'
       }
       const rawUrgency = String(toolArgs?.urgency || 'high').toLowerCase()
-      // Notas de condimentos jamás deben disparar alarma roja crítica; emergencias fuerzan critical
+      // Notas de condimentos jamás deben disparar alarma roja crítica; emergencias reales fuerzan critical;
+      // "emergency"/"emergencia" aisladas sin peligro concreto jamás pueden quedar en critical.
+      const isConcreteNonSafetyCritical = /\b(?:intoxic|got\s+sick|anaphylax|anafilaxia|cobro\s+doble|overcharged|fraud)\b/i.test(
+        normalizeSearchText(`${reasonSummary} ${allUserTurnsText}`)
+      )
       const effectiveUrgency = emergencyDetect.isEmergency
         ? 'critical'
         : normalizedCategory === 'condiments_note'
           ? 'normal'
           : VALID_URGENCY.has(rawUrgency)
-            ? rawUrgency
+            ? rawUrgency === 'critical' && !isConcreteNonSafetyCritical
+              ? 'high'
+              : rawUrgency
             : 'high'
 
       const requestedTargetStoreId = Number(toolArgs?.target_store_id)
@@ -10716,10 +11261,12 @@ ${postOrderRulesBlock}
 
       const cleanCnamFallback = cleanAndHumanizeCnam(callerName)
       const rawSpokenNameArg = String(toolArgs?.caller_name || '').trim()
+      const safeSpokenNameArg = rawSpokenNameArg && !isBogusCallerName(rawSpokenNameArg) ? rawSpokenNameArg : ''
+      const safeCnamFallback = cleanCnamFallback && !isBogusCallerName(cleanCnamFallback) ? cleanCnamFallback : ''
       const resolvedFinalCallerName =
-        rawSpokenNameArg && !/^(cliente|customer|caller|unknown|anonymous|anonimo|n\/a|na|none)$/i.test(normalizeSearchText(rawSpokenNameArg))
-          ? rawSpokenNameArg
-          : cleanCnamFallback || (emergencyDetect.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea')
+        safeSpokenNameArg ||
+        safeCnamFallback ||
+        (emergencyDetect.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea')
       callbackCreated = await createManagerCallbackRequest({
         callId: ensuredCall.id,
         storeId: Number(destinationStore.id),
@@ -10727,7 +11274,7 @@ ${postOrderRulesBlock}
         source,
         callerName: resolvedFinalCallerName,
         callerPhone: effectiveCallbackPhone,
-        callerType: String(toolArgs?.caller_type || (normalizedCategory === 'catering_lead' ? 'corporate' : 'customer')),
+        callerType: String(toolArgs?.caller_type || strictCls.callerType || (normalizedCategory === 'catering_lead' ? 'corporate' : 'customer')),
         urgency: effectiveUrgency,
         reasonCategory: normalizedCategory,
         reasonSummary: finalReasonSummary,
@@ -11184,30 +11731,19 @@ ${postOrderRulesBlock}
       allowDev555: allowDev555Fast
     })
 
-    if (parsedCb.callerPhone && parsedCb.callerName && parsedCb.callerName !== 'Cliente en línea') {
+    if (parsedCb.callerPhone && parsedCb.callerName && !isBogusCallerName(parsedCb.callerName)) {
       const metaForFastCb = inferCallMetadata(allUserTurnsText, toolsUsed, true)
+      const fastCls = classifyPhoneCallbackCategory({
+        userText: allUserTurnsText,
+        summaryText: parsedCb.summary || allUserTurnsText,
+        requestedCategory: metaForFastCb.primaryIntent === 'condiments_note' ? 'condiments_note' : null
+      })
       const fastReason =
-        metaForFastCb.primaryIntent === 'condiments_note'
-          ? 'condiments_note'
-          : metaForFastCb.primaryIntent === 'wrong_store_order'
-            ? 'wrong_store_order'
-            : metaForFastCb.primaryIntent === 'delivery_issue'
-              ? 'delivery_issue'
-              : metaForFastCb.primaryIntent === 'complaint_missing_item'
-                ? /\b(cobro|cobraron|reembolso|refund|overcharged|billing)\b/i.test(normAllUserForScope)
-                  ? 'billing_refund'
-                  : /\b(falto|faltaron|incomplet[oa]s?|equivocad[oa]s?|equivocaron|me dieron mal|salio mal|venia mal|vino mal|hicieron mal|prepararon mal|me cambiaron|no era lo que pedi|no me pusieron|no me dieron|no venia|no traia|orden mal|pedido mal|queja|reclamo|wrong order|got my order wrong|messed up|missing|incomplete|left out|forgot my|mistake)\b/i.test(
-                        normAllUserForScope
-                      )
-                    ? 'missing_or_wrong_item'
-                    : 'other'
-                : metaForFastCb.primaryIntent === 'lost_and_found'
-                  ? 'lost_item'
-                  : metaForFastCb.primaryIntent === 'employee_callout'
-                    ? 'employee_callout'
-                    : metaForFastCb.primaryIntent === 'vendor_service'
-                      ? 'vendor_arrival'
-                      : ''
+        fastCls.isSalesColdCall
+          ? ''
+          : fastCls.category !== 'other'
+            ? fastCls.category
+            : ''
       const fastTargetStore =
         fastReason === 'wrong_store_order'
           ? inferMentionedOtherStore(allActiveStores, store.id, allUserTurnsText)
@@ -11379,48 +11915,36 @@ ${postOrderRulesBlock}
     if (guard.claimedSent || turnEmergency.isEmergency) {
       if (guard.callerPhone || turnEmergency.isEmergency) {
         const inferredForCb = inferCallMetadata(guard.summary || userText, toolsUsed, true)
-        const inferredReason =
-          inferredForCb.primaryIntent === 'condiments_note'
-            ? 'condiments_note'
-            : inferredForCb.primaryIntent === 'wrong_store_order'
-              ? 'wrong_store_order'
-              : inferredForCb.primaryIntent === 'delivery_issue'
-                ? 'delivery_issue'
-                : inferredForCb.primaryIntent === 'complaint_missing_item'
-                  ? /\b(cobro|cobraron|reembolso|refund|overcharged|billing)\b/i.test(normalizeSearchText(guard.summary))
-                    ? 'billing_refund'
-                    : 'missing_or_wrong_item'
-                  : inferredForCb.primaryIntent === 'lost_and_found'
-                    ? 'lost_item'
-                    : inferredForCb.primaryIntent === 'employee_callout'
-                      ? 'employee_callout'
-                      : inferredForCb.primaryIntent === 'vendor_service'
-                        ? 'vendor_arrival'
-                        : 'other'
+        const inferredCls = classifyPhoneCallbackCategory({
+          userText: allUserTurnsText,
+          summaryText: guard.summary || userText,
+          requestedCategory: inferredForCb.primaryIntent === 'condiments_note' ? 'condiments_note' : null,
+          emergency: turnEmergency
+        })
+        const inferredReason = inferredCls.category
         const inferredCallerType =
-          inferredForCb.callerCategory === 'employee'
-            ? 'employee'
-            : inferredForCb.callerCategory === 'vendor'
-              ? 'vendor'
-              : inferredForCb.callerCategory === 'delivery_driver'
-                ? 'delivery_driver'
-                : 'customer'
+          inferredForCb.callerCategory === 'delivery_driver' ? 'delivery_driver' : inferredCls.callerType
         const inferredTargetStore =
           inferredReason === 'wrong_store_order'
             ? inferMentionedOtherStore(allActiveStores, store.id, `${guard.summary} ${allUserTurnsText}`)
             : null
+        const safeGuardName = guard.callerName && !isBogusCallerName(guard.callerName) ? guard.callerName : ''
+        const safeCnamGuard = (() => {
+          const c = cleanAndHumanizeCnam(callerName)
+          return c && !isBogusCallerName(c) ? c : ''
+        })()
         try {
           const forcedRes = await executeTool('create_manager_callback', {
             caller_name:
-              guard.callerName && guard.callerName !== 'Cliente en línea'
-                ? guard.callerName
-                : cleanAndHumanizeCnam(callerName) || (turnEmergency.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea'),
+              safeGuardName ||
+              safeCnamGuard ||
+              (turnEmergency.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea'),
             caller_phone: guard.callerPhone || 'EMERGENCIA SIN CALLER ID',
             caller_type: inferredCallerType,
             urgency:
               inferredReason === 'condiments_note'
                 ? 'normal'
-                : /\b(emergencia|emergency|intoxic|got sick|cobro doble|overcharged|fraud)\b/i.test(normalizeSearchText(guard.summary))
+                : turnEmergency.isEmergency || /\b(intoxic|got sick|cobro doble|overcharged|fraud)\b/i.test(normalizeSearchText(guard.summary))
                   ? 'critical'
                   : 'high',
             reason_category: inferredReason,

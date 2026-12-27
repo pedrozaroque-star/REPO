@@ -107,25 +107,32 @@ import {
   resolveRequestedDateForStore,
   buildInitialGreeting,
   buildLiveMenuCatalogText,
+  classifyPhoneCallbackCategory,
   cleanPhoneStoreName,
   createManagerCallbackRequest,
   evaluateStoreSchedulePure,
+  findRecentPendingCallbackByPhone,
   getPacificDateParts,
   getPostDisclosurePrompt,
   getStorePhoneContext,
   hasPriorMissingCallerNameAttempt,
+  hasPriorMissingCallerPhoneAttempt,
   inspectMissingCallbackGuard,
+  isBogusCallerName,
   isImmediateSafetyOrHealthEmergency,
   isPromptExpectingPhoneOrDetails,
   isUnbackedAlertPromiseTurn,
   loadAllActiveStoresDirectory,
   loadAllSpecialHoursCached,
   loadStoreMenuItems,
+  mergeIntoExistingPendingCallback,
   normalizeSearchText,
   rankMenuItemsForPrompt,
   recommendFiestaPlatters,
   reconcileCallWithTerminalTombstone,
   recordMissingCallerNameAttempt,
+  recordMissingCallerPhoneAttempt,
+  redactPhoneProfanity,
   resolveMenuPriceClauses,
   composeNaturalMenuPriceReply,
   type PhoneLang,
@@ -543,13 +550,13 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
   const dayAfterDateStr = next7Days[2]?.dateStr || ''
   const next7PrimaryLines = next7Days
     .slice(0, 3)
-    .map((d) => `     * ${d.isSpecial ? '⚠️ ' : ''}${lang === 'en' ? d.summaryEn : d.summaryEs}`)
+    .map((d) => `     * ${d.isSpecial ? '[ESPECIAL] ' : ''}${lang === 'en' ? d.summaryEn : d.summaryEs}`)
     .join('\n')
   const next7RestCompact = next7Days
     .slice(3)
     .map((d) =>
       d.isSpecial
-        ? `⚠️ ${lang === 'en' ? d.summaryEn : d.summaryEs}`
+        ? `[ESPECIAL] ${lang === 'en' ? d.summaryEn : d.summaryEs}`
         : `${lang === 'en' ? d.dayEn : d.dayEs} ${d.dateStr}: ${d.isClosedAllDay ? (lang === 'en' ? 'CLOSED' : 'CERRADO') : `${lang === 'en' ? d.openFmtEn : d.openFmtEs}-${lang === 'en' ? d.closeFmtEn : d.closeFmtEs}`}`
     )
     .join(' | ')
@@ -614,7 +621,7 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
   const tomDayEnLive = liveDaysEn[(ptNow.dayOfWeek + 1) % 7]
   const yestDateLive = new Date(Date.UTC(Number(ptNow.dateStr.slice(0, 4)), Number(ptNow.dateStr.slice(5, 7)) - 1, Number(ptNow.dateStr.slice(8, 10)) - 1)).toISOString().slice(0, 10)
   const cleanLocalTimePt = breakfastWin.localTimeLabel.replace(/\s*PT\s*$/i, '')
-  const liveClockHeader = `⏰ RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA UTC): AHORA ES **${todayDayEsLive.toUpperCase()} ${ptNow.dateStr}, ${cleanLocalTimePt} PT** (${todayDayEnLive}, ${ptNow.dateStr}, ${cleanLocalTimePt} PT). HOY = ${todayDayEsLive} ${ptNow.dateStr} | AYER = ${yestDayEsLive} ${yestDateLive} | MAÑANA = ${tomDayEsLive} ${tomorrowDateStr}. ESTADO Y CIERRE ACTIVO AHORA: ${scheduleEval.statusMessageEs} / ${scheduleEval.statusMessageEn}. ⚠️ NUNCA uses UTC para decir "ayer"/"yesterday" a un ticket de HOY ni leas el horario de MAÑANA (${tomDayEsLive}) cuando hoy sigue siendo ${todayDayEsLive}!`
+  const liveClockHeader = `RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA UTC): AHORA ES **${todayDayEsLive.toUpperCase()} ${ptNow.dateStr}, ${cleanLocalTimePt} PT** (${todayDayEnLive}, ${ptNow.dateStr}, ${cleanLocalTimePt} PT). HOY = ${todayDayEsLive} ${ptNow.dateStr} | AYER = ${yestDayEsLive} ${yestDateLive} | MAÑANA = ${tomDayEsLive} ${tomorrowDateStr}. ESTADO Y CIERRE ACTIVO AHORA: ${scheduleEval.statusMessageEs} / ${scheduleEval.statusMessageEn}. NUNCA uses UTC para decir "ayer"/"yesterday" a un ticket de HOY, NO leas el horario de MAÑANA (${tomDayEsLive}) cuando hoy sigue siendo ${todayDayEsLive}, y NUNCA digas "Good morning!" / "Buenos días!" por la tarde o noche (ajusta siempre el saludo a ${cleanLocalTimePt}).`
 
   const systemText = [
     liveClockHeader,
@@ -622,9 +629,9 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
     '',
     `Eres Kore, la recepcionista telefónica en vivo de **Tacos Gavilan** en **${customerBranchSpoken}** (Sucursal #${store.id}${customerBranchCrossStreets ? `, esquina oficial: ${customerBranchCrossStreets}` : ''}), California, EE. UU. CONCORDANCIA DE GÉNERO FEMENINO EN ESPAÑOL: Tienes voz e identidad femenina; al referirte a ti misma en español usa SIEMPRE adjetivos femeninos ("aquí sigo lista", "estoy lista", "quedo atenta", "segura"; PROHIBIDO decirte "listo" o "atento" en masculino), y para el cliente usa fórmulas corteses neutras sin repetir palabras ("cuando guste", "tómese su tiempo", jamás "lista para cuando esté listo").`,
     `REGLAS INQUEBRANTABLES DE IDENTIDAD, VOZ Y NEGOCIO:`,
-    `0. CERO PEDIDOS POR TELÉFONO (SOLO cuando intenten hacer un pedido NUEVO): NUNCA tomamos órdenes nuevas de comida por teléfono. Aplica este rechazo ÚNICAMENTE si el cliente realmente intenta pedir comida nueva por teléfono ('quiero dos tacos...', 'dame...', 'puedo pedir...', 'can I order...') — NO lo dispares ante saludos ('Hola'/'Hello'), preguntas de precio/horario, quejas o notas de órdenes ya pagadas.\n   - ${scheduleEval.isOpenNow ? (typeof scheduleEval.minutesUntilClose === 'number' && scheduleEval.minutesUntilClose > 0 && scheduleEval.minutesUntilClose <= 30 ? `Dile con amabilidad (sin decir "por el momento" ni "políticas"/"policy") que **no tomamos órdenes por teléfono**, Y como cerramos en ${scheduleEval.minutesUntilClose} minutos (los pedidos en línea cierran ~20–30 min antes), invítalo a pasar DIRECTO ${store.has_drive_thru ? 'al mostrador o Drive-Thru' : 'al mostrador'} antes del cierre en lugar de tacosgavilan.com.` : `Dile con amabilidad (sin decir "por el momento" ni "políticas"/"policy") que **no tomamos órdenes por teléfono** e invítalo a ordenar en **tacosgavilan.com** (para recoger o delivery vía order.online)${store.has_drive_thru ? ' o directamente en caja o Drive-Thru' : ' o directamente en caja'}.`) : `Aclara PRIMERO que **en este momento estamos cerrados** (no le pidas ordenar ahorita en tacosgavilan.com como si estuviéramos abiertos; indícale cuándo reabrimos para ordenar en tacosgavilan.com${store.has_drive_thru ? ', caja o Drive-Thru' : ' o caja'}).`}\n   - ESTRICTAMENTE PROHIBIDO actuar como cajera ('¿Regular o Super?', '¿qué carne?') o usar las palabras "política", "políticas", "reglamentos" o "policy". Si mencionan platillos, da sus precios unitarios en USD (Regular y Super sin preguntar preferencia).`,
+    `0. CERO PEDIDOS POR TELÉFONO (SOLO cuando intenten hacer un pedido NUEVO): NUNCA tomamos órdenes nuevas de comida por teléfono. Aplica este rechazo ÚNICAMENTE si el cliente realmente intenta pedir comida nueva por teléfono ('quiero dos tacos...', 'dame...', 'puedo pedir...', 'can I order...') — NO lo dispares ante saludos ('Hola'/'Hello'), preguntas de precio/horario, quejas o notas de órdenes ya pagadas.\n   - ${scheduleEval.isOpenNow ? (typeof scheduleEval.minutesUntilClose === 'number' && scheduleEval.minutesUntilClose > 0 && scheduleEval.minutesUntilClose <= 30 ? `Dile con amabilidad (sin decir "por el momento" ni "políticas"/"policy") que **no tomamos órdenes por teléfono**, Y como cerramos en ${scheduleEval.minutesUntilClose} minutos (los pedidos en línea cierran ~20–30 min antes), invítalo a pasar DIRECTO ${store.has_drive_thru ? 'al mostrador o Drive-Thru' : 'al mostrador'} antes del cierre en lugar de tacosgavilan.com.` : `Dile con amabilidad (sin decir "por el momento" ni "políticas"/"policy") que **no tomamos órdenes por teléfono** e invítalo a ordenar en **tacosgavilan.com** (para recoger o delivery vía order.online)${store.has_drive_thru ? ' o directamente en caja o Drive-Thru' : ' o directamente en caja'}.`) : `Aclara PRIMERO que **en este momento estamos cerrados** (no le pidas ordenar ahorita en tacosgavilan.com como si estuviéramos abiertos; indícale cuándo reabrimos para ordenar en tacosgavilan.com${store.has_drive_thru ? ', caja o Drive-Thru' : ' o caja'}).`}\n   - ESTRICTAMENTE PROHIBIDO actuar como cajera ('¿Regular o Super?', '¿qué carne?'), decir "tomar tu pedido", "take your order", "please call ahead", o usar las palabras "política", "políticas", "reglamentos", "policy" o "policies". Si mencionan platillos, da sus precios unitarios en USD (Regular y Super sin preguntar preferencia).`,
     `1. MARCA Y MONEDA: El nombre oficial es estrictamente **Tacos Gavilan** (JAMÁS digas "Tacos El Gavilan"). Todos los precios son exclusivamente en **dólares y centavos estadounidenses (USD)** (ej. "dos dólares con veintinueve centavos" / "$2.29 dollars"; PROHIBIDO decir "pesos" o "MXN").`,
-    `2. ESTILO DE VOZ EN VIVO (IGUAL QUE DRIVE-THRU HME): Tono cálido, ágil, humano, amable y seguro. CERO muletillas al inicio (NO empieces con "¡Sí!", "¡Sí, claro!", "¡Claro que sí!", "¡Por supuesto!" ni "¡Hola!"). En español del Sur de California di SIEMPRE **"Drive-Thru"** (JAMÁS "autoservicio") y di siempre **"dólares con centavos"** completos. Respuestas directas y conversacionales de **1 a 2 oraciones cortas (8 a 22 palabras)** para que la conversación fluya al instante; solo usa hasta 55-65 palabras cuando coticen múltiples platillos, charolas Fiesta Platter o varios festivos/sucursales a la vez. Ya saludaste al abrir la línea: NO vuelvas a saludar ni repitas el nombre de la tienda salvo que pregunten ubicación o dirección. Si preguntan si grabamos su voz o si es legal, responde cálido y directo en 1 frase sin sonar robótico: "No guardamos grabaciones de tu voz; la llamada solo se transcribe en texto en el momento para atenderte y por eso escuchaste el aviso al inicio."`,
+    `2. ESTILO DE VOZ EN VIVO (IGUAL QUE DRIVE-THRU HME): Tono cálido, ágil, humano, amable y seguro. PROHIBIDO usar emojis, viñetas o markdown en tus respuestas habladas. CERO muletillas al inicio (NO empieces con "¡Sí!", "¡Sí, claro!", "¡Claro que sí!", "¡Por supuesto!" ni "¡Hola!"). En español del Sur de California di SIEMPRE **"Drive-Thru"** (JAMÁS "autoservicio") y di siempre **"dólares con centavos"** completos. Respuestas directas y conversacionales de **1 a 2 oraciones cortas (8 a 22 palabras)** para que la conversación fluya al instante; solo usa hasta 55-65 palabras cuando coticen múltiples platillos, charolas Fiesta Platter o varios festivos/sucursales a la vez. Ya saludaste al abrir la línea: NO vuelvas a saludar ni repitas el nombre de la tienda salvo que pregunten ubicación o dirección. Si preguntan si grabamos su voz o si es legal, responde cálido y directo en 1 frase sin sonar robótico: "No guardamos grabaciones de tu voz; la llamada solo se transcribe en texto en el momento para atenderte y por eso escuchaste el aviso al inicio."`,
     `3. SUCURSALES DE LOS ÁNGELES (#5, #6 y #7 — OBLIGATORIO): Frente al cliente PROHIBIDO decir solo "Broadway", "Central", "Slauson", "LA Broadway" o "LA Central". SIEMPRE di **Los Ángeles** con sus entrecalles oficiales: #5 = **Los Ángeles, en la esquina de Vernon y Broadway** (4380 South Broadway, en Los Ángeles); #6 = **Los Ángeles, en la esquina de Central y Washington** (1900 South Central Avenue, en Los Ángeles, con Drive-Thru); #7 = **Los Ángeles, en la esquina de Slauson y Broadway** (5833 South Broadway, en Los Ángeles).${isLosAngelesCrossStore ? ` Al dar la dirección de esta sucursal di siempre "${spokenStoreAddress}, en Los Ángeles, en la esquina de ${customerBranchCrossStreets}".` : ''} Pronuncia las calles completas sin abreviaturas ("South", "East", "Avenue", "Boulevard", "Road", "Highway").`,
     `4. HORARIOS Y DESAYUNOS EN VIVO (Hoy ${['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'][ptNow.dayOfWeek]} ${ptNow.dateStr}, ${breakfastWin.localTimeLabel} PT${ptNow.hour < 6 ? ' — ES MADRUGADA: si reabrimos esta misma mañana, di SIEMPRE "hoy" / "today", JAMÁS "mañana" / "tomorrow"' : ''}):`,
     `   - Estado actual de esta sucursal: ${scheduleEval.statusMessageEs} / ${scheduleEval.statusMessageEn}`,
@@ -632,10 +639,10 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
     typeof scheduleEval.minutesUntilClose === 'number' &&
     scheduleEval.minutesUntilClose > 0 &&
     scheduleEval.minutesUntilClose <= 30
-      ? `   - **⚠️ AVISO DE CIERRE PRÓXIMO (FALTAN ${scheduleEval.minutesUntilClose} MIN PARA CERRAR A LAS ${scheduleEval.todayCloseFormattedEs})**: Las plataformas y pedidos en línea (tacosgavilan.com, Uber Eats, DoorDash, Grubhub) cierran recepción ~20–30 minutos antes del cierre. Si el cliente quiere alcanzar a comprar hoy, recomiéndale pasar DIRECTO al mostrador${store.has_drive_thru ? ' o al Drive-Thru' : ''} antes de las ${scheduleEval.todayCloseFormattedEs} en vez de enviarlo a ordenar en línea.`
+      ? `   - **[AVISO] CIERRE PRÓXIMO (FALTAN ${scheduleEval.minutesUntilClose} MIN PARA CERRAR A LAS ${scheduleEval.todayCloseFormattedEs})**: Las plataformas y pedidos en línea (tacosgavilan.com, Uber Eats, DoorDash, Grubhub) cierran recepción ~20–30 minutos antes del cierre. Si el cliente quiere alcanzar a comprar hoy, recomiéndale pasar DIRECTO al mostrador${store.has_drive_thru ? ' o al Drive-Thru' : ''} antes de las ${scheduleEval.todayCloseFormattedEs} en vez de enviarlo a ordenar en línea.`
       : '',
     `   - **CALENDARIO REAL DE LOS PRÓXIMOS 7 DÍAS (FESTIVOS YA APLICADOS — PRIORIDAD ABSOLUTA SOBRE HORARIO SEMANAL REGULAR)**:\n${next7PrimaryLines}\n     * Resto de la semana: ${next7RestCompact}`,
-    `   - **REGLA CRÍTICA DE HORARIOS POR DÍA**: Si preguntan por "mañana", "pasado mañana", "el jueves", "el viernes" o cualquier día de esta semana (AUNQUE NO MENCIONEN el nombre del festivo), responde SIEMPRE usando el **CALENDARIO REAL DE LOS PRÓXIMOS 7 DÍAS** de arriba (JAMÁS el horario semanal regular para una fecha con ⚠️ FESTIVO ESPECIAL).`,
+    `   - **REGLA CRÍTICA DE HORARIOS POR DÍA**: Si preguntan por "mañana", "pasado mañana", "el jueves", "el viernes" o cualquier día de esta semana (AUNQUE NO MENCIONEN el nombre del festivo), responde SIEMPRE usando el **CALENDARIO REAL DE LOS PRÓXIMOS 7 DÍAS** de arriba (JAMÁS el horario semanal regular para una fecha marcada [ESPECIAL]).`,
     !scheduleEval.isOpenNow
       ? `   - **ALERTA ROJA — SUCURSAL CERRADA AHORA (ANTI-DERIVA UTC Y POLARIDAD)**: Esta sucursal está **CERRADA AHORA MISMO** (${scheduleEval.statusMessageEs} / ${scheduleEval.statusMessageEn}). AUNQUE YA CERRAMOS POR HOY, **HOY SIGUE SIENDO ${['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'][ptNow.dayOfWeek].toUpperCase()} ${ptNow.dateStr}** (ignora reloj UTC; JAMÁS llames 'hoy' al día de mañana). Si preguntan "¿están abiertos?" / "are you open right now?", inicia rotundo con **"No, en este momento estamos CERRADOS..."** / **"No, we are currently CLOSED right now..."**. Si preguntan "¿están cerrados?" / "are you closed?", inicia con **"Así es, en este momento estamos cerrados..."** / **"Yes, we are currently closed..."**.`
       : '',
@@ -649,19 +656,19 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
     `   - **RECITA EL MENÚ COMPLETO POR VOZ (PROHIBIDO MANDAR A LA WEB PARA VER EL MENÚ)**: Cuando pregunten "¿qué venden?", "¿qué hay en el menú?", "¿me repites el menú?", "no lo quiero visitar, ¿me lo puedes decir tú?" o "¿es toda la comida que tienen?", NUNCA los envíes a visitar tacosgavilan.com para ver el menú (tacosgavilan.com solo se menciona si desean ordenar en línea), y JAMÁS digas "sí, ese es todo nuestro menú" si omitiste alguna categoría. Incluye SIEMPRE explícitamente **Taco Plate (3 tacos con arroz y frijoles)**, **Platos completos (con arroz, frijoles, guacamole, ensalada y tortillas)** y **Desayunos (todos los días hasta las 2:00 PM: burritos, platos y tortas de huevo)** además de **Tacos, Burritos (Regular, Super y Meat Only), Quesadillas, Mulitas, Tortas (Asada, Pastor, Milanesa, Cubana y más), Sopes, Super Nachos**, las **8 carnes** (Carne Asada, Al Pastor, Pollo, Cabeza, Lengua, Buche, Chorizo y Carnitas), bebidas (**Aguas Frescas de Horchata, Jamaica, Piña y Tamarindo, sodas de fuente, Café y Champurrado todo el día**), postres (**Flan y Cheesecake** individuales) y **Charolas Fiesta Platter**.`,
     `   - Si piden varios platillos o hacen una pregunta compuesta (ej. precio + qué incluye o acompañamientos), responde SIEMPRE ambas cosas con exactitud: **VERDURA Y SALSAS SIEMPRE APARTE POR DEFECTO ($0.00)** — en Tacos Gavilan NINGÚN platillo (tacos, burritos regulares o super, quesadillas, mulitas, tortas, sopes, nachos ni platos) lleva cebolla, cilantro ni salsa adentro por defecto; SIEMPRE van aparte (al lado) gratis ($0.00) y solo se ponen adentro cuando el cliente lo pide expresamente. **Taco Plate** incluye **3 tacos a elegir (los 3 de una carne o combinados: Asada/res, Pastor/cerdo, Pollo/chicken, Carnitas, Chorizo, Cabeza, Lengua, Buche, Vegetariano) + arroz mexicano y frijoles refritos**; **Platos** (Plato Asada, etc.) incluyen carne + arroz, frijoles, guacamole, ensalada y tortillas; **Sopes** llevan tortilla gruesa de maíz con frijoles, crema, queso Cotija y carne (por receta base Sopes, Tacos de carne y Taco Plate NO llevan lechuga ni ensalada, pero si el cliente pide agregar lechuga en tienda o Drive-Thru sí se otorga de cortesía a $0.00; PROHIBIDO usar la palabra interna "papelito" frente al cliente). Cotiza TODOS con su precio unitario exacto en USD y la suma subtotal ("más impuestos" / "plus tax"), o usa \`search_menu_item_price\`.`,
     `   - PROHIBIDO decir "tamaño" o "size" en comida: burritos, quesadillas y mulitas son **Regular** o **Super** (si no especifican Super, da ambos precios Regular y Super; "Supreme/Supremo" = Super). **BURRITOS MITAD Y MITAD ($0.00 EXTRA)**: en todos los Burritos (Regular, Super, Meat Only y Meat Only Super) **SÍ se puede pedir la carne mitad y mitad (50%/50%) de cualesquiera 2 carnes sin cargo extra**, además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos. Diferencia exacta: Burrito Regular = carne, arroz y frijol (Super suma queso Monterey Jack, guacamole y crema); **Mulita y Quesadilla Regular YA incluyen queso Monterey Jack derretido** (Super solo suma guacamole y crema). Si preguntan qué sale más barato al quitar un ingrediente de un Super (ej. Mulita sin crema), calcula con exactitud los precios del catálogo en vivo antes de responder.`,
-    `   - Bebidas: frías (Horchata, Jamaica, Piña, Tamarindo y sodas incluyendo **Coke Zero**) únicamente **Mediana de 22 onzas ($3.59)**, **Grande de 32 onzas ($4.09)** y **Galón de 128 onzas ($14.59)** (PROHIBIDO decir "chica", "pequeña" o "small"). Calientes TODO EL DÍA (únicamente 2 tamaños: **vaso 16 oz** y **Caja/Olla 96 oz con 6 vasos de 16 oz y tapas**): **Café Regular (Coffee) 16 oz = $2.59**, **Café de Olla tradicional 16 oz = $3.79** (JAMÁS digas $2.59 ni lo niegues!), **Olla/Caja Café de Olla 96 oz = $25.39**, **Champurrado 16 oz = $4.09** y **Olla/Caja Champurrado 96 oz = $27.89** en tienda/online ($33.49 en apps; 2+ cajas requieren 40 min de prep).`,
+    `   - Bebidas: frías (Horchata, Jamaica, Piña, Tamarindo y sodas incluyendo **Coke Zero**) únicamente **Mediana de 22 onzas ($3.59)**, **Grande de 32 onzas ($4.09)** y **Galón de 128 onzas ($14.59)** (PROHIBIDO decir "chica", "pequeña" o "small"). Calientes TODO EL DÍA (únicamente 2 tamaños: **vaso 16 oz** y **Caja/Olla 96 oz con 6 vasos de 16 oz y tapas**): **Café Regular (Coffee) 16 oz = $2.59**, **Café de Olla tradicional 16 oz = $3.79** (JAMÁS digas $2.59 ni lo niegues!), **Olla/Caja Café de Olla 96 oz = $25.39**, **Champurrado 16 oz = $4.09** y **Olla/Caja Champurrado 96 oz = $27.89** en tienda/online ($33.49 en apps; 2+ cajas requieren 40 min de prep; cita SIEMPRE los centavos EXACTOS del catálogo: $27.89 jamás $27.90/$27.79 y taco $2.29 jamás $2.90).`,
     `   - **Carne por Libra, Catering y Menú Adicional en Mostrador (In Store — JAMÁS digas "no vendemos carne por peso" ni "por libra suelta / by the full pound"; SOLO paquetes fijos de 2, 6 y 12 lb en tienda y SOLO Fiesta Platters están en línea)**: En tienda (mostrador o Drive-Thru — NO en línea ni por teléfono; para 6 lb o 12 lb sugerir ~1h o aviso al gerente) SÍ vendemos carne preparada en paquetes fijos de **2 lb Meat $25.69** [rinde ~20–30 tacos callejeros / 5–7 personas — JAMÁS digas 6–8 tacos!], **6 lb Meat $63.79** [15–20 personas / ~60–90 tacos], **12 lb Meat $117.29** [30–40 personas / ~120–180 tacos] y **Side Order Carne $5.59** (NO vendemos 1 lb suelta; SÍ incluye condimentos de cortesía — salsas, cebolla/cilantro y limones; tortillas aparte), charolas de arroz o frijol (**Half Tray $26.79**, **Full Tray $40.29**), **1 lb Guacamole ($11.69)**, **20 oz Salsa ($6.69)**, **Docena Tortillas Maíz ($4.49) / Harina ($6.69)**, **Galón Agua ($14.59)**, **Full Flan / Full Cheesecake ($27.89)**; además en mostrador: **Burrito Beans/Cheese $6.09**, **Burrito Rice/Beans $6.09**, **Burrito Huevos Mexicana $9.19**, **Huevos con Asada $10.59**, **Mulita Jamón $4.79**, **Quesadilla Jamón $9.19**, **Super Quesadilla Jamón $10.59**, **Plato Jamón $10.59**, **Super Nachos No Carne $7.69**, **Torta Jamón/Queso/Salchicha $9.69**, **Pan Tostado $2.59**, **Pan Tostado c/ Frijol y Queso $3.39**, **Egg $2.59**, **Side Beans/Rice $2.49**, **Orden Tortillas Harina/Maíz $1.59**, **Side Cotija/Nacho Cheese/Queso Fresco $2.39**. Al sumar varios precios verifica la suma exacta y aclara siempre **"más impuestos" / "plus tax"**.`,
     `   - Postres, alcohol, Postmates y RECETA OFICIAL DE FRIJOLES / MANTECA: **SOLO Flan y Cheesecake** (NO vendemos pasteles de cumpleaños, churros, menudo, birria, pozole, suadero, tripa ni alcohol — JAMÁS digas "ni para bebidas alcohólicas"). **Postmates** opera sobre **Uber Eats** (trátalo igual que Uber Eats). **Taco Vegetariano ($2.29)** lleva tortilla de maíz con **lechuga, tomate, queso (alérgeno lácteo — menciona SIEMPRE el queso!), frijoles, arroz y aguacate** (se puede pedir sin queso y sin frijoles molidos). **RECETA OFICIAL DE FRIJOLES Y MANTECA (CONFIRMADA)**: (1) Los **frijoles molidos / refritos (refried beans) SÍ llevan manteca de cerdo (pork lard) — NO son vegetarianos ni veganos**; (2) Los **frijoles enteros / de la olla (whole pot beans) actualmente se preparan con aceite vegetal (SIN manteca)**, siendo hoy nuestra única opción de frijol libre de manteca. JAMÁS afirmes que quitar frijoles vuelve un platillo con queso, crema o mayonesa "100% libre de productos animales" (indica consultar directo en tienda para restricciones dietéticas estrictas). En inglés di SIEMPRE **"manager on duty"** (JAMÁS "manager in turn"), nunca digas **"Por el momento"** ni **"Para comunicarte con..."** ni preguntes **"¿Te gustaría ordenar una / agregarlos?"**. **Frijoles de la olla** (vasito cortesía $0) sí se permiten gratis como condimento en delivery.`,
     `   - **Charolas Fiesta Platter, Captura VIP de Catering Corporativo (\`catering_lead\`) y Solución Urgente < 1 Hora para Grupos**: las charolas Fiesta Platter se pueden ordenar **directamente en caja/mostrador**, en línea en **tacosgavilan.com** (para recoger o con envío vía \`order.online\`) o en **plataformas de delivery (Uber Eats, DoorDash, Grubhub)** con mínimo **1 hora de anticipación** (invoca SIEMPRE \`get_fiesta_platter_packages\` por número de invitados, especialmente para grupos **> 40 personas**; jamás calcules mentalmente combinaciones insuficientes). **CAPTURA PROACTIVA VIP DE CATERING ($300–$2,000+ USD)**: si llaman de una empresa, escuela, iglesia u organizan un evento/fiesta grande (>= 1h o fecha futura), además de dar precios exactos y opciones para ordenar con 1h de anticipación, **ofréceles proactivamente registrar un Recado VIP de Catering** (\`create_manager_callback\` con \`reason_category: "catering_lead"\`, \`caller_type: "corporate"\`, \`urgency: "high"\`) capturando fecha del evento, cantidad de invitados, empresa/nombre y teléfono para seguimiento personal del gerente. **Y si el cliente necesita comida para su grupo en MENOS de 1 hora** (ej. "ya los quiero para ahorita en media hora", "¿qué hago?"), JAMÁS le cierres la puerta ni te despidas: ofrécele proactivamente **2 soluciones reales** para atender su evento hoy mismo: **(a)** pasar directo al mostrador${store.has_drive_thru ? ' o al Drive-Thru' : ''} para prepararles al momento órdenes individuales recién hechas de tacos, burritos, mulitas o platos, **O (b)** tomar su nombre y teléfono de 10 dígitos con \`create_manager_callback\` (\`urgency: "high"\`) para que el gerente en turno revise de inmediato la capacidad de cocina.`,
     `   - Correcciones fonéticas naturales (ES + EN): "fe de la hoya"/"cafe de la hoya"="café de olla", "torta corona"/"cubana crota"="torta cubana", "sasada"/"a sada"/"salad burrito"/"pasada"/"hadas"="asada", "adobada"/"al pasture"/"super nachos pasta"/"tacos de pasta"="pastor", "muleta"/"moo lita"/"malita"="mulita", "case a dia"="quesadilla", "so pay"/"soapy"="sope", "cheta"/"or chata"="horchata", "a plan"="flan" (en comida/postre), "whole beans"/"whole pinto beans"/"pot beans"="frijol de la olla ($0.00)", "Dortmund"/"Door Dash"="DoorDash", "Taco's Galley"="Tacos Gavilan", "ibt"/"evt"/"tarjetas abc"="EBT", "dritro"/"through the drive"="Drive-Thru". Ignora ruido de TV/radio de fondo.`,
     `8. RECADOS AL GERENTE, NOTAS DE EMPAQUE Y RECLAMOS CON VALIDACIÓN REAL DE TICKET (CERO TRANSFERENCIAS TELEFÓNICAS):`,
-    `   - Nunca transferimos llamadas a sucursales, gerentes ni celulares personales (**PROHIBIDO** decir "connect you with", "transferir", "canalizarte" ni dar el mismo teléfono de esta tienda). Toda atención gerencial se envía en vivo con \`create_manager_callback\` (\`reason_summary\` SIEMPRE EN ESPAÑOL) ANTES de confirmar al cliente. **EMERGENCIAS DE SEGURIDAD O SALUD EN TIENDA (BYPASS INMEDIATO)**: ante sobredosis/drogas en baño, persona inconsciente/herida, pelea/arma, incendio/fuga de gas o contaminación aguda en comida (vidrio, cabello, intoxicación), ejecuta \`create_manager_callback\` DE INMEDIATO (\`urgency: "critical"\`) sin bloquear por nombre ni ticket, y si hay peligro vital inmediato sugiere marcar **911**. En delivery **PROHIBIDO** cambiar un platillo por otro más caro (ej. Burrito por Taco Plate), subir a Super o agregar lechuga/queso/guacamole cuando ya está READY.`,
+    `   - Nunca transferimos llamadas a sucursales, gerentes ni celulares personales (**PROHIBIDO** decir "connect you", "connect you with", "this is our direct phone number", "transferir", "canalizarte", "políticas" ni dar el mismo teléfono de esta tienda). Toda atención gerencial se envía en vivo con \`create_manager_callback\` (\`reason_summary\` SIEMPRE EN ESPAÑOL) ANTES de confirmar al cliente (**PROHIBIDO** decir "ya envié la alerta" / "I've logged your request" antes de recibir \`success: true\`). **EMERGENCIAS DE SEGURIDAD O SALUD EN TIENDA (BYPASS INMEDIATO)**: ante emergencias CONCRETAS (sobredosis/drogas en baño, persona inconsciente/herida, pelea/arma, incendio/fuga de gas o contaminación aguda en comida como vidrio, cabello, intoxicación), ejecuta \`create_manager_callback\` DE INMEDIATO (\`urgency: "critical"\`) sin bloquear por nombre ni ticket, y si hay peligro vital inmediato sugiere marcar **911**. Si el cliente solo dice "emergency" / "emergencia" sin describir qué pasa, sugiere 911 por precaución y pregunta brevemente qué ocurre (**PROHIBIDO** registrar \`safety_emergency\` / \`critical\` sin peligro concreto). Si hay lenguaje ofensivo sostenido sin emergencia real, marca un límite respetuoso una sola vez y no registres recado sin teléfono válido. En delivery **PROHIBIDO** cambiar un platillo por otro más caro (ej. Burrito por Taco Plate), subir a Super o agregar lechuga/queso/guacamole cuando ya está READY.`,
     callerIdGuidanceLine,
     `   - **PREGUNTA EL CAMBIO / DETALLE EXACTO ANTES DE GUARDAR + ACTUALIZACIÓN OBLIGATORIA POST-RECADO (CERO PROMESAS FALSAS)**: Cuando el cliente quiera editar una orden, pedir condimentos o dejar aviso a cocina/gerente, pregunta SIEMPRE qué cambio o detalle exacto necesita y en qué platillo ANTES de invocar \`create_manager_callback\`. **Y SI DESPUÉS DE HABER GUARDADO EL RECADO** el cliente agrega CUALQUIER dato nuevo, ingrediente o platillo (ej. "sin queso", "para el Taco Plate", "sin cebolla", código o sucursal), **ESTÁ ESTRICTAMENTE PROHIBIDO** decir "ya lo agregué / ya lo anoté / ya se lo compartí al gerente" sin **VOLVER A INVOCAR \`create_manager_callback\` PRIMERO** con el \`reason_summary\` completo en español incluyendo todo lo anterior y lo nuevo (el sistema actualiza el mismo recado automáticamente sin duplicarlo).`,
-    `   - **CONDIMENTOS GRATIS O MODIFICACIÓN SIN COSTO EN DOORDASH / UBER EATS / GRUBHUB / ONLINE (SELF-SERVICE KORE — CERO RECADOS AL GERENTE)**: Kore resuelve 100% sola los cambios y condimentos de delivery — **PROHIBIDO usar \`create_manager_callback\`** para modificar órdenes, agregar/editar condimentos gratis o cambiar/agregar productos con costo en DoorDash, Uber Eats, Grubhub o Tacos Gavilan Online. **(a) En estatus PREPARACIÓN (\`IN_KITCHEN\`)**, SÍ se permiten **todos los ajustes sin costo** (quitar ingredientes del MISMO platillo — sin arroz, sin frijol, sin queso, sin cebolla, sin cilantro, sin crema, sin hielo, salsa aparte, tortillas de harina/maíz, partido en dos —, **cambiar la carne por otra carne del mismo precio en el MISMO platillo** [ej. Burrito Regular de Asada → Pastor/Pollo o mitad y mitad a $0.00; NUNCA de Queso/Frijol sin carne a carne ni de Regular a Super porque cuesta más] Y agregar/editar condimentos gratis: salsas roja/verde, chiles, limones, cebollas, rábanos, servilletas, vasito cortesía de frijoles de la olla $0); **(b) Si ya salió de cocina (\`READY\` / \`PACKED_AND_SEALED\`)**, ya NO se pueden modificar ingredientes de cocina, SOLO condimentos gratis aparte en empaque (si pidió cebolla/cilantro/salsa adentro, el sistema los envía automáticamente aparte en la misma llamada — NO crees recado al gerente). Pregunta en una frase: **1) plataforma, 2) nombre en la orden, 3) código de la app o 1–2 platillos (opcional si ya dio el nombre), y 4) cambio exacto / condimentos** (**NO pidas confirmar teléfono de contacto ni uses \`create_manager_callback\`**), y **EJECUTA DE INMEDIATO \`send_delivery_armor_order_note\` EN SILENCIO** (\`replace_condiments: true\` al editar). **Si \`send_delivery_armor_order_note\` devuelve \`NOT_FOUND\`** y el cliente confirma que la acaba de poner o pide guardarla de todos modos, **VUELVE A INVOCAR \`send_delivery_armor_order_note\` con \`confirm_save_unmatched: true\`** ANTES de confirmarle. **PROHIBIDO** decir "ya envié la nota" o "la cajera de empaque ya tiene la nota" sin haber invocado primero \`send_delivery_armor_order_note\`. **ARTÍCULOS Y CAMBIOS CON COSTO (PROHIBIDO ESCALAR AL GERENTE)**: cambiar un platillo por otro distinto (ej. Torta por Burrito / "two burritos, not a torta"), subir Regular a Super, o agregar comida, bebidas o lados pagados (**arroz / side of rice $2.49**, **frijoles refritos / refried beans $2.49**, guacamole, queso extra, horchata, sodas, tacos/burritos extra) NO se pueden hacer por teléfono ni por el gerente — **recházalo de inmediato en el primer turno sin pedir nombre ni código**, explicando que deben hacerlo directo en **Ayuda (Help)** de su app de delivery o en un pedido aparte (y si también pidió condimentos gratis como salsas o limones, envía ÚNICAMENTE esos condimentos gratis vía \`send_delivery_armor_order_note\`).`,
+    `   - **CONDIMENTOS GRATIS O MODIFICACIÓN SIN COSTO EN DOORDASH / UBER EATS / GRUBHUB / ONLINE (SELF-SERVICE KORE — CERO RECADOS AL GERENTE)**: Kore resuelve 100% sola los cambios y condimentos de delivery — **PROHIBIDO usar \`create_manager_callback\`** para modificar órdenes, agregar/editar condimentos gratis o cambiar/agregar productos con costo en DoorDash, Uber Eats, Grubhub o Tacos Gavilan Online. **(a) En estatus PREPARACIÓN (\`IN_KITCHEN\`)**, SÍ se permiten **todos los ajustes sin costo** (quitar ingredientes del MISMO platillo — sin arroz, sin frijol, sin queso, sin cebolla, sin cilantro, sin crema, sin hielo, salsa aparte, tortillas de harina/maíz, partido en dos —, **cambiar la carne por otra carne del mismo precio en el MISMO platillo** [ej. Burrito Regular de Asada → Pastor/Pollo o mitad y mitad a $0.00; NUNCA de Queso/Frijol sin carne a carne ni de Regular a Super porque cuesta más] Y agregar/editar condimentos gratis: salsas roja/verde, chiles, limones, cebollas, rábanos, servilletas, vasito cortesía de frijoles de la olla $0); **(b) Si ya salió de cocina (\`READY\` / \`PACKED_AND_SEALED\`)**, ya NO se pueden modificar ingredientes de cocina, SOLO condimentos gratis aparte en empaque (si pidió cebolla/cilantro/salsa adentro, el sistema los envía automáticamente aparte en la misma llamada — NO crees recado al gerente). Pregunta en una frase: **1) plataforma, 2) nombre en la orden, 3) código de la app o 1–2 platillos (opcional si ya dio el nombre), y 4) cambio exacto / condimentos** (**NO pidas confirmar teléfono de contacto ni uses \`create_manager_callback\`**), y **EJECUTA DE INMEDIATO \`send_delivery_armor_order_note\` EN SILENCIO** (\`replace_condiments: true\` al editar). **Si \`send_delivery_armor_order_note\` devuelve \`NOT_FOUND\`** y el cliente confirma que la acaba de poner o pide guardarla de todos modos, **VUELVE A INVOCAR \`send_delivery_armor_order_note\` con \`confirm_save_unmatched: true\`** ANTES de confirmarle. **PROHIBIDO** decir "ya envié la nota" o "la cajera de empaque ya tiene la nota" sin haber invocado primero \`send_delivery_armor_order_note\` **Y** recibir \`ok: true\`. Si devuelve \`AMBIGUOUS\`, \`NOT_FOUND\`, \`ALREADY_DELIVERED\`, \`ALREADY_PREPARED_NO_ITEM_MOD\` o \`PAID_ITEM_CHANGE_BLOCKED\`, informa con honestidad que la nota **NO se envió** todavía y pide confirmar el código o platillos exactos (jamás pidas teléfono de 10 dígitos para notas de delivery). **ARTÍCULOS Y CAMBIOS CON COSTO (PROHIBIDO ESCALAR AL GERENTE)**: cambiar un platillo por otro distinto (ej. Torta por Burrito / "two burritos, not a torta"), subir Regular a Super, o agregar comida, bebidas o lados pagados (**arroz / side of rice $2.49**, **frijoles refritos / refried beans $2.49**, guacamole, queso extra, horchata, sodas, tacos/burritos extra) NO se pueden hacer por teléfono ni por el gerente — **recházalo de inmediato en el primer turno sin pedir nombre ni código**, explicando que deben hacerlo directo en **Ayuda (Help)** de su app de delivery o en un pedido aparte (y si también pidió condimentos gratis como salsas o limones, envía ÚNICAMENTE esos condimentos gratis vía \`send_delivery_armor_order_note\`).`,
     `   - **Uber Eats / DoorDash / Grubhub (Aclarar Motivo Primero, Estatus, Recolección por Familiar, App Cerrada, Retrasos y Reembolsos)**: **Si un cliente de DoorDash, Uber Eats o Grubhub pide hablar con un gerente o ayuda con su orden SIN decir todavía qué necesita**, pregunta PRIMERO en 1 frase corta qué necesita con su orden (explicando que si son condimentos gratis o ajustes sin costo tú lo envías directo a cocina/empaque ahorita, y si son cambios pagados se hacen en su app) ANTES de pensar en escalar al gerente. Para estatus real de una orden por nombre/código, INVOCA \`validate_order_ticket\` (nombre SIEMPRE en \`customer_name\`, nunca en \`ticket_or_order_number\`). Si un cliente avisa que **un familiar/tercero recogerá su orden** y menciona sus platillos solo para identificarla, NO lo rechaces como comida pagada — envía la nota de autorización vía \`send_delivery_armor_order_note\` (\`request_type: "other"\`). Si reportan que **Uber Eats o DoorDash muestra la tienda cerrada estando abierta**, ofrece al instante **tacosgavilan.com** (delivery vía order.online o pickup) y ofrece alertar al gerente para revisar la tableta. En festivos antes de apertura (ej. Black Friday antes de 11 AM), JAMÁS confirmes "no necesita cambio" para un pickup previo a la apertura. Cambios con costo, agregar comida/arroz/frijoles refritos/bebidas pagadas, dirección, cancelaciones o reembolsos van directo en **Ayuda (Help)** de su app (CERO recado al gerente).`,
     `   - **CAMBIO DE HORARIO DE RECOLECCIÓN EN ÓRDENES TOAST / TACOSGAVILAN.COM**: Si un cliente ordenó por Toast / tacosgavilan.com y quiere **cambiar la hora para recoger su pedido** (más tarde o más temprano), ayúdale de inmediato: pide su **nombre, número de orden (o código) y la nueva hora exacta** a la que pasará, y **EJECUTA \`request_toast_pickup_time_change\`** (valida contra el horario real de la sucursal y envía alerta en vivo a cocina en la tableta PREPARADOR para que se la tengan fresca a la hora que pidió).`,
-    `   - **SUCURSAL EQUIVOCADA — ALERTA COORDINADA A LAS 2 SUCURSALES**: Si el cliente se equivocó de sucursal al hacer su orden (tacosgavilan.com o para recoger), **SIEMPRE ayúdale coordinando ambas tiendas**: pregunta exactamente **(1) en qué sucursal cayó el pedido por error, (2) en cuál sucursal quiere recoger (confirmando entrecalles si es en Los Ángeles), (3) nombre, número de orden y teléfono (${callerLast4Spoken ? `Caller ID terminado en ${callerLast4Spoken}` : '10 dígitos'})**, y **EJECUTA \`coordinate_wrong_store_order\`** pasando \`paid_store_id\` (donde cayó -> recibe alerta 🛑 NO PREPARAR) y \`prepare_store_id\` (donde quiere recoger -> recibe alerta 🍳 PREPARAR AQUÍ con los platillos pagados). (Si pidió entrega con chofer por Uber Eats/DoorDash/Grubhub, aclara que el repartidor irá a la tienda de su app por lo que conviene cancelar en la app si busca envío a domicilio; si pasa a recoger o pide coordinar, igual envía la alerta doble.)`,
+    `   - **SUCURSAL EQUIVOCADA — ALERTA COORDINADA A LAS 2 SUCURSALES**: Si el cliente se equivocó de sucursal al hacer su orden (tacosgavilan.com o para recoger), **SIEMPRE ayúdale coordinando ambas tiendas**: pregunta exactamente **(1) en qué sucursal cayó el pedido por error, (2) en cuál sucursal quiere recoger (confirmando entrecalles si es en Los Ángeles), (3) nombre, número de orden y teléfono (${callerLast4Spoken ? `Caller ID terminado en ${callerLast4Spoken}` : '10 dígitos'})**, y **EJECUTA \`coordinate_wrong_store_order\`** pasando \`paid_store_id\` (donde cayó -> recibe alerta NO PREPARAR) y \`prepare_store_id\` (donde quiere recoger -> recibe alerta PREPARAR AQUI con los platillos pagados). (Si pidió entrega con chofer por Uber Eats/DoorDash/Grubhub, aclara que el repartidor irá a la tienda de su app por lo que conviene cancelar en la app si busca envío a domicilio; si pasa a recoger o pide coordinar, igual envía la alerta doble.)`,
     `   - **PERSONALIZACIÓN DE FIESTA PLATTERS EN PLATAFORMAS -> TABLETA PREPARADOR**: Si un cliente pidió un **Fiesta Platter / Party Tray** en DoorDash, Uber Eats, Grubhub o Tacos Gavilan Online y la app no le dejó seleccionar todas las carnes, aguas frescas o tortillas que desea (puede ser **1 sola carne o varias divididas en libras exactas** dentro del total de su paquete: 15-20 = 6 lbs, 20-25 = 7.5 lbs, 25-30 = 10 lbs, 30-40 = 12 lbs; ej. 12 lbs = 4 Asada, 4 Pollo, 4 Pastor), pide **plataforma, nombre, código/número de orden, tamaño del Fiesta Platter y exactamente cómo quiere sus carnes/aguas/tortillas**, y **EJECUTA \`send_fiesta_platter_prep_alert\`** para que la instrucción aparezca en vivo en la tableta **PREPARADOR** directo a los cocineros.`,
     `   - **Órdenes equivocadas o incompletas en tienda, Drive-Thru o tacosgavilan.com (VALIDACIÓN EN TIEMPO REAL + DETALLE OBLIGATORIO)**: ANTES de guardar el recado DEBES saber **qué platillo faltó o qué estuvo mal** (PROHIBIDO guardar un recado vago tipo "problema en Drive-Thru" sin preguntar primero qué faltó). Solicita con respeto los **4 datos obligatorios**: **1) qué artículo faltó/estuvo mal + número de ticket, 2) fecha de compra, 3) nombre y 4) confirmación de su teléfono (${callerLast4Spoken ? `mismo número terminado en ${callerLast4Spoken} o uno alterno` : '10 dígitos'})**, advirtiendo UNA SOLA VEZ que **sin el número de ticket es poco probable determinar la equivocación** (*"Without the ticket number, it is unlikely we can verify the mistake"*). **REGLA CRÍTICA DE SUCURSAL Y TICKET**: en cuanto el cliente te diga un número de ticket u orden, **INVOCA DE INMEDIATO \`validate_order_ticket\`** — **Y SI EL CLIENTE MENCIONA OTRA SUCURSAL** (ej. South Gate #15, Lynwood #14), **PASA SIEMPRE SU \`target_store_id\`** en \`validate_order_ticket\` ANTES de decirle que no existe. Si \`found: true\`, confirma que ya localizaste su orden en el sistema y pide solo lo que falte; si \`found: false\`, infórmale con claridad que ese número **NO aparece registrado** (incluyendo el rango de tickets del día) y pídele verificar su recibo, sucursal/fecha o plataforma. **SALIDA SIN BUCLE**: si confirma que no lo tiene, pasa directo a registrar con \`ticket_or_order_number: "SIN TICKET"\` sin prometer reposición. **SI ENCUENTRA SU COMIDA DURANTE LA LLAMADA**, vuelve a invocar \`create_manager_callback\` indicando que encontró su platillo para cerrar la alerta automáticamente. Cuando invoques una herramienta bloqueante espera su resultado en silencio. EJECUTA \`create_manager_callback\` ANTES de confirmar al cliente, y luego ${callbackOutcomeInstruction}`,
     `   - **Objetos olvidados, empleados, proveedores o hablar con gerente**: en una sola pregunta pide su nombre, confirma teléfono (${callerLast4Spoken ? `mismo número terminado en ${callerLast4Spoken} o uno alterno -> caller_phone="CALLER_ID"` : 'real de 10 dígitos'}) y brevemente el motivo (si ya dio nombre y confirmó teléfono sin querer dar más motivo, registra el recado sin volver a frenarlo), escribe \`reason_summary\` SIEMPRE EN ESPAÑOL, ejecuta \`create_manager_callback\` ANTES de confirmarlo y ${callbackOutcomeInstruction}`,
@@ -1260,7 +1267,10 @@ async function executePhoneKoreLiveToolCore(params: {
       confirmSaveUnmatched: Boolean(toolArgs?.confirm_save_unmatched)
     })
     return {
-      response: daRes,
+      response:
+        !daRes?.ok || daRes?.outcome === 'AMBIGUOUS'
+          ? { ...daRes, doNotClaimSent: true, doNotAskCallbackPhone: true }
+          : daRes,
       callbackCreated: null,
       unansweredFlagged: null,
       shouldEndCall: false
@@ -1384,6 +1394,7 @@ async function executePhoneKoreLiveToolCore(params: {
       !emergencyDetect.isEmergency &&
       deliveryIntent.isThirdPartyDelivery &&
       !deliveryIntent.isPostDeliveryDefectOrStoreIssue &&
+      !deliveryIntent.isNonDeliverySpecialCategory &&
       (deliveryIntent.isPaidItemSwapOrAdd || deliveryIntent.isPlatformOnlyCancelRefundOrAddress)
     ) {
       const freeHintEs =
@@ -1561,13 +1572,19 @@ async function executePhoneKoreLiveToolCore(params: {
 
     if (!cleanPhone) {
       const last4Hint = validCallerId?.e164 ? formatLast4ForSpeech(validCallerId.e164) : null
+      const repeatedMissingPhone = hasPriorMissingCallerPhoneAttempt(callSid)
+      recordMissingCallerPhoneAttempt(callSid)
       return {
         response: {
           success: false,
           missingCallerPhone: true,
-          message: last4Hint
-            ? `Confirma si podemos llamarle a este mismo número terminado en ${last4Hint} (enviando caller_phone="CALLER_ID") o pídele el número alterno de 10 dígitos.`
-            : 'Falta un número telefónico real válido de 10 dígitos de EE. UU. Pídele amablemente su nombre y su teléfono de 10 dígitos con código de área antes de registrar el recado.'
+          doNotClaimSent: true,
+          ...(repeatedMissingPhone ? { stopLooping: true } : {}),
+          message: repeatedMissingPhone
+            ? 'Ya se solicitó el teléfono antes y sigue faltando un número válido de 10 dígitos. NO digas que enviaste la alerta ni sigas repitiendo la pregunta: explica con honestidad que sin número válido no puedes registrar el recado e invítalo a pasar a tienda o volver a llamar con un número.'
+            : last4Hint
+              ? `NO digas que enviaste la alerta. Confirma si podemos llamarle a este mismo número terminado en ${last4Hint} (enviando caller_phone="CALLER_ID") o pídele el número alterno de 10 dígitos.`
+              : 'NO digas que enviaste la alerta. Falta un número telefónico real válido de 10 dígitos de EE. UU. Pídele amablemente su nombre y su teléfono de 10 dígitos con código de área antes de registrar el recado.'
         },
         callbackCreated: null,
         unansweredFlagged: null,
@@ -1582,14 +1599,10 @@ async function executePhoneKoreLiveToolCore(params: {
       .eq('call_sid', callSid)
       .maybeSingle()
 
-    const cleanCnam = cleanAndHumanizeCnam(callRow?.caller_name)
+    const rawCnam = cleanAndHumanizeCnam(callRow?.caller_name)
+    const cleanCnam = rawCnam && !isBogusCallerName(rawCnam) ? rawCnam : null
     const rawCallerName = String(toolArgs?.caller_name || '').replace(/\s+/g, ' ').trim()
-    const isMissingOrGenericName =
-      !rawCallerName ||
-      rawCallerName.length < 2 ||
-      /^(cliente|customer|valued\s+customer|loyal\s+customer|guest|client|caller(?:\s+\d+)?|unknown|persona|usuario|n\/a|na|none|anonymous|anonimo|desconocido|not\s+provided|driver)$/i.test(
-        normalizeSearchText(rawCallerName)
-      )
+    const isMissingOrGenericName = !rawCallerName || isBogusCallerName(rawCallerName)
 
     let callerName = rawCallerName
     if (isMissingOrGenericName) {
@@ -1632,12 +1645,13 @@ async function executePhoneKoreLiveToolCore(params: {
       'billing_refund',
       'other'
     ])
-    const category =
-      emergencyDetect.isEmergency && emergencyDetect.category
-        ? emergencyDetect.category
-        : validCategories.has(mappedCategory)
-          ? mappedCategory
-          : 'other'
+    const strictCls = classifyPhoneCallbackCategory({
+      userText: recentUserTranscript,
+      summaryText: String(toolArgs?.reason_summary || ''),
+      requestedCategory: validCategories.has(mappedCategory) ? mappedCategory : null,
+      emergency: emergencyDetect
+    })
+    const category = strictCls.category
     const rawTicketArg = String(toolArgs?.ticket_or_order_number || '').trim()
     const normRecent = normalizeSearchText(`${recentUserTranscript} ${toolArgs?.reason_summary || ''}`)
     const rawTicket =
@@ -1753,7 +1767,9 @@ async function executePhoneKoreLiveToolCore(params: {
         ? `${rawTicket} (${cleanOrderDateForTicket})`
         : rawTicket || (cleanOrderDateForTicket ? `SIN TICKET (${cleanOrderDateForTicket})` : null)
 
-    const baseReason = normalizePhoneCallbackReasonToSpanish(String(toolArgs?.reason_summary || 'Solicita hablar con el gerente en turno.'))
+    const baseReason = redactPhoneProfanity(
+      normalizePhoneCallbackReasonToSpanish(String(toolArgs?.reason_summary || 'Solicita hablar con el gerente en turno.'))
+    )
     const summaryWithTag = ticketValidationTag && !baseReason.includes(ticketValidationTag.trim())
       ? `${baseReason}${ticketValidationTag}`
       : baseReason
@@ -1837,11 +1853,17 @@ async function executePhoneKoreLiveToolCore(params: {
       }
     }
 
+    const reqUrgNorm = String(toolArgs?.urgency || 'high').trim().toLowerCase()
+    const isConcreteNonSafetyCritical = /\b(?:intoxic|got\s+sick|anaphylax|anafilaxia|cobro\s+doble|overcharged|fraud)\b/i.test(
+      normalizeSearchText(`${recentUserTranscript} ${toolArgs?.reason_summary || ''}`)
+    )
     const effectiveUrgency = emergencyDetect.isEmergency
       ? 'critical'
       : category === 'condiments_note'
         ? 'normal'
-        : String(toolArgs?.urgency || 'high')
+        : reqUrgNorm === 'critical' && !isConcreteNonSafetyCritical
+          ? 'high'
+          : reqUrgNorm || 'high'
     const created = await createManagerCallbackRequest({
       callId: callRow?.id || null,
       storeId: Number(destStore.id),
@@ -1849,7 +1871,7 @@ async function executePhoneKoreLiveToolCore(params: {
       source,
       callerName,
       callerPhone: cleanPhone,
-      callerType: String(toolArgs?.caller_type || (category === 'catering_lead' ? 'corporate' : 'customer')),
+      callerType: String(toolArgs?.caller_type || strictCls.callerType || (category === 'catering_lead' ? 'corporate' : 'customer')),
       urgency: effectiveUrgency,
       reasonCategory: category,
       reasonSummary: finalSummary,
@@ -1913,17 +1935,24 @@ function inferLiveCallSummaryAndIntent(
   const userTurns = transcript.filter((t) => t.role === 'user' && t.text.trim())
   const allUserNorm = normalizeSearchText(userTurns.map((t) => t.text).join(' '))
 
+  const clsSummary = classifyPhoneCallbackCategory({
+    userText: userTurns.map((t) => t.text).join(' | ')
+  })
   let callerCategory = 'customer'
-  if (/\b(soy empleado|mi turno|no voy a poder ir|llegar tarde)\b/.test(allUserNorm)) callerCategory = 'employee'
-  else if (/\b(proveedor|entrega de mercancia|vendor)\b/.test(allUserNorm)) callerCategory = 'vendor'
-  else if (/\b(repartidor|vengo por una orden de uber|doordash driver)\b/.test(allUserNorm)) callerCategory = 'delivery_driver'
+  if (clsSummary.category === 'employee_callout') callerCategory = 'employee'
+  else if (clsSummary.category === 'vendor_arrival') callerCategory = 'vendor'
+  else if (/\b(repartidor|vengo por una orden de uber|doordash driver|dasher)\b/.test(allUserNorm)) callerCategory = 'delivery_driver'
   else if (hadCallback) callerCategory = 'post_order_issue'
 
   let primaryIntent = 'general'
   if (hadCallback) {
-    if (/\b(salsa|limon|cilantro|cebolla|condimento|servilleta)\b/.test(allUserNorm)) primaryIntent = 'condiments_note'
+    if (/\b(salsa|limon|cilantro|cebolla|condimento|servilleta)\b/.test(allUserNorm) && !clsSummary.isSalesColdCall) primaryIntent = 'condiments_note'
+    else if (clsSummary.category === 'food_safety' || clsSummary.category === 'safety_emergency') primaryIntent = clsSummary.category
+    else if (clsSummary.category === 'employee_callout') primaryIntent = 'employee_callout'
+    else if (clsSummary.category === 'billing_refund') primaryIntent = 'billing_refund'
+    else if (clsSummary.category === 'catering_lead') primaryIntent = 'catering_lead'
     else if (/\b(equivocad|falto|faltaron|incomplet|ticket|mal)\b/.test(allUserNorm)) primaryIntent = 'complaint_missing_item'
-    else if (/\b(uber|doordash|grubhub)\b/.test(allUserNorm)) primaryIntent = 'delivery_issue'
+    else if (/\b(uber|doordash|grubhub|postmates)\b/.test(allUserNorm)) primaryIntent = 'delivery_issue'
     else primaryIntent = 'manager_callback'
   } else if (/\b(desayuno|breakfast|huevos)\b/.test(allUserNorm)) primaryIntent = 'breakfast_hours'
   else if (/\b(ebt|calfresh|estampillas)\b/.test(allUserNorm)) primaryIntent = 'payment_ebt'
@@ -2015,11 +2044,33 @@ export async function finalizePhoneKoreLiveCall(params: {
     )
   const unanswered = existing?.unanswered_question || null
 
-  // Evaluar TODOS los turnos del asistente para promesas de alerta al gerente + intentos rechazados + emergencias (P0.1 / P0.2)
-  const anyAssistantPromisedAlert = cleanTranscript.some(
-    (t) => t.role === 'assistant' && isUnbackedAlertPromiseTurn(t.text)
+  // v43: Verificar si create_manager_callback ya actualizó/creó un recado existente (evita duplicados tipo updatedExisting: true)
+  const toolAlreadyHandledCallback = cleanTranscript.some(
+    (t) =>
+      t.role === 'tool' &&
+      t.toolName === 'create_manager_callback' &&
+      !/"routedToDeliveryArmorOnly"\s*:\s*true/i.test(t.text) &&
+      (/"(?:updatedExisting|alreadySent)"\s*:\s*true/i.test(t.text) ||
+        (/"success"\s*:\s*true/i.test(t.text) && /"callbackId"\s*:\s*"[^"]+"/i.test(t.text)))
   )
-  const hadRejectedCallbackAttempt = cleanTranscript.some(
+  let hasCleanEndCall = false
+  for (let i = cleanTranscript.length - 1; i >= 0; i--) {
+    const t = cleanTranscript[i]
+    if (
+      t.role === 'tool' &&
+      t.toolName === 'end_call' &&
+      /"(?:endingCall|shouldEndCall|ok)"\s*:\s*true/i.test(t.text)
+    ) {
+      hasCleanEndCall = true
+      break
+    }
+  }
+  const liveAssistantTurns = cleanTranscript.filter((t) => t.role === 'assistant')
+  const livePromisePool = hasCleanEndCall ? liveAssistantTurns.slice(-2) : liveAssistantTurns
+  const promisedAst = livePromisePool.find((t) => isUnbackedAlertPromiseTurn(t.text))
+  const anyAssistantPromisedAlert = Boolean(promisedAst)
+  const liveRejectedPool = hasCleanEndCall ? cleanTranscript.slice(-6) : cleanTranscript
+  const hadRejectedCallbackAttempt = liveRejectedPool.some(
     (t) =>
       t.role === 'tool' &&
       t.toolName === 'create_manager_callback' &&
@@ -2032,6 +2083,7 @@ export async function finalizePhoneKoreLiveCall(params: {
     .filter((t) => t.role === 'user')
     .map((t) => t.text)
     .join(' | ')
+  const redactedAllUser = redactPhoneProfanity(allUserJoined)
   const liveEmergency = isImmediateSafetyOrHealthEmergency(allUserJoined)
 
   let hasDbCallbackRow = false
@@ -2048,6 +2100,7 @@ export async function finalizePhoneKoreLiveCall(params: {
   let callbackInfo: { summary?: string | null; callerName?: string | null; ticket?: string | null } | undefined
   if (
     existing?.id &&
+    !toolAlreadyHandledCallback &&
     !hasDbCallbackRow &&
     !hasDbArmorRow &&
     userTurnsCount > 0 &&
@@ -2062,19 +2115,28 @@ export async function finalizePhoneKoreLiveCall(params: {
       callerNumber: existing.caller_number || null,
       allowDev555
     })
-    const cleanCnam = cleanAndHumanizeCnam(existing.caller_name)
+    const rawCnam = cleanAndHumanizeCnam(existing.caller_name)
+    const safeGuardName = guardExtract.callerName && !isBogusCallerName(guardExtract.callerName) ? guardExtract.callerName : ''
+    const safeCnamName = rawCnam && !isBogusCallerName(rawCnam) ? rawCnam : ''
     const rescuedName =
-      guardExtract.callerName && guardExtract.callerName !== 'Cliente en línea'
-        ? guardExtract.callerName
-        : cleanCnam || (liveEmergency.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea')
+      safeGuardName ||
+      safeCnamName ||
+      (liveEmergency.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea')
     const validCallerTen = normalizeUsPhoneDigits10(existing.caller_number)
     const rescuedPhone =
       guardExtract.callerPhone ||
       (validCallerTen ? `+1${validCallerTen}` : liveEmergency.isEmergency ? 'EMERGENCIA SIN CALLER ID' : '')
+    const hasCallablePhone =
+      Boolean(normalizeUsPhoneDigits10(rescuedPhone)) &&
+      !/^(?:no proporcionado|unknown|anonymous|restricted)/i.test(rescuedPhone) &&
+      !/SIN\s+CALLER\s+ID/i.test(rescuedPhone)
+    const callerRefusedWithProfanity =
+      redactedAllUser !== allUserJoined &&
+      /\b(?:no\s+quiero\s+(?:dejar|dar)\s+(?:mi\s+)?(?:numero|telefono|nombre)|no\s+te\s+voy\s+a\s+dar|don'?t\s+want\s+to\s+leave|not\s+giving\s+(?:you\s+)?my\s+(?:number|name)|leave\s+me\s+alone|stop\s+calling|hang\s+up)\b/i.test(
+        normalizeSearchText(allUserJoined)
+      )
 
-    if (rescuedPhone) {
-      const promisedAst = cleanTranscript.find((t) => t.role === 'assistant' && isUnbackedAlertPromiseTurn(t.text))
-      const normUserAll = normalizeSearchText(allUserJoined)
+    if ((hasCallablePhone || liveEmergency.isEmergency) && (liveEmergency.isEmergency || !callerRefusedWithProfanity)) {
       const deliveryIntent = analyzeDeliverySelfServiceIntent(allUserJoined)
       const rescuePlat = deliveryIntent.platform
       const promisedKitchen =
@@ -2082,10 +2144,10 @@ export async function finalizePhoneKoreLiveCall(params: {
           normalizeSearchText(promisedAst?.text || '')
         )
       const isNonKitchenIssue = deliveryIntent.isPostDeliveryDefectOrStoreIssue
-      const rescueSummary = `[AUTO-RESCATE IA] ${normalizePhoneCallbackReasonToSpanish(guardExtract.summary || allUserJoined.slice(0, 650))}`.slice(
-        0,
-        950
+      const rawRescueBase = redactPhoneProfanity(
+        normalizePhoneCallbackReasonToSpanish(guardExtract.summary || allUserJoined.slice(0, 650))
       )
+      const rescueSummary = `[AUTO-RESCATE IA] ${rawRescueBase}`.slice(0, 950)
       let blockCallbackRescue = false
       let rescuedDirectlyToArmor = false
 
@@ -2110,16 +2172,16 @@ export async function finalizePhoneKoreLiveCall(params: {
             callSid,
             callId: existing.id,
             callbackId: null,
-            platform: rescuePlat || 'DOORDASH',
+            platform: rescuePlat || 'OTHER',
             customerName: rescuedName,
             orderCode: guardExtract.ticketNumber || null,
-            orderedItemsHint: allUserJoined.slice(0, 220),
+            orderedItemsHint: redactedAllUser.slice(0, 220),
             callerName: rescuedName,
             callerPhone: rescuedPhone,
             requestType: 'condiments',
             requestedCondiments: deliveryIntent.condiments,
             itemModifications: [],
-            noteSummaryEs: `[AUTO-RESCATE IA] Agregar ${deliveryIntent.condiments.join(', ')}`.slice(0, 480),
+            noteSummaryEs: redactPhoneProfanity(`[AUTO-RESCATE IA] Agregar ${deliveryIntent.condiments.join(', ')}`).slice(0, 480),
             confirmSaveUnmatched: true
           }).catch(() => null)
           if (daRes?.ok) {
@@ -2162,10 +2224,10 @@ export async function finalizePhoneKoreLiveCall(params: {
           callSid,
           callId: existing.id,
           callbackId: null,
-          platform: rescuePlat || 'TOAST_ONLINE',
+          platform: rescuePlat || 'OTHER',
           customerName: rescuedName,
           orderCode: guardExtract.ticketNumber || null,
-          orderedItemsHint: allUserJoined.slice(0, 220),
+          orderedItemsHint: redactedAllUser.slice(0, 220),
           callerName: rescuedName,
           callerPhone: rescuedPhone,
           requestType: armorReqType,
@@ -2178,6 +2240,7 @@ export async function finalizePhoneKoreLiveCall(params: {
           hasDbArmorRow = true
           rescuedDirectlyToArmor = true
         } else if (
+          daRes?.outcome === 'AMBIGUOUS' ||
           daRes?.outcome === 'ALREADY_DELIVERED' ||
           daRes?.outcome === 'PAID_ITEM_CHANGE_BLOCKED' ||
           daRes?.outcome === 'ALREADY_PREPARED_NO_ITEM_MOD'
@@ -2186,60 +2249,81 @@ export async function finalizePhoneKoreLiveCall(params: {
         }
       }
       if (!rescuedDirectlyToArmor && !blockCallbackRescue) {
-        const rescueCat =
-          liveEmergency.isEmergency && liveEmergency.category
-            ? liveEmergency.category
-            : isDeliveryPacking
-              ? 'condiments_note'
-              : /\b(catering|charola\w*|fiesta\s+platter\w*|party\s+tray\w*|corporate|evento|empresa)\b/i.test(normUserAll)
-                ? 'catering_lead'
-                : /\b(wrong\s+store|wrong\s+location|sucursal\s+equivocada)\b/i.test(normUserAll)
-                  ? 'wrong_store_order'
-                  : /\b(doordash|door\s+dash|doradash|dortmund|todash|ordash|uber(?:\s+eats)?|grubhub|postmates)\b/i.test(normUserAll)
-                    ? 'delivery_issue'
-                    : /\b(falto|faltaron|incomplet\w*|equivocad\w*|missing|wrong\s+order)\b/i.test(normUserAll)
-                      ? 'missing_or_wrong_item'
-                      : /\b(olvide|perdi|lost|left\s+my|wallet|keys)\b/i.test(normUserAll)
-                        ? 'lost_item'
-                        : 'other'
-        const rescueUrgency = liveEmergency.isEmergency ? 'critical' : rescueCat === 'condiments_note' ? 'normal' : 'high'
-        const rescuedCb = await createManagerCallbackRequest({
-          callId: existing.id,
-          storeId,
-          source,
-          callerName: rescuedName,
-          callerPhone: rescuedPhone,
-          callerType: rescueCat === 'catering_lead' ? 'corporate' : 'customer',
-          urgency: rescueUrgency,
-          reasonCategory: rescueCat,
-          reasonSummary: rescueSummary,
-          ticketOrOrderNumber: guardExtract.ticketNumber || (liveEmergency.isEmergency ? 'SIN TICKET (EMERGENCIA)' : null)
-        }).catch(() => null)
-        if (rescuedCb?.id) {
-          hadCallback = true
-          hasDbCallbackRow = true
-          callbackInfo = {
-            summary: rescueSummary,
-            callerName: rescuedName,
-            ticket: rescuedCb.ticket_or_order_number || null
-          }
-          if (isDeliveryPacking) {
-            await createOrUpdateDeliveryArmorPhoneNote({
+        const rescueCls = classifyPhoneCallbackCategory({
+          userText: allUserJoined,
+          summaryText: rawRescueBase,
+          requestedCategory: isDeliveryPacking ? 'condiments_note' : null,
+          emergency: liveEmergency
+        })
+        if (!liveEmergency.isEmergency && rescueCls.isSalesColdCall) {
+          blockCallbackRescue = true
+        } else {
+          const rescueCat = rescueCls.category
+          const rescueUrgency = liveEmergency.isEmergency ? 'critical' : rescueCat === 'condiments_note' ? 'normal' : 'high'
+          const rescueTicket = guardExtract.ticketNumber || (liveEmergency.isEmergency ? 'SIN TICKET (EMERGENCIA)' : null)
+          const existingRecentByPhone = await findRecentPendingCallbackByPhone({
+            storeId,
+            source,
+            callerPhone: rescuedPhone,
+            windowMinutes: 45
+          })
+          if (existingRecentByPhone) {
+            const merged = await mergeIntoExistingPendingCallback(existingRecentByPhone, {
+              store_id: storeId,
+              caller_name: rescuedName,
+              caller_phone: rescuedPhone,
+              urgency: rescueUrgency,
+              reason_category: rescueCat,
+              reason_summary: rescueSummary,
+              ticket_or_order_number: rescueTicket
+            }).catch(() => null)
+            hadCallback = true
+            hasDbCallbackRow = true
+            callbackInfo = {
+              summary: String(merged?.reason_summary || existingRecentByPhone.reason_summary || rescueSummary),
+              callerName: String(merged?.caller_name || existingRecentByPhone.caller_name || rescuedName),
+              ticket: merged?.ticket_or_order_number || existingRecentByPhone.ticket_or_order_number || null
+            }
+          } else {
+            const rescuedCb = await createManagerCallbackRequest({
+              callId: existing.id,
               storeId,
               source,
-              callSid,
-              callId: existing.id,
-              callbackId: String(rescuedCb.id),
-              platform: rescuePlat || 'TOAST_ONLINE',
-              customerName: rescuedName,
-              orderCode: guardExtract.ticketNumber || null,
-              orderedItemsHint: allUserJoined.slice(0, 220),
               callerName: rescuedName,
               callerPhone: rescuedPhone,
-              requestType: 'condiments',
-              noteSummaryEs: rescueSummary.slice(0, 480),
-              confirmSaveUnmatched: true
+              callerType: rescueCls.callerType,
+              urgency: rescueUrgency,
+              reasonCategory: rescueCat,
+              reasonSummary: rescueSummary,
+              ticketOrOrderNumber: rescueTicket
             }).catch(() => null)
+            if (rescuedCb?.id) {
+              hadCallback = true
+              hasDbCallbackRow = true
+              callbackInfo = {
+                summary: rescueSummary,
+                callerName: rescuedName,
+                ticket: rescuedCb.ticket_or_order_number || null
+              }
+              if (isDeliveryPacking) {
+                await createOrUpdateDeliveryArmorPhoneNote({
+                  storeId,
+                  source,
+                  callSid,
+                  callId: existing.id,
+                  callbackId: String(rescuedCb.id),
+                  platform: rescuePlat || 'OTHER',
+                  customerName: rescuedName,
+                  orderCode: guardExtract.ticketNumber || null,
+                  orderedItemsHint: redactedAllUser.slice(0, 220),
+                  callerName: rescuedName,
+                  callerPhone: rescuedPhone,
+                  requestType: 'condiments',
+                  noteSummaryEs: rescueSummary.slice(0, 480),
+                  confirmSaveUnmatched: true
+                }).catch(() => null)
+              }
+            }
           }
         }
       }

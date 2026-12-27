@@ -38,6 +38,21 @@
  *   "two Asada Burritos, not a torta", lados pagados como arroz/frijoles refritos/horchata, y cancel/reembolso/dirección
  *   exclusivos de plataforma); y en órdenes `READY`/`PACKED_AND_SEALED` convierte automáticamente en 1 solo turno
  *   condimentos gratis pedidos "adentro" (cebolla, cilantro, salsa, jalapeños) en condimentos aparte (`SENT_CONDIMENTS_ONLY_ALREADY_PREPARED`).
+ * - Actualizado 2026-12-26 (v43 Forensic Audit Fixes — #148/#149/#150/#151):
+ *   1) `matchDeliveryArmorOrderFromList`: descalifica `DELIVERED`/`UNCLAIMED_2H` antes de evaluar `AMBIGUOUS` entre órdenes activas;
+ *      solo devuelve `ALREADY_DELIVERED` si no hay activas, si coincide el código exacto de la entregada o si `orderedItemsHint`
+ *      coincide claramente mejor con la entregada que con la activa (caso Maya R. `#229` vs `#255`, `e9497da1`).
+ *   2) `analyzeDeliverySelfServiceIntent` / `detectPaidDeliverySwapOrAdd`: evalúa `userText + reasonSummary` completo y bloquea
+ *      falsos positivos `PAID_ITEM_CHANGE_BLOCKED` en quejas de tienda/baños/higiene/personal/seguridad/cobros/faltantes/no entrega
+ *      (`95eb142e`). Las quejas de instalaciones/personal activan `isPostDeliveryDefectOrStoreIssue` y `isNonDeliverySpecialCategory`.
+ *   3) `detectPaidDeliverySwapOrAdd`: descarta negaciones explícitas ("not adding items", "no estoy agregando comida") y evita que
+ *      `PAID_LIST_SIDE_OR_DRINK_RE` salte a través de descripciones de la orden existente (`for my`/`to my order`/`para mi`),
+ *      eliminando falsos positivos al describir platillos ya pedidos junto con condimentos gratis (`f0042b13`).
+ *   4) `createOrUpdateDeliveryArmorPhoneNote`: limpia códigos de 3–4 dígitos que coincidan con el final de `callerPhone` cuando
+ *      no empatan con ninguna orden real (`b4e09695` `"356"`), y evita asumir `TOAST_ONLINE` desde `"app"` genérico o sin plataforma.
+ *   5) Dedupe semántico de condimentos (`Cebollas asadas` + `Cebollas asadas (aparte)` -> conserva `(aparte)`, `bc1b93c0`),
+ *      limpieza de ruido `"| Solicita hablar con un representante..."` / `"Wants to speak to a representative..."` en resúmenes y
+ *      depuración/truncado de `ordered_items_hint` con charla multi-turno `" | "` (`8049aa42`).
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
@@ -207,7 +222,7 @@ export function normalizeDeliveryPlatformInput(raw: string | null | undefined): 
   if (/\b(doordash|door\s*dash|doradash|todash|dd|caviar|cav|dortmund|gordas|ordash)\b/i.test(s)) return 'DOORDASH'
   if (/\b(uber|ubereats|uber\s*eats|ue|postmates)\b/i.test(s)) return 'UBER_EATS'
   if (/\b(grubhub|grub\s*hub|gh|seamless)\b/i.test(s)) return 'GRUBHUB'
-  if (/\b(toast|tacos\s*gavilan|tacosgavilan|order\s*online|online|web|website|app|pickup)\b/i.test(s)) return 'TOAST_ONLINE'
+  if (/\b(toast|tacos\s*gavilan|tacosgavilan|order\s*online|online|web|website|pickup)\b/i.test(s)) return 'TOAST_ONLINE'
   return null
 }
 
@@ -418,11 +433,21 @@ function normalizeDishSwapFamily(d: string): string {
   return d
 }
 
+const FACILITY_STAFF_OR_STORE_COMPLAINT_RE =
+  /\b(?:restrooms?|bathrooms?|banos?|toilets?|urinals?|inodoros?|sinks?|lavabos?|dirty|suci[oa]s?|filthy|cleanliness|limpieza|unsanitary|unclean|hygiene|higiene|health\s+(?:code|department)|salubridad|rude|groser[oa]s?|disrespectful|irrespetuos[oa]|unprofessional|bad\s+attitude|mala\s+actitud|mal\s+trato|mal\s+servicio|bad\s+service|horrible\s+service|pesimo\s+servicio|yell(?:ed|ing)\s+at|grit(?:o|aron)|harass(?:ed|ment)?|acoso|discriminat(?:ed|ion)|discriminacion|parking|estacionamiento|air\s+condition(?:ing|er)?|aire\s+acondicionado|a\/c|ac|leak(?:ed|ing|s)?|fuga(?:s)?|gotera(?:s)?|wet\s+floor|piso\s+mojado|slippery|resbaloso|water\s+(?:leak(?:ed|ing)?|spill(?:ed|ing)?|on\s+the\s+floor|everywhere|damage|dripping|flood(?:ing)?|pipe|fountain|heater|pressure|is\s+off|was\s+off|out|shut\s*off|dirty|issue|problem)|no\s+water|sin\s+agua|dirty\s+water|agua\s+sucia|fuga\s+de\s+agua|agua\s+(?:en\s+el\s+piso|tirada|regada)|cockroach(?:es)?|cucaracha(?:s)?|rodent(?:s)?|roedor(?:es)?|rat(?:s|a|as|on|ones)?|mice|mouse|pest(?:s)?|plaga(?:s)?|flies|mosca(?:s)?|trash|basura|unsafe|inseguro|spill(?:ed|ing)?|derrame|(?:file|make|leave|submit|poner|hacer|presentar)\s+(?:a\s+|una\s+)?(?:complaint|queja))\b/i
+
+const POST_DELIVERY_DEFECT_OR_MISSING_RE =
+  /\b(?:me\s+(?:dieron|entregaron|mandaron|enviaron)|they\s+gave\s+me|gave\s+me\s+(?:a|an|the\s+wrong)|received\s+(?:the\s+wrong|a\s+wrong|incomplete)|got\s+(?:the\s+)?wrong|arrived\s+(?:wrong|cold|missing|incomplete)|llego\s+(?:mal|fria|frio|incomplet[oa]|equivocad[oa]|sin)|no\s+llego|no\s+ha\s+llegado|no\s+se\s+ha\s+entregado|no\s+me\s+(?:la\s+|lo\s+|las\s+|los\s+)?entregaron|no\s+entregaron|no\s+recibi|no\s+hemos\s+recibido|not\s+delivered|wasnt\s+delivered|hasnt\s+been\s+delivered|was\s+not\s+delivered|has\s+not\s+been\s+delivered|never\s+(?:arrived|delivered|received|got)|didnt\s+(?:get|receive|come\s+with|include)|did\s+not\s+(?:get|receive|come\s+with|include)|quiero\s+mi\s+comida|antes\s+de\s+que\s+cierren|driver\s+(?:never|stole|cancelled|left)|repartidor\s+(?:nunca|robo|no\s+llego)|falto|faltaron|incomplet[oa]|items?\s+missing|missing\s+(?:my|the|a|an|two|three|\d+|items?|food|tacos?|burritos?|drinks?|salsas?|horchata|quesadilla|mulita|torta|plate|order)|forgot\s+(?:my|the|to\s+(?:put|give|include))|no\s+(?:venia|venian|vino|vinieron|traia|trajeron|pusieron|me\s+dieron)|cabello|pelo|hair|crudo|raw|quemad[oa]|burned|spoiled|echad[oa]\s+a\s+perder|stale|food\s+poisoning|intoxicacion|cobro\s+doble|double\s+charged|charged\s+twice|me\s+cobraron\s+(?:doble|dos\s+veces|de\s+mas)|overcharged|unauthorized\s+charge|cargo\s+no\s+reconocido|store\s+(?:showing|says)\s+closed|aparece\s+cerrad[oa]|muestra\s+cerrad[oa])\b/i
+
+const PAID_DISAVOWAL_RE =
+  /\b(?:(?:im|i\s+am|were|we\s+are)\s+)?(?:not\s+adding\s+(?:any\s+)?(?:items?|food|dishes?|drinks?|sides?|platillos?|comida|nada(?:\s+con\s+costo)?)|no\s+(?:estoy|estamos|quiero|queremos|estaba)\s+(?:agregando|anadiendo|agregar|anadir|sumando|sumar)\s+(?:ningun[ao]?\s+)?(?:comida|platillos?|articulos?|items?|bebidas?|lados?|nada(?:\s+con\s+costo)?)|no\s+(?:extra|paid)\s+(?:items?|food|drinks?|sides?)|sin\s+agregar\s+(?:comida|platillos?|articulos?|bebidas?)|just\s+(?:adding|want(?:ing)?|asking\s+for)\s+(?:some\s+)?(?:free\s+)?condiments?|only\s+(?:adding|want(?:ing)?|asking\s+for)\s+(?:some\s+)?(?:free\s+)?condiments?|solo\s+(?:agreg(?:ar|o)|quiero|pido)\s+(?:unos?\s+)?condimentos?(?:\s+gratis)?)\b/gi
+
 /**
  * Detecta deterministamente si el cliente pide un cambio de platillo con costo (ej. Torta -> Super Burrito,
  * "two Asada Burritos, not a torta"), subir Regular -> Super, o agregar comida/bebidas/lados pagados
  * (arroz, frijoles refritos, guacamole, queso, horchata, tacos/burritos extra), sin disparar falsos positivos
- * por "sin arroz"/"frijoles de la olla" ni por mencionar sus platillos para identificar la orden o autorizar recolección.
+ * por "sin arroz"/"frijoles de la olla", negaciones explícitas ("not adding items"), quejas de tienda/baño/faltantes
+ * ni por mencionar sus platillos para identificar la orden o autorizar recolección.
  */
 export function detectPaidDeliverySwapOrAdd(rawText: string): PaidDeliverySwapOrAddResult {
   const flat = foldAscii(rawText)
@@ -440,6 +465,35 @@ export function detectPaidDeliverySwapOrAdd(rawText: string): PaidDeliverySwapOr
     /\b(?:va\s+a\s+recoger|pasara\s+a\s+recoger|viene\s+a\s+recoger|recogera|recoge\s+(?:la\s+orden|el\s+pedido|por\s+mi)|autoriz(?:a|o|ado|ada|ando|acion)|recoleccion\s+por\s+(?:tercero|familiar)|tercero\s+autorizado|will\s+pick\s*up|picking\s+up\s+(?:for|my)|authorized\s+to\s+pick\s*up|my\s+(?:son|daughter|husband|wife|brother|sister|friend|partner)\s+(?:is\s+|will\s+)?pick(?:ing)?\s*up|mi\s+(?:hijo|hija|esposo|esposa|hermano|hermana|mama|papa|primo|prima|amigo|amiga|pareja))\b/.test(
       flat
     )
+
+  // v43: Quejas de instalaciones/higiene/personal o un último segmento de faltante/no-entrega NUNCA deben bloquearse como cambio pagado.
+  const pipeSegments = clauseRaw
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const latestSegment = pipeSegments.length > 0 ? pipeSegments[pipeSegments.length - 1] : clauseRaw
+  if (
+    FACILITY_STAFF_OR_STORE_COMPLAINT_RE.test(clauseRaw) ||
+    POST_DELIVERY_DEFECT_OR_MISSING_RE.test(latestSegment)
+  ) {
+    return {
+      isPaidDishSwap: false,
+      isPaidUpgradeOrAdd: false,
+      isPaidItemSwapOrAdd: false,
+      isThirdPartyPickupAuth
+    }
+  }
+
+  const clauseNoDisavowal = clauseRaw.replace(PAID_DISAVOWAL_RE, ' ').replace(/\s+/g, ' ').trim()
+  const flatNoDisavowal = foldAscii(clauseNoDisavowal)
+  if (!flatNoDisavowal) {
+    return {
+      isPaidDishSwap: false,
+      isPaidUpgradeOrAdd: false,
+      isPaidItemSwapOrAdd: false,
+      isThirdPartyPickupAuth
+    }
+  }
 
   let isPaidDishSwap = false
   const MEAT_TOKEN_RE = /\b(?:asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|carne)\b/
@@ -465,7 +519,7 @@ export function detectPaidDeliverySwapOrAdd(rawText: string): PaidDeliverySwapOr
 
   const explicitSwapRe =
     /\b(?:cambiar|cambia|cambiame|change|swap|switch|replace|convertir|convert)\s+(?:(?:my|the|mi|la)\s+(?:order|orden|item|platillo)\s+)?(?:(?:from|de)\s+)?(?:el\s+|la\s+|los\s+|las\s+|un\s+|una\s+|my\s+|the\s+|one\s+|two\s+|three\s+|\d+\s+|a\s+|an\s+)?([a-z0-9\s]{2,42}?)\s+(?:por|a|para|to|for|into|with)\s+(?:un\s+|una\s+|unos\s+|unas\s+|el\s+|la\s+|a\s+|an\s+|the\s+|one\s+|two\s+|three\s+|\d+\s+)?([a-z0-9\s]{2,42})\b/g
-  for (const m of flat.matchAll(explicitSwapRe)) {
+  for (const m of flatNoDisavowal.matchAll(explicitSwapRe)) {
     if (checkDishPair(m[1].trim(), m[2].trim(), true)) {
       isPaidDishSwap = true
       break
@@ -475,7 +529,7 @@ export function detectPaidDeliverySwapOrAdd(rawText: string): PaidDeliverySwapOr
   if (!isPaidDishSwap) {
     const insteadSwapRe =
       /\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of)\s+(?:el\s+|la\s+|un\s+|una\s+|the\s+|a\s+|an\s+|one\s+)?([a-z0-9\s]{2,42}?)\s+(?:quiere|quiero|poner|pon|dar|make\s+it|wants?|give\s+me|send|i\s+want|it\s+should\s+be|supposed\s+to\s+be)?\s*(?:un\s+|una\s+|unos\s+|unas\s+|el\s+|la\s+|a\s+|an\s+|the\s+|one\s+|two\s+|three\s+|\d+\s+)?([a-z0-9\s]{2,42})\b/g
-    for (const m of flat.matchAll(insteadSwapRe)) {
+    for (const m of flatNoDisavowal.matchAll(insteadSwapRe)) {
       if (checkDishPair(m[1].trim(), m[2].trim(), true)) {
         isPaidDishSwap = true
         break
@@ -487,7 +541,7 @@ export function detectPaidDeliverySwapOrAdd(rawText: string): PaidDeliverySwapOr
     // Contrastivo sin verbo explícito: "It's supposed to be two Asada Burritos. Not a torta." / "Dos burritos de asada, no una torta."
     const contrastiveSwapRe =
       /\b([a-z0-9\s]{2,44}?)\s+(?:not\s+(?:a|an|the|one|my)|y\s+no\s+(?:un|una|el|la)|no\s+(?:un|una)\s+)\s*([a-z0-9\s]{2,34})\b/g
-    for (const m of flat.matchAll(contrastiveSwapRe)) {
+    for (const m of flatNoDisavowal.matchAll(contrastiveSwapRe)) {
       if (checkDishPair(m[1].trim(), m[2].trim(), false)) {
         isPaidDishSwap = true
         break
@@ -497,7 +551,7 @@ export function detectPaidDeliverySwapOrAdd(rawText: string): PaidDeliverySwapOr
 
   let isPaidUpgradeOrAdd = false
   if (!isThirdPartyPickupAuth) {
-    const clauses = clauseRaw
+    const clauses = clauseNoDisavowal
       .split(/[.?!|;]+/)
       .map((c) => c.trim())
       .filter(Boolean)
@@ -508,9 +562,9 @@ export function detectPaidDeliverySwapOrAdd(rawText: string): PaidDeliverySwapOr
       /\b(?:extra|doble|double|more|mas)\s+(?:carne|meat|asada|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|queso|cheese|guacamole|guac|aguacate|avocado|crema|sour\s+cream|arroz|rice|frijol(?:es)?\s+(?:refritos?|molidos?)|refried\s+beans|tortillas?)\b/
     const PAID_ADD_DIRECT_RE =
       /\b(?:agregar(?:le|me)?|anadir(?:le|me)?|sumar(?:le|me)?|incluir(?:le|me)?|poner(?:le|me)?|add|also\s+(?:add|get|want)|throw\s+in|tambien\s+(?:agregar|anadir|poner|quiero))\s+(?:(?:me|us|in|on|to\s+(?:my|the)\s+order)\s+)?(?:un|una|unos|unas|dos|tres|cuatro|\d+|a|an|one|two|three|four|some|another|more|extra|side\s+of|orden\s+de|un\s+lado\s+de|un\s+vaso\s+de)?\s*(?:super\s+|regular\s+|large\s+|medium\s+|grande\s+|median[oa]\s+)?(?:burritos?|tacos?|tortas?|quesadillas?|mulitas?|sopes?|platos?|plates?|nachos?|bebidas?|drinks?|horchatas?|jamaicas?|tamarindos?|aguas?\s+frescas?|sodas?|cokes?|sprites?|champurrados?|cafes?(?:\s+de\s+olla)?|coffees?|flan(?:es)?|cheesecakes?|arroz|rice|guacamole|guac|queso|cheese|crema|sour\s+cream|frijol(?:es)?\s+(?:refritos?|molidos?)|refried\s+beans|tortillas?\s+extra|docena\s+de\s+tortillas?)\b/
-    // Lista compuesta bajo "extra / add / agregar" que incluye lados/bebidas pagados (ej. "extra green and red sauce, beans, and rice")
+    // Lista compuesta bajo "extra / add / agregar" que incluye lados/bebidas pagados; se detiene antes de frases que describen la orden existente ("for my", "to my order", "para mi", "orden de", ":", "(")
     const PAID_LIST_SIDE_OR_DRINK_RE =
-      /\b(?:extra|add|agregar(?:le|me)?|anadir(?:le|me)?|incluir(?:le|me)?|also\s+add)\b[^.?!|;]{0,75}(?:,|(?:\band\b|\by\b))\s*(?:extra\s+|a\s+|an\s+|un\s+|una\s+|some\s+|side\s+of\s+|lado\s+de\s+)?(?:arroz|rice|refried\s+beans|frijol(?:es)?\s+(?:refritos?|molidos?)|guacamole|guac|queso|cheese|sour\s+cream|crema|horchata|jamaica|tamarindo|champurrado|flan|cheesecake|coke|sprite|soda|bebida|drink)\b/
+      /\b(?:extra|add|agregar(?:le|me)?|anadir(?:le|me)?|incluir(?:le|me)?|also\s+add)\b(?:(?!(?:[.?!|;:()]|\b(?:for|para|sobre)\s+(?:my|the|mi|la|el|our|this|esta|one|two|three|four|five|six|a|an|un|una|\d+)\b|\bto\s+(?:my|the|our|this)\s+(?:\w+\s+)?(?:order|orden|pedido)\b|\bto\s+(?:one|two|three|four|five|six|a|an|un|una|\d+)\b|\b(?:order|orden|pedido)\s+(?:of|de|with|con|has|is|was|tiene)\b)).){0,65}(?:,|(?:\band\b|\by\b))\s*(?:extra\s+|a\s+|an\s+|un\s+|una\s+|some\s+|side\s+of\s+|lado\s+de\s+)?(?:arroz|rice|refried\s+beans|frijol(?:es)?\s+(?:refritos?|molidos?)|guacamole|guac|queso|cheese|sour\s+cream|crema|horchata|jamaica|tamarindo|champurrado|flan|cheesecake|coke|sprite|soda|bebida|drink)\b/
     const EXPLICIT_PAID_SIDE_RE =
       /\b(?:side\s+of\s+(?:rice|beans|refried\s+beans|guacamole|cheese|meat|carne)|(?:un\s+)?lado\s+de\s+(?:arroz|frijol(?:es)?\s+(?:refritos?|molidos?)|guacamole|queso|carne)|orden\s+de\s+(?:arroz|frijol(?:es)?|tortillas?|carne))\b/
 
@@ -521,8 +575,9 @@ export function detectPaidDeliverySwapOrAdd(rawText: string): PaidDeliverySwapOr
         ' '
       )
       const isPureOrderRecap =
-        /^\s*(?:i\s+(?:just\s+)?ordered|my\s+order\s+(?:is|has|was)|pedi|ordene|mi\s+orden\s+(?:es|tiene))\b/.test(clauseNoNeg) &&
-        !/\b(?:add|extra|agregar|anadir|incluir|cambiar|change|swap|upgrade|super)\b/.test(clauseNoNeg)
+        /^\s*(?:(?:i\s+)?(?:already\s+)?(?:just\s+)?ordered|my\s+order\s+(?:is|has|was|includes?)|ordered\s+items?|items?\s+ordered|ya\s+(?:pedi|ordene)|pedi|ordene|(?:mi|la)\s+orden\s+(?:es|tiene|incluye))\b/.test(
+          clauseNoNeg
+        ) && !/\b(?:add|extra|agregar|anadir|incluir|cambiar|change|swap|upgrade|super)\b/.test(clauseNoNeg)
       if (isPureOrderRecap) continue
 
       const clauseWithoutPotBeans = clauseNoNeg.replace(
@@ -576,7 +631,7 @@ export function analyzeDeliverySelfServiceIntent(
   reasonCategory = ''
 ): DeliverySelfServiceIntentAnalysis {
   const combined = `${userText || ''} ${reasonSummary || ''}`.trim()
-  const userNorm = foldAscii(userText)
+  const combinedClauseNorm = foldAsciiPreserveClauses(combined)
   const combinedNorm = foldAscii(combined)
   const normCat = String(reasonCategory || '').trim().toLowerCase()
 
@@ -586,11 +641,11 @@ export function analyzeDeliverySelfServiceIntent(
   const condiments = extractFreePackingCondimentsFromText(combined)
   const modifications = extractNoCostDeliveryModsFromText(combined)
 
-  // Defecto real post-entrega, faltante después de recibir comida, inocuidad o problema operativo de tienda
+  // v43: Evaluar SIEMPRE userText + reasonSummary juntos (y preservando apóstrofes contraídos como "didn't" -> "didnt").
+  // Cualquier queja de instalaciones/higiene/baños/personal/seguridad/cobros/faltantes/no-entrega tiene prioridad sobre reglas de delivery.
+  const isFacilityStaffOrStoreComplaint = FACILITY_STAFF_OR_STORE_COMPLAINT_RE.test(combinedClauseNorm)
   const isPostDeliveryDefectOrStoreIssue =
-    /\b(?:me\s+(?:dieron|entregaron|mandaron|enviaron)|they\s+gave\s+me|gave\s+me\s+(?:a|an|the\s+wrong)|received\s+(?:the\s+wrong|a\s+wrong|incomplete)|got\s+(?:the\s+)?wrong|arrived\s+(?:wrong|cold|missing|incomplete)|llego\s+(?:mal|fria|frio|incomplet[oa]|equivocad[oa]|sin)|no\s+llego|never\s+(?:arrived|delivered|got\s+my)|driver\s+(?:never|stole|cancelled|left)|repartidor\s+(?:nunca|robo|no\s+llego)|falto|faltaron|incomplet[oa]|missing\s+(?:my|the|a|an|two|three|\d+|items?|food|tacos?|burritos?|drinks?|salsas?|horchata|quesadilla|mulita|torta|plate|order)|forgot\s+(?:my|the|to\s+(?:put|give|include))|no\s+(?:venia|vinieron|traia|trajeron|pusieron|me\s+dieron)|didnt\s+(?:get|receive|come\s+with|include)|cabello|pelo|hair|crudo|raw|quemad[oa]|burned|spoiled|echad[oa]\s+a\s+perder|stale|food\s+poisoning|intoxicacion|cobro\s+doble|double\s+charged|overcharged|store\s+(?:showing|says)\s+closed|aparece\s+cerrad[oa]|muestra\s+cerrad[oa])\b/i.test(
-      userNorm || combinedNorm
-    )
+    isFacilityStaffOrStoreComplaint || POST_DELIVERY_DEFECT_OR_MISSING_RE.test(combinedClauseNorm)
 
   const paid = isPostDeliveryDefectOrStoreIssue
     ? {
@@ -599,7 +654,7 @@ export function analyzeDeliverySelfServiceIntent(
         isPaidItemSwapOrAdd: false,
         isThirdPartyPickupAuth: false
       }
-    : detectPaidDeliverySwapOrAdd(combined)
+    : detectPaidDeliverySwapOrAdd([userText || '', reasonSummary || ''].filter(Boolean).join(' | '))
 
   const isPlatformOnlyCancelRefundOrAddress =
     isThirdPartyDelivery &&
@@ -609,9 +664,18 @@ export function analyzeDeliverySelfServiceIntent(
     )
 
   const isNonDeliverySpecialCategory =
-    ['safety_emergency', 'food_safety', 'catering_lead', 'wrong_store_order', 'lost_item', 'employee_callout', 'vendor_arrival'].includes(
-      normCat
-    ) ||
+    isFacilityStaffOrStoreComplaint ||
+    [
+      'safety_emergency',
+      'food_safety',
+      'catering_lead',
+      'wrong_store_order',
+      'lost_item',
+      'employee_callout',
+      'vendor_arrival',
+      'store_complaint',
+      'facility_issue'
+    ].includes(normCat) ||
     /\b(?:catering|fiesta\s+platter|party\s+tray|charola|wrong\s+store|wrong\s+location|sucursal\s+equivocada|otra\s+sucursal|olvide\s+mi|left\s+my\s+(?:wallet|keys|phone|purse)|soy\s+emplead[oa]|my\s+shift|proveedor|vendor)\b/i.test(
       combinedNorm
     )
@@ -1044,7 +1108,6 @@ export function matchDeliveryArmorOrderFromList(params: {
   }
 
   const top = scored[0]
-  const runnerUp = scored[1]
 
   // Si hubo conflicto de plataforma sin código exacto, no aceptar match falso
   if (top.platformScore < 0 && top.codeScore < 98) {
@@ -1056,44 +1119,79 @@ export function matchDeliveryArmorOrderFromList(params: {
     }
   }
 
-  // Si hay 2 órdenes activas muy cercanas sin código exacto -> pedir aclaración
+  // v43: Descalificar DELIVERED / UNCLAIMED_2H antes de evaluar ambigüedad entre órdenes activas.
+  const isFinishedStage = (stage: string) => stage === 'DELIVERED' || stage === 'UNCLAIMED_2H'
+  const activeScored = scored.filter((c) => !isFinishedStage(resolveOrderStageLabel(c.order)))
+  const finishedScored = scored.filter((c) => isFinishedStage(resolveOrderStageLabel(c.order)))
+
+  if (activeScored.length === 0) {
+    const deliveredTop = finishedScored[0]
+    return {
+      outcome: 'ALREADY_DELIVERED',
+      matchedOrder: deliveredTop.order,
+      candidates: finishedScored.slice(0, 2).map(summarizeCandidate),
+      totalActiveScanned: candidatesPool.length
+    }
+  }
+
+  const bestActive = activeScored[0]
+  const bestFinished = finishedScored[0]
+
+  // Si hay tanto orden activa como ya entregada (caso Maya R. #229 DELIVERED burritos vs #255 READY tacos):
+  // devolver ALREADY_DELIVERED cuando el código exacto o orderedItemsHint coinciden claramente mejor con la entregada.
+  if (bestFinished) {
+    const finishedExactCodeWins = bestFinished.codeScore >= 98 && bestActive.codeScore < 98
+    const finishedIdentityComparable =
+      bestFinished.platformScore >= 0 &&
+      bestFinished.nameScore + bestFinished.codeScore >= bestActive.nameScore + bestActive.codeScore - 10
+    const finishedItemsClearlyBetter =
+      finishedIdentityComparable &&
+      bestFinished.itemScore > 0 &&
+      bestFinished.itemScore - bestActive.itemScore >= 18
+
+    if (finishedExactCodeWins || finishedItemsClearlyBetter) {
+      return {
+        outcome: 'ALREADY_DELIVERED',
+        matchedOrder: bestFinished.order,
+        candidates: [
+          summarizeCandidate(bestFinished),
+          ...scored.filter((c) => c !== bestFinished).slice(0, 1).map(summarizeCandidate)
+        ],
+        totalActiveScanned: candidatesPool.length
+      }
+    }
+  }
+
+  // Si hay 2 órdenes ACTIVAS muy cercanas sin código exacto -> pedir aclaración (sin mezclar DELIVERED/UNCLAIMED_2H)
+  const activeRunnerUp = activeScored[1]
   if (
-    runnerUp &&
-    top.codeScore < 98 &&
-    runnerUp.score >= 58 &&
-    top.score - runnerUp.score < 14
+    activeRunnerUp &&
+    bestActive.codeScore < 98 &&
+    activeRunnerUp.score >= 58 &&
+    bestActive.score - activeRunnerUp.score < 14
   ) {
     return {
       outcome: 'AMBIGUOUS',
       matchedOrder: null,
-      candidates: scored.slice(0, 3).map(summarizeCandidate),
+      candidates: activeScored.slice(0, 3).map(summarizeCandidate),
       totalActiveScanned: candidatesPool.length
     }
   }
 
-  const topStage = resolveOrderStageLabel(top.order)
-  if (topStage === 'DELIVERED' || topStage === 'UNCLAIMED_2H') {
-    return {
-      outcome: 'ALREADY_DELIVERED',
-      matchedOrder: top.order,
-      candidates: scored.slice(0, 2).map(summarizeCandidate),
-      totalActiveScanned: candidatesPool.length
-    }
-  }
-
-  if (topStage === 'PACKED_AND_SEALED') {
+  const bestActiveStage = resolveOrderStageLabel(bestActive.order)
+  if (bestActiveStage === 'PACKED_AND_SEALED') {
     return {
       outcome: 'MATCHED_PACKED_NOT_HANDED',
-      matchedOrder: top.order,
-      candidates: scored.slice(0, 2).map(summarizeCandidate),
+      matchedOrder: bestActive.order,
+      candidates: activeScored.slice(0, 2).map(summarizeCandidate),
       totalActiveScanned: candidatesPool.length
     }
   }
 
   return {
     outcome: 'MATCHED_ACTIVE',
-    matchedOrder: top.order,
-    candidates: scored.slice(0, 2).map(summarizeCandidate),
+    matchedOrder: bestActive.order,
+    candidates: activeScored.slice(0, 2).map(summarizeCandidate),
     totalActiveScanned: candidatesPool.length
   }
 }
@@ -1152,9 +1250,130 @@ function dedupeStringArray(values: Array<string | null | undefined>): string[] {
   return out.slice(0, 20)
 }
 
+/**
+ * Dedupe semántico de condimentos (v43, caso bc1b93c0): trata `"Cebollas asadas"` y `"Cebollas asadas (aparte)"`
+ * como el mismo condimento y conserva la forma más específica `(aparte)` / `(on the side)`.
+ */
+function dedupeCondimentsSemantic(values: Array<string | null | undefined>): string[] {
+  const out: string[] = []
+  const seen = new Map<string, { index: number; isAside: boolean; hasParenAside: boolean }>()
+  for (const v of values) {
+    const clean = String(v || '').replace(/\s+/g, ' ').trim()
+    if (!clean) continue
+    const isAside = /\(\s*(?:aparte|on\s+the\s+side)\s*\)|\b(?:aparte|on\s+the\s+side)\b/i.test(clean)
+    const hasParenAside = /\(\s*(?:aparte|on\s+the\s+side)\s*\)/i.test(clean)
+    const baseKey = foldAscii(
+      clean
+        .replace(/\(\s*(?:aparte|on\s+the\s+side)\s*\)/gi, ' ')
+        .replace(/\b(?:aparte|on\s+the\s+side)\b/gi, ' ')
+    )
+    if (!baseKey) continue
+    const existing = seen.get(baseKey)
+    if (!existing) {
+      seen.set(baseKey, { index: out.length, isAside, hasParenAside })
+      out.push(clean.slice(0, 140))
+    } else if (
+      (isAside && !existing.isAside) ||
+      (isAside === existing.isAside && hasParenAside && !existing.hasParenAside)
+    ) {
+      out[existing.index] = clean.slice(0, 140)
+      seen.set(baseKey, { index: existing.index, isAside, hasParenAside })
+    }
+  }
+  return out.slice(0, 20)
+}
+
+const REPRESENTATIVE_NOISE_SEGMENT_ES_RE =
+  /^(?:(?:el\s+|la\s+)?cliente\s+)?(?:solicita|pide|quiere|desea|requiere)\s+(?:(?:hablar|comunicarse)\s+con\s+)?(?:un|una|el|la|al)?\s*(?:representante|gerente|encargad[oa]|manager|supervisor|agente|persona\s+real|humano|atencion\s+al\s+cliente)\b.*$/i
+const REPRESENTATIVE_NOISE_SEGMENT_EN_RE =
+  /^(?:(?:the\s+)?(?:caller|customer)\s+)?(?:wants?|asks?|asking|requested?|requests?|would\s+like|needs?)\s+(?:to\s+)?(?:speak|talk)\s+(?:to|with)\s+(?:a|an|the)?\s*(?:live\s+)?(?:representative|rep|manager|supervisor|agent|person|human|customer\s+service)\b.*$/i
+const REPRESENTATIVE_NOISE_SEGMENT_EN_ALT_RE =
+  /^(?:(?:the\s+)?(?:caller|customer)\s+)?(?:asked|asking|requested?|requests?|wants?)\s+for\s+(?:a|an|the)?\s*(?:live\s+)?(?:representative|rep|manager|supervisor|agent|callback|call\s*back)\b.*$/i
+
+function isRepresentativeNoiseText(foldedText: string): boolean {
+  if (!foldedText) return false
+  return (
+    REPRESENTATIVE_NOISE_SEGMENT_ES_RE.test(foldedText) ||
+    REPRESENTATIVE_NOISE_SEGMENT_EN_RE.test(foldedText) ||
+    REPRESENTATIVE_NOISE_SEGMENT_EN_ALT_RE.test(foldedText)
+  )
+}
+
+function stripRepresentativeNoiseFromSummary(raw: string | null | undefined): string {
+  const src = String(raw || '').replace(/\s+/g, ' ').trim()
+  if (!src) return ''
+  const parts = src
+    .split(/\s*\|\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  const kept: string[] = []
+  for (const part of parts) {
+    const f = foldAscii(part)
+    if (!f || isRepresentativeNoiseText(f)) continue
+    const trimmedPart = part
+      .replace(
+        /\s*(?:[.;—–-]\s*)(?:(?:el\s+|la\s+)?cliente\s+)?(?:solicita|pide|quiere|desea)\s+(?:hablar|comunicarse)\s+con\s+(?:un|una|el|la)\s+(?:representante|gerente|encargad[oa]|manager|supervisor|persona\s+real|humano)[^|]*$/i,
+        ''
+      )
+      .replace(
+        /\s*(?:[.;—–-]\s*)(?:(?:the\s+)?(?:caller|customer)\s+)?(?:wants?|asking|requested?|requests?|would\s+like)\s+(?:to\s+(?:speak|talk)\s+(?:to|with)|for)\s+(?:a|an|the)?\s*(?:live\s+)?(?:representative|rep|manager|supervisor|agent|human|person)[^|]*$/i,
+        ''
+      )
+      .trim()
+    if (trimmedPart) kept.push(trimmedPart)
+  }
+  return kept.join(' | ').trim()
+}
+
+const ORDERED_HINT_EXTRA_FOOD_RE =
+  /\b(?:water|agua|soda|drink|bebida|sandwich|salad|ensalada|chips|guacamole|guac|crema|sour\s+cream|churro|tamal(?:e|es)?|menudo|pozole|caldo|soup)\b/i
+
+function cleanOrderedItemsHint(raw: string | null | undefined): string | null {
+  const src = String(raw || '').replace(/\s+/g, ' ').trim()
+  if (!src) return null
+
+  const hasPipeChatter = /\s*\|\s*/.test(src)
+  if (!hasPipeChatter) {
+    const cleaned = stripRepresentativeNoiseFromSummary(src)
+    if (!cleaned) return null
+    const folded = foldAscii(cleaned)
+    if (/^(?:hi|hello|hola|yes|no|yeah|yep|okay|ok|thanks|thank\s+you|gracias|bye|adios|please|por\s+favor)$/.test(folded)) {
+      return null
+    }
+    const maxLen = cleaned.includes('•') ? 320 : 240
+    return cleaned.slice(0, maxLen).trim()
+  }
+
+  // Multi-turn transcript chatter (" | "): conservar solo segmentos reales con platillos/bebidas
+  const segments = src
+    .split(/\s*\|\s*/)
+    .map((s) => stripRepresentativeNoiseFromSummary(s))
+    .filter(Boolean)
+  const foodSegments: string[] = []
+  const seenSeg = new Set<string>()
+  for (const seg of segments) {
+    const folded = foldAscii(seg)
+    if (!folded || seenSeg.has(folded)) continue
+    if (extractCanonicalItemTokens(seg).size === 0 && !ORDERED_HINT_EXTRA_FOOD_RE.test(folded)) continue
+    seenSeg.add(folded)
+    foodSegments.push(seg.slice(0, 80).trim())
+    if (foodSegments.length >= 3) break
+  }
+  if (foodSegments.length === 0) return null
+  return foodSegments.join(', ').slice(0, 180).trim()
+}
+
+function isOrderCodePhoneSuffix(orderCodeRaw: string | null | undefined, callerPhone: string | null | undefined): boolean {
+  const normCode = normalizePlatformOrderCode(orderCodeRaw)
+  if (!/^\d{3,4}$/.test(normCode)) return false
+  const phoneDigits = String(callerPhone || '').replace(/\D/g, '')
+  if (phoneDigits.length < 7) return false
+  return phoneDigits.endsWith(normCode)
+}
+
 function mergeNoteSummary(prev: string | null | undefined, next: string): string {
-  const p = String(prev || '').replace(/\s+/g, ' ').trim()
-  const n = String(next || '').replace(/\s+/g, ' ').trim()
+  const p = stripRepresentativeNoiseFromSummary(prev)
+  const n = stripRepresentativeNoiseFromSummary(next)
   if (!p) return n.slice(0, 1000)
   if (!n) return p.slice(0, 1000)
   const fp = foldAscii(p)
@@ -1244,7 +1463,7 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
   const storeId = Number(params.storeId)
   const customerName = String(params.customerName || params.callerName || '').replace(/\s+/g, ' ').trim()
   const callerName = String(params.callerName || customerName).replace(/\s+/g, ' ').trim()
-  const condiments = dedupeStringArray(params.requestedCondiments || [])
+  const condiments = dedupeCondimentsSemantic(params.requestedCondiments || [])
   const NO_OP_MODIFICATION_RE =
     /^(?:ningun[ao]|none|n\/?a|sin\s+modificaciones?|no\s+modifications?|no\s+changes?|sin\s+cambios?|solo\s+condimentos?|condimentos?\s+solamente)$/i
   const normalizeItemModToSpanish = (entry: string): string => {
@@ -1280,8 +1499,11 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
   const rawModifications = dedupeStringArray(
     (params.itemModifications || []).map(normalizeItemModToSpanish).filter(Boolean)
   )
-  const noteSummaryEs = String(params.noteSummaryEs || '').replace(/\s+/g, ' ').trim()
-  const noteSummaryEn = params.noteSummaryEn ? String(params.noteSummaryEn).replace(/\s+/g, ' ').trim() : null
+  const rawNoteSummaryEs = String(params.noteSummaryEs || '').replace(/\s+/g, ' ').trim()
+  const rawNoteSummaryEn = params.noteSummaryEn ? String(params.noteSummaryEn).replace(/\s+/g, ' ').trim() : null
+  const noteSummaryEs = stripRepresentativeNoiseFromSummary(rawNoteSummaryEs)
+  const noteSummaryEn = rawNoteSummaryEn ? stripRepresentativeNoiseFromSummary(rawNoteSummaryEn) || null : null
+  const cleanedOrderedItemsHint = cleanOrderedItemsHint(params.orderedItemsHint)
   const normalizedReqTypeHint = String(params.requestType || '').trim().toLowerCase()
   const looksLikeModificationSummary =
     Boolean(noteSummaryEs) &&
@@ -1332,8 +1554,8 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
       .filter(Boolean)
       .join(' | ')
 
-  // Blindaje determinista contra cambios de platillo con costo (ej. Torta -> Super Burrito, "two Asada Burritos, not a torta", Regular -> Super, arroz/frijoles refritos/horchata/extras pagados)
-  const combinedModIntentRaw = [noteSummaryEs, noteSummaryEn || '', ...modifications].join(' | ')
+  // Blindaje determinista contra cambios de platillo con costo (evaluado sobre texto crudo antes de limpiar ruido de representante)
+  const combinedModIntentRaw = [rawNoteSummaryEs, rawNoteSummaryEn || '', ...modifications].join(' | ')
   const paidCheck = detectPaidDeliverySwapOrAdd(combinedModIntentRaw)
   const isThirdPartyPickupAuth = paidCheck.isThirdPartyPickupAuth
 
@@ -1367,25 +1589,34 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
     }
   }
 
+  // v43: Descartar códigos de 3–4 dígitos que coinciden con el final de callerPhone si no empatan con una orden real (b4e09695 "356")
+  const rawOrderCode = params.orderCode ? String(params.orderCode).trim() : ''
+  const orderCodeIsPhoneSuffix = isOrderCodePhoneSuffix(rawOrderCode, params.callerPhone)
+  const orderCodeMatchesRealOrder = Boolean(
+    rawOrderCode && liveOrders.some((o) => !o.isVoided && scoreOrderCodeMatch(rawOrderCode, o) > 0)
+  )
+  const effectiveOrderCode: string | null =
+    rawOrderCode && !(orderCodeIsPhoneSuffix && !orderCodeMatchesRealOrder) ? rawOrderCode : null
+
   // 2. Emparejar contra órdenes vivas (con rescate multi-plataforma si STT confundió DoorDash/Grubhub/Uber)
   let match = matchDeliveryArmorOrderFromList({
     orders: liveOrders,
     platform: params.platform,
     customerName,
-    orderCode: params.orderCode,
-    orderedItemsHint: params.orderedItemsHint
+    orderCode: effectiveOrderCode,
+    orderedItemsHint: cleanedOrderedItemsHint
   })
   if (
     match.outcome === 'NOT_FOUND' &&
     requestedPlatform &&
-    (normalizePlatformOrderCode(params.orderCode).length >= 3 || customerName.length >= 3)
+    (normalizePlatformOrderCode(effectiveOrderCode).length >= 3 || customerName.length >= 3)
   ) {
     const crossPlatformMatch = matchDeliveryArmorOrderFromList({
       orders: liveOrders,
       platform: null,
       customerName,
-      orderCode: params.orderCode,
-      orderedItemsHint: params.orderedItemsHint
+      orderCode: effectiveOrderCode,
+      orderedItemsHint: cleanedOrderedItemsHint
     })
     const topCand = crossPlatformMatch.candidates[0]
     if (
@@ -1440,8 +1671,8 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
     return {
       ok: false,
       outcome: 'NOT_FOUND',
-      messageEs: `Aún no aparece una orden activa de ${platHint} a nombre de "${customerName}"${params.orderCode ? ` (código ${params.orderCode})` : ''} en la tableta de empaque de esta sucursal. Pídele al cliente verificar: (1) el nombre o código exacto en su app, (2) que sí la haya pedido en ESTA sucursal, o (3) si la acaba de enviar hace segundos, confirma y vuelve a llamar con confirm_save_unmatched=true para dejar el aviso en la barra superior de la tableta.`,
-      messageEn: `No active ${platHint} order under "${customerName}"${params.orderCode ? ` (code ${params.orderCode})` : ''} has arrived on this store's packing tablet yet. Ask the customer to verify: (1) the exact name or code on their app, (2) that it was placed at THIS location, or (3) if they literally just submitted it seconds ago, confirm and re-invoke with confirm_save_unmatched=true to post an incoming alert on the tablet.`
+      messageEs: `Aún no aparece una orden activa de ${platHint} a nombre de "${customerName}"${effectiveOrderCode ? ` (código ${effectiveOrderCode})` : ''} en la tableta de empaque de esta sucursal. Pídele al cliente verificar: (1) el nombre o código exacto en su app, (2) que sí la haya pedido en ESTA sucursal, o (3) si la acaba de enviar hace segundos, confirma y vuelve a llamar con confirm_save_unmatched=true para dejar el aviso en la barra superior de la tableta.`,
+      messageEn: `No active ${platHint} order under "${customerName}"${effectiveOrderCode ? ` (code ${effectiveOrderCode})` : ''} has arrived on this store's packing tablet yet. Ask the customer to verify: (1) the exact name or code on their app, (2) that it was placed at THIS location, or (3) if they literally just submitted it seconds ago, confirm and re-invoke with confirm_save_unmatched=true to post an incoming alert on the tablet.`
     }
   }
 
@@ -1551,8 +1782,7 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
           return `${parts.join(' • ')}${extra}`.slice(0, 320)
         })()
       : null
-  const resolvedOrderedItemsHint =
-    matchedItemsSummary || (params.orderedItemsHint ? String(params.orderedItemsHint).trim().slice(0, 240) : null)
+  const resolvedOrderedItemsHint = matchedItemsSummary || cleanedOrderedItemsHint
 
   // 4. Deduplicar si ya existe una nota activa de condimentos/modificación en esta misma llamada o para esta misma orden reciente
   // (Nunca sobreescribir alertas especiales de cocina: pickup_time_change, wrong_store_*, fiesta_platter_custom)
@@ -1597,8 +1827,8 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
       .map((m: any) => normalizeItemModToSpanish(String(m || '')))
       .filter(Boolean)
     const mergedCondiments = params.replaceCondiments
-      ? dedupeStringArray(effectiveCondiments)
-      : dedupeStringArray([...existingCondimentsClean, ...effectiveCondiments])
+      ? dedupeCondimentsSemantic(effectiveCondiments)
+      : dedupeCondimentsSemantic([...existingCondimentsClean, ...effectiveCondiments])
     const mergedMods = droppedItemModsDueToPrepared
       ? existingModsClean
       : dedupeStringArray([...existingModsClean, ...effectiveModifications])
@@ -1631,8 +1861,8 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
       toast_order_guid: matched?.orderGuid || existingRow.toast_order_guid,
       toast_display_number: matched?.displayNumber || existingRow.toast_display_number,
       platform: matched?.platform || (requestedPlatform || existingRow.platform),
-      platform_order_key: matched?.platformOrderKey || existingRow.platform_order_key || params.orderCode || null,
-      short_order_key: matched?.shortOrderKey || existingRow.short_order_key || params.orderCode || null,
+      platform_order_key: matched?.platformOrderKey || existingRow.platform_order_key || effectiveOrderCode || null,
+      short_order_key: matched?.shortOrderKey || existingRow.short_order_key || effectiveOrderCode || null,
       order_customer_name: matched?.customerName || existingRow.order_customer_name || customerName,
       order_stage_at_alert: matched ? finalStage : existingRow.order_stage_at_alert,
       caller_name: callerName || existingRow.caller_name,
@@ -1642,7 +1872,7 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
       note_summary_en: mergedSummaryEn,
       requested_condiments: mergedCondiments,
       item_modifications: mergedMods,
-      ordered_items_hint: resolvedOrderedItemsHint || existingRow.ordered_items_hint,
+      ordered_items_hint: resolvedOrderedItemsHint || cleanOrderedItemsHint(existingRow.ordered_items_hint),
       callback_id: params.callbackId || existingRow.callback_id,
       status: 'pending', // Re-encender parpadeo si el cliente agregó un dato nuevo
       updated_at: new Date().toISOString()
@@ -1671,8 +1901,8 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
       toast_order_guid: matched?.orderGuid || null,
       toast_display_number: matched?.displayNumber || null,
       platform: finalPlatform,
-      platform_order_key: matched?.platformOrderKey || (params.orderCode ? String(params.orderCode).trim() : null),
-      short_order_key: matched?.shortOrderKey || (params.orderCode ? String(params.orderCode).trim() : null),
+      platform_order_key: matched?.platformOrderKey || effectiveOrderCode,
+      short_order_key: matched?.shortOrderKey || effectiveOrderCode,
       order_customer_name: matched?.customerName || customerName,
       order_stage_at_alert: finalStage,
       caller_name: callerName,

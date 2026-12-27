@@ -141,7 +141,7 @@
         },
         {
             "path": "/api/cron/process-mobile-outbox",
-            "schedule": "7,21,37,51 * * * *"
+            "schedule": "7,13,21,27,31,37,45,51,59 * * * *"
         },
         {
             "path": "/api/cron/sync-viele-bills",

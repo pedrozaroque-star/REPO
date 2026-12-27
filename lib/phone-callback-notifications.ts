@@ -617,7 +617,11 @@ export async function notifyPhoneCallbackCreated(
     })
 
     let smsSent = 0
-    if (urgencyNorm === 'critical') {
+    if (
+      urgencyNorm === 'critical' ||
+      categoryNorm === 'safety_emergency' ||
+      categoryNorm === 'food_safety'
+    ) {
       const smsConfig = await loadBasecampSmsConfig()
       if (smsConfig.sms_enabled) {
         smsSent = await sendCriticalPhoneCallbackSmsOncePerStore({
@@ -666,7 +670,7 @@ export async function escalateOverduePhoneCallbacks(): Promise<{
     .select(CALLBACK_SCALAR_COLUMNS)
     .eq('status', 'pending')
     .is('supervisor_escalated_at', null)
-    .neq('source', 'simulator')
+    .or('source.is.null,source.neq.simulator')
     .in('urgency', ['critical', 'urgent', 'high'])
     .lte('created_at', tenMinAgoIso)
     .order('created_at', { ascending: true })
@@ -835,7 +839,12 @@ export async function escalateOverduePhoneCallbacks(): Promise<{
     })
     pushSent += pushRes.sent
 
-    if (urgencyNorm === 'critical' && smsConfig.sms_enabled) {
+    if (
+      (urgencyNorm === 'critical' ||
+        categoryNorm === 'safety_emergency' ||
+        categoryNorm === 'food_safety') &&
+      smsConfig.sms_enabled
+    ) {
       smsSent += await sendCriticalPhoneCallbackSmsOncePerStore({
         cb,
         storeLabel,
@@ -1063,7 +1072,7 @@ export async function dispatchUnnotifiedPhoneAlertsSafetyNet(): Promise<{
       .select('id')
       .eq('status', 'pending')
       .is('notified_at', null)
-      .neq('source', 'simulator')
+      .or('source.is.null,source.neq.simulator')
       .gte('created_at', cbCutoffIso)
       .order('created_at', { ascending: true })
       .limit(15),
@@ -1073,7 +1082,7 @@ export async function dispatchUnnotifiedPhoneAlertsSafetyNet(): Promise<{
       .eq('status', 'pending')
       .is('notified_at', null)
       .is('callback_id', null)
-      .neq('source', 'simulator')
+      .or('source.is.null,source.neq.simulator')
       .gte('created_at', noteCutoffIso)
       .order('created_at', { ascending: true })
       .limit(15),

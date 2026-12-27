@@ -184,9 +184,10 @@ export async function POST(request: Request) {
             return null
           })
           if (rescueRes?.rescued && rescueRes.callbackId) {
-            import('@/lib/phone-callback-notifications')
-              .then((m) => m.notifyPhoneCallbackCreated(String(rescueRes.callbackId)))
-              .catch(() => {})
+            const { notifyPhoneCallbackCreated } = await import('@/lib/phone-callback-notifications')
+            await notifyPhoneCallbackCreated(String(rescueRes.callbackId)).catch((notifyErr) => {
+              console.warn('[api/phone/status auto-rescue notify]', notifyErr)
+            })
           }
           await analyzeUnprocessedPhoneCalls({
             storeId: targetStoreId,
