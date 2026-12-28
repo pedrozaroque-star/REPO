@@ -46,12 +46,16 @@
  *     select/update/insert sin silenciar errores transitorios de DB (evita reenvíos duplicados y filas duplicadas),
  *     validación HTTP 400 para `start_date`/`end_date` inválidos antes de `isManualOverride`, y exposición de
  *     `otherMajorShortagesCount` en la respuesta oficial `weekly_supervisors_and_exec`.
+ *   - [2026-12-28] Early-exit ligero antes de `loadToastMeatContext` si todos los scopes activos ya están en
+ *     `alreadySentScopes`; guardia `zero_measured_stores` para nunca enviar correo semanal vacío en ceros; y
+ *     propagación real de errores en `persistDigestState` (sin `.catch` silencioso).
  */
 
 import { NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { ACTIVE_PROTEIN_IDS, type ActiveProteinKey } from '@/lib/inventory/meat-allocation'
+import { CORPORATE_EMAIL_GUARD_REGEX, normalizeCorporateEmail } from '@/lib/inventory/portion-control-alerts'
 import {
   addDaysIso,
   diffCalendarDays,
@@ -258,6 +262,63 @@ async function handleWeeklySobrantesDigest(req: Request) {
         : []
     )
 
+    // Early-exit ligero antes de cargar pmix_daily_cache/Toast/QBO si todos los scopes activos ya se enviaron
+    if (!dryRun && !forceResend && !testCheck.email && alreadySentScopes.has('exec:all')) {
+      const supabase = await getSupabaseAdminClient()
+      const { data: activeStores, error: activeStoresErr } = await supabase
+        .from('stores')
+        .select('id, supervisor_id')
+        .eq('is_active', true)
+      if (activeStoresErr) {
+        throw new Error(`Error verificando tiendas activas para early-exit semanal: ${activeStoresErr.message}`)
+      }
+      const supIds = Array.from(
+        new Set(
+          (activeStores || [])
+            .map((s: any) => Number(s.supervisor_id))
+            .filter((n) => Number.isFinite(n) && n > 0)
+        )
+      )
+      const deliverableSupIds: number[] = []
+      if (supIds.length > 0) {
+        const { data: supUsers, error: supUsersErr } = await supabase
+          .from('users')
+          .select('id, email, google_email_connected, is_active')
+          .in('id', supIds)
+        if (supUsersErr) {
+          throw new Error(`Error verificando supervisores activos para early-exit semanal: ${supUsersErr.message}`)
+        }
+        for (const u of supUsers || []) {
+          if (u.is_active === false) continue
+          const email = normalizeCorporateEmail(u.google_email_connected || u.email)
+          if (email && CORPORATE_EMAIL_GUARD_REGEX.test(email)) {
+            deliverableSupIds.push(Number(u.id))
+          }
+        }
+      }
+      const expectedScopes = [
+        'exec:all',
+        ...deliverableSupIds.map((id) => `sup:${id}`),
+        ...(activeStores || []).map((s: any) => `mgr:${Number(s.id)}`).filter((k) => !k.endsWith(':NaN')),
+      ]
+      if (expectedScopes.every((scopeKey) => alreadySentScopes.has(scopeKey))) {
+        return NextResponse.json(
+          {
+            success: true,
+            skipped: true,
+            reason: 'already_sent_all_scopes',
+            startDate,
+            endDate,
+            meatKey: rawMeat,
+            idempotencyKey,
+            sentScopes: Array.from(alreadySentScopes),
+            elapsedMs: Date.now() - startedAt,
+          },
+          { headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
+    }
+
     const ingredientName = PROTEIN_DISPLAY_NAMES[rawMeat]
     const ctx = await loadToastMeatContext({
       minDate: addDaysIso(startDate, -4),
@@ -272,6 +333,27 @@ async function handleWeeklySobrantesDigest(req: Request) {
       endDate,
       ctx,
     })
+
+    // Guardia anti-correo vacío en ceros (solo en envío oficial automático/vivo)
+    const measuredStoresCount = meter.storesSummaries.filter(
+      (s) => s.hasMeasuredSpan && !s.hasNegativeCountAnomaly && s.fridgeUsedBags != null
+    ).length
+    if (measuredStoresCount === 0 && !dryRun && !testCheck.email) {
+      return NextResponse.json(
+        {
+          success: true,
+          skipped: true,
+          reason: 'zero_measured_stores',
+          startDate,
+          endDate,
+          meatKey: rawMeat,
+          measuredStoresCount: 0,
+          storesEvaluated: meter.storesSummaries.length,
+          elapsedMs: Date.now() - startedAt,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      )
+    }
 
     // #3: Otras fugas fuertes (>= $150 USD) en las otras 7 carnes y los ~43 alimentos de Orden Diaria/Líquidos
     // reutilizando el MISMO `ctx` (0 lecturas extra de `pmix_daily_cache`).
@@ -415,8 +497,6 @@ async function handleWeeklySobrantesDigest(req: Request) {
         sentScopes: distribution.sentScopes,
         lastMessageId: lastDispatched?.messageId,
         lastRecipient: lastDispatched?.to,
-      }).catch((err) => {
-        console.warn('[WeeklySobrantesDigest] No se pudo guardar estado de idempotencia:', err)
       })
     }
 

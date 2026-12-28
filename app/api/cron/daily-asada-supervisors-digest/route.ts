@@ -30,11 +30,17 @@
  * @notes
  *   - [2026-12-16] Creado a petición de Carlos Velazquez para despachar diariamente a las ~9:30 AM California
  *     el reporte bilingüe ES/EN de Carne Asada.
+ *   - [2026-12-28] Soporte automático de puentes festivos (ej. Navidad `12/24–12/27`, Año Nuevo `12/31–01/03`)
+ *     ampliando el contexto a `minNeededDate - 5` y recalculando la ventana modal real de `dayMeter` y
+ *     `prevDayMeter`; skip limpio HTTP `200` en festivos cerrados oficiales (`getOfficialStoreHolidaySchedule(targetDate)?.is_closed`);
+ *     candado `zero_measured_stores` ejecutado ANTES de `incomplete_pmix` con idempotencia diaria independiente
+ *     (`daily_asada_zero_alert_state`) y HTTP `200` para jamás spamear alertas ni marcar `503` en cierres legítimos.
  */
 
 import { NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
 import { ACTIVE_PROTEIN_IDS } from '@/lib/inventory/meat-allocation'
 import {
   addDaysIso,
@@ -48,6 +54,8 @@ import {
 import {
   dispatchDailyAsadaSupervisorsDigest,
   getMondayOfWeekIso,
+  resolveModalMeasuredStartDate,
+  sendDailyAsadaZeroMeasuredAdminAlert,
   validateDailyAsadaTestTo,
 } from '@/lib/inventory/daily-asada-supervisors-email'
 
@@ -55,6 +63,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
 const DIGEST_STATE_SERVICE_NAME = 'daily_asada_supervisors_digest_state'
+const ZERO_ALERT_STATE_SERVICE_NAME = 'daily_asada_zero_alert_state'
 
 interface DailyAsadaDigestState {
   lastSentKey?: string
@@ -65,27 +74,38 @@ interface DailyAsadaDigestState {
   bcc?: string[]
 }
 
-async function readDigestState(): Promise<DailyAsadaDigestState | null> {
+interface DailyAsadaZeroAlertState {
+  lastAlertDate?: string
+  lastAlertAt?: string
+  auditStartDate?: string
+  messageId?: string
+}
+
+async function readJsonIntegrationState<T>(serviceName: string): Promise<T | null> {
   const supabase = await getSupabaseAdminClient()
   const { data, error } = await supabase
     .from('integrations')
     .select('access_token')
-    .eq('service_name', DIGEST_STATE_SERVICE_NAME)
+    .eq('service_name', serviceName)
     .maybeSingle()
   if (error) {
-    throw new Error(`Error leyendo estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${error.message}`)
+    throw new Error(`Error leyendo estado de idempotencia (${serviceName}): ${error.message}`)
   }
   if (!data?.access_token) return null
   try {
-    return JSON.parse(String(data.access_token)) as DailyAsadaDigestState
+    return JSON.parse(String(data.access_token)) as T
   } catch (parseErr: any) {
     throw new Error(
-      `Estado de idempotencia corrupto (${DIGEST_STATE_SERVICE_NAME}): ${parseErr?.message || String(parseErr)}`
+      `Estado de idempotencia corrupto (${serviceName}): ${parseErr?.message || String(parseErr)}`
     )
   }
 }
 
-async function persistDigestState(payload: DailyAsadaDigestState): Promise<void> {
+async function persistJsonIntegrationState(
+  serviceName: string,
+  realmId: string | null,
+  payload: unknown
+): Promise<void> {
   const supabase = await getSupabaseAdminClient()
   const nowIso = new Date().toISOString()
   const serialized = JSON.stringify(payload)
@@ -93,18 +113,18 @@ async function persistDigestState(payload: DailyAsadaDigestState): Promise<void>
   const { data: existing, error: selectErr } = await supabase
     .from('integrations')
     .select('id')
-    .eq('service_name', DIGEST_STATE_SERVICE_NAME)
+    .eq('service_name', serviceName)
     .maybeSingle()
 
   if (selectErr) {
-    throw new Error(`Error consultando estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${selectErr.message}`)
+    throw new Error(`Error consultando estado de idempotencia (${serviceName}): ${selectErr.message}`)
   }
 
   if (existing?.id) {
     const { error: updateErr } = await supabase
       .from('integrations')
       .update({
-        realm_id: payload.lastSentKey || null,
+        realm_id: realmId,
         access_token: serialized,
         refresh_token: serialized,
         token_type: 'JSON',
@@ -112,12 +132,12 @@ async function persistDigestState(payload: DailyAsadaDigestState): Promise<void>
       })
       .eq('id', existing.id)
     if (updateErr) {
-      throw new Error(`Error actualizando estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${updateErr.message}`)
+      throw new Error(`Error actualizando estado de idempotencia (${serviceName}): ${updateErr.message}`)
     }
   } else {
     const { error: insertErr } = await supabase.from('integrations').insert({
-      service_name: DIGEST_STATE_SERVICE_NAME,
-      realm_id: payload.lastSentKey || null,
+      service_name: serviceName,
+      realm_id: realmId,
       access_token: serialized,
       refresh_token: serialized,
       token_type: 'JSON',
@@ -125,9 +145,25 @@ async function persistDigestState(payload: DailyAsadaDigestState): Promise<void>
       updated_at: nowIso,
     })
     if (insertErr) {
-      throw new Error(`Error insertando estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${insertErr.message}`)
+      throw new Error(`Error insertando estado de idempotencia (${serviceName}): ${insertErr.message}`)
     }
   }
+}
+
+async function readDigestState(): Promise<DailyAsadaDigestState | null> {
+  return readJsonIntegrationState<DailyAsadaDigestState>(DIGEST_STATE_SERVICE_NAME)
+}
+
+async function persistDigestState(payload: DailyAsadaDigestState): Promise<void> {
+  return persistJsonIntegrationState(DIGEST_STATE_SERVICE_NAME, payload.lastSentKey || null, payload)
+}
+
+async function readZeroAlertState(): Promise<DailyAsadaZeroAlertState | null> {
+  return readJsonIntegrationState<DailyAsadaZeroAlertState>(ZERO_ALERT_STATE_SERVICE_NAME)
+}
+
+async function persistZeroAlertState(payload: DailyAsadaZeroAlertState): Promise<void> {
+  return persistJsonIntegrationState(ZERO_ALERT_STATE_SERVICE_NAME, payload.lastAlertDate || null, payload)
 }
 
 async function handleDailyAsadaSupervisorsDigest(req: Request) {
@@ -182,6 +218,22 @@ async function handleDailyAsadaSupervisorsDigest(req: Request) {
       )
     }
 
+    // Regla operativa: en festivos oficiales de cierre total (ej. Navidad 12/25, Viernes Santo) saltar limpiamente HTTP 200
+    const targetHoliday = getOfficialStoreHolidaySchedule(targetDate)
+    if (targetHoliday?.is_closed && !forceResend) {
+      return NextResponse.json(
+        {
+          success: true,
+          skipped: true,
+          reason: 'official_closed_holiday',
+          targetDate,
+          holidayName: targetHoliday.holiday_name_es,
+          elapsedMs: Date.now() - startedAt,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      )
+    }
+
     // Lunes (targetDate = Domingo): audita el bloque Sáb–Dom (2 días) y compara contra Viernes (prevDayDate = targetDate - 2)
     // Martes (targetDate = Lunes): audita Lunes (1 día) y compara contra el bloque Sáb–Dom (prevStart = targetDate - 2 .. prevEnd = targetDate - 1)
     // Mié–Sáb (targetDate = Mar–Vie): audita 1 día y compara contra anteayer (1 día)
@@ -209,27 +261,38 @@ async function handleDailyAsadaSupervisorsDigest(req: Request) {
       }
     }
 
-    // 1 sola carga en memoria (máx. ~9 días, fragmentado <= 15 filas/lote)
+    // 1 sola carga en memoria (máx. ~12 días para cubrir puentes festivos de hasta 5d + día previo, fragmentado <= 15 filas/lote)
     const ctx = await loadToastMeatContext({
-      minDate: addDaysIso(minNeededDate, -2),
+      minDate: addDaysIso(minNeededDate, -5),
       maxDate: targetDate,
       reconcileQbInvoices: true,
     })
 
     const asadaId = ACTIVE_PROTEIN_IDS.asada
-    const [dayMeter, prevDayMeter, weekMeter] = [
+    const dayMeter = await computeToastVsFridgeForIngredient({
+      inventoryItemId: asadaId,
+      proteinKey: 'asada',
+      startDate: auditStartDate,
+      endDate: targetDate,
+      ctx,
+    })
+
+    // Detección dinámica de puente festivo (ej. Navidad 12/24–12/27 o Año Nuevo 12/31–01/03)
+    const effectiveAuditStartDate = resolveModalMeasuredStartDate(dayMeter, auditStartDate, targetDate)
+    let effectivePrevDayDate = prevDayDate
+    let effectivePrevStartDate = prevStartDate
+    if (effectiveAuditStartDate < auditStartDate) {
+      effectivePrevDayDate = addDaysIso(effectiveAuditStartDate, -1)
+      const effPrevDow = new Date(`${effectivePrevDayDate}T12:00:00Z`).getUTCDay()
+      effectivePrevStartDate = effPrevDow === 0 ? addDaysIso(effectivePrevDayDate, -1) : effectivePrevDayDate
+    }
+
+    const [prevDayMeter, weekMeter] = [
       await computeToastVsFridgeForIngredient({
         inventoryItemId: asadaId,
         proteinKey: 'asada',
-        startDate: auditStartDate,
-        endDate: targetDate,
-        ctx,
-      }),
-      await computeToastVsFridgeForIngredient({
-        inventoryItemId: asadaId,
-        proteinKey: 'asada',
-        startDate: prevStartDate,
-        endDate: prevDayDate,
+        startDate: effectivePrevStartDate,
+        endDate: effectivePrevDayDate,
         ctx,
       }),
       await computeToastVsFridgeForIngredient({
@@ -240,6 +303,71 @@ async function handleDailyAsadaSupervisorsDigest(req: Request) {
         ctx,
       }),
     ]
+
+    const finalPrevStartDate = resolveModalMeasuredStartDate(
+      prevDayMeter,
+      effectivePrevStartDate,
+      effectivePrevDayDate
+    )
+
+    // Guardia obligatoria anti-correo en ceros (ANTES de `incomplete_pmix`): jamás enviar a supervisores si 0 tiendas están medidas,
+    // y alertar a Carlos como máximo 1 vez por `targetDate` usando estado independiente (`daily_asada_zero_alert_state`)
+    // para jamás marcar la fecha como enviada a supervisores ni disparar falsos HTTP 503 en cierres legítimos.
+    const measuredStoresCount = dayMeter.storesSummaries.filter(
+      (s) => s.hasMeasuredSpan && !s.hasNegativeCountAnomaly && s.fridgeUsedBags != null
+    ).length
+    if (measuredStoresCount === 0 && !dryRun && !testCheck.email) {
+      const prevZeroAlert = await readZeroAlertState()
+      if (prevZeroAlert?.lastAlertDate === targetDate) {
+        return NextResponse.json(
+          {
+            success: true,
+            skipped: true,
+            reason: 'zero_measured_stores_already_alerted',
+            targetDate,
+            auditStartDate: effectiveAuditStartDate,
+            measuredStoresCount: 0,
+            adminAlertSent: false,
+            lastAlertAt: prevZeroAlert.lastAlertAt || null,
+            elapsedMs: Date.now() - startedAt,
+          },
+          { headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
+
+      let adminAlertSent = false
+      let alertMessageId: string | undefined
+      try {
+        const alertRes = await sendDailyAsadaZeroMeasuredAdminAlert({
+          auditStartDate: effectiveAuditStartDate,
+          targetDate,
+          totalStores: dayMeter.storesSummaries.length,
+        })
+        adminAlertSent = true
+        alertMessageId = alertRes?.messageId
+        await persistZeroAlertState({
+          lastAlertDate: targetDate,
+          lastAlertAt: new Date().toISOString(),
+          auditStartDate: effectiveAuditStartDate,
+          messageId: alertMessageId,
+        })
+      } catch (alertErr) {
+        console.error('[CRON /api/cron/daily-asada-supervisors-digest] Error enviando/persistiendo alerta a Carlos:', alertErr)
+      }
+      return NextResponse.json(
+        {
+          success: true,
+          skipped: true,
+          reason: 'zero_measured_stores',
+          targetDate,
+          auditStartDate: effectiveAuditStartDate,
+          measuredStoresCount: 0,
+          adminAlertSent,
+          elapsedMs: Date.now() - startedAt,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      )
+    }
 
     // Guardia de integridad PMIX (en modo automático no enviar correo con PMIX faltante)
     const incompletePmixStores = dayMeter.storesSummaries
@@ -270,10 +398,10 @@ async function handleDailyAsadaSupervisorsDigest(req: Request) {
     }
 
     const dispatch = await dispatchDailyAsadaSupervisorsDigest({
-      auditStartDate,
+      auditStartDate: effectiveAuditStartDate,
       targetDate,
-      prevDayDate,
-      prevStartDate,
+      prevDayDate: effectivePrevDayDate,
+      prevStartDate: finalPrevStartDate,
       weekStartDate,
       todayDateLA: todayLA,
       dayMeter,
@@ -300,10 +428,10 @@ async function handleDailyAsadaSupervisorsDigest(req: Request) {
         success: true,
         mode: dispatch.isTest ? 'test' : dryRun ? 'dry_run' : 'live',
         sent: dispatch.sent,
-        auditStartDate,
+        auditStartDate: effectiveAuditStartDate,
         targetDate,
-        prevStartDate,
-        prevDayDate,
+        prevStartDate: finalPrevStartDate,
+        prevDayDate: effectivePrevDayDate,
         weekStartDate,
         handoverCountTargetDate: handoverCount ?? 0,
         incompletePmixStores,

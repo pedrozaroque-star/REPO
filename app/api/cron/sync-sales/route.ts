@@ -13,6 +13,7 @@
  * @notes
  * - Blindaje Fail-Closed (`verifyStaffAuth`): exige `CRON_SECRET` o sesión `admin`/`supervisor`.
  * - [2026-11-23] Filtra filas con `hasError` y protege ventas positivas previas contra sobrescrituras `$0` ante fallos parciales de Toast API.
+ * - [2026-12-28] Fail-closed al leer `existingRows` de `sales_daily_cache`: si el `SELECT` falla, aborta ese día y responde HTTP 500 para jamás desactivar el guard anti-cero con un mapa vacío.
  */
 import { NextResponse } from 'next/server'
 import { fetchToastData } from '@/lib/toast-api'
@@ -71,6 +72,8 @@ export async function GET(request: Request) {
             }
         }
 
+        let hadExistingReadError = false
+
         for (const dateStr of datesToSync) {
             try {
                 // Ejecutar sincronización para cada día
@@ -84,10 +87,16 @@ export async function GET(request: Request) {
 
                 const existingSalesMap = new Map<string, number>()
                 if (rows.length > 0) {
-                    const { data: existingRows } = await supabase
+                    const { data: existingRows, error: existingErr } = await supabase
                         .from('sales_daily_cache')
                         .select('store_id, net_sales')
                         .eq('business_date', dateStr)
+                    if (existingErr) {
+                        hadExistingReadError = true
+                        console.error(`❌ [CRON] Error leyendo ventas previas en sales_daily_cache para ${dateStr} (fail-closed, abortando upsert):`, existingErr.message)
+                        results.push({ date: dateStr, success: false, error: `existing_sales_read_failed: ${existingErr.message}` })
+                        continue
+                    }
                     existingRows?.forEach((er: any) => {
                         existingSalesMap.set(er.store_id, Number(er.net_sales) || 0)
                     })
@@ -158,13 +167,16 @@ export async function GET(request: Request) {
             }
         }
 
-        console.log(`✅ [CRON] Sincronización masiva completada.`)
+        console.log(`✅ [CRON] Sincronización masiva completada${hadExistingReadError ? ' (con errores fail-closed al leer ventas previas)' : ''}.`)
 
-        return NextResponse.json({
-            success: true,
-            results,
-            processed_at: new Date().toISOString()
-        })
+        return NextResponse.json(
+            {
+                success: !hadExistingReadError,
+                results,
+                processed_at: new Date().toISOString()
+            },
+            { status: hadExistingReadError ? 500 : 200 }
+        )
 
     } catch (error: any) {
         console.error(`💥 [CRON] Error crítico total:`, error)

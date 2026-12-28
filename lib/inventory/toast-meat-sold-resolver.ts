@@ -34,10 +34,18 @@
  *     single-flight + caché TTL de 60s para ventanas cerradas en `loadToastMeatContext`, y 1 sola llamada global QBO en vez de 15 en paralelo.
  * - [2026-12-01] Calibrado con `getProteinScoopSpec` (`lib/inventory/scoop-weights.ts`): Taco Plate fallback, `resolveExactUnitsServedForLine`,
  *   y `unbilledTacos` usan `spec.tacoOz` por proteína; preservado el bypass `4 oz raw` para desayunos de Chorizo.
+ * - [2026-12-28] Endurecido soporte de puentes festivos (Navidad, Año Nuevo, Thanksgiving):
+ *   * Step 2b (`sales_daily_cache`) ahora exige `getOfficialStoreHolidaySchedule(bDate)?.is_closed === true`,
+ *     valores no nulos (`net_sales`, `order_count`), `gross_sales === 0`, `labor_hours === 0`, `updated_at` finalizado,
+ *     lotes `<= 50` fechas (`< 1,000` filas PostgREST) y propaga errores fatales `57014/522/524/521`/timeout.
+ *   * `maxHolidayLookbackDays` devuelve `0` cuando `ctx.minDate >= params.startDate` y cualquier `dBiz < ctx.minDate`
+ *     o `!pair` propaga `hasIncompletePmix`/`missingPmixDates` sin evaluar jamás días fuera de contexto como `0 lbs`.
+ *   * `reboundSuspected` normalizado por `spanDays` y porcentaje para evitar falsos rebotes tras puentes de 4 días.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getProductMix, type ProductMixItem } from '@/lib/toast-pmix'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
 import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import {
   isPmixCacheRowFinalized,
@@ -315,6 +323,8 @@ export interface StoreFridgeVsToastSummary {
 }
 
 export interface LoadedToastMeatContext {
+  minDate: string
+  maxDate: string
   stores: Array<{
     id: number
     name: string
@@ -606,6 +616,62 @@ async function runLoadToastMeatContext(
     })
   }
 
+  // 2b. Reconocer días festivos oficiales cerrados finalizados con venta/labor cero real en `sales_daily_cache`
+  //     (ej. Navidad `12/25`, Viernes Santo) para evitar quemar llamadas live a Toast o marcar falsos `hasIncompletePmix`.
+  const missingClosedDates: string[] = []
+  if (storeGuids.length > 0 && params.minDate <= closedMaxDate) {
+    for (let d = params.minDate; d <= closedMaxDate; d = addDaysIso(d, 1)) {
+      if (!getOfficialStoreHolidaySchedule(d)?.is_closed) continue
+      if (stores.some((st) => !pmixByStoreDate.has(`${st.external_id}::${d}`))) {
+        missingClosedDates.push(d)
+      }
+    }
+  }
+  if (missingClosedDates.length > 0) {
+    const maxDatesPerChunk = Math.max(1, Math.min(50, Math.floor(750 / Math.max(1, storeGuids.length))))
+    for (let ci = 0; ci < missingClosedDates.length; ci += maxDatesPerChunk) {
+      const dateChunk = missingClosedDates.slice(ci, ci + maxDatesPerChunk)
+      const { data: closedSalesRows, error: closedSalesErr } = await supabase
+        .from('sales_daily_cache')
+        .select('store_id, business_date, net_sales, order_count, gross_sales, labor_hours, updated_at')
+        .in('store_id', storeGuids)
+        .in('business_date', dateChunk)
+      if (closedSalesErr) {
+        const errCode = String((closedSalesErr as any)?.code || '')
+        const errMsg = String(closedSalesErr.message || '')
+        if (
+          errCode === '57014' ||
+          /57014|statement\s*timeout|canceling\s+statement|cloudflare|522|524|521|upstream\s+request\s+timeout|connection\s+terminated|timeout/i.test(
+            errMsg
+          )
+        ) {
+          throw new Error(`[ToastMeatResolver] Error fatal verificando días cerrados en sales_daily_cache: ${errMsg}`)
+        }
+        console.warn('[ToastMeatResolver] No se pudo verificar días cerrados en sales_daily_cache:', errMsg)
+      } else if (Array.isArray(closedSalesRows)) {
+        for (const row of closedSalesRows) {
+          const guid = String(row.store_id || '')
+          const bDate = String(row.business_date || '')
+          const key = `${guid}::${bDate}`
+          if (!guid || !bDate || pmixByStoreDate.has(key)) continue
+          if (!getOfficialStoreHolidaySchedule(bDate)?.is_closed) continue
+          if (
+            row.net_sales != null &&
+            row.order_count != null &&
+            Number(row.net_sales) === 0 &&
+            Number(row.order_count) === 0 &&
+            Number(row.gross_sales ?? 0) === 0 &&
+            Number(row.labor_hours ?? 0) === 0 &&
+            Boolean(row.updated_at) &&
+            isPmixCacheRowFinalized(bDate, row.updated_at, todayLa)
+          ) {
+            pmixByStoreDate.set(key, [])
+          }
+        }
+      }
+    }
+  }
+
   // 3. Descargar en vivo únicamente cualquier `(store, date)` faltante o del día abierto actual,
   //    priorizando SIEMPRE la ventana solicitada `[priorityStartDate..maxDate]` sobre los días de lookback
   //    (más reciente -> más antiguo) y registrando en `missingPmixKeys` cualquier día no cubierto para jamás
@@ -659,6 +725,8 @@ async function runLoadToastMeatContext(
   }
 
   return {
+    minDate: params.minDate,
+    maxDate: params.maxDate,
     stores,
     inventoryById: catalog.inventoryById,
     recipesData: catalog.recipesData,
@@ -951,7 +1019,7 @@ export async function computeToastVsFridgeForIngredient(params: {
   toastByStoreAndDate: Map<string, StoreDayProteinToastUsage>
 }> {
   const supabase = await getSupabaseAdminClient()
-  const anchorLookbackStart = addDaysIso(params.startDate, -4)
+  const anchorLookbackStart = addDaysIso(params.startDate, -5)
 
   const ctx =
     params.ctx ||
@@ -1180,7 +1248,15 @@ export async function computeToastVsFridgeForIngredient(params: {
 
     // Resolver primero el ancla telescópica canónica `[t0, t1]` para que `dailyLedger`
     // y `StoreFridgeVsToastSummary` coincidan 1:1 sin desfasar días ni saltos >10d.
-    const pair = resolveCanonicalTelescopingAnchor(sortedDates, params.startDate, params.endDate)
+    // Acotar el lookback festivo a `ctx.minDate` para jamás evaluar días PMIX fuera de contexto como 0.
+    const maxPreFromCtx = ctx.minDate
+      ? Math.max(0, diffCalendarDays(ctx.minDate, params.startDate) + 1)
+      : 5
+    const maxHolidayLookbackDays = maxPreFromCtx <= 1 ? 0 : Math.min(5, maxPreFromCtx)
+    const pair = resolveCanonicalTelescopingAnchor(sortedDates, params.startDate, params.endDate, {
+      maxHolidayLookbackDays,
+      maxHolidaySpanDays: 6,
+    })
     const missingPmixSet = ctx.missingPmixKeys || new Set<string>()
 
     // Construir Libro Diario consecutivo sobre los conteos humanos reales dentro del tramo canónico `[pair.t0, pair.t1]`
@@ -1237,7 +1313,7 @@ export async function computeToastVsFridgeForIngredient(params: {
             if (!invNums.includes(tag)) invNums.push(tag)
           }
         }
-        if (missingPmixSet.has(`${store.external_id}::${dBiz}`)) {
+        if (missingPmixSet.has(`${store.external_id}::${dBiz}`) || (ctx.minDate && dBiz < ctx.minDate)) {
           intervalMissingPmixDates.push(dBiz)
         }
         const u = toastByStoreAndDate.get(`${store.id}::${dBiz}`)
@@ -1321,12 +1397,26 @@ export async function computeToastVsFridgeForIngredient(params: {
       const fridgeBalanceDollarStore =
         dollarStore !== null ? round2(-dollarStore) : null
       const prevEntry = dailyLedger.length > 0 ? dailyLedger[dailyLedger.length - 1] : null
+      const prevSpanDays = Math.max(1, prevEntry?.spanDays ?? 1)
+      const prevAvgPosPerDay =
+        prevEntry && prevEntry.fridgeBalanceBags !== null ? prevEntry.fridgeBalanceBags / prevSpanDays : 0
+      const prevPosPct =
+        prevEntry && prevEntry.fridgeBalanceBags !== null && prevEntry.toastSoldBags > 0
+          ? (prevEntry.fridgeBalanceBags / prevEntry.toastSoldBags) * 100
+          : 0
+      const currSpanDays = Math.max(1, spanDays)
+      const currNegPct =
+        fridgeBalanceBags !== null && intervalToastBags > 0
+          ? (Math.abs(fridgeBalanceBags) / intervalToastBags) * 100
+          : 0
       const reboundSuspected = Boolean(
         prevEntry &&
           prevEntry.fridgeBalanceBags !== null &&
           prevEntry.fridgeBalanceBags >= 2.5 &&
+          (prevAvgPosPerDay >= 1.25 || prevPosPct >= 4.0) &&
           fridgeBalanceBags !== null &&
-          fridgeBalanceBags <= -2.0
+          fridgeBalanceBags <= -2.0 &&
+          (Math.abs(fridgeBalanceBags) / currSpanDays >= 1.0 || currNegPct >= 3.0)
       )
 
       dailyLedger.push({
@@ -1406,7 +1496,7 @@ export async function computeToastVsFridgeForIngredient(params: {
             if (!invNums.includes(tag)) invNums.push(tag)
           }
         }
-        if (missingPmixSet.has(`${store.external_id}::${dBiz}`)) {
+        if (missingPmixSet.has(`${store.external_id}::${dBiz}`) || (ctx.minDate && dBiz < ctx.minDate)) {
           pendingMissingPmixDates.push(dBiz)
         }
         const u = toastByStoreAndDate.get(`${store.id}::${dBiz}`)
@@ -1470,6 +1560,13 @@ export async function computeToastVsFridgeForIngredient(params: {
 
     // Resumen telescópico oficial `[t0, t1]` de la tienda (misma ancla canónica que `dailyLedger`)
     if (!pair) {
+      const windowMissingPmixDates: string[] = []
+      for (let d = params.startDate; d <= params.endDate; d = addDaysIso(d, 1)) {
+        if (missingPmixSet.has(`${store.external_id}::${d}`) || (ctx.minDate && d < ctx.minDate)) {
+          windowMissingPmixDates.push(d)
+        }
+      }
+      const windowIncompletePmix = windowMissingPmixDates.length > 0
       storesSummaries.push({
         storeId: store.id,
         storeName: store.name,
@@ -1502,6 +1599,8 @@ export async function computeToastVsFridgeForIngredient(params: {
         dollarImpactBodega: null,
         unbilledTacosEquiv: null,
         hasNegativeCountAnomaly: false,
+        hasIncompletePmix: windowIncompletePmix,
+        missingPmixDates: windowIncompletePmix ? windowMissingPmixDates : undefined,
         cumulativeFridgeBalanceBags: null,
         cumulativeFridgeBalanceDollarStore: null,
         latestCloseCut: null,
@@ -1542,7 +1641,7 @@ export async function computeToastVsFridgeForIngredient(params: {
           if (!spanInvoices.includes(tag)) spanInvoices.push(tag)
         }
       }
-      if (missingPmixSet.has(`${store.external_id}::${dBiz}`)) {
+      if (missingPmixSet.has(`${store.external_id}::${dBiz}`) || (ctx.minDate && dBiz < ctx.minDate)) {
         spanMissingPmixDates.push(dBiz)
       }
       const u = toastByStoreAndDate.get(`${store.id}::${dBiz}`)

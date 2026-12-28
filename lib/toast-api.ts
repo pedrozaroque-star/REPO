@@ -20,8 +20,10 @@
  * - [2026-11-23] FIX CRÍTICO: Bloqueado cacheo de fechas futuras (`r.date >= todayStr`) que pre-insertaban filas `$0` en `sales_daily_cache`, y propagado `hasError?: boolean` en `MetricRow` para que `sales-live`, `sync-sales` y `sync-sales-today` jamás sobrescriban ventas válidas con `$0` ante un fallo transitorio de Toast API.
  * - [2026-11-26] Blindaje Supabase `ci_small` (Critical #4): propagación explícita de errores de DB (`SalesCacheReadError`) en `sales_daily_cache` (prohibido silenciar `522/524/57014` en tormentas de Toast/Upserts), tope `MAX_PAGES = 30`, proyección explícita de columnas (soporte `excludeHourly`), `AbortSignal.timeout(25_000)` en todos los `fetch()` externos a Toast y tope de reintentos `429` (`<= 4`).
  * - [2026-12-01] FIX CRÍTICO ROTACIÓN JWT 24H TOAST (`Slauson #55/#59/#60`): `getAuthToken` ahora calcula la expiración real desde el claim `exp` del JWT y `data.token.expiresIn` vía `resolveToastTokenCacheUntilMs` (jamás sobre-cachea un token próximo a vencer en la rotación de 24h), deduplica logins concurrentes (single-flight), expone `invalidateAuthToken(failedToken?)` + `getAuthToken(forceRefresh)` y `getToastRestaurants` reintenta 1 vez automáticamente tras `401 Unauthorized`.
+ * - [2026-12-28] Blindaje anti-cero en `sales_daily_cache`: lanza error explícito si `/orders/v2/ordersBulk` devuelve un cuerpo no-array (evitando `$0/0` silenciosos con HTTP 200) y aplica `shouldAllowSalesCacheUpsert` con lectura fail-closed de ventas existentes en el write-back interno `toCache`.
  */
 import { getSupabaseClient } from '@/lib/supabase'
+import { shouldAllowSalesCacheUpsert } from '@/lib/inventory/food-cost-sales-resolver'
 
 // DEBUG LOGGING HELPER
 const logDebug = (msg: string, data?: unknown) => {
@@ -775,7 +777,10 @@ async function getSalesForStore(token: string, storeId: string, startDate: strin
             rateLimitRetries = 0
 
             const data = await res.json()
-            const orders = Array.isArray(data) ? data : []
+            if (!Array.isArray(data)) {
+                throw new Error(`Toast API ordersBulk returned non-array payload (${storeId}, ${formattedDate}, page ${page})`)
+            }
+            const orders = data
 
             orders.forEach((order: any) => {
                 if (order.voided) return
@@ -1634,7 +1639,43 @@ export const fetchToastData = async (options: ToastMetricsOptions): Promise<{ ro
 
             if (toCache.length > 0 && !options.readOnly) {
                 const supabase = await getSupabaseClient()
-                const rowsForCache = toCache.map(r => ({
+                const cacheDates = Array.from(new Set(toCache.map(r => r.date)))
+                const cacheStoreIds = Array.from(new Set(toCache.map(r => String(r.store.id))))
+                const existingSalesMap = new Map<string, number>()
+                let existingReadFailed = false
+
+                // Lectura fail-closed de ventas existentes para impedir sobrescribir ventas positivas con $0/0
+                for (let di = 0; di < cacheDates.length; di += 30) {
+                    const dateChunk = cacheDates.slice(di, di + 30)
+                    const { data: existingRows, error: existingErr } = await supabase
+                        .from('sales_daily_cache')
+                        .select('store_id, business_date, net_sales')
+                        .in('store_id', cacheStoreIds)
+                        .in('business_date', dateChunk)
+                    if (existingErr) {
+                        existingReadFailed = true
+                        console.error('CRITICAL CACHE EXISTING-READ ERROR (aborting write-back to protect positive sales):', existingErr.message)
+                        break
+                    }
+                    for (const er of existingRows || []) {
+                        existingSalesMap.set(`${String(er.store_id)}::${String(er.business_date)}`, Number(er.net_sales) || 0)
+                    }
+                }
+
+                const safeToCache = existingReadFailed
+                    ? []
+                    : toCache.filter(r =>
+                        shouldAllowSalesCacheUpsert(
+                            {
+                                hasError: r.hasError,
+                                netSales: r.salesMetrics.netSales,
+                                orderCount: r.salesMetrics.orders,
+                            },
+                            existingSalesMap.get(`${String(r.store.id)}::${r.date}`)
+                        )
+                    )
+
+                const rowsForCache = safeToCache.map(r => ({
                     store_id: r.store.id,
                     store_name: r.store.name,
                     business_date: r.date,

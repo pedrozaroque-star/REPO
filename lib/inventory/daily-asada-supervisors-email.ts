@@ -48,14 +48,23 @@
  * @notes
  *   - [2026-12-16] Creado a solicitud de Carlos Velazquez para automatizar diariamente a las ~9:30 AM LA
  *     el reporte bilingüe ES/EN de Carne Asada enviado manualmente el 12/15 y 12/16.
+ *   - [2026-12-28] Soporte automático de bloques festivos (`Bloque Festivo` / `Holiday Period` cuando incluye
+ *     festivo oficial de `lib/holidays.ts`, o `Bloque de N Días` / `N-Day Period` si es hueco ordinario) vía
+ *     `resolveModalMeasuredStartDate()`, copy dinámico libre de `"ayer"`/`"yesterday"` en bloques multi-día,
+ *     umbrales `excessBags` escalados por `daySpanDays` (desactivando el rebote de 1 día `prevDayPct <= -15%`
+ *     cuando `daySpanDays >= 3`), unificación `google_email_connected || email`, limpieza de ventana vencida de
+ *     Javier, bloqueo defensivo `measuredCount === 0` antes de enviar a supervisores y alerta exclusiva a Carlos
+ *     (`sendDailyAsadaZeroMeasuredAdminAlert`).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { sendSystemEmail, type SystemMailResult } from '@/lib/system-mailer'
 import { resolveAppBaseUrl } from '@/lib/basecamp-todo-email'
 import { formatStoreDisplayName } from '@/lib/store-display'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
 import {
   addDaysIso,
+  diffCalendarDays,
   getBusinessDateLA,
   isValidIsoDate,
 } from '@/lib/inventory/food-cost-sales-resolver'
@@ -83,18 +92,14 @@ export const OFFICIAL_LOGO_BANNER_URL =
 /**
  * Ventanas temporales de vacaciones en las que un supervisor debe ir oculto en `BCC`
  * y excluido del saludo principal (vuelve automáticamente a `To` al día siguiente de `endDate`).
+ * Formato: `{ email: 'nombre@tacosgavilan.com', startDate: 'YYYY-MM-DD', endDate: 'YYYY-MM-DD' }`.
+ * Nota: la ventana de Javier Pastor (`2026-12-14..2026-12-20`) ya venció y fue retirada.
  */
 export const SUPERVISOR_VACATION_BCC_WINDOWS: ReadonlyArray<{
   email: string
   startDate: string
   endDate: string
-}> = [
-  {
-    email: 'javier@tacosgavilan.com',
-    startDate: '2026-12-14',
-    endDate: '2026-12-20',
-  },
-]
+}> = []
 
 export function isSupervisorOnVacationBcc(email: string, refDateLA: string): boolean {
   const clean = email.trim().toLowerCase()
@@ -135,6 +140,42 @@ export function getMondayOfWeekIso(isoDate: string): string {
   const dow = d.getUTCDay() // 0=Dom, 1=Lun .. 6=Sáb
   const offsetToMon = dow === 0 ? -6 : 1 - dow
   return addDaysIso(isoDate, offsetToMon)
+}
+
+/**
+ * Resuelve la fecha inicial real (`t0 + 1`) más frecuente entre las tiendas válidamente medidas
+ * que cerraron en `targetEndDate` (ej. tras el puente de Navidad `12/23 -> 12/27`, devuelve `12/24`
+ * en vez de `12/26`). En empate, prioriza el `t0` más reciente.
+ */
+export function resolveModalMeasuredStartDate(
+  meter: AsadaMeterResult,
+  fallbackStartDate: string,
+  targetEndDate: string
+): string {
+  const countsByT0 = new Map<string, number>()
+  for (const s of meter.storesSummaries) {
+    if (
+      !s.hasMeasuredSpan ||
+      s.hasNegativeCountAnomaly ||
+      s.fridgeUsedBags == null ||
+      !s.t0 ||
+      s.t1 !== targetEndDate
+    ) {
+      continue
+    }
+    countsByT0.set(s.t0, (countsByT0.get(s.t0) || 0) + 1)
+  }
+  let modalT0: string | null = null
+  let modalCount = 0
+  for (const [t0, cnt] of countsByT0.entries()) {
+    if (cnt > modalCount || (cnt === modalCount && (!modalT0 || t0 > modalT0))) {
+      modalT0 = t0
+      modalCount = cnt
+    }
+  }
+  if (!modalT0) return fallbackStartDate
+  const firstMeasuredDate = addDaysIso(modalT0, 1)
+  return firstMeasuredDate < fallbackStartDate ? firstMeasuredDate : fallbackStartDate
 }
 
 const WEEKDAYS_ES = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -197,6 +238,7 @@ export interface DailyAsadaStoreRow {
   excessUsd: number | null
   prevDayPct: number | null
   prevDayBags: number | null
+  daySpanDays: number
   weekSpanDays: number
   weekToastBags: number
   weekUsedBags: number | null
@@ -231,7 +273,7 @@ export async function resolveDailyAsadaRecipients(refDateLA: string): Promise<Da
 
   const { data: users, error: usersErr } = await supabase
     .from('users')
-    .select('id, full_name, email, is_active')
+    .select('id, full_name, email, google_email_connected, is_active')
     .in('id', supIds)
     .eq('is_active', true)
 
@@ -248,7 +290,7 @@ export async function resolveDailyAsadaRecipients(refDateLA: string): Promise<Da
   )
 
   for (const u of sortedUsers) {
-    const cleanEmail = normalizeCorporateEmail(u.email)
+    const cleanEmail = normalizeCorporateEmail(u.google_email_connected || u.email)
     if (!cleanEmail || isExcludedFromFoodCostEmails(cleanEmail)) continue
     const firstName = String(u.full_name || '').trim().split(/\s+/)[0] || ''
     if (isSupervisorOnVacationBcc(cleanEmail, refDateLA)) {
@@ -281,16 +323,22 @@ function classifyDailyStoreRow(row: Omit<DailyAsadaStoreRow, 'bucket'>): DailySt
     return 'uncounted'
   }
 
-  // 1) Rebote confirmado de error de conteo físico del día anterior
+  const span = Math.max(1, row.daySpanDays || 1)
+  const reboundMinBags = 0.75 * span
+  const redFlagMinBags = 1.5 * span
+  const redFlagPctMinBags = 0.75 * span
+
+  // 1) Rebote confirmado de error de conteo físico previo
+  //    En bloques >= 3 días desactivamos el gatillo de 1 día (`prevDayPct <= -15%`) para evitar falsos rebotes.
+  const hasPrevDayReboundDip = span < 3 && row.prevDayPct != null && row.prevDayPct <= -15.0
   const isReboundFromPrevDay =
-    row.excessBags >= 0.75 &&
+    row.excessBags >= reboundMinBags &&
     row.excessPct >= 8.0 &&
-    ((row.weekSpanDays >= 2 && row.weekExcessPct != null && row.weekExcessPct <= -2.0) ||
-      (row.prevDayPct != null && row.prevDayPct <= -15.0))
+    ((row.weekSpanDays >= 2 && row.weekExcessPct != null && row.weekExcessPct <= -2.0) || hasPrevDayReboundDip)
   if (isReboundFromPrevDay) return 'count_rebound'
 
-  // 2) Exceso real en cocina / porcionado elevado
-  if (row.excessBags >= 1.5 || (row.excessBags >= 0.75 && row.excessPct >= 5.0)) {
+  // 2) Exceso real en cocina / porcionado elevado (escalado proporcionalmente a `daySpanDays`)
+  if (row.excessBags >= redFlagMinBags || (row.excessBags >= redFlagPctMinBags && row.excessPct >= 5.0)) {
     return 'red_flag'
   }
 
@@ -356,6 +404,7 @@ export function buildDailyAsadaRows(params: {
       excessUsd,
       prevDayPct,
       prevDayBags,
+      daySpanDays: Math.max(1, s.spanDays || 1),
       weekSpanDays: wk?.spanDays || 1,
       weekToastBags: wk?.toastSoldSpanBags || s.toastSoldSpanBags,
       weekUsedBags: wkOk ? wk!.fridgeUsedBags : null,
@@ -452,25 +501,95 @@ export function buildDailyAsadaSupervisorsEmail(params: {
     params
   const auditStartDate = params.auditStartDate || targetDate
   const prevStartDate = params.prevStartDate || prevDayDate
-  const isWeekendBlock = auditStartDate < targetDate
-  const isPrevWeekendBlock = prevStartDate < prevDayDate
+  const auditSpanDays = diffCalendarDays(auditStartDate, targetDate) + 1
+  const isMultiDayBlock = auditStartDate < targetDate
+  const isStandardWeekend =
+    auditSpanDays === 2 && getWeekdayIdx(auditStartDate) === 6 && getWeekdayIdx(targetDate) === 0
+  let hasOfficialHolidayInRange = false
+  if (isMultiDayBlock) {
+    for (let d = auditStartDate; d <= targetDate; d = addDaysIso(d, 1)) {
+      if (getOfficialStoreHolidaySchedule(d)) {
+        hasOfficialHolidayInRange = true
+        break
+      }
+    }
+  }
+  const isHolidayBridge = isMultiDayBlock && !isStandardWeekend && hasOfficialHolidayInRange
+  const isGenericMultiDay = isMultiDayBlock && !isStandardWeekend && !isHolidayBridge
+
+  const periodShortCapEs = isStandardWeekend ? 'Fin de Sem.' : isMultiDayBlock ? 'Bloque' : 'Ayer'
+  const periodShortCapEn = isStandardWeekend ? 'Weekend' : isMultiDayBlock ? 'Period' : 'Yesterday'
+  const periodTitleEs = isStandardWeekend ? 'del Fin de Semana' : isMultiDayBlock ? 'del Bloque' : 'de Ayer'
+  const periodTitleEn = isStandardWeekend ? 'for the Weekend' : isMultiDayBlock ? 'for the Period' : 'Yesterday'
+  const periodSubjectVerbEs = isStandardWeekend
+    ? 'el fin de semana marcó'
+    : isMultiDayBlock
+      ? 'el bloque marcó'
+      : 'ayer marcó'
+  const periodSubjectVerbEn = isStandardWeekend
+    ? 'the weekend showed'
+    : isMultiDayBlock
+      ? 'the period showed'
+      : 'yesterday showed'
+  const periodPlainEs = isStandardWeekend ? 'fin de semana' : isMultiDayBlock ? 'bloque' : 'ayer'
+  const periodEmptyEs = isStandardWeekend
+    ? 'en el fin de semana'
+    : isMultiDayBlock
+      ? 'en el bloque'
+      : 'ayer'
+  const periodEmptyEn = isStandardWeekend
+    ? 'for the weekend'
+    : isMultiDayBlock
+      ? 'for the period'
+      : 'yesterday'
+
+  const prevSpanDays = diffCalendarDays(prevStartDate, prevDayDate) + 1
+  const isPrevMultiDay = prevStartDate < prevDayDate
+  const isPrevStandardWeekend =
+    prevSpanDays === 2 && getWeekdayIdx(prevStartDate) === 6 && getWeekdayIdx(prevDayDate) === 0
 
   const videosUrl = buildBasecampPortionVideosUrl(resolveAppBaseUrl())
+  const auditStartDow = getWeekdayIdx(auditStartDate)
   const dayDow = getWeekdayIdx(targetDate)
+  const prevStartDow = getWeekdayIdx(prevStartDate)
   const prevDow = getWeekdayIdx(prevDayDate)
   const todayDow = getWeekdayIdx(todayDateLA)
 
-  const targetDayNameEs = isWeekendBlock
-    ? `Fin de Semana (${SHORT_WEEKDAYS_ES[getWeekdayIdx(auditStartDate)]} ${formatShortUsDate(auditStartDate)} – ${SHORT_WEEKDAYS_ES[dayDow]} ${formatShortUsDate(targetDate)})`
-    : `${WEEKDAYS_ES[dayDow]} ${formatUsDate(targetDate)}`
-  const targetDayNameEn = isWeekendBlock
-    ? `Weekend (${SHORT_WEEKDAYS_EN[getWeekdayIdx(auditStartDate)]} ${formatShortUsDate(auditStartDate)} – ${SHORT_WEEKDAYS_EN[dayDow]} ${formatShortUsDate(targetDate)})`
-    : `${WEEKDAYS_EN[dayDow]} ${formatUsDate(targetDate)}`
+  const targetDayNameEs = isStandardWeekend
+    ? `Fin de Semana (${SHORT_WEEKDAYS_ES[auditStartDow]} ${formatShortUsDate(auditStartDate)} – ${SHORT_WEEKDAYS_ES[dayDow]} ${formatShortUsDate(targetDate)})`
+    : isHolidayBridge
+      ? `Bloque Festivo (${SHORT_WEEKDAYS_ES[auditStartDow]} ${formatShortUsDate(auditStartDate)} – ${SHORT_WEEKDAYS_ES[dayDow]} ${formatShortUsDate(targetDate)})`
+      : isGenericMultiDay
+        ? `Bloque de ${auditSpanDays} Días (${SHORT_WEEKDAYS_ES[auditStartDow]} ${formatShortUsDate(auditStartDate)} – ${SHORT_WEEKDAYS_ES[dayDow]} ${formatShortUsDate(targetDate)})`
+        : `${WEEKDAYS_ES[dayDow]} ${formatUsDate(targetDate)}`
+  const targetDayNameEn = isStandardWeekend
+    ? `Weekend (${SHORT_WEEKDAYS_EN[auditStartDow]} ${formatShortUsDate(auditStartDate)} – ${SHORT_WEEKDAYS_EN[dayDow]} ${formatShortUsDate(targetDate)})`
+    : isHolidayBridge
+      ? `Holiday Period (${SHORT_WEEKDAYS_EN[auditStartDow]} ${formatShortUsDate(auditStartDate)} – ${SHORT_WEEKDAYS_EN[dayDow]} ${formatShortUsDate(targetDate)})`
+      : isGenericMultiDay
+        ? `${auditSpanDays}-Day Period (${SHORT_WEEKDAYS_EN[auditStartDow]} ${formatShortUsDate(auditStartDate)} – ${SHORT_WEEKDAYS_EN[dayDow]} ${formatShortUsDate(targetDate)})`
+        : `${WEEKDAYS_EN[dayDow]} ${formatUsDate(targetDate)}`
   const targetUsDate = formatUsDate(targetDate)
-  const targetShortEs = isWeekendBlock ? 'Sáb–Dom' : `${SHORT_WEEKDAYS_ES[dayDow]} ${formatShortUsDate(targetDate)}`
-  const targetShortEn = isWeekendBlock ? 'Sat–Sun' : `${SHORT_WEEKDAYS_EN[dayDow]} ${formatShortUsDate(targetDate)}`
-  const prevShortEs = isPrevWeekendBlock ? 'Sáb–Dom' : `${SHORT_WEEKDAYS_ES[prevDow]} ${formatShortUsDate(prevDayDate)}`
-  const prevShortEn = isPrevWeekendBlock ? 'Sat–Sun' : `${SHORT_WEEKDAYS_EN[prevDow]} ${formatShortUsDate(prevDayDate)}`
+  const targetShortEs = isStandardWeekend
+    ? 'Sáb–Dom'
+    : isMultiDayBlock
+      ? `${SHORT_WEEKDAYS_ES[auditStartDow]}–${SHORT_WEEKDAYS_ES[dayDow]}`
+      : `${SHORT_WEEKDAYS_ES[dayDow]} ${formatShortUsDate(targetDate)}`
+  const targetShortEn = isStandardWeekend
+    ? 'Sat–Sun'
+    : isMultiDayBlock
+      ? `${SHORT_WEEKDAYS_EN[auditStartDow]}–${SHORT_WEEKDAYS_EN[dayDow]}`
+      : `${SHORT_WEEKDAYS_EN[dayDow]} ${formatShortUsDate(targetDate)}`
+  const prevShortEs = isPrevStandardWeekend
+    ? 'Sáb–Dom'
+    : isPrevMultiDay
+      ? `${SHORT_WEEKDAYS_ES[prevStartDow]}–${SHORT_WEEKDAYS_ES[prevDow]}`
+      : `${SHORT_WEEKDAYS_ES[prevDow]} ${formatShortUsDate(prevDayDate)}`
+  const prevShortEn = isPrevStandardWeekend
+    ? 'Sat–Sun'
+    : isPrevMultiDay
+      ? `${SHORT_WEEKDAYS_EN[prevStartDow]}–${SHORT_WEEKDAYS_EN[prevDow]}`
+      : `${SHORT_WEEKDAYS_EN[prevDow]} ${formatShortUsDate(prevDayDate)}`
   const todayNameEs = `${WEEKDAYS_ES[todayDow]} ${formatShortUsDate(todayDateLA)}`
   const todayNameEn = `${WEEKDAYS_EN[todayDow]} ${formatShortUsDate(todayDateLA)}`
 
@@ -515,7 +634,7 @@ export function buildDailyAsadaSupervisorsEmail(params: {
   const weekNetPct = totWkPos > 0 ? ((totWkUsed - totWkPos) / totWkPos) * 100 : 0
   const weekDaysCount = Math.max(1, ...wkMeasured.map((r) => r.weekSpanDays))
 
-  const allOverRows = measured.filter((r) => (r.excessBags ?? 0) >= 0.75)
+  const allOverRows = measured.filter((r) => (r.excessBags ?? 0) >= 0.75 * Math.max(1, r.daySpanDays || 1))
   const totalOverUsd = Math.round(allOverRows.reduce((s, r) => s + Math.max(0, r.excessUsd ?? 0), 0))
   const redFlagExcessUsd = Math.round(redFlags.reduce((s, r) => s + Math.max(0, r.excessUsd ?? 0), 0))
   const redFlagExcessBags = redFlags.reduce((s, r) => s + Math.max(0, r.excessBags ?? 0), 0)
@@ -602,8 +721,8 @@ export function buildDailyAsadaSupervisorsEmail(params: {
             : ''
         const note = isRebound
           ? isEn
-            ? `<strong>Likely closing-count rebound:</strong> yesterday showed ${r.toastBags.toFixed(1)} sold vs. ${r.usedBags!.toFixed(1)} bags used (${fmtSignedMoney(r.excessUsd!)}), yet ${wkStr || `previous day was ${fmtSignedPct(r.prevDayPct ?? 0)}`}. Verify physical closing count accuracy.`
-            : `<strong>Probable rebote de conteo físico anterior:</strong> ayer marcó ${r.toastBags.toFixed(1)} vendidas vs. ${r.usedBags!.toFixed(1)} bolsas usadas (${fmtSignedMoney(r.excessUsd!)}), pero ${wkStr || `el día previo cerró en ${fmtSignedPct(r.prevDayPct ?? 0)}`}. Cuidar la exactitud del conteo al cierre.`
+            ? `<strong>Likely closing-count rebound:</strong> ${periodSubjectVerbEn} ${r.toastBags.toFixed(1)} sold vs. ${r.usedBags!.toFixed(1)} bags used (${fmtSignedMoney(r.excessUsd!)}), yet ${wkStr || `previous day was ${fmtSignedPct(r.prevDayPct ?? 0)}`}. Verify physical closing count accuracy.`
+            : `<strong>Probable rebote de conteo físico anterior:</strong> ${periodSubjectVerbEs} ${r.toastBags.toFixed(1)} vendidas vs. ${r.usedBags!.toFixed(1)} bolsas usadas (${fmtSignedMoney(r.excessUsd!)}), pero ${wkStr || `el día previo cerró en ${fmtSignedPct(r.prevDayPct ?? 0)}`}. Cuidar la exactitud del conteo al cierre.`
           : isEn
             ? `${r.toastBags.toFixed(1)} sold vs. ${r.usedBags!.toFixed(1)} bags used${wkStr ? ` (${wkStr})` : ''}. Verify closing count accuracy and confirm kitchen staff serve a <strong>full level official scoop</strong> so customers are never shortchanged.`
             : `${r.toastBags.toFixed(1)} vendidas vs. ${r.usedBags!.toFixed(1)} bolsas usadas${wkStr ? ` (${wkStr})` : ''}. Confirmar exactitud del conteo físico y verificar en cocina que sirvan siempre la <strong>cuchara oficial completa al ras</strong> para no quedar cortos con el cliente.`
@@ -617,14 +736,16 @@ export function buildDailyAsadaSupervisorsEmail(params: {
         : ''
 
     const redFlagStoresList = redFlags.map((r) => r.store).join(', ')
+    const handoverRefEs = isMultiDayBlock ? `el ${formatShortUsDate(targetDate)}` : 'ayer'
+    const handoverRefEn = isMultiDayBlock ? `on ${formatShortUsDate(targetDate)}` : 'yesterday'
     const handoverStatusEs =
       handoverCountTargetDate === 0
-        ? 'ayer hubo 0 registros'
-        : `ayer se registraron ${handoverCountTargetDate} cortes`
+        ? `${handoverRefEs} hubo 0 registros`
+        : `${handoverRefEs} se registraron ${handoverCountTargetDate} cortes`
     const handoverStatusEn =
       handoverCountTargetDate === 0
-        ? 'still 0 logged yesterday'
-        : `${handoverCountTargetDate} logged yesterday`
+        ? `still 0 logged ${handoverRefEn}`
+        : `${handoverCountTargetDate} logged ${handoverRefEn}`
 
     return `
       <p style="margin:0 0 10px 0;font-size:13.5px;line-height:1.55;color:#1e293b">
@@ -651,7 +772,7 @@ export function buildDailyAsadaSupervisorsEmail(params: {
         <tr>
           <td width="33%" style="padding-right:5px;vertical-align:top">
             <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-left:4px solid #16a34a;border-radius:8px;padding:10px 11px">
-              <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;color:#166534">${isEn ? 'In Control Yesterday' : 'En Control Ayer'}</div>
+              <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;color:#166534">${isEn ? `In Control (${periodShortCapEn})` : `En Control (${periodShortCapEs})`}</div>
               <div style="font-size:19px;font-weight:800;color:#15803d;margin-top:2px">${inControlAll.length} ${isEn ? 'of' : 'de'} ${rows.length}</div>
               <div style="font-size:11px;color:#166534;margin-top:2px">${redFlags.length} ${isEn ? 'red flags' : 'focos rojos'} &middot; ${checks.length} ${isEn ? 'count/quality check' : 'revisión conteo/calidad'}</div>
             </div>
@@ -670,7 +791,7 @@ export function buildDailyAsadaSupervisorsEmail(params: {
               <div style="font-size:19px;font-weight:800;color:#15803d;margin-top:2px">${fmtSignedPct(weekDaysCount >= 2 ? weekNetPct : dayNetPct)}</div>
               <div style="font-size:11px;color:#166534;margin-top:2px">${
                 weekDaysCount >= 2
-                  ? `${isEn ? 'Yesterday:' : 'Ayer:'} ${fmtSignedPct(dayNetPct)} (${totDayPos.toFixed(1)} vs ${totDayUsed.toFixed(1)})`
+                  ? `${isEn ? `${periodShortCapEn}:` : `${periodShortCapEs}:`} ${fmtSignedPct(dayNetPct)} (${totDayPos.toFixed(1)} vs ${totDayUsed.toFixed(1)})`
                   : `${totDayPos.toFixed(1)} vs ${totDayUsed.toFixed(1)} ${isEn ? 'bags' : 'bolsas'}`
               }</div>
             </div>
@@ -695,7 +816,7 @@ export function buildDailyAsadaSupervisorsEmail(params: {
 
       <!-- 1. IN CONTROL -->
       <div style="font-size:14px;font-weight:800;color:#166534;border-bottom:2px solid #bbf7d0;padding-bottom:4px;margin:0 0 8px 0">
-        ${isEn ? '1. Stores in Control & Improvements Yesterday (Carne Asada — Bags)' : '1. Tiendas en Control y Mejoras de Ayer (Carne Asada — Bolsas)'}
+        ${isEn ? `1. Stores in Control & Improvements ${periodTitleEn} (Carne Asada — Bags)` : `1. Tiendas en Control y Mejoras ${periodTitleEs} (Carne Asada — Bolsas)`}
       </div>
       ${
         mainInControl.length > 0
@@ -714,7 +835,7 @@ export function buildDailyAsadaSupervisorsEmail(params: {
               </thead>
               <tbody>${inControlRowsHtml}</tbody>
             </table>${steadyHtml}`
-          : `<p style="margin:0 0 14px 0;font-size:12.5px;color:#475569">${isEn ? 'No stores closed inside the target range yesterday.' : 'Ninguna tienda cerró dentro del rango de control ayer.'}</p>`
+          : `<p style="margin:0 0 14px 0;font-size:12.5px;color:#475569">${isEn ? `No stores closed inside the target range ${periodEmptyEn}.` : `Ninguna tienda cerró dentro del rango de control ${periodEmptyEs}.`}</p>`
       }
 
       <!-- 2. RED FLAGS -->
@@ -722,11 +843,11 @@ export function buildDailyAsadaSupervisorsEmail(params: {
         ${
           redFlags.length > 0
             ? isEn
-              ? `2. Red Flags Yesterday in Carne Asada (${redFlags.length} ${redFlags.length === 1 ? 'Store' : 'Stores'} — Action Today)`
-              : `2. Focos Rojos de Ayer en Carne Asada (${redFlags.length} ${redFlags.length === 1 ? 'Tienda' : 'Tiendas'} — Atención Hoy)`
+              ? `2. Red Flags ${periodTitleEn} in Carne Asada (${redFlags.length} ${redFlags.length === 1 ? 'Store' : 'Stores'} — Action Today)`
+              : `2. Focos Rojos ${periodTitleEs} en Carne Asada (${redFlags.length} ${redFlags.length === 1 ? 'Tienda' : 'Tiendas'} — Atención Hoy)`
             : isEn
-              ? '2. Red Flags Yesterday in Carne Asada — Zero Red Flags!'
-              : '2. Focos Rojos de Ayer en Carne Asada — ¡Cero Focos Rojos!'
+              ? `2. Red Flags ${periodTitleEn} in Carne Asada — Zero Red Flags!`
+              : `2. Focos Rojos ${periodTitleEs} en Carne Asada — ¡Cero Focos Rojos!`
         }
       </div>
       ${
@@ -743,7 +864,7 @@ export function buildDailyAsadaSupervisorsEmail(params: {
               </thead>
               <tbody>${redRowsHtml}</tbody>
             </table>`
-          : `<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:7px;padding:10px 12px;font-size:12.5px;color:#166534;margin-bottom:16px"><strong>${isEn ? 'Great job:' : 'Excelente resultado:'}</strong> ${isEn ? 'No stores had genuine kitchen overages in Carne Asada yesterday.' : 'Ninguna sucursal presentó exceso real de cocina en Carne Asada ayer.'}</div>`
+          : `<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:7px;padding:10px 12px;font-size:12.5px;color:#166534;margin-bottom:16px"><strong>${isEn ? 'Great job:' : 'Excelente resultado:'}</strong> ${isEn ? `No stores had genuine kitchen overages in Carne Asada ${periodEmptyEn}.` : `Ninguna sucursal presentó exceso real de cocina en Carne Asada ${periodEmptyEs}.`}</div>`
       }
 
       <!-- 3. COUNT & QUALITY CHECK -->
@@ -869,7 +990,7 @@ export function buildDailyAsadaSupervisorsEmail(params: {
 
   const text = [
     `=== CARNE ASADA (${targetDayNameEs.toUpperCase()}) — EN BOLSAS ===`,
-    `En control: ${inControlAll.length}/${rows.length} | Cadena ayer: ${fmtSignedPct(dayNetPct)} (${totDayPos.toFixed(1)} vs ${totDayUsed.toFixed(1)} bolsas) | Acumulado semana (${weekDaysCount}d): ${fmtSignedPct(weekNetPct)}`,
+    `En control: ${inControlAll.length}/${rows.length} | Cadena ${periodPlainEs}: ${fmtSignedPct(dayNetPct)} (${totDayPos.toFixed(1)} vs ${totDayUsed.toFixed(1)} bolsas) | Acumulado semana (${weekDaysCount}d): ${fmtSignedPct(weekNetPct)}`,
     '',
     '1. EN CONTROL:',
     ...inControlAll.map(
@@ -989,6 +1110,13 @@ export async function dispatchDailyAsadaSupervisorsDigest(params: {
     }
   }
 
+  if (!params.dryRun && !isTest && built.stats.measuredCount === 0) {
+    const effectiveAuditStart = params.auditStartDate || params.targetDate
+    throw new Error(
+      `[DailyAsadaEmail] Envío bloqueado por seguridad: 0 de ${rows.length} tiendas tienen conteo medido para ${effectiveAuditStart}..${params.targetDate}.`
+    )
+  }
+
   const mailRes = await sendSystemEmail({
     fromName: 'Tacos Gavilan · Control de Porciones',
     to: finalTo,
@@ -1012,4 +1140,53 @@ export async function dispatchDailyAsadaSupervisorsDigest(params: {
     stats: built.stats,
     mailRes,
   }
+}
+
+/**
+ * Envía una alerta técnica breve únicamente a Carlos cuando el cron automático bloquea un envío
+ * porque 0 de N sucursales tuvieron conteo físico medido (jamás envía ceros a supervisores).
+ */
+export async function sendDailyAsadaZeroMeasuredAdminAlert(params: {
+  auditStartDate: string
+  targetDate: string
+  totalStores: number
+  reasonDetail?: string
+}): Promise<SystemMailResult> {
+  const rangeLabel =
+    params.auditStartDate < params.targetDate
+      ? `${formatUsDate(params.auditStartDate)} – ${formatUsDate(params.targetDate)}`
+      : formatUsDate(params.targetDate)
+  const subject = `[ALERTA] Reporte diario de Carne Asada bloqueado (${rangeLabel}) — 0 de ${params.totalStores} tiendas medidas`
+  const detailLine = params.reasonDetail ? `<p style="margin:8px 0 0 0;font-size:13px;color:#475569">${esc(params.reasonDetail)}</p>` : ''
+  const html = `<!DOCTYPE html><html lang="es"><body style="margin:0;padding:18px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a">
+    <div style="max-width:600px;margin:0 auto;background:#fff;border:1px solid #fecaca;border-left:5px solid #dc2626;border-radius:10px;padding:18px 20px">
+      <div style="font-size:16px;font-weight:800;color:#991b1b;margin-bottom:8px">Envío automático bloqueado por seguridad</div>
+      <p style="margin:0;font-size:13.5px;line-height:1.5;color:#1e293b">
+        El reporte diario de <strong>Carne Asada</strong> para <strong>${esc(rangeLabel)}</strong> detectó
+        <strong>0 de ${params.totalStores} sucursales medidas</strong>. Por seguridad,
+        <strong>NO se envió ningún correo en ceros a los supervisores</strong> ni se marcó la fecha como enviada.
+      </p>
+      ${detailLine}
+      <p style="margin:12px 0 0 0;font-size:12.5px;color:#64748b">
+        Revisa los conteos físicos de cierre y el rango de puente festivo antes de reintentar.<br/>
+        Tacos Gavilan &middot; Alerta interna solo para Carlos Velazquez
+      </p>
+    </div>
+  </body></html>`
+  const text = [
+    `ALERTA: Reporte diario de Carne Asada bloqueado (${rangeLabel}).`,
+    `0 de ${params.totalStores} sucursales medidas. NO se envió ningún correo en ceros a los supervisores ni se marcó la fecha como enviada.`,
+    params.reasonDetail || '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  return sendSystemEmail({
+    fromName: 'Tacos Gavilan · Alerta Control de Porciones',
+    to: [FOOD_COST_CARLOS_EMAIL],
+    replyTo: FOOD_COST_CARLOS_EMAIL,
+    subject,
+    html,
+    text,
+  })
 }

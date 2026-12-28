@@ -20,6 +20,7 @@
  * - [2026-11-23] Estandarizados los umbrales canónicos únicos de Food Cost (`FOOD_COST_TARGET_PCT = 30`, `FOOD_COST_HEALTHY_MAX_PCT = 32`, `FOOD_COST_WARNING_MAX_PCT = 35`), `getFoodCostStatus()` (`> 35%` crítico rojo en todo el sistema) y `calculateSafePackagingCostPct()` para separar empaque de materia prima.
  * - [2026-11-25] Exportado `resolveCanonicalTelescopingAnchor()` para unificar la selección determinista del ancla `t0` (incluyendo lookback `-3d` en lunes cuando se omitió el domingo, dado que sábado no tiene cierre independiente) en todos los motores de conciliación física vs. teórica.
  * - [2026-12-05] Endurecido `resolveCanonicalTelescopingAnchor()` con ordenamiento, deduplicación, exclusión estricta de sábados (`dow === 6`) y metadatos aditivos (`isBridged`, `isPartialWindow`, `requestedWindowDays`); añadida guardia de cobertura incompleta en `resolveFoodCostNetSales()`; corregido `getFoodCostStatus(NaN)` para nunca devolver `'healthy'`.
+ * - [2026-12-28] Extendido `resolveCanonicalTelescopingAnchor()` con soporte opcional de puente festivo (`options.maxHolidayLookbackDays` / `options.maxHolidaySpanDays`) cuando `pre.length === 0 && inWin.length === 1` (ej. cierre navideño `12/24–12/26` o Año Nuevo `12/31–01/03`) manteniendo default `maxHolidayLookbackDays = 0` (opt-in estricto para no alterar llamadores existentes) y sanitizando `Number.isFinite`.
  */
 
 export const FOOD_COST_TARGET_PCT = 30
@@ -486,11 +487,18 @@ export interface CanonicalTelescopingAnchor {
  *   `startDate` es lunes (`startDow === 1`, permitiendo anclar al viernes si faltó el domingo);
  *   `startDate - 2` para el resto de los días.
  * - `t0`: último conteo válido en `[idealMinPre, startDate)`, o `inWin[0]` si `inWin.length >= 2`.
+ * - Puente festivo opcional (opt-in estricto): cuando `pre.length === 0 && inWin.length === 1` y
+ *   `options.maxHolidayLookbackDays >= 1` (default `0`, rango `0..6`), busca en `[startDate - maxHolidayLookbackDays, startDate)`
+ *   y acepta `t0` solo si `diffCalendarDays(t0, t1) <= maxHolidaySpanDays` (default `6`, rango `2..7`).
  */
 export function resolveCanonicalTelescopingAnchor(
     sortedDates: string[],
     startDate: string,
-    endDate: string
+    endDate: string,
+    options?: {
+        maxHolidayLookbackDays?: number
+        maxHolidaySpanDays?: number
+    }
 ): CanonicalTelescopingAnchor | null {
     if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate) || startDate > endDate) {
         return null
@@ -515,7 +523,27 @@ export function resolveCanonicalTelescopingAnchor(
             ? addDaysIso(startDate, -3)
             : addDaysIso(startDate, -2)
     const pre = cleanDates.filter((d) => d >= idealMinPre && d < startDate)
-    const t0 = pre.length > 0 ? pre[pre.length - 1] : inWin.length >= 2 ? inWin[0] : null
+    let t0: string | null = pre.length > 0 ? pre[pre.length - 1] : inWin.length >= 2 ? inWin[0] : null
+    if (!t0 && pre.length === 0 && inWin.length === 1) {
+        const rawHolidayLookback = options?.maxHolidayLookbackDays
+        const holidayLookback =
+            typeof rawHolidayLookback === 'number' && Number.isFinite(rawHolidayLookback)
+                ? Math.max(0, Math.min(6, Math.trunc(rawHolidayLookback)))
+                : 0
+        if (holidayLookback >= 1) {
+            const rawMaxSpan = options?.maxHolidaySpanDays
+            const maxHolidaySpan =
+                typeof rawMaxSpan === 'number' && Number.isFinite(rawMaxSpan)
+                    ? Math.max(2, Math.min(7, Math.trunc(rawMaxSpan)))
+                    : 6
+            const holidayMinPre = addDaysIso(startDate, -holidayLookback)
+            const holidayPre = cleanDates.filter((d) => d >= holidayMinPre && d < startDate)
+            const candidateT0 = holidayPre.length > 0 ? holidayPre[holidayPre.length - 1] : null
+            if (candidateT0 && diffCalendarDays(candidateT0, t1) <= maxHolidaySpan) {
+                t0 = candidateT0
+            }
+        }
+    }
     if (!t0 || t0 >= t1) return null
     const spanDays = diffCalendarDays(t0, t1)
     if (spanDays < 1) return null

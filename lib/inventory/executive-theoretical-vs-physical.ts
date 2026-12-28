@@ -92,10 +92,15 @@
  *   - [2026-12-14] Homologación Stage A de `271W Papelito Para Torta` con `usage-sync.ts` y `variance-avt/route.ts`:
  *     resolución de sub-tacos de `Taco Plate` desde `modGuidCounts` (`useModGuidsForTacoPlate` + escalado a `3 * sliceQty`)
  *     y preservación del `guid` oficial en tokens parentéticos (ej. `Con Lechuga (In Store)` `c347ef71-4e88-4d08-b762-eb04b2605597`).
+ *   - [2026-12-28] Reconocimiento de días festivos oficiales cerrados (`getOfficialStoreHolidaySchedule(d)?.is_closed`) con venta,
+ *     órdenes, `gross_sales` y `labor_hours` exactamente `0` (no `null`) y `updated_at` finalizado en `sales_daily_cache`: se marcan
+ *     en `coveredPmixStoreDates` antes de `fallbackQueue` para no quemar las 15 llamadas live a Toast ni marcar falsos `Sin Conteo`
+ *     en Navidad (`12/25`), Viernes Santo o ventanas festivas (`/admin/food-cost/varianza`).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getProductMix } from '@/lib/toast-pmix'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
 import { calculateDailyOrderConsumption } from '@/lib/inventory/daily-order-consumption-engine'
 import { calcProteinPortionMetrics, getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import {
@@ -1048,7 +1053,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const salesRows = await fetchAllPaginated<any>((f, t) =>
     supabase
       .from('sales_daily_cache')
-      .select('id, store_id, business_date, net_sales, order_count')
+      .select('id, store_id, business_date, net_sales, gross_sales, order_count, labor_hours, updated_at')
       .in('store_id', queriedStoreExternalIds)
       .gte('business_date', histLookbackStart)
       .lte('business_date', endDate)
@@ -1661,8 +1666,36 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const finalizedPmixStoreDates = new Set<string>()
   const coveredPmixStoreDates = new Set<string>()
   const missingPmixStoreDates = new Set<string>()
+  const verifiedClosedHolidayStDateKeys = new Set<string>()
   const stalePmixStoreDates = new Set<string>()
   const unfinalizedCachedPmixByKey = new Map<string, { store_id: string; business_date: string; items: any }>()
+
+  // Reconocer días festivos oficiales cerrados (ej. Navidad 12/25, Viernes Santo) con cierre finalizado en 0 real
+  // antes de consultar fallback live a Toast, evitando quemar las 15 llamadas y falsos "Sin Conteo" en /varianza.
+  for (const s of salesRows) {
+    const guid = String(s.store_id || '')
+    const bDate = String(s.business_date || '')
+    if (!guid || !bDate || bDate >= todayLA) continue
+    if (!getOfficialStoreHolidaySchedule(bDate)?.is_closed) continue
+    if (
+      s.net_sales != null &&
+      s.order_count != null &&
+      Number(s.net_sales) === 0 &&
+      Number(s.order_count) === 0 &&
+      Number(s.gross_sales ?? 0) === 0 &&
+      Number(s.labor_hours ?? 0) === 0 &&
+      Boolean(s.updated_at) &&
+      isPmixCacheRowFinalized(bDate, s.updated_at, todayLA)
+    ) {
+      finalizedPmixStoreDates.add(`${guid}::${bDate}`)
+      const stObj = storeByExternalId.get(guid)
+      if (stObj) {
+        const stDateKey = `${stObj.id}::${bDate}`
+        coveredPmixStoreDates.add(stDateKey)
+        verifiedClosedHolidayStDateKeys.add(stDateKey)
+      }
+    }
+  }
 
   if (queriedStoreExternalIds.length > 0 && pmixLookbackStart <= closedPmixEnd) {
     await readPmixDailyCacheChunked(supabase, {
@@ -2456,7 +2489,11 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
           const daySalesRec = salesByStoreDate.get(stDateKey)
           const storeHadActivity =
             (daySalesRec?.netSales || 0) > 0 || (daySalesRec?.orderCount || 0) > 0
-          if (!coveredPmixStoreDates.has(stDateKey) && (storeHadActivity || missingPmixStoreDates.has(stDateKey))) {
+          if (
+            !coveredPmixStoreDates.has(stDateKey) &&
+            !verifiedClosedHolidayStDateKeys.has(stDateKey) &&
+            (storeHadActivity || missingPmixStoreDates.has(stDateKey))
+          ) {
             hasMissingPmixDay = true
             storeMissingPmixDaysSet.get(st.id)?.add(d)
           }

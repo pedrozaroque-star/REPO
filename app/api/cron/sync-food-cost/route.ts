@@ -37,10 +37,12 @@
  *   (2) Validación de cobertura completa de tiendas (`>= 14`) y que el caché haya sido escrito DESPUÉS del cierre de las 06:00 AM LA;
  *   (3) Persistido `toast_item_guid: a.guid || null`, sucursal `[Store] Item` en `item_name` y `store_number`/`store_name` dinámicos.
  * - [2026-12-02] FIX CRÍTICO (Oleada 1): (1) Ampliada la ventana mínima móvil a 10 días (`hoy - 10d`) y durante los primeros 5 días de cada mes se cubre también todo el mes anterior para que ningún día de cierre (como `hoy - 8d`) quede huérfano al cambiar de mes; (2) Corregida la verificación rota de `inventory_usage_log` (antes comparaba el conteo total de filas de ingredientes contra `< 15`, bastando 1 sola tienda para saltarse el sync): ahora pagina `id, store_id` determinísticamente para contar **tiendas distintas** (`unique store_id < validActiveStores.length`), sincronizando las sucursales faltantes incluso cuando `food_cost_daily_cache` ya estaba fresco.
+ * - [2026-12-28] Soporte de festivos oficiales cerrados (`getOfficialStoreHolidaySchedule(dateStr)?.is_closed === true`, ej. Navidad `12/25`, Viernes Santo `03/26`): acepta cobertura reducida en `food_cost_daily_cache` solo para las tiendas con actividad real (`net_sales > 0 || order_count > 0` en `sales_daily_cache`) y omite backfill de `inventory_usage_log` en sucursales cerradas `$0`.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { buildInternalCronAuthHeaders, verifyStaffAuth } from '@/lib/auth-server'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
 import {
     addDaysIso,
     getBusinessDateLA,
@@ -97,6 +99,31 @@ export async function GET(request: Request) {
             validActiveStores.map(s => [s.external_id as string, { id: Number(s.id), name: s.name || 'Unknown', external_id: s.external_id as string }])
         )
         const minExpectedStores = Math.max(1, validActiveStores.length - 1)
+
+        // Detectar festivos oficiales de cierre total dentro del rango para no recalcular tiendas $0 cada día
+        const officialClosedDates = datesToSync.filter((d) => Boolean(getOfficialStoreHolidaySchedule(d)?.is_closed))
+        const activeSalesGuidsByClosedDate = new Map<string, Set<string>>()
+        if (officialClosedDates.length > 0) {
+            const { data: closedSalesRows, error: closedSalesErr } = await supabase
+                .from('sales_daily_cache')
+                .select('business_date, store_id, net_sales, order_count')
+                .in('business_date', officialClosedDates)
+            if (closedSalesErr) {
+                console.warn(`⚠️ [CRON FOOD-COST] No se pudo consultar sales_daily_cache para festivos cerrados:`, closedSalesErr.message)
+            } else {
+                for (const d of officialClosedDates) activeSalesGuidsByClosedDate.set(d, new Set<string>())
+                for (const r of closedSalesRows || []) {
+                    const bDate = String(r.business_date || '')
+                    const sGuid = String(r.store_id || '')
+                    if (!bDate || !sGuid) continue
+                    if ((Number(r.net_sales) || 0) > 0 || (Number(r.order_count) || 0) > 0) {
+                        const set = activeSalesGuidsByClosedDate.get(bDate) || new Set<string>()
+                        set.add(sGuid)
+                        activeSalesGuidsByClosedDate.set(bDate, set)
+                    }
+                }
+            }
+        }
 
         // Consultar updated_at máximo de `pmix_daily_cache` (solo metadatos, SIN columna `items` JSONB!) para detectar días refrescados por sync-pmix
         const latestPmixUpdatedByDate = new Map<string, number>()
@@ -172,10 +199,30 @@ export async function GET(request: Request) {
                     console.error(`❌ [CRON FOOD-COST] Error verificando cache para ${dateStr}:`, checkErr.message)
                 }
 
+                const isOfficialClosedHoliday = Boolean(getOfficialStoreHolidaySchedule(dateStr)?.is_closed)
+                const holidayOpenGuids = isOfficialClosedHoliday ? activeSalesGuidsByClosedDate.get(dateStr) : undefined
+                const targetStoresForDate =
+                    isOfficialClosedHoliday && holidayOpenGuids
+                        ? validActiveStores.filter((s) => holidayOpenGuids.has(String(s.external_id)))
+                        : validActiveStores
+
+                if (isOfficialClosedHoliday && holidayOpenGuids && targetStoresForDate.length === 0) {
+                    results.push({
+                        date: dateStr,
+                        status: 'skipped_official_closed_holiday',
+                        stores: 0,
+                    })
+                    continue
+                }
+
                 const validRows = (cachedDayRows || []).filter(
                     r => !isInvalidFoodCostCacheRow(Number(r.total_cost) || 0, Number(r.net_sales) || 0)
                 )
-                const hasCompleteStoreCoverage = validRows.length >= minExpectedStores
+                const requiredStoreCount =
+                    isOfficialClosedHoliday && holidayOpenGuids
+                        ? targetStoresForDate.length
+                        : minExpectedStores
+                const hasCompleteStoreCoverage = validRows.length >= requiredStoreCount
                 const allWrittenAfterClose = hasCompleteStoreCoverage && validRows.every(r => {
                     if (!r.updated_at) return false
                     return getBusinessDateLA(new Date(r.updated_at)) > dateStr
@@ -197,13 +244,13 @@ export async function GET(request: Request) {
 
                 if (isCacheUpToDate) {
                     // Aun cuando `food_cost_daily_cache` esté fresco, aseguramos que `inventory_usage_log`
-                    // tenga cobertura de las 15 tiendas distintas en la ventana reciente (últimos 10 días).
+                    // tenga cobertura de las tiendas con actividad real en la ventana reciente (últimos 10 días).
                     let usageBackfilledStores = 0
-                    if (dateStr >= tenDaysAgoStr) {
+                    if (dateStr >= tenDaysAgoStr && targetStoresForDate.length > 0) {
                         try {
                             const coveredStoreIds = await getCoveredUsageStoreIds(dateStr)
-                            if (coveredStoreIds.size < validActiveStores.length) {
-                                const missingStores = validActiveStores.filter(s => !coveredStoreIds.has(String(s.id)))
+                            const missingStores = targetStoresForDate.filter(s => !coveredStoreIds.has(String(s.id)))
+                            if (missingStores.length > 0) {
                                 for (const s of missingStores) {
                                     if (Date.now() - startedAt > TIME_BUDGET_MS) break
                                     if (s.external_id) {
@@ -313,16 +360,12 @@ export async function GET(request: Request) {
                 // ═══ END CAPA B ═══
 
                 // Sincronizar consumo teórico en `inventory_usage_log` para días recientes (últimos 4 días)
-                // o cuando falten tiendas distintas cubiertas (`unique store_id < validActiveStores.length`).
+                // o cuando falten tiendas distintas con actividad real cubiertas.
                 try {
-                    let storesToSyncUsage = validActiveStores
+                    let storesToSyncUsage = targetStoresForDate
                     if (dateStr < fourDaysAgoStr) {
                         const coveredStoreIds = await getCoveredUsageStoreIds(dateStr)
-                        if (coveredStoreIds.size < validActiveStores.length) {
-                            storesToSyncUsage = validActiveStores.filter(s => !coveredStoreIds.has(String(s.id)))
-                        } else {
-                            storesToSyncUsage = []
-                        }
+                        storesToSyncUsage = targetStoresForDate.filter(s => !coveredStoreIds.has(String(s.id)))
                     }
                     if (storesToSyncUsage.length > 0) {
                         for (const s of storesToSyncUsage) {
