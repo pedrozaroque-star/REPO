@@ -101,20 +101,20 @@ function makePcm16Mono(sampleRate: number, durationMs: number, targetRms: number
 
 async function main(): Promise<void> {
   // ═══════════════════════════════════════════════════════════════════════════
-  // PASS 1 — Versión 1.6.39 y Sincronización del Asistente TEG
+  // PASS 1 — Versión >= 1.6.39 y Sincronización del Asistente TEG
   // ═══════════════════════════════════════════════════════════════════════════
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.39')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:39|[4-9]\d)$/)
   const supportRouteSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/api/support-chat/route.ts'), 'utf8')
   assert.ok(
     supportRouteSrc.includes('@notes TEG-KoreNative v1.6.39'),
     'app/api/support-chat/route.ts must include @notes TEG-KoreNative v1.6.39'
   )
-  const kbMatches = supportRouteSrc.match(/TEG-KoreNative v1\.6\.39/g) || []
+  const kbMatches = supportRouteSrc.match(/TEG-KoreNative v1\.6\.(?:39|[4-9]\d)/g) || []
   assert.ok(
     kbMatches.length >= 2,
-    `app/api/support-chat/route.ts must sync TEG-KoreNative v1.6.39 in JSDoc + KB lines (found ${kbMatches.length})`
+    `app/api/support-chat/route.ts must sync TEG-KoreNative >= v1.6.39 in JSDoc + KB lines (found ${kbMatches.length})`
   )
-  console.log(`PASS 1 versión exacta ${KORE_NATIVE_ENGINE_VERSION} + support-chat sincronizado (${kbMatches.length} referencias)`)
+  console.log(`PASS 1 versión compatible ${KORE_NATIVE_ENGINE_VERSION} (>= 1.6.39) + support-chat sincronizado (${kbMatches.length} referencias)`)
 
   // ═══════════════════════════════════════════════════════════════════════════
   // PASS 2 — P0-1a: Drenaje Acústico Físico de 360 ms (9 cuadros) + Pre-Roll Limpio de 200 ms (5 cuadros) (#570, #667)

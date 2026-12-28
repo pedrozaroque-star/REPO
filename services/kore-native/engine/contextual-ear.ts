@@ -15,6 +15,13 @@
  * @dataFlow
  * - `KoreOrderBrain` (`pending` / `lastKoreText`) -> `index.ts` -> `transcriber.setActiveExpectation()`
  *   -> `isOutOfContextForActiveState()` + `buildContextualEarSpec()`.
+ *
+ * @notes
+ * - `v1.6.40` (`A5b`): Cero intercambio forzado de palabras (*Zero Forced Word-Swapping*). Amplía `SALSA_COLOR_OK_RE`
+ *   con colocación/combinación/negación (`aparte`, `on the side`, `los dos`, `las dos`, `ambas`, `ambos`, `both`,
+ *   `ninguna`, `sin salsa`, `no salsa`, `nada`, `none`) para pasar `matchesChoice` en `0 ms` (`#208` `"Aparte, los dos."`),
+ *   protege tokens claros de orden (`regular`, `super`, `aparte`, `extra`, `L887`), y exige transcripción 100% verbatim
+ *   con retorno `[OTHER]` en todos los `promptHint` cuando el audio no coincide fonéticamente con las opciones.
  */
 
 import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
@@ -49,7 +56,13 @@ const DRINK_FLAVOR_OK_RE =
   /\b(?:horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|ha[\s-]*my[\s-]*ka|jamyka|tamarindo|tamarind|pina|pineapple|coca|coke|diet\s+coke|pepsi|sprite|fanta|jarritos?|sidral|sangria|lemonade|limonada|iced\s+tea|tea|agua|water|champurrado|cafe|coffee|de\s+la\s+olla|ninguna|none|no)\b/i
 
 const SALSA_COLOR_OK_RE =
-  /\b(?:verde|green|roja|red|both|ambas|las\s+dos|mix|mixed|none|ninguna|no\s+salsa|sin\s+salsa|mild|hot|spicy|picosa|no|sin)\b/i
+  /\b(?:verdes?|green|roj[oa]s?|red|both|ambas|ambos|las\s+dos|los\s+dos|de\s+las\s+dos|de\s+los\s+dos|mix|mixed|mitad\s+y\s+mitad|aparte|on\s+the\s+side|on\s+side|al\s+lado|a\s+un\s+lado|por\s+separado|separad[oa]s?|adentro|dentro|inside|encima|on\s+top|none|ningun[oa]|neither|nada|nothing|no\s+salsas?|sin\s+salsas?|mild|hot|spicy|picos[oa]|no|sin)\b/i
+
+const CLEAR_CROSS_STATE_ORDER_TOKEN_RE =
+  /\b(?:regular|super|supreme|aparte|on\s+the\s+side|al\s+lado|adentro|inside|encima|on\s+top|con\s+todo|extra|doble|double)\b/i
+
+const STRICT_VERBATIM_EAR_RULE =
+  'CRITICAL ASR RULE — ZERO WORD-SWAPPING: Transcribe VERBATIM what was actually spoken in the audio. Use the pending question ONLY to resolve genuinely ambiguous acoustics, NEVER to substitute or invent an expected choice when the speaker actually said something else (such as "aparte", "on the side", "regular", "super", "extra", or another menu item). If the speaker clearly said words that do not phonetically match the expected choices, return [OTHER].'
 
 const EGG_STYLE_OK_RE =
   /\b(?:over\s+easy|sunny\s+side|scrambled|revueltos?|medium\s+well|well\s+done|no\s+yolk|sin\s+yema|aparte|separate|encima|on\s+top|normal|regular|asada|pollo|chorizo|jamon|ham|salchicha|sausage|a\s+la\s+mexicana|mexicana|rancheros?|queso)\b/i
@@ -115,72 +128,62 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'tortilla':
       return {
         stateLabel: 'tortilla',
-        promptHint:
-          'The customer was just asked: "Corn or flour tortillas?" Valid answers are ONLY: "corn", "maíz", "flour", "harina", "both", "half and half", "mitad y mitad", "no tortillas", or "sin tortillas". Do NOT confuse "corn" with "pollo". If the speaker said one of those choices, return that exact choice verbatim; otherwise return [OTHER].',
+        promptHint: `Context: The customer was just asked "Corn or flour tortillas?". Expected tortilla choices if acoustically matching: "corn", "maíz", "flour", "harina", "both", "half and half", "mitad y mitad", "no tortillas", or "sin tortillas" (do NOT confuse "corn" with "pollo"). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => TORTILLA_OK_RE.test(n),
       }
     case 'drink_size':
       return {
         stateLabel: 'drink_size',
-        promptHint:
-          'The customer was just asked for drink size ("Medium or Large?"). Valid answers are ONLY: "medium", "mediana", "mediano", "large", "grande", "regular", "small", "chica". Return the exact spoken choice verbatim; otherwise return [OTHER].',
+        promptHint: `Context: The customer was just asked for drink size ("Medium or Large?"). Expected size choices if acoustically matching: "medium", "mediana", "mediano", "large", "grande", "regular", "small", "chica". ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => DRINK_SIZE_OK_RE.test(n),
       }
     case 'drink_flavor':
       return {
         stateLabel: 'drink_flavor',
-        promptHint:
-          'The customer was just asked which drink flavor they want at Tacos Gavilan. Valid drinks: Horchata, Jamaica (often pronounced "har-my-ka" or "hibiscus" in English), Tamarindo, Piña, Coca-Cola/Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla. Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked which drink flavor they want at Tacos Gavilan. Expected drinks if acoustically matching: Horchata, Jamaica (often pronounced "har-my-ka" or "hibiscus" in English), Tamarindo, Piña, Coca-Cola/Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla. ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => DRINK_FLAVOR_OK_RE.test(n),
       }
     case 'tier':
       return {
         stateLabel: 'tier',
-        promptHint:
-          'The customer was just asked: "Regular or Super?" Valid answers are usually "regular", "normal", "sencillo", "super", "supreme", or modifiers ("no sour cream", "sin crema"). Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked "Regular or Super?". Expected tier answers if acoustically matching: "regular", "normal", "sencillo", "super", "supreme", or modifiers ("no sour cream", "sin crema"). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => TIER_OK_RE.test(n),
       }
     case 'breakfast_burrito':
       return {
         stateLabel: 'breakfast_burrito',
-        promptHint:
-          'The customer was just asked which breakfast burrito or egg dish they want at Tacos Gavilan. Valid answers include: chorizo, jamón/ham, asada, salchicha/sausage, a la mexicana (huevos a la mexicana), rancheros (huevos rancheros), huevo con queso / egg and cheese, no meat, sin carne, veggie, vegetariano, solo frijol y queso, beans and cheese (never tripa or fajita). Do NOT confuse "no meat" with "de pastor", and never discard valid Spanish replies like "A la mexicana", "rancheros", or "Sí, un champurrado". Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked which breakfast burrito or egg dish they want at Tacos Gavilan. Expected options if acoustically matching: chorizo, jamón/ham, asada, salchicha/sausage, a la mexicana (huevos a la mexicana), rancheros (huevos rancheros), huevo con queso / egg and cheese, no meat, sin carne, veggie, vegetariano, solo frijol y queso, beans and cheese (never tripa or fajita; do NOT confuse "no meat" with "de pastor", and preserve valid Spanish replies like "A la mexicana", "rancheros", or "Sí, un champurrado"). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => MEAT_OK_RE.test(n),
       }
     case 'meat':
     case 'meat_and_tier':
       return {
         stateLabel: exp.kind,
-        promptHint:
-          'The customer was just asked which meat they want at Tacos Gavilan. Valid options: asada, carne asada, pastor, al pastor, pollo, chicken, carnitas, cabeza, lengua, buche, chorizo, jamón, salchicha, milanesa, cubana, solo queso, no meat, sin carne, veggie, vegetariano, solo frijol y queso, beans and cheese, a la mexicana, rancheros (never tripa or fajita). Do NOT mishear "no meat" as "de pastor". Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked which meat they want at Tacos Gavilan. Expected options if acoustically matching: asada, carne asada, pastor, al pastor, pollo, chicken, carnitas, cabeza, lengua, buche, chorizo, jamón, salchicha, milanesa, cubana, solo queso, no meat, sin carne, veggie, vegetariano, solo frijol y queso, beans and cheese, a la mexicana, rancheros (never tripa or fajita; do NOT mishear "no meat" as "de pastor"). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => MEAT_OK_RE.test(n),
       }
     case 'salsa_color':
       return {
         stateLabel: 'salsa_color',
-        promptHint:
-          'The customer was just asked: "Green or red salsa?" Valid answers: "green", "verde", "red", "roja", "both", "ambas", "las dos", "no salsa", "sin salsa". Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked "Green or red salsa?". Expected salsa answers if acoustically matching: "green", "verde", "red", "roja", "both", "ambas", "ambos", "las dos", "los dos", "aparte", "aparte los dos", "las dos aparte", "on the side", "both on the side", "ninguna", "nada", "none", "no salsa", "sin salsa". NEVER rewrite "aparte", "regular", or any non-matching word into "verde" or "roja"! ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => SALSA_COLOR_OK_RE.test(n),
       }
     case 'egg_style':
       return {
         stateLabel: 'egg_style',
-        promptHint:
-          'The customer was just asked how they want their eggs cooked: scrambled/revueltos, over easy, sunny side up, medium well, well done, no yolk, or separate on top. Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked how they want their eggs cooked. Expected egg styles if acoustically matching: scrambled/revueltos, over easy, sunny side up, medium well, well done, no yolk, or separate on top / aparte. ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => EGG_STYLE_OK_RE.test(n),
       }
     case 'nachos_placement':
       return {
         stateLabel: 'nachos_placement',
-        promptHint:
-          'The customer was just asked whether they want sour cream, guacamole, and cheese on top or on the side for Super Nachos. Valid answers include: "on top", "encima", "adentro", "on the side", "aparte", "al lado", "all on the side", "todo aparte", "yes", "sí", "no", "same", "igual", or naming specific items ("guacamole on the side", "sour cream and cheese on the side"). Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked whether they want sour cream, guacamole, and cheese on top or on the side for Super Nachos. Expected answers if acoustically matching: "on top", "encima", "adentro", "on the side", "aparte", "al lado", "all on the side", "todo aparte", "yes", "sí", "no", "same", "igual", or naming specific items ("guacamole on the side", "sour cream and cheese on the side"). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => PLACEMENT_OK_RE.test(n),
       }
     case 'condiment_placement':
       return {
         stateLabel: 'condiment_placement',
-        promptHint:
-          'The customer was just asked: "In your dish or on the side?" Valid answers: "inside", "adentro", "en su platillo", "on top", "encima", "on the side", "aparte", "al lado", "both". Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked "In your dish or on the side?". Expected answers if acoustically matching: "inside", "adentro", "en su platillo", "on top", "encima", "on the side", "aparte", "al lado", "both". ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => PLACEMENT_OK_RE.test(n),
       }
     case 'coffee_type':
@@ -188,8 +191,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'coffee_type_and_condiments':
       return {
         stateLabel: exp.kind,
-        promptHint:
-          'The customer was just asked about coffee type (Regular or Café de olla) and how many creamers/sugars they want. Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked about coffee type (Regular or Café de olla) and how many creamers/sugars they want. ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => COFFEE_TYPE_OK_RE.test(n) || /\d|one|two|three|four|five|un[ao]?|dos|tres|cuatro|cinco/.test(n),
       }
     case 'high_qty':
@@ -197,30 +199,26 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'burrito_confirm':
       return {
         stateLabel: exp.kind,
-        promptHint:
-          'The customer was just asked a quick yes/no confirmation question. Valid answers include "yes", "sí", "correct", "no", or a corrected quantity/item. Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked a quick yes/no confirmation question ("yes", "sí", "correct", "no", or a corrected quantity/item). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => CONFIRM_YESNO_OK_RE.test(n) || /\d|one|two|three|four|five|un[ao]?|dos|tres|cuatro|cinco/.test(n),
       }
     case 'dish_for_meat':
     case 'dish':
       return {
         stateLabel: exp.kind,
-        promptHint:
-          'The customer was just asked which dish they want at Tacos Gavilan: tacos, burrito, quesadilla, mulita, sope, torta, plato, Taco Plate, Super Nachos. Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked which dish they want at Tacos Gavilan (tacos, burrito, quesadilla, mulita, sope, torta, plato, Taco Plate, Super Nachos). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => DISH_SWITCH_RE.test(n),
       }
     case 'drink_or_dessert':
       return {
         stateLabel: 'drink_or_dessert',
-        promptHint:
-          'The customer was just asked: "Any drink or dessert?" Valid answers include a drink (Horchata, Jamaica — also spoken with English accent "har-my-ka" or "hibiscus" — Tamarindo, Piña, Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla, e.g. "Sí, un champurrado" — usually 1 or 2 medium/large drinks; do NOT mishear "una horchata grande" + headset beep as "solo 8 te grande" or "8 iced teas"), a dessert (flan, cheesecake), another menu dish ("A la mexicana", "rancheros", tacos, burritos), or declining/closing ("no", "no gracias", "solo la comida", "just the food", "es todo", "nomás eso", "that\'s all"). Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked "Any drink or dessert?". Expected answers if acoustically matching include a drink (Horchata, Jamaica — also spoken with English accent "har-my-ka" or "hibiscus" — Tamarindo, Piña, Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla, e.g. "Sí, un champurrado" — do NOT mishear "una horchata grande" + headset beep as "solo 8 te grande" or "8 iced teas", and NEVER rewrite salsa/condiment words like "green salsa" into "Horchata"), a dessert (flan, cheesecake), another menu dish ("A la mexicana", "rancheros", tacos, burritos), or declining/closing ("no", "no gracias", "solo la comida", "just the food", "es todo", "nomás eso", "that's all"). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => DRINK_OR_DESSERT_OK_RE.test(n),
       }
     case 'close_condiments':
       return {
         stateLabel: 'close_condiments',
-        promptHint:
-          'The customer was just asked: "It already comes with condiments — need anything extra?" Valid short answers are often: "no", "no, thank you", "nope", "nothing else", "that\'s it", "all set", "no, I\'m all set", "order is all set", "es todo", "no, está bien", "está bien", "gracias", "no gracias", "yes", "sí", "beans", "side of beans", "free beans", "frijoles", "limes", "lemons", "more limes", "limones", "salsa verde", "salsa roja", "green salsa", "red salsa", "grilled onions", "cebolla asada", "jalapeños", "pickled jalapeños", "onions and cilantro", "cebolla y cilantro", "sour cream", "guacamole", "cheese". Do NOT confuse "beans" with "pizza" or "peas", do NOT confuse "limes"/"lemons" with "limits"/"lines", and do NOT confuse "no" or "all set" with unrelated nouns like "banana" or "quarters". Return exact spoken words; otherwise [OTHER].',
+        promptHint: `Context: The customer was just asked "It already comes with condiments — need anything extra?". Expected short answers if acoustically matching: "no", "no, thank you", "nope", "nothing else", "that's it", "all set", "no, I'm all set", "order is all set", "es todo", "no, está bien", "está bien", "gracias", "no gracias", "yes", "sí", "beans", "side of beans", "free beans", "frijoles", "limes", "lemons", "more limes", "limones", "salsa verde", "salsa roja", "green salsa", "red salsa", "grilled onions", "cebolla asada", "jalapeños", "pickled jalapeños", "onions and cilantro", "cebolla y cilantro", "sour cream", "guacamole", "cheese" (do NOT confuse "beans" with "pizza" or "peas", "limes"/"lemons" with "limits"/"lines", or "no"/"all set" with "banana" or "quarters"). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => CLOSE_EXTRA_OK_RE.test(n),
       }
     default:
@@ -243,8 +241,11 @@ export function isOutOfContextForActiveState(text: string, exp: ActiveEarExpecta
   if (words.length === 0 || words.length > 4) return false
 
   // Si el cliente nombra cualquier platillo principal o bebida real del menú (salvo confusión corn/pollo en tortilla),
-  // JAMÁS forzarlo a condimento (fix #1166: "el burrito de asada" -> "cebolla asada" en close_condiments).
-  if (exp.kind !== 'tortilla' && DISH_SWITCH_RE.test(norm)) return false
+  // o un token claro de modificador/tamaño/colocación de orden ("regular", "super", "aparte", "on the side", "extra", L887),
+  // JAMÁS forzarlo a una opción de otro estado (fix #1166 + v1.6.40 A5b #208/L887).
+  if (exp.kind !== 'tortilla' && (DISH_SWITCH_RE.test(norm) || CLEAR_CROSS_STATE_ORDER_TOKEN_RE.test(norm))) {
+    return false
+  }
 
   const spec = buildContextualEarSpec(exp)
   if (!spec) return false

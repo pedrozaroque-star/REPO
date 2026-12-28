@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.40` (2026-12-28, Auditoría Acústica Profunda 51 WAVs / 63 Autos — Oído Limpio Wideband & Cero Word-Swap): `A5b` resolución determinista `0 ms` de `pending.kind === 'salsa_color'` para `"Aparte, los dos."` / `"las dos aparte"` / `"both on the side"` / `"los dos"` / `"ambas"` (`Salsa Verde` + `Salsa Roja` aparte sin intercambio forzado a `"verde"`, `#208`) y re-pregunta determinista en `"Aparte."` / `"on the side"` sin color (`"Claro, aparte. ¿La prefiere salsa verde, salsa roja, o las dos?"`, conservando `pending.kind = 'salsa_color'`); compuerta acústica por `dBFS`/`SNR` (`turnOpts.acoustics`) que suprime `repeat_pull_screen` en voces fuertes/cercanas (`speechPeakDbFs >= -16 dBFS` -> repetición normal cortés, `#90`) y dispara `repeat_pull_screen` desde Turno 1 en voces tenues/lejanas (`speechP90DbFs < -35 dBFS` o `snrHp85Db < 14 dB`).
  * - `v1.6.39` (2026-12-27, Auditoría Forense Corte 5:30 PM — 11 WAVs / 16 Autos Reales #6 LA Central): `P0-2` pausa respiratoria `hold:open_filler_breath` con puntuación invertida inicial `¿` (`"¿Me das"`, `"¿Me puedes dar"`, `#585`), retención silenciosa de acuses/disculpas aisladas de Turno 1 con carrito vacío (`"Sí."`, `"Sorry,"`, `"Perdón"`, `"Disculpe"`, `#585`/`#610`, jamás con `pending` activo o líneas en carrito), y desambiguación determinista `0 ms` de cantidad suelta `2..12` con carrito vacío (`"tres"` -> `"Claro, ¿tres de qué platillo le gustaría: tacos, burritos, quesadillas o mulitas?"`, jamás `"ordenar de tres"` que TTS pronuncia `"de postre"`, preservando cantidad para `"super burritos de asada"` -> `3x Super Burrito Asada` `$35.07`); `P1-1` recorte de sufijo `"Hello?"`/`"¿Hola?"` en `pending` (`"Beef. Hello?"` -> `1x Super Burrito Asada` `$11.69` `<10 ms`, `#567`), reemplazo inmediato de familia recién agregada (`2x Super Burrito Asada` -> `"Pues... ¡Mulitas!"` -> `2x Super Mulita Asada` `$11.98`, `#580`) y rescate `"free <platillo>" -> "three <platillo>"` bajo beeps HME de Carril 2 (`#575`) con FAQ `0 ms` para preguntas reales `"Do you have free tacos?"`.
  * - `v1.6.38` (2026-12-27, Auditoría Forense 66 WAVs / 75 Autos Reales — Cero Regresión): `P0-3` guardia determinista `salsa_color` (`#85` re-pregunta verde/roja en `"extra"`/`"salsa"` y bloquea `Salsa Roja` inventada); `P1-1` aclaración envases separados `[1/1]` vs dos cuentas cuando dicen `"separate orders"`/`"por separado"` tras 1 línea `qty >= 2` (`#96`); `P1-2` prioridad `huevos modifiers`/`tortilla` antes de `meat` (excluyendo `half meat`) + preservación `Plato Asada [Half Pollo]` en `buildSafeReplyFromToolError` (`#166`); `P1-3` `guard:blocked_phantom_dedup` benigno al cerrar con ítem ya en carrito + cola `queuedFoodItem` / rescate multi-ítem en `drink_size` (`#1509`) + fast-path `0 ms` y filtro de stopwords en `register_driver_pickup` (`#1526`, `#1527`); `P1-4` FAQ `0 ms` de ingredientes para *Breakfast Burritos* (`#2`) y *Huevos a la Mexicana* (`#96`), re-saludo cálido en `"¿Cómo?"` con carrito vacío + `"¿Es un robot?"` (`#1450`), `"una quesadilla regular"` -> `Quesadilla Queso` sin heredar carne (`#213`), cantidad en `dish_for_meat` (`#156`), `"Poco arroz"` limpiando `[No Rice]` (`#243`) y filtro de `No <Ingredient>` no pedidos en `update_item` (`#282`); `P1-5` bloqueo de fast-close ante auto-corrección/artículo abierto (`"No, uh, a"`, `#1474`) o rechazo de platillo (`"No, not a..."`, `#9`).
  * - `v1.6.34` (2026-12-26, Turbo Agilidad & Voz Instantánea): compacta y memoiza `staticSystemPrompt` (recorta `learnedRules` de `26.5 KB` a `<= 13 KB` ahorrando `~3,400` tokens/turno y eliminando picos de `5 s` sin perder reglas prioritarias); agrega fast-path `0 ms` para saludos genéricos de delivery pickup (`"Hi, here to pick up an order."` / `"Vengo a recoger una orden."` -> clip RAM `ask_driver_platform_en/es`), en coordinación con caché WSOLA `WeakMap` (`< 3 ms`), `ram_stitch` 2-partes en `voice-synth.ts` y endpointing/rescate más ágiles en `transcriber.ts`.
@@ -125,6 +126,7 @@ import {
   ISOLATED_BORRADO_RE,
   matchUnavailableNonMenuFast,
   MEAT_ONLY_BURRITO_CUE_RE,
+  MODIFIER_IN_REPLY_RE,
   MULTI_BULK_RE,
   NOISE_SERMON_REPLY_RE,
   normalizeAsrOrderPhrases,
@@ -503,6 +505,7 @@ export class KoreOrderBrain {
   private queuedDrink: { rawName: string; quantity: number } | null = null
   private queuedFoodItem: { rawDishName: string; quantity: number; meat?: string; tier?: 'regular' | 'super' } | null = null
   private awaitingSeparateContainersChoice = false
+  private currentTurnAcoustics: { speechPeakDbFs: number; speechP90DbFs: number; snrHp85Db: number } | null = null
   private sessionNachosPlacement: SessionNachosPlacement | null = null
   private consecutiveNonLockedLangTurns = 0
 
@@ -673,6 +676,7 @@ export class KoreOrderBrain {
     this.queuedDrink = null
     this.queuedFoodItem = null
     this.awaitingSeparateContainersChoice = false
+    this.currentTurnAcoustics = null
     this.sessionNachosPlacement = null
     this.consecutiveNonLockedLangTurns = 0
     if (Date.now() - this.lastKnowledgeRefreshMs >= KNOWLEDGE_REFRESH_TTL_MS) {
@@ -1539,9 +1543,13 @@ export class KoreOrderBrain {
 
   public async processCustomerTurn(
     rawCustomerText: string,
-    transcriberLangHint?: KoreLang | null
+    transcriberLangHint?: KoreLang | null,
+    turnOpts?: {
+      acoustics?: { speechPeakDbFs: number; speechP90DbFs: number; snrHp85Db: number } | null
+    }
   ): Promise<BrainTurnResult> {
     const t0 = Date.now()
+    this.currentTurnAcoustics = turnOpts?.acoustics ?? null
     const normalizedInput = normalizeAsrOrderPhrases(rawCustomerText)
     // Fix Orden #1099 + #1180: tras "¿de qué carne?", "de asada" puede llegar como "ensalada" o "viajada" por ASR -> rescatar solo en pending='meat'.
     let customerText =
@@ -3665,6 +3673,123 @@ export class KoreOrderBrain {
         const reaskDrink = formatDrinkSizeQuestion(activeDrinkPending.rawDishName, activeDrinkPending.quantity || 1, this.lang)
         return this.finishTurn(reaskDrink, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
+      // v1.6.40 (A5b, #208): Resolución determinista 0 ms de "Aparte, los dos" / "las dos aparte" / "both on the side" / "ambas"
+      // y re-pregunta determinista sin adivinar color ante "Aparte." / "On the side." suelto!
+      if (
+        this.pending.kind === 'salsa_color' &&
+        !EXTRA_ITEM_IN_REPLY_RE.test(pendingCustomerText) &&
+        !CUSTOMER_QUESTION_RE.test(pendingCustomerText)
+      ) {
+        const salsaPendingSnap = this.pending
+        const normNoSalsaClause = pendingNorm
+          .replace(/\b(?:sin|no|without|ningun[oa]|none|neither|no\s+quiero)\s+(?:la\s+|any\s+)?salsas?\b/gi, ' ')
+          .replace(/\b(?:con|with)?\s*(?:salsas?\s+)?(?:verdes?|roj[oa]s?|green|red)(?:\s+salsas?|\s+sauces?)?\b/gi, ' ')
+          .replace(/\b(?:de\s+)?(?:las\s+dos|los\s+dos|ambas|ambos|both|mitad\s+y\s+mitad)\b/gi, ' ')
+          .replace(
+            /\b(?:salsas?|sauces?|extra|aparte|on\s+the\s+side|on\s+side|al\s+lado|a\s+un\s+lado|por\s+separado|separad[oa]s?|adentro|dentro|inside|por\s+favor|please|gracias|thanks|thank\s+you|si|s[ií]|yes|yeah|claro|sure|ok|okay|un\s+poco|poquit[ao]s?|mas|m[aá]s|more|y|and|o|or)\b/gi,
+            ' '
+          )
+          .trim()
+        const salsaHasExtraNonSalsaMod =
+          MODIFIER_IN_REPLY_RE.test(normNoSalsaClause) ||
+          /\b(?:pero|but|queso|cheese|crema|guac\w*|aguacate|cebolla|cilantro|frijol\w*|arroz|tomate|lechuga|mayo|doble|double)\b/i.test(
+            normNoSalsaClause
+          )
+        if (!salsaHasExtraNonSalsaMod) {
+          const mentionsSideNow =
+            /\b(?:aparte|on\s+the\s+side|on\s+side|al\s+lado|a\s+un\s+lado|por\s+separado|separad[oa]s?)\b/i.test(pendingNorm)
+          const rememberedSide = /\b(?:on\s+the\s+side|aparte)\b/i.test(String(salsaPendingSnap.notes || ''))
+          const wantsOnTheSide = mentionsSideNow || rememberedSide
+          const wantsNone =
+            /\b(?:sin\s+salsas?|no\s+salsas?|ningun[oa]|neither|none|nada|nothing|no\s+quiero\s+salsas?)\b/i.test(pendingNorm)
+          const wantsGreen = !wantsNone && /\b(?:verdes?|green)\b/i.test(pendingNorm)
+          const wantsRed = !wantsNone && /\b(?:roj[oa]s?|red)\b/i.test(pendingNorm)
+          const wantsBoth =
+            !wantsNone &&
+            (/\b(?:las\s+dos|los\s+dos|de\s+las\s+dos|de\s+los\s+dos|ambas|ambos|both|mitad\s+y\s+mitad)\b/i.test(pendingNorm) ||
+              (wantsGreen && wantsRed))
+          if (mentionsSideNow && !wantsNone && !wantsGreen && !wantsRed && !wantsBoth) {
+            this.pending = { ...salsaPendingSnap, notes: 'On the side', askedAtMs: Date.now() }
+            toolsExecuted.push('clarify:salsa_color_on_side_reask')
+            const reaskOnSide =
+              this.lang === 'en'
+                ? 'Sure, on the side. Would you like green salsa, red salsa, or both?'
+                : 'Claro, aparte. ¿La prefiere salsa verde, salsa roja, o las dos?'
+            return this.finishTurn(reaskOnSide, toolsExecuted, false, undefined, true, t0, customerAskedOunces, pendingAskedTotal)
+          }
+          if (wantsBoth || (wantsOnTheSide && (wantsGreen || wantsRed))) {
+            const modSpecs = wantsBoth
+              ? wantsOnTheSide
+                ? ['Salsa Verde aparte', 'Salsa Roja aparte']
+                : ['Salsa Verde', 'Salsa Roja']
+              : wantsGreen
+                ? ['Salsa Verde aparte']
+                : ['Salsa Roja aparte']
+            const canonicalTurnText = wantsBoth
+              ? `${pendingCustomerText} salsa verde y salsa roja${wantsOnTheSide ? ' aparte' : ''}`
+              : `${pendingCustomerText} ${wantsGreen ? 'salsa verde' : 'salsa roja'} aparte`
+            const linesNeedingSalsa = this.order.lines.filter((l) => l.needsSalsaChoice)
+            const fallbackLine =
+              (salsaPendingSnap.lineId ? this.order.lines.find((l) => l.lineId === salsaPendingSnap.lineId) : undefined) ||
+              [...this.order.lines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name))
+            const isExplicitStandaloneExtra =
+              linesNeedingSalsa.length === 0 &&
+              !salsaPendingSnap.lineId &&
+              /^salsa(?:\s+extra)?$/i.test(String(salsaPendingSnap.rawDishName || '').trim()) &&
+              wantsOnTheSide
+            const targetLines = isExplicitStandaloneExtra ? [] : linesNeedingSalsa.length > 0 ? linesNeedingSalsa : fallbackLine ? [fallbackLine] : []
+            let resolvedCount = 0
+            for (const tLine of targetLines) {
+              const out = applyKoreTool(this.order, this.menu, 'update_item', { line_id: tLine.lineId, add_modifiers: modSpecs }, this.buildToolOpts(canonicalTurnText))
+              if (out.result.ok) {
+                this.order = out.state
+                resolvedCount++
+                toolsExecuted.push(`update_item(${tLine.lineId}:${modSpecs.join('+')})`)
+              }
+            }
+            if (resolvedCount === 0) {
+              const courtesySkus = wantsBoth ? ['Salsa Verde (Cortesía)', 'Salsa Roja (Cortesía)'] : wantsGreen ? ['Salsa Verde (Cortesía)'] : ['Salsa Roja (Cortesía)']
+              const qty = Math.max(1, salsaPendingSnap.quantity || 1)
+              let staged = this.order
+              let addedAll = true
+              for (const cSku of courtesySkus) {
+                const addOut = applyKoreTool(staged, this.menu, 'add_item', { item_name: cSku, quantity: qty, notes: 'EXTRA' }, this.buildToolOpts(canonicalTurnText))
+                if (!addOut.result.ok) { addedAll = false; break }
+                staged = addOut.state
+              }
+              if (addedAll) {
+                this.order = staged
+                resolvedCount = courtesySkus.length
+                toolsExecuted.push(`extra:added_salsa(${courtesySkus.join('+')})`)
+              }
+            }
+            if (resolvedCount > 0) {
+              const shouldAutoConfirm = Boolean(salsaPendingSnap.confirmAfterResolve)
+              this.pending = null
+              if (shouldAutoConfirm && this.order.lines.every((l) => !l.needsSalsaChoice)) {
+                if (this.canAdvanceSubOrder()) {
+                  const adv = this.advanceSubOrderAndReply(pendingAskedTotal, toolsExecuted)
+                  return this.finishTurn(adv.reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, pendingAskedTotal)
+                }
+                const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, this.buildToolOpts(canonicalTurnText))
+                this.order = conf.state
+                const cRes = conf.result as Record<string, unknown>
+                toolsExecuted.push(`confirm_order:${cRes.ok === true ? 'ok' : String(cRes.error_code || 'err')}`)
+                if (cRes.ok === true && this.order.status === 'confirmed') {
+                  return this.finishTurn(this.buildConsolidatedConfirmScript(pendingAskedTotal), toolsExecuted, true, 'order_confirmed', true, t0, customerAskedOunces, pendingAskedTotal)
+                }
+              }
+              const ack = this.nextAck(this.lang)
+              const salsaLabel = wantsBoth
+                ? this.lang === 'en' ? (wantsOnTheSide ? 'green and red salsa on the side' : 'green and red salsa') : (wantsOnTheSide ? 'salsa verde y salsa roja aparte' : 'salsa verde y salsa roja')
+                : wantsGreen
+                  ? (this.lang === 'en' ? 'green salsa on the side' : 'salsa verde aparte')
+                  : (this.lang === 'en' ? 'red salsa on the side' : 'salsa roja aparte')
+              return this.finishTurn(`${ack}, ${salsaLabel}. ${this.nextTailPrompt()}`, toolsExecuted, false, undefined, true, t0, customerAskedOunces, pendingAskedTotal)
+            }
+          }
+        }
+      }
       const resolvedFast = this.tryResolvePendingFast(pendingCustomerText, pendingNorm, toolsExecuted, pendingAskedTotal)
       if (resolvedFast) {
         return this.finishTurn(
@@ -4217,7 +4342,7 @@ export class KoreOrderBrain {
         .replace(/\bonions?\s+and\s+cilantro\b/g, 'onions__cilantro')
         .replace(/\bsalsa\s+verde\s+y\s+roja\b/g, 'ambas__salsas')
         .replace(/\bgreen\s+and\s+red\s+salsas?\b/g, 'ambas__salsas')
-        .replace(/\b(?:las|de\s+las)\s+dos\b/g, 'ambas__salsas')
+        .replace(/\b(?:las|los|de\s+las|de\s+los)\s+dos\b/g, 'ambas__salsas')
         .split(/\s*(?:,|\by\b|\band\b|&)\s*/i)
         .map((part) => part.replace(/[^a-z0-9_\s]/g, ' ').replace(/\s+/g, ' ').trim())
         .filter((part) => Boolean(part) && !/^(?:no|si|yes|por\s+favor|please|thanks|gracias|nomas)$/.test(part))
@@ -5750,7 +5875,7 @@ export class KoreOrderBrain {
     const priorMeatPending = this.pending?.kind === 'meat' ? { ...this.pending } : null
     const priorSalsaPending = this.pending?.kind === 'salsa_color' ? { ...this.pending } : null
     const turnHasExplicitSalsaColorOrNeg =
-      /\b(?:verde|green|roj[oa]|red|ambas|both|las\s+dos|los\s+dos|sin\s+salsa|no\s+salsa|ninguna|neither|none)\b/i.test(
+      /\b(?:verde|green|roj[oa]|red|ambas|ambos|both|las\s+dos|los\s+dos|sin\s+salsa|no\s+salsa|ningun[oa]|neither|none|nada)\b/i.test(
         normTurnForGuards
       )
     let fulfilledPriorMeatInTurn = false
@@ -7760,6 +7885,18 @@ export class KoreOrderBrain {
     const normTurnWords = normalizeKoreText(customerText).split(/\s+/).filter(Boolean)
     const isStraySingleWordNoise =
       normTurnWords.length === 1 && /^(?:dog|cat|car|as|in|on|at|to|it|is|be|do|go|uh|um)$/i.test(normTurnWords[0])
+    const acForNoise = this.currentTurnAcoustics
+    const isTurn1FaintOrLowSnrNoAction =
+      this.order.lines.length === 0 &&
+      flatActions.length === 0 &&
+      !BENIGN_NON_CONFUSION_TURN_RE.test(customerText) &&
+      Boolean(
+        acForNoise &&
+          Number.isFinite(acForNoise.speechPeakDbFs) &&
+          acForNoise.speechPeakDbFs < -16 &&
+          ((Number.isFinite(acForNoise.speechP90DbFs) && acForNoise.speechP90DbFs < -35) ||
+            (Number.isFinite(acForNoise.snrHp85Db) && acForNoise.snrHp85Db < 14))
+      )
     // Cero sermones de 10 s por ruido ASR (`7:25:55` "8 pulgadas" y `14:09` "dog" -> "hot dog"), SIN aplastar productos reales no-menú (Elote/Fajita/Tripa)!
     if (
       !hadSuccessfulMutation &&
@@ -7769,10 +7906,11 @@ export class KoreOrderBrain {
       !RECAP_TURN_INTRO_RE.test(customerText) &&
       (isStraySingleWordNoise ||
         (!/\b(?:no\s+manejamos|no\s+vendemos|no\s+tenemos|don'?t\s+(?:carry|serve|have|sell))\b/i.test(reply) &&
-          ((flatActions.length === 0 &&
-            (reply.length > 95 ||
-              NOISE_SERMON_REPLY_RE.test(reply) ||
-              /\b(?:no\s+le\s+entend[ií]|no\s+le\s+escuch[eé]|didn'?t\s+(?:catch|hear|understand))\b/i.test(reply))) ||
+          (isTurn1FaintOrLowSnrNoAction ||
+            (flatActions.length === 0 &&
+              (reply.length > 95 ||
+                NOISE_SERMON_REPLY_RE.test(reply) ||
+                /\b(?:no\s+le\s+entend[ií]|no\s+le\s+escuch[eé]|didn'?t\s+(?:catch|hear|understand))\b/i.test(reply))) ||
             (hadToolFailure && /\b(?:pulgadas?|inches?|cent[ií]metros?)\b/i.test(customerText)))))
     ) {
       this.hadConfusionOrRepeatInSession = true
@@ -7798,7 +7936,7 @@ export class KoreOrderBrain {
     const replySignalsConfusion =
       reply === REPEAT_NOISE_REPLY_ES ||
       reply === REPEAT_NOISE_REPLY_EN ||
-      /\b(?:no\s+le\s+escuch|no\s+logro\s+escucharle|acercarse.*pantalla|no\s+entend|me\s+lo\s+repite|didn'?t\s+(?:catch|understand)|trouble\s+hearing\s+you|closer\s+to\s+the\s+screen|could\s+you\s+repeat|sorry.*missed)\b/i.test(reply)
+      /\b(?:no\s+le\s+escuch|no\s+logro\s+escucharle|acercarse.*pantalla|no\s+entend|me\s+(?:lo\s+)?repite|didn'?t\s+(?:catch|understand)|trouble\s+hearing\s+you|closer\s+to\s+the\s+screen|could\s+you\s+repeat|sorry.*missed)\b/i.test(reply)
     const isUnrecoveredConfusion =
       !isBenignOrShortNoise &&
       ((!hadSuccessfulMutation && hadToolFailure && !this.pending && !guardOverrideReply) ||
@@ -8126,6 +8264,28 @@ export class KoreOrderBrain {
         )
         toolsExecuted.push('guard:named_pending_tier_dish')
       }
+    }
+
+    // v1.6.40 (#90 Auto #15 -9.34 dBFS): Regla A — si el cliente YA habla fuerte y cerca del micrófono (speechPeakDbFs >= -16),
+    // JAMÁS pedirle que se acerque más a la pantalla; degradar a repetición normal cortés.
+    const acFinish = this.currentTurnAcoustics
+    if (
+      acFinish &&
+      Number.isFinite(acFinish.speechPeakDbFs) &&
+      acFinish.speechPeakDbFs >= -16 &&
+      !handoff?.shouldHandoffToCashier &&
+      (clipKey === 'repeat_pull_screen_es' ||
+        clipKey === 'repeat_pull_screen_en' ||
+        rawReply === REPEAT_NOISE_REPLY_ES ||
+        rawReply === REPEAT_NOISE_REPLY_EN ||
+        /acercarse\s+un\s+poco\s+m[aá]s\s+a\s+la\s+pantalla|pull\s+a\s+little\s+closer\s+to\s+the\s+screen/i.test(rawReply))
+    ) {
+      rawReply =
+        this.lang === 'en'
+          ? 'Sorry, could you repeat that item please?'
+          : 'Disculpe, ¿me repite su platillo por favor?'
+      clipKey = undefined
+      toolsExecuted.push('acoustics:suppressed_pull_closer_loud_voice')
     }
 
     const cleanReply = sanitizeKoreSpokenReply(rawReply, this.lang, {

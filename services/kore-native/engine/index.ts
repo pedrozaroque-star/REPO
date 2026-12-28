@@ -29,6 +29,11 @@
  *
  * @dataFlow
  * - Arranque: `node --env-file=.env --dns-result-order=ipv4first kore-native.bundle.cjs [--shadow-only | --live | --replay path.wav]`
+ *
+ * @notes
+ * - `v1.6.40`: `shouldAskCustomerToPullCloserToScreen` con fundamento acústico real (`dBFS` / `SNR` post-HPF `85 Hz`):
+ *   suprime `repeat_pull_screen_es/en` cuando `speechPeakDbFs >= -16 dBFS` (`#90` `-9.34 dBFS`, degradando a repetición normal cortés)
+ *   y dispara `repeat_pull_screen_es/en` desde Turno 1 (`cartLineCount === 0`) cuando `speechP90DbFs < -35 dBFS` o `snrHp85Db < 14 dB`.
  */
 
 import './env'
@@ -100,6 +105,41 @@ export function resolveClosingUnheardPrompt(lang: 'es' | 'en'): { text: string; 
   return lang === 'en'
     ? { text: 'Will that complete your order?', clipKey: 'ask_complete_today_en' }
     : { text: '¿Sería todo por hoy?', clipKey: 'ask_complete_today_es' }
+}
+
+export interface PullCloserAcousticsInput {
+  speechPeakDbFs: number
+  speechP90DbFs: number
+  snrHp85Db: number
+}
+
+/**
+ * v1.6.40: Compuerta acústica determinista por `dBFS` y `SNR` (post-HPF `85 Hz`) para `repeat_pull_screen_es/en`:
+ * - Regla A: si el cliente YA habla fuerte y cerca del micrófono (`speechPeakDbFs >= -16` dBFS, ej. `#90` `-9.34 dBFS`),
+ *   JAMÁS pedirle que se acerque más a la pantalla (`false` -> degradar a repetición normal cortés).
+ * - Regla B: en Turno 1 (`cartLineCount === 0`) con `hadNoActionOrUnheard === true` y voz lejana/tenue
+ *   (`speechP90DbFs < -35` dBFS o `snrHp85Db < 14` dB, con `speechPeakDbFs < -16`), disparar `repeat_pull_screen` de inmediato (`true`).
+ * - Sin telemetría acústica (`acoustics == null` en pruebas offline de texto como `v1636`), preserva el comportamiento heredado.
+ */
+export function shouldAskCustomerToPullCloserToScreen(params: {
+  turnIndex: number
+  cartLineCount: number
+  acoustics?: { speechPeakDbFs: number; speechP90DbFs: number; snrHp85Db: number } | null
+  hadNoActionOrUnheard: boolean
+}): boolean {
+  if (!params.hadNoActionOrUnheard) return false
+  const ac = params.acoustics
+  if (ac && Number.isFinite(ac.speechPeakDbFs) && ac.speechPeakDbFs >= -16) {
+    return false
+  }
+  if (ac && Number.isFinite(ac.speechP90DbFs) && Number.isFinite(ac.snrHp85Db)) {
+    const isFaintOrLowSnr = ac.speechP90DbFs < -35 || ac.snrHp85Db < 14
+    if (params.cartLineCount === 0 || params.turnIndex <= 1) {
+      return isFaintOrLowSnr
+    }
+    return isFaintOrLowSnr || ac.speechPeakDbFs < -22
+  }
+  return true
 }
 
 export const KORE_SELF_ECHO_PREFIX_WINDOW_MS = 5_000
@@ -1134,22 +1174,41 @@ export class KoreLaneRunner {
           this.consecutiveUnheardCount += 1
           // v1.4.3: dar 2 oportunidades reales de repetir antes de pasar a compañera (evita falsos handoffs por ruido)
           const isHandoff = this.consecutiveUnheardCount >= 3
+          const unheardAcoustics =
+            (ev as { acoustics?: PullCloserAcousticsInput | null }).acoustics ??
+            (this.transcriber as { getLastTurnAcoustics?: () => PullCloserAcousticsInput | null }).getLastTurnAcoustics?.() ??
+            null
+          const customerTurnsSoFar = this.brain.history.filter((h) => h.role === 'customer').length
+          const askPullCloser =
+            !isHandoff &&
+            shouldAskCustomerToPullCloserToScreen({
+              turnIndex: customerTurnsSoFar + 1,
+              cartLineCount: this.brain.order.lines.length,
+              acoustics: unheardAcoustics,
+              hadNoActionOrUnheard: true,
+            })
           const clipKey = isHandoff
             ? lang === 'en'
               ? 'handoff_en'
               : 'handoff_es'
-            : lang === 'en'
-              ? 'repeat_pull_screen_en'
-              : 'repeat_pull_screen_es'
+            : askPullCloser
+              ? lang === 'en'
+                ? 'repeat_pull_screen_en'
+                : 'repeat_pull_screen_es'
+              : undefined
           const replyText = isHandoff
             ? lang === 'en'
               ? 'One quick second, a team member will be right with you.'
               : 'Permítame un segundito, enseguida le atiende mi compañera.'
-            : lang === 'en'
-              ? PULL_CLOSER_SCREEN_EN
-              : PULL_CLOSER_SCREEN_ES
+            : askPullCloser
+              ? lang === 'en'
+                ? PULL_CLOSER_SCREEN_EN
+                : PULL_CLOSER_SCREEN_ES
+              : lang === 'en'
+                ? 'Sorry, could you repeat that item please?'
+                : 'Disculpe, ¿me repite su platillo por favor?'
           log(
-            `[Lane ${this.lane}] SPEECH_UNHEARD (${durationMs}ms, count=${this.consecutiveUnheardCount}) -> ${isHandoff ? 'AUTO-HANDOFF' : 'REPEAT'} (${clipKey})`
+            `[Lane ${this.lane}] SPEECH_UNHEARD (${durationMs}ms, count=${this.consecutiveUnheardCount}, peakDb=${unheardAcoustics ? unheardAcoustics.speechPeakDbFs.toFixed(1) : 'n/a'}) -> ${isHandoff ? 'AUTO-HANDOFF' : askPullCloser ? 'REPEAT_PULL_CLOSER' : 'REPEAT_LOUD_OK'} (${clipKey || 'tts'})`
           )
           const uttId = this.nextUtteranceId(isHandoff ? 'unheard-handoff' : 'unheard-repeat')
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(replyText))
@@ -2234,13 +2293,43 @@ export class KoreLaneRunner {
               })
           }, MICRO_ACK_DELAY_MS)
         : null
+    const turnAcoustics =
+      (this.transcriber as { getLastTurnAcoustics?: () => PullCloserAcousticsInput | null }).getLastTurnAcoustics?.() ??
+      null
+    const cartLineCountBeforeTurn = this.brain.order.lines.length
+    const customerTurnIndex = this.brain.history.filter((h) => h.role === 'customer').length + 1
     let res: Awaited<ReturnType<KoreOrderBrain['processCustomerTurn']>>
     try {
-      res = await this.brain.processCustomerTurn(effectiveCustomerText, langHint)
+      res = await this.brain.processCustomerTurn(effectiveCustomerText, langHint, { acoustics: turnAcoustics })
     } finally {
       if (microAckTimer) clearTimeout(microAckTimer)
     }
     if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
+
+    // v1.6.40: Defensa acústica adicional en index.ts — jamás pedir "acercarse a la pantalla" si el cliente ya habla fuerte (speechPeakDbFs >= -16)
+    if (
+      res.replyText &&
+      !res.shouldHandoffToCashier &&
+      (res.clipKey === 'repeat_pull_screen_es' ||
+        res.clipKey === 'repeat_pull_screen_en' ||
+        res.replyText === PULL_CLOSER_SCREEN_ES ||
+        res.replyText === PULL_CLOSER_SCREEN_EN) &&
+      !shouldAskCustomerToPullCloserToScreen({
+        turnIndex: customerTurnIndex,
+        cartLineCount: cartLineCountBeforeTurn,
+        acoustics: turnAcoustics,
+        hadNoActionOrUnheard: true,
+      })
+    ) {
+      res = {
+        ...res,
+        replyText:
+          res.lang === 'en'
+            ? 'Sorry, could you repeat that item please?'
+            : 'Disculpe, ¿me repite su platillo por favor?',
+        clipKey: undefined,
+      }
+    }
 
     // Fix Orden #883 (v1.5.5): si el cerebro ignoró en silencio una muletilla pura ("Oh", "Ah", "Eh", "Mmm"),
     // NO hablar, NO mutear el micrófono y NO pisar el último prompt de Kora.

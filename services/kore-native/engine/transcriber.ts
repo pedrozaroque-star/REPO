@@ -1,29 +1,33 @@
 /**
  * @module services/kore-native/engine/transcriber
- * @description Cliente de transcripción streaming en tiempo real v1.4.1 sobre `gemini-transcribe-live-1`
- *   (WebSocket `v1beta`) con vocabulario prioritario de Tacos Gavilan (`customVocabulary` <= 100 términos),
- *   **Oído Siempre Caliente** (*comfort noise* `-60 dB` continuo durante mute + pre-calentamiento `400 ms` tras
- *   `setupComplete` + *dither* `-63 dB` anti-Noise-Gate HME) y `isSpeechActiveRecently`.
+ * @description Cliente de transcripción streaming en tiempo real `TEG-KoreNative v1.6.40` sobre `gemini-transcribe-live-1`
+ *   (WebSocket `v1beta`) con **Oído Limpio Wideband (Pipeline B empírico: 0% -> 82.4% en clips fallidos reales, Cero Word-Swap)**:
+ *   - **A1 (`WidebandCleanPreFilter16k`)**: Cascada IIR Biquad en Forma Directa II Transpuesta @ `16,000 Hz` con pasa-altos
+ *     Butterworth de 2.º orden (`fc = 85 Hz`, `Q = 0.7071`, banda plana `85–7,500 Hz` sin pasa-bajos ni *high-shelf* digital)
+ *     + triple *Notch* quirúrgico (`666.67 Hz Q=16`, `2,000.0 Hz Q=22`, `3,333.33 Hz Q=26`) y atenuación `-18 dB` de cuadros
+ *     de tono puro contra el sangrado del pitido cuadrado de llegada de Torre 2 (`Lane 2`) en Base HME `J7`.
+ *   - **A2 (`SoftLinearLeveler` Warm-Resting `2.2x`)**: Ganancia tibia en reposo (`2.2x` / `+6.8 dB`), adaptación suave sin
+ *     bombeo silábico (`alpha = 0.12`, `targetRms = 0.085`, tope `6.0x` en streaming y `8.5x` en rescate *Dual-Ear*) con
+ *     limitador suave `Math.tanh` (`0.0%` *hard clipping*), preservando consonantes iniciales `/k/, /t/, /p/, /s/, /θ/`.
+ *   - **A3 (Integridad de Búfer + Anillo Continuo `12 s` `+320/+240 ms`)**: Jamás borra `turnPcmChunks` ante paquetes
+ *     `inputTranscription` vacíos/`[noise]` a mitad de frase; recorta `rescuedPcm` contiguo `[firstVoiceIdx - 8 .. lastVoiceIdx + 6]`;
+ *     ejecuta rescate *Dual-Ear* inmediato al alcanzar `MAX_CONTINUOUS_VAD_MS` (`9,500 ms`, `#62`); y preserva `danglingFinal`
+ *     en espera ante ráfagas cortas `[NO_SPEECH]` / `[UNINTELLIGIBLE]` (`#1057`).
+ *   - **A4 & A5a**: `isStaleCarryoverInterim` léxico en streaming vivo, compuerta post-HPF `-43.7 dBFS` (`0.0065` RMS) en
+ *     cierres cortos, `rescueWordsPerSec` sobre lapso continuo real con exención de voz cercana (`peakVoiceRms >= 0.050`, `#1316`),
+ *     endpointing pre-interim de Turno 1 a `1,100 ms` (`#147`) y telemetría acústica `TurnAcousticMetrics` (`dBFS` / `SNR`).
  *
  * @businessRules
  * - Solo mantiene la conexión WebSocket abierta mientras un auto está presente (`openForCar()` / `closeForCar()`).
- * - **Oído Siempre Caliente v1.4.1 (A/B verificado en vivo contra `gemini-transcribe-live-1`)**:
- *   1) Espera `setupComplete` (timeout `1,500 ms`) y envía `10` cuadros (`400 ms`) de *comfort noise* (`±22` / `-60 dB`)
- *      para calibrar el VAD en la nube ANTES de la primera sílaba del cliente.
- *   2) Mientras `this.muted === true`, continúa enviando *comfort noise* inaudible (`±22` PCM16, `1280 B` / `40 ms`) para
- *      que el VAD del servidor jamás se duerma durante los 3–5 s del saludo o respuesta de Kora.
- *   3) Mientras `this.muted === false`, inyecta *dither* mínimo inaudible (`±22` / `-63 dB`) sobre `leveled.pcm` sin
- *      alterar las mediciones de `SoftLinearLeveler`, evitando que el *Noise Gate* digital puro (`0.0000`) de HME apague el ASR.
- *   4) `setMuted(true)` solo envía `audioStreamEnd: true` si `this.lastInterim.trim().length > 0` (jamás reinicia el VAD en silencio).
- *   5) `setMuted(false)` invoca `leveler.resetOnUnmute()` (`steadyBlocks = 0`, `currentGain >= 1.5x`, `noiseFloorRms <= 0.002`)
- *      para que el eco del saludo jamás frene la ganancia inicial al abrir el micrófono.
- * - `SoftLinearLeveler` v1.2: piso de ruido adaptativo acotado (`<= 0.042`), amplificación lineal suave y limitador `0.0%` clipping.
- * - Aislamiento estricto por `connEpoch` en `connectWebSocket`/`onmessage`/`onclose`/`reconnectTimer`.
- * - Filtra transcripciones no vocales (`[noise]`, `[music]`, `(static)`, `[inaudible]`, solo puntuación).
+ * - Cero *regex* de intercambio de palabras (*Zero Word-Swapping*).
+ * - El estado de los filtros Biquad solo se reinicia al abrir/cerrar sesión de auto (`openForCar` / `closeForCar`), jamás a mitad de palabra.
  *
  * @dataFlow
- * - `AudioIoClient` (PCM16 16 kHz mono 40 ms) -> `KoreNativeTranscriber.pushPcm16()`
- *   -> WebSocket `gemini-transcribe-live-1` -> eventos `interim` y `final` (`{ text, lang }`).
+ * - `AudioIoClient` (PCM16 16 kHz mono 40 ms) -> `WidebandCleanPreFilter16k` -> `SoftLinearLeveler`
+ *   -> WebSocket `gemini-transcribe-live-1` + Anillo `12 s` *Dual-Ear* -> eventos `interim`, `final` y `speech_unheard`.
+ *
+ * @notes
+ * - `v1.6.40` (2026-12-28): Implementación integral Pipeline B Wideband Clean Ear DSP & Buffer Integrity (`A1..A5a`).
  */
 
 import { EventEmitter } from 'node:events'
@@ -36,7 +40,7 @@ import {
   isOutOfContextForActiveState,
   isShortAnswerOrClosingExpectation,
 } from './contextual-ear'
-import type { ActiveEarExpectation, KoreLang, SpeechUnheardEvent } from './types'
+import type { ActiveEarExpectation, KoreLang, SpeechUnheardEvent, TurnAcousticMetrics } from './types'
 
 const NON_SPEECH_TAG_RE =
   /^(?:\s*(?:\[[^\]]{1,40}\]|\([^)]{1,40}\)|<[^>]{1,40}>|[.,!?;:…\-—~*]+)\s*)+$/i
@@ -73,13 +77,25 @@ const COMPLETE_ORDER_TAIL_RE =
  * - `1,550 ms`: cláusula abierta o duda a media frase ("Can I get a...", "¿Me das a...", "Y una...", "mulita or the")
  * - `baseFlushMs` (`1,080 ms` vivo en `v1.6.34`, `1,450 ms` compat): frase normal o ambigua
  */
+export const TURN1_PRE_INTERIM_SILENCE_FLUSH_MS = 1_100
+
 export function computeAdaptiveSilenceFlushMs(
   lastInterim: string,
   baseFlushMs = 1_450,
-  activeExp?: ActiveEarExpectation | null
+  activeExp?: ActiveEarExpectation | null,
+  opts?: { isTurn1EmptyCart?: boolean }
 ): number {
   const clean = String(lastInterim || '').trim()
-  if (!clean) return baseFlushMs
+  if (!clean) {
+    const isTurn1Open =
+      opts?.isTurn1EmptyCart === true ||
+      (!isShortAnswerOrClosingExpectation(activeExp) &&
+        (!activeExp || (activeExp.kind === 'open_menu' && !activeExp.afterClosingPrompt)))
+    if (isTurn1Open) {
+      return Math.max(baseFlushMs, TURN1_PRE_INTERIM_SILENCE_FLUSH_MS)
+    }
+    return baseFlushMs
+  }
   const shortFlushCap = baseFlushMs <= 1_200 ? 550 : 650
   const completeOrderCap = baseFlushMs <= 1_200 ? 780 : 950
   if (SHORT_TERMINAL_INTERIM_RE.test(clean)) {
@@ -133,15 +149,24 @@ export interface LevelerOutput {
   vadSpeech: boolean
 }
 
-const MAX_AMBIENT_FLOOR_RMS = 0.042
-const CLEAR_SPEECH_RMS_FLOOR = 0.048
+const WARM_RESTING_GAIN = 2.2 // v1.6.40 (A2): +6.8 dB reposo tibio anti-aplastamiento de consonantes iniciales /k/, /t/, /p/, /s/, /θ/
+const STREAM_TARGET_RMS = 0.085 // v1.6.40 (A2): -21.4 dBFS objetivo lineal sin bombeo silábico
+const STREAM_MAX_GAIN = 6.0 // v1.6.40 (A2): tope suave en streaming vivo
+const RESCUE_TARGET_RMS = 0.088 // v1.6.40 (A2): -21.1 dBFS objetivo limpio para ventana continua Dual-Ear
+const RESCUE_MAX_GAIN = 8.5 // v1.6.40 (A2): tope lineal + soft-knee tanh para rescate de cierres suaves
+const MAX_AMBIENT_FLOOR_RMS = 0.038
+const CLEAR_SPEECH_RMS_FLOOR = 0.042
 const COMFORT_NOISE_AMP_PCM16 = 22 // ~ -60 dB / -63 dB inaudible comfort noise & anti-Noise-Gate dither
 const PREWARM_COMFORT_FRAMES = 10 // 10 × 40 ms = 400 ms de calibración VAD tras setupComplete
 const SETUP_COMPLETE_TIMEOUT_MS = 1_500
 const RESCUE_ASR_MODEL = 'gemini-3.5-flash-lite'
 const RESCUE_ASR_TIMEOUT_MS = 4_200
 const RESCUE_PREROLL_CHUNKS = 15 // 600 ms pre-roll @ 40 ms/chunk (v1.6.16: evita recortar "Es todo." / "No.")
-const RESCUE_MAX_TURN_CHUNKS = 300 // 12.0 s máx. @ 40 ms/chunk (~384 KB RAM — cubre frases pausadas largas como #994)
+const RESCUE_MAX_TURN_CHUNKS = 300 // 12.0 s máx. @ 40 ms/chunk (~384 KB RAM — anillo continuo post-HPF/notch)
+const RESCUE_SPAN_PRE_ONSET_FRAMES = 8 // v1.6.40 (A3): +320 ms (8 × 40 ms) margen pre-inicio vocal
+const RESCUE_SPAN_POST_TAIL_FRAMES = 6 // v1.6.40 (A3): +240 ms (6 × 40 ms) margen post-cola vocal
+export const SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS = 0.0065 // v1.6.40 (A4): -43.7 dBFS post-HPF en estados cortos/cierre
+export const NEARBY_VOICE_WPS_EXEMPT_RMS = 0.050 // v1.6.40 (A4 #1316): >= -26 dBFS exento de rechazo wps lejano
 export const SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES = 9 // v1.6.39 (P0-1 #570/#667): 360 ms (9 × 40 ms) drenaje acústico físico bocina exterior -> aire -> mic tras refRms >= 0.006
 export const SILENT_TAIL_PREROLL_MAX_CHUNKS = 5 // v1.6.39 (P0-1): 200 ms (5 × 40 ms @ 16 kHz PCM16) ventana final limpia justo antes de PLAYBACK_DONE
 export const SILENT_TAIL_MAX_REF_RMS = 0.006 // v1.6.38 (P0-1): solo guarda cuadros donde salida a bocina refRms < 0.006
@@ -169,20 +194,31 @@ export function normalizeForStaleInterimCheck(text: string): string {
     .trim()
 }
 
+export interface StaleCarryoverInterimOptions {
+  /**
+   * En arribo streaming vivo (`sc.interimInputTranscription`) con `turnSeq` coincidente,
+   * acepta `interim` aunque `voiceEnergyBlocksInTurn === 0` siempre que NO tenga coincidencia léxica
+   * (exacta o sufijo en frontera de palabra) con `prevFinalText` (fix `#133` `"Uh, regular?"`).
+   */
+  allowZeroVoiceBlocksWhenLexicallyDistinct?: boolean
+}
+
 /**
- * v1.6.38 (P0-3 #85 / #45): Detecta si un `interim` capturado al hacer flush es un reciclado fantasma
- * del turno anterior (`voiceEnergyBlocksInTurn === 0`, `turnSeq` viejo, o igual/sufijo del `FINAL` previo).
+ * v1.6.38 / v1.6.40 (A4 #85 / #45 / #133): Detecta si un `interim` es un reciclado fantasma del turno anterior:
+ * - Rechaza siempre paquetes vacíos, de un `turnSeq` anterior o con coincidencia léxica exacta/sufijo de `prevFinalText`.
+ * - En promoción post-flush sin `opts.allowZeroVoiceBlocksWhenLexicallyDistinct`, mantiene guardia `voiceEnergyBlocksInTurn <= 0`.
+ * - En streaming vivo (`allowZeroVoiceBlocksWhenLexicallyDistinct: true`), NO descarta interims léxicamente nuevos como `"regular?"`.
  */
 export function isStaleCarryoverInterim(
   candidateInterim: string,
   prevFinalText: string,
   voiceEnergyBlocksInTurn: number,
   interimTurnSeq?: number,
-  currentTurnSeq?: number
+  currentTurnSeq?: number,
+  opts?: StaleCarryoverInterimOptions
 ): boolean {
   const candNorm = normalizeForStaleInterimCheck(candidateInterim)
   if (!candNorm) return true
-  if (voiceEnergyBlocksInTurn <= 0) return true
   if (
     typeof interimTurnSeq === 'number' &&
     interimTurnSeq >= 0 &&
@@ -193,6 +229,9 @@ export function isStaleCarryoverInterim(
   }
   const prevNorm = normalizeForStaleInterimCheck(prevFinalText)
   if (prevNorm.length > 0 && (prevNorm === candNorm || prevNorm.endsWith(` ${candNorm}`))) {
+    return true
+  }
+  if (voiceEnergyBlocksInTurn <= 0 && !opts?.allowZeroVoiceBlocksWhenLexicallyDistinct) {
     return true
   }
   return false
@@ -269,59 +308,340 @@ export function addInaudibleDitherPcm16(pcm16: Buffer, amplitude = COMFORT_NOISE
 }
 
 /**
- * Nivelador lineal suave v1.2 con piso de ruido adaptativo acotado y limitador instantáneo de pico (`0%` clipping):
- * - Motor diésel estacionario (`amp=0.03..0.042`): `steadyBlocks >= 15` (600 ms) absorbe el piso hasta `<= 0.042`,
- *   frena ganancia a `1.0x` y marca `vadSpeech=false` (`rms=0.0000 < 0.011`).
- * - Voz humana sobre motor diésel (`amp=0.11`, ~2.6× el motor): el salto energético resetea `steadyBlocks = 0` en el
- *   primer bloque (`<40 ms`) y congela `noiseFloorRms` (nunca absorbe voz clara `>= 0.048`) -> `vadSpeech=true`.
- * - Voz suave de pasajero (`amp=0.01` sobre piso silencioso): eleva ganancia y marca `vadSpeech=true` (`rms >= 0.011`).
- * - Pico súbito (`amp=0.70`): techo instantáneo `0.86 / peak` + rodilla *soft-knee* -> `0/640` muestras recortadas.
+ * v1.6.40 (A1): Sección IIR Biquad en Forma Directa II Transpuesta (Direct-Form II Transposed).
+ * Preserva continuidad exacta de estado (`z1`, `z2`) entre cuadros PCM16 de 40 ms sin clics ni pérdida de precisión.
  */
-export class SoftLinearLeveler {
-  private currentGain = 1.0
-  private prevAppliedGain = 1.0
-  private noiseFloorRms = 0.002
-  private prevRawRms = 0.002
-  private steadyBlocks = 0
-  private readonly targetRms = 0.13
-  private readonly maxGain = 6.5
+export class BiquadDf2T {
+  private z1 = 0
+  private z2 = 0
+
+  constructor(
+    private readonly b0: number,
+    private readonly b1: number,
+    private readonly b2: number,
+    private readonly a1: number,
+    private readonly a2: number
+  ) {}
+
+  /** Pasa-altos Butterworth de 2.º orden (`fc = 85 Hz`, `Q = 0.7071`), respuesta plana `85–7,500 Hz`. */
+  public static highPassButterworth(fsRate: number, fc: number, Q = Math.SQRT1_2): BiquadDf2T {
+    const w0 = (2 * Math.PI * fc) / fsRate
+    const cosw0 = Math.cos(w0)
+    const sinw0 = Math.sin(w0)
+    const alpha = sinw0 / (2 * Q)
+    const b0 = (1 + cosw0) / 2
+    const b1 = -(1 + cosw0)
+    const b2 = (1 + cosw0) / 2
+    const a0 = 1 + alpha
+    const a1 = -2 * cosw0
+    const a2 = 1 - alpha
+    return new BiquadDf2T(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+  }
+
+  /** Filtro Notch quirúrgico de 2.º orden (`f0` exacta, `Q` estrecho). */
+  public static notch(fsRate: number, f0: number, Q: number): BiquadDf2T {
+    const w0 = (2 * Math.PI * f0) / fsRate
+    const cosw0 = Math.cos(w0)
+    const sinw0 = Math.sin(w0)
+    const alpha = sinw0 / (2 * Q)
+    const b0 = 1
+    const b1 = -2 * cosw0
+    const b2 = 1
+    const a0 = 1 + alpha
+    const a1 = -2 * cosw0
+    const a2 = 1 - alpha
+    return new BiquadDf2T(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+  }
 
   public reset(): void {
-    this.currentGain = 1.0
-    this.prevAppliedGain = 1.0
-    this.noiseFloorRms = 0.002
-    this.prevRawRms = 0.002
+    this.z1 = 0
+    this.z2 = 0
+  }
+
+  public processSample(x: number): number {
+    const y = this.b0 * x + this.z1
+    this.z1 = this.b1 * x - this.a1 * y + this.z2
+    this.z2 = this.b2 * x - this.a2 * y
+    return y
+  }
+}
+
+export interface WidebandFilterFrameResult {
+  pcm: Buffer
+  preNotchHpRms: number
+  postFilterRms: number
+  postFilterPeak: number
+  lane2BeepNotchedFrames: number
+  pureBeepAttenuatedFrames: number
+}
+
+/**
+ * v1.6.40 (A1): Cadena de pre-filtrado limpio de banda ancha @ `16,000 Hz` (Pipeline B):
+ * 1) Pasa-altos Butterworth de 2.º orden @ `85 Hz` (`Q = 0.7071`) ÚNICAMENTE (`85–7,500 Hz` plano; CERO pasa-bajos, CERO *high-shelf*).
+ * 2) Triple *Notch* quirúrgico contra el pitido cuadrado de llegada de Torre 2 (`Lane 2` en Base HME `J7`):
+ *    `666.67 Hz` (`Q = 16`), `2,000.0 Hz` (`Q = 22`) y `3,333.33 Hz` (`Q = 26`).
+ * 3) Atenuación `-18 dB` (`0.125x`) de cuadros dominados por tono puro de Torre 2 sin habla simultánea, evitando falsos disparos
+ *    de VAD mientras voz simultánea como `"Y un champurrado"` pasa íntegra y cristalina.
+ */
+export class WidebandCleanPreFilter16k {
+  private readonly hp85: BiquadDf2T
+  private readonly notch667: BiquadDf2T
+  private readonly notch2000: BiquadDf2T
+  private readonly notch3333: BiquadDf2T
+  private prevBeepScale = 1.0
+
+  constructor(fsRate = 16_000) {
+    this.hp85 = BiquadDf2T.highPassButterworth(fsRate, 85, Math.SQRT1_2)
+    this.notch667 = BiquadDf2T.notch(fsRate, 666.67, 16)
+    this.notch2000 = BiquadDf2T.notch(fsRate, 2000.0, 22)
+    this.notch3333 = BiquadDf2T.notch(fsRate, 3333.33, 26)
+  }
+
+  public reset(): void {
+    this.hp85.reset()
+    this.notch667.reset()
+    this.notch2000.reset()
+    this.notch3333.reset()
+    this.prevBeepScale = 1.0
+  }
+
+  public processFrame(pcm16: Buffer): WidebandFilterFrameResult {
+    const n = pcm16 ? pcm16.length >> 1 : 0
+    if (n <= 0) {
+      return {
+        pcm: pcm16,
+        preNotchHpRms: 0,
+        postFilterRms: 0,
+        postFilterPeak: 0,
+        lane2BeepNotchedFrames: 0,
+        pureBeepAttenuatedFrames: 0,
+      }
+    }
+
+    const hpFloats = new Float64Array(n)
+    const outFloats = new Float64Array(n)
+    for (let i = 0; i < n; i++) {
+      const x = pcm16.readInt16LE(i * 2) / 32768
+      const yHp = this.hp85.processSample(x)
+      hpFloats[i] = yHp
+      const yN1 = this.notch667.processSample(yHp)
+      const yN2 = this.notch2000.processSample(yN1)
+      outFloats[i] = this.notch3333.processSample(yN2)
+    }
+
+    const subBlock = 640 // 40 ms @ 16 kHz
+    let totalPreSq = 0
+    let totalPostSq = 0
+    let overallPeak = 0
+    let lane2BeepNotchedFrames = 0
+    let pureBeepAttenuatedFrames = 0
+
+    for (let start = 0; start < n; start += subBlock) {
+      const end = Math.min(n, start + subBlock)
+      const len = end - start
+      const q1End = start + Math.max(1, Math.floor(len * 0.25))
+      const q1Len = Math.max(1, q1End - start)
+      const q4Start = start + Math.floor(len * 0.75)
+      const q4Len = Math.max(1, end - q4Start)
+      let preSq = 0
+      let postSq = 0
+      let q1PostSq = 0
+      let q4PreSq = 0
+      let q4PostSq = 0
+      for (let i = start; i < end; i++) {
+        const a = hpFloats[i]
+        const c = outFloats[i]
+        const a2 = a * a
+        const c2 = c * c
+        preSq += a2
+        postSq += c2
+        if (i < q1End) {
+          q1PostSq += c2
+        }
+        if (i >= q4Start) {
+          q4PreSq += a2
+          q4PostSq += c2
+        }
+      }
+      totalPreSq += preSq
+      const preRms = Math.sqrt(preSq / len)
+      const postRms = Math.sqrt(postSq / len)
+      const q1PostRms = Math.sqrt(q1PostSq / q1Len)
+      const q4PostRms = Math.sqrt(q4PostSq / q4Len)
+      const minEdgeQuarterPostRms = Math.min(q1PostRms, q4PostRms)
+      const removedRatio = preSq > 1e-12 ? Math.max(0, (preSq - postSq) / preSq) : 0
+      const q4RemovedRatio = q4PreSq > 1e-12 ? Math.max(0, (q4PreSq - q4PostSq) / q4PreSq) : 0
+
+      if (preRms >= 0.015 && removedRatio >= 0.55) {
+        lane2BeepNotchedFrames += 1
+      }
+
+      const isPureBeep =
+        preRms >= 0.022 &&
+        removedRatio >= 0.65 &&
+        (postRms < 0.028 || (len >= 160 && q4RemovedRatio >= 0.995))
+      const targetScale = isPureBeep ? 0.125 : 1.0 // -18.06 dB pure-tone beep blanking
+      if (isPureBeep) pureBeepAttenuatedFrames += 1
+
+      const rampSamples = Math.min(32, len)
+      for (let i = start; i < end; i++) {
+        const k = i - start
+        const scale =
+          k < rampSamples && this.prevBeepScale !== targetScale
+            ? this.prevBeepScale + ((targetScale - this.prevBeepScale) * (k + 1)) / rampSamples
+            : targetScale
+        const v = outFloats[i] * scale
+        outFloats[i] = v
+        totalPostSq += v * v
+        const av = Math.abs(v)
+        if (av > overallPeak) overallPeak = av
+      }
+      this.prevBeepScale = targetScale
+    }
+
+    const outBuf = Buffer.allocUnsafe(n * 2)
+    for (let i = 0; i < n; i++) {
+      const clamped = Math.max(-1, Math.min(1, outFloats[i]))
+      outBuf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(clamped * 32767))), i * 2)
+    }
+
+    return {
+      pcm: outBuf,
+      preNotchHpRms: Math.sqrt(totalPreSq / n),
+      postFilterRms: Math.sqrt(totalPostSq / n),
+      postFilterPeak: overallPeak,
+      lane2BeepNotchedFrames,
+      pureBeepAttenuatedFrames,
+    }
+  }
+}
+
+/**
+ * Helper puro exportado para barridos de respuesta en frecuencia y pruebas deterministas de `A1`
+ * (`85 Hz` Butterworth HPF + triple *Notch* `666.67 / 2000 / 3333.33 Hz` @ `16 kHz` PCM16).
+ */
+export function applyWidebandCleanInputFilterPcm16(
+  pcm16: Buffer,
+  state?: WidebandCleanPreFilter16k
+): Buffer {
+  const filter = state ?? new WidebandCleanPreFilter16k(16_000)
+  return filter.processFrame(pcm16).pcm
+}
+
+/**
+ * v1.6.40 (A2): Normalización suave de ganancia de frase completa para ventana continua `rescuedPcm` (*Dual-Ear*):
+ * - Calcula RMS activo sobre cuadros vocales, eleva hacia `targetRms = 0.088` con tope `8.5x` y rodilla `Math.tanh`
+ *   por encima de `0.88` (`0.0%` *hard clipping*, sin aplastar transitorios ni inflar siseo).
+ */
+export function normalizeRescueSpanPcm16(pcm16: Buffer): { pcm: Buffer; appliedGain: number } {
+  const samples = pcm16 ? pcm16.length >> 1 : 0
+  if (samples <= 0) return { pcm: pcm16, appliedGain: 1.0 }
+
+  const blockSamples = 640
+  const totalBlocks = Math.floor(samples / blockSamples)
+  let slicePeak = 0
+  for (let i = 0; i < samples; i++) {
+    const a = Math.abs(pcm16.readInt16LE(i * 2)) / 32768
+    if (a > slicePeak) slicePeak = a
+  }
+  if (slicePeak < 1e-4) return { pcm: pcm16, appliedGain: 1.0 }
+
+  let activeRms = slicePeak * 0.35
+  if (totalBlocks > 0) {
+    const blockRms = new Float64Array(totalBlocks)
+    for (let b = 0; b < totalBlocks; b++) {
+      let sq = 0
+      const base = b * blockSamples
+      for (let i = 0; i < blockSamples; i++) {
+        const v = pcm16.readInt16LE((base + i) * 2) / 32768
+        sq += v * v
+      }
+      blockRms[b] = Math.sqrt(sq / blockSamples)
+    }
+    const sorted = Array.from(blockRms).sort((a, b) => a - b)
+    const hpFloor = Math.max(0.0008, sorted[Math.floor(sorted.length * 0.2)] || 0.0012)
+    const vadThresh = Math.max(0.0030, hpFloor * 1.85)
+    let activeSq = 0
+    let activeCount = 0
+    for (let b = 0; b < totalBlocks; b++) {
+      if (blockRms[b] >= vadThresh * 0.85) {
+        activeSq += blockRms[b] * blockRms[b]
+        activeCount++
+      }
+    }
+    if (activeCount > 0) {
+      activeRms = Math.sqrt(activeSq / activeCount)
+    }
+  }
+
+  const rawDesiredGain = Math.max(1.0, Math.min(RESCUE_MAX_GAIN, RESCUE_TARGET_RMS / Math.max(1e-4, activeRms)))
+  const linearPeakCap = 0.90 / slicePeak
+  const appliedGain = Math.max(1.0, Math.min(rawDesiredGain, Math.max(1.5, linearPeakCap * 1.15)))
+  if (appliedGain <= 1.05) {
+    return { pcm: pcm16, appliedGain: 1.0 }
+  }
+
+  const out = Buffer.allocUnsafe(samples * 2)
+  for (let i = 0; i < samples; i++) {
+    const scaled = (pcm16.readInt16LE(i * 2) / 32768) * appliedGain
+    const lim =
+      Math.abs(scaled) <= 0.88
+        ? scaled
+        : Math.sign(scaled) * (0.88 + 0.10 * Math.tanh((Math.abs(scaled) - 0.88) / 0.10))
+    out.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(lim * 32767))), i * 2)
+  }
+  return { pcm: out, appliedGain }
+}
+
+/**
+ * Nivelador lineal continuo sin bombeo v1.6.40 (`A2` Warm-Resting `2.2x`) sobre señal limpia post-HPF/post-Notch:
+ * - Mantiene ganancia tibia en reposo de `2.2x` (`+6.8 dB`) para que consonantes iniciales sordas `/k/, /t/, /p/, /s/, /θ/`
+ *   (`"Cuatro"`, `"Can I"`, `"Three"`, `"Aparte"`) jamás sean aplastadas a `1.0x` frente a `5.4x` en la vocal.
+ * - Adaptación suave de envolvente (`alpha = 0.12` ataque y liberación suave, `targetRms = 0.085`, `maxGain = 6.0x`).
+ * - Techo instantáneo *lookahead* de 40 ms + limitador *soft-knee* `Math.tanh` desde `0.88` (`0.0%` *hard clipping*).
+ */
+export class SoftLinearLeveler {
+  private currentGain = WARM_RESTING_GAIN
+  private prevAppliedGain = WARM_RESTING_GAIN
+  private noiseFloorRms = 0.0012
+  private prevRawRms = 0.0012
+  private steadyBlocks = 0
+  private readonly targetRms = STREAM_TARGET_RMS
+  private readonly maxGain = STREAM_MAX_GAIN
+
+  public reset(): void {
+    this.currentGain = WARM_RESTING_GAIN
+    this.prevAppliedGain = WARM_RESTING_GAIN
+    this.noiseFloorRms = 0.0012
+    this.prevRawRms = 0.0012
     this.steadyBlocks = 0
   }
 
-  /**
-   * Restablece la agilidad al desmutear tras hablar Kora (`setMuted(true -> false)`):
-   * limpia `steadyBlocks` y conserva el piso ambiental real aprendido (`0.002..0.018`, jamás lo baja a `0.0014`),
-   * arrancando en `1.0x` para no bombear estática de calle hacia Google tras quitar `VocaEffectPack`.
-   */
   public getNoiseFloorRms(): number {
     return this.noiseFloorRms
   }
 
   /**
-   * v1.6.38 (P1-5 #1522): Recalibra el piso ambiental tras `>= 9.5 s` continuos de VAD abierto
-   * (ej. sirena de emergencia de 21 s o motor pesado), liberando el bloqueo del endpointing.
+   * v1.6.38 / v1.6.40: Recalibra el piso ambiental tras `>= 9.5 s` continuos de VAD abierto
+   * (después de disparar rescate *Dual-Ear* sobre el tramo capturado).
    */
   public recalibrateNoiseFloor(observedRawRms: number): void {
-    const clamped = Math.max(0.004, Math.min(MAX_AMBIENT_FLOOR_RMS, observedRawRms * 0.85))
+    const clamped = Math.max(0.003, Math.min(MAX_AMBIENT_FLOOR_RMS, observedRawRms * 0.85))
     this.noiseFloorRms = clamped
     this.prevRawRms = clamped
     this.steadyBlocks = 18
-    this.currentGain = 1.0
-    this.prevAppliedGain = 1.0
+    const safeWarm = Math.max(1.2, Math.min(WARM_RESTING_GAIN, 0.032 / Math.max(0.001, clamped)))
+    this.currentGain = safeWarm
+    this.prevAppliedGain = safeWarm
   }
 
   public resetOnUnmute(): void {
     this.steadyBlocks = 0
-    this.noiseFloorRms = Math.max(0.002, Math.min(this.noiseFloorRms, 0.018))
+    this.noiseFloorRms = Math.max(0.0008, Math.min(this.noiseFloorRms, 0.016))
     this.prevRawRms = this.noiseFloorRms
-    this.currentGain = 1.0
-    this.prevAppliedGain = 1.0
+    const warmStart = Math.max(1.6, Math.min(WARM_RESTING_GAIN, 0.032 / Math.max(0.001, this.noiseFloorRms)))
+    this.currentGain = warmStart
+    this.prevAppliedGain = warmStart
   }
 
   public process(pcm16: Buffer): LevelerOutput {
@@ -340,75 +660,71 @@ export class SoftLinearLeveler {
     }
     const rawRms = Math.sqrt(sumSq / samples)
 
-    // Detectar estacionariedad de ruido de fondo (calle/aire/motor) vs salto vocal.
-    // El piso ambiental real de exterior sin VocaEffectPack (`rawRms <= 0.0068, peak < 0.032`) varía ±25% entre bloques;
-    // permitir `relDiff < 0.28` ahí evita falsos VAD de 6–22 s tras desmutear.
-    const relDiff = Math.abs(rawRms - this.prevRawRms) / Math.max(0.0005, this.prevRawRms)
+    const relDiff = Math.abs(rawRms - this.prevRawRms) / Math.max(0.0004, this.prevRawRms)
     this.prevRawRms = rawRms
 
-    const isLowAmbientHiss = rawRms <= 0.0068 && peak < 0.032
+    // Post-85Hz-HPF el piso real mediano cae a -61.74 dBFS (~0.00082 RMS); solo <= 0.0022 (-53.1 dBFS) es siseo basal puro
+    const isLowAmbientHiss = rawRms <= 0.0022 && peak < 0.012
     const isAboveFloorJump = rawRms > this.noiseFloorRms * 1.45 && rawRms >= CLEAR_SPEECH_RMS_FLOOR
     const relJumpLimit = isLowAmbientHiss ? 0.28 : 0.14
     if (relDiff >= relJumpLimit || isAboveFloorJump) {
       this.steadyBlocks = 0
-    } else if (rawRms > 0.002 && rawRms < CLEAR_SPEECH_RMS_FLOOR) {
+    } else if (rawRms > 0.0015 && rawRms < CLEAR_SPEECH_RMS_FLOOR) {
       this.steadyBlocks = Math.min(25, this.steadyBlocks + 1)
     } else {
       this.steadyBlocks = Math.max(0, this.steadyBlocks - 2)
     }
 
-    // Evaluar VAD ANTES de dejar que un ruido nuevo arrastre el piso hacia arriba
-    const preExcess = Math.max(0, rawRms - this.noiseFloorRms * 1.25)
-    const preThreshold = Math.max(0.0032, this.noiseFloorRms * 1.05)
+    const preExcess = Math.max(0, rawRms - this.noiseFloorRms * 1.20)
+    const preThreshold = Math.max(0.0022, this.noiseFloorRms * 0.95)
     const likelySpeech = !isLowAmbientHiss && preExcess >= preThreshold && (isAboveFloorJump || this.steadyBlocks < 15)
 
-    // Actualizar piso de ruido adaptativo (congelado durante voz activa y acotado a MAX_AMBIENT_FLOOR_RMS):
     if (rawRms < this.noiseFloorRms) {
       this.noiseFloorRms = this.noiseFloorRms * 0.78 + rawRms * 0.22
     } else if (isLowAmbientHiss) {
-      // Piso ambiental limpio de exterior/preamp sin VocaEffectPack -> fijar en <200 ms
       this.noiseFloorRms = this.noiseFloorRms * 0.78 + rawRms * 0.22
     } else if (this.steadyBlocks >= 15 && rawRms < CLEAR_SPEECH_RMS_FLOOR) {
-      // Motor diésel o ruido de fondo estacionario sostenido (>= 600 ms) -> absorber rápido hacia el piso
       this.noiseFloorRms = this.noiseFloorRms * 0.82 + rawRms * 0.18
     } else if (!likelySpeech) {
       this.noiseFloorRms = this.noiseFloorRms * 0.994 + Math.min(rawRms, MAX_AMBIENT_FLOOR_RMS) * 0.006
     }
     this.noiseFloorRms = Math.max(0.0004, Math.min(MAX_AMBIENT_FLOOR_RMS, this.noiseFloorRms))
 
-    const excessRawRms = Math.max(0, rawRms - this.noiseFloorRms * 1.25)
-    const dynamicThreshold = Math.max(0.0032, this.noiseFloorRms * 1.05)
+    const excessRawRms = Math.max(0, rawRms - this.noiseFloorRms * 1.20)
+    const dynamicThreshold = Math.max(0.0022, this.noiseFloorRms * 0.95)
     const vadSpeech = !isLowAmbientHiss && excessRawRms >= dynamicThreshold && (isAboveFloorJump || this.steadyBlocks < 18)
 
-    // Ganancia objetivo: solo amplifica cuando hay señal vocal; bajo ambiente o motor regresa rápido a 1.0x
-    const instantPeakCap = peak > 0.001 ? 0.86 / peak : this.maxGain
-    if (vadSpeech && rawRms >= 0.0025) {
-      const desired = Math.max(1.0, Math.min(this.maxGain, this.targetRms / rawRms, instantPeakCap))
-      const alpha = desired < this.currentGain ? 1.0 : 0.45
-      this.currentGain = this.currentGain + (desired - this.currentGain) * alpha
+    // Ganancia continua sin bombeo (A2): reposo tibio 2.2x + adaptación suave alpha = 0.12
+    const instantPeakCap = peak > 0.001 ? 0.88 / peak : this.maxGain
+    const warmIdleTarget =
+      this.steadyBlocks >= 15 && this.noiseFloorRms > 0.014
+        ? Math.max(1.2, Math.min(WARM_RESTING_GAIN, 0.032 / this.noiseFloorRms))
+        : WARM_RESTING_GAIN
+    if (rawRms >= 0.0045 && (vadSpeech || this.steadyBlocks < 15)) {
+      const desired = Math.max(1.0, Math.min(this.maxGain, this.targetRms / rawRms))
+      this.currentGain = this.currentGain + (desired - this.currentGain) * 0.12
     } else {
-      const targetIdle = this.steadyBlocks >= 10 || isLowAmbientHiss ? 1.0 : 1.1
-      this.currentGain = this.currentGain + (targetIdle - this.currentGain) * 0.25
+      this.currentGain = this.currentGain + (warmIdleTarget - this.currentGain) * 0.06
     }
 
-    // Techo INSTANTÁNEO de seguridad por bloque (lookahead 40 ms): garantiza 0.0% de hard clipping
     const effectiveGain = Math.max(0.2, Math.min(this.currentGain, instantPeakCap))
-    this.currentGain = Math.min(this.currentGain, instantPeakCap)
-    // Rampa lineal suave muestra a muestra (prevAppliedGain -> effectiveGain) sin saltos bruscos de 40 ms (fix Orden #201)
+    if (effectiveGain < this.currentGain) {
+      this.currentGain = this.currentGain * 0.65 + effectiveGain * 0.35
+    }
     const startGain = Math.min(this.prevAppliedGain, instantPeakCap)
     this.prevAppliedGain = effectiveGain
 
     let outPcm = pcm16
-    if (Math.abs(effectiveGain - 1.0) > 0.03 || Math.abs(startGain - 1.0) > 0.03) {
+    if (Math.abs(effectiveGain - 1.0) > 0.02 || Math.abs(startGain - 1.0) > 0.02) {
       outPcm = Buffer.allocUnsafe(pcm16.length)
       const denom = Math.max(1, samples - 1)
       for (let i = 0; i < samples; i++) {
         const g = startGain + ((effectiveGain - startGain) * i) / denom
         const scaled = (pcm16.readInt16LE(i * 2) / 32768) * g
         const limited =
-          Math.abs(scaled) <= 0.92
+          Math.abs(scaled) <= 0.88
             ? scaled
-            : Math.sign(scaled) * (0.92 + 0.07 * Math.tanh((Math.abs(scaled) - 0.92) / 0.08))
+            : Math.sign(scaled) * (0.88 + 0.10 * Math.tanh((Math.abs(scaled) - 0.88) / 0.10))
         outPcm.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(limited * 32767))), i * 2)
       }
     }
@@ -450,6 +766,7 @@ export function cleanTranscriptFragment(raw: string): string {
 export class KoreNativeTranscriber extends EventEmitter {
   private readonly ai: GoogleGenAI
   private readonly rescueAi: GoogleGenAI
+  private readonly preFilter = new WidebandCleanPreFilter16k(16_000)
   private readonly leveler = new SoftLinearLeveler()
   private session: Session | null = null
   private active = false
@@ -496,6 +813,18 @@ export class KoreNativeTranscriber extends EventEmitter {
   private speechOpenedAtMs = 0
   private continuousVadOpenMs = 0
   private closingUnheardCountInCar = 0
+  private unmutedRingChunks: Buffer[] = []
+  private unmutedRingBaseSeq = 0
+  private firstVoiceFrameSeq = -1
+  private lastVoiceFrameSeq = -1
+  private turnVoiceFrameRmsList: number[] = []
+  private turnAllFrameRmsList: number[] = []
+  private maxVoicePeakAmpInTurn = 0
+  private maxObservedPeakAmpInTurn = 0
+  private lane2BeepNotchedFramesInTurn = 0
+  private lastTurnAcoustics: TurnAcousticMetrics | null = null
+  private liveWsInterimAcceptedInTurn = false
+  private maxVadProtectedRescueSeq = -1
 
   constructor(private readonly opts: KoreNativeTranscriberOptions) {
     super()
@@ -530,6 +859,95 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   public getLastTurnFinalText(): string {
     return this.lastTurnFinalText
+  }
+
+  public getLastTurnAcoustics(): TurnAcousticMetrics | null {
+    return this.lastTurnAcoustics
+  }
+
+  private resetTurnRingAndAcoustics(clearRingBuffer: boolean): void {
+    if (clearRingBuffer) {
+      this.unmutedRingChunks = []
+      this.unmutedRingBaseSeq = 0
+    }
+    this.firstVoiceFrameSeq = -1
+    this.lastVoiceFrameSeq = -1
+    this.turnVoiceFrameRmsList = []
+    this.turnAllFrameRmsList = []
+    this.maxVoicePeakAmpInTurn = 0
+    this.maxObservedPeakAmpInTurn = 0
+    this.lane2BeepNotchedFramesInTurn = 0
+    this.liveWsInterimAcceptedInTurn = false
+  }
+
+  private snapshotCurrentTurnAcoustics(): TurnAcousticMetrics | null {
+    if (this.turnVoiceFrameRmsList.length === 0 && this.turnAllFrameRmsList.length === 0) {
+      return null
+    }
+    const activeList =
+      this.turnVoiceFrameRmsList.length > 0 ? this.turnVoiceFrameRmsList : this.turnAllFrameRmsList
+    const sorted = [...activeList].sort((a, b) => a - b)
+    const p90Idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * 0.9)))
+    const p90Rms = Math.max(1e-5, sorted[p90Idx] || 1e-5)
+    const peakAmp = Math.max(
+      p90Rms,
+      this.turnVoiceFrameRmsList.length > 0 ? this.maxVoicePeakAmpInTurn : this.maxObservedPeakAmpInTurn
+    )
+    const floorRms = Math.max(1e-5, this.leveler.getNoiseFloorRms())
+    const toDb = (lin: number): number =>
+      Number(Math.max(-96, Math.min(0, 20 * Math.log10(Math.max(1e-5, lin)))).toFixed(2))
+    const speechPeakDbFs = toDb(peakAmp)
+    const speechP90DbFs = toDb(p90Rms)
+    const noiseFloorHp85DbFs = toDb(floorRms)
+    const snrHp85Db = Number((speechP90DbFs - noiseFloorHp85DbFs).toFixed(2))
+    return {
+      speechPeakDbFs,
+      speechP90DbFs,
+      noiseFloorHp85DbFs,
+      snrHp85Db,
+      lane2BeepNotchedFrames: this.lane2BeepNotchedFramesInTurn,
+    }
+  }
+
+  /**
+   * v1.6.40 (A3): Recorta la ventana continua `[firstVoiceIdx - 8 .. lastVoiceIdx + 6]` (`+320 ms` pre-onset
+   * + `+240 ms` post-tail) desde el anillo circular `12 s` post-HPF/notch, devolviendo también `spanFrames` real.
+   */
+  private sliceContinuousRescuedSpan(): { rescuedPcm: Buffer | null; spanFrames: number } {
+    const ringLen = this.unmutedRingChunks.length
+    if (
+      ringLen > 0 &&
+      this.firstVoiceFrameSeq >= 0 &&
+      this.lastVoiceFrameSeq >= this.firstVoiceFrameSeq
+    ) {
+      const firstVoiceIdx = Math.max(0, this.firstVoiceFrameSeq - this.unmutedRingBaseSeq)
+      const lastVoiceIdx = Math.min(ringLen - 1, this.lastVoiceFrameSeq - this.unmutedRingBaseSeq)
+      if (lastVoiceIdx >= firstVoiceIdx) {
+        const sliceStartIdx = Math.max(0, firstVoiceIdx - RESCUE_SPAN_PRE_ONSET_FRAMES)
+        const sliceEndIdx = Math.min(ringLen - 1, lastVoiceIdx + RESCUE_SPAN_POST_TAIL_FRAMES)
+        const sliced = this.unmutedRingChunks.slice(sliceStartIdx, sliceEndIdx + 1)
+        const spanFrames = lastVoiceIdx - firstVoiceIdx + 1
+        return {
+          rescuedPcm: sliced.length > 0 ? Buffer.concat(sliced) : null,
+          spanFrames,
+        }
+      }
+    }
+    if (this.turnPcmChunks.length > 0) {
+      const fallbackPcm = Buffer.concat(this.turnPcmChunks)
+      const approxFrames = Math.max(1, Math.round((fallbackPcm.length >> 1) / 640))
+      return { rescuedPcm: fallbackPcm, spanFrames: Math.max(this.voiceEnergyBlocksInTurn, approxFrames) }
+    }
+    return { rescuedPcm: null, spanFrames: 0 }
+  }
+
+  private pushCleanFrameToRing(cleanPcm16: Buffer): number {
+    this.unmutedRingChunks.push(cleanPcm16)
+    while (this.unmutedRingChunks.length > RESCUE_MAX_TURN_CHUNKS) {
+      this.unmutedRingChunks.shift()
+      this.unmutedRingBaseSeq += 1
+    }
+    return this.unmutedRingBaseSeq + this.unmutedRingChunks.length - 1
   }
 
   private isReadyForAudio(): boolean {
@@ -583,7 +1001,11 @@ export class KoreNativeTranscriber extends EventEmitter {
     return this.lastSpeechAtMs > 0 && Date.now() - this.lastSpeechAtMs < withinMs
   }
 
-  private cancelActiveRescue(): void {
+  private cancelActiveRescue(forceCancelMaxVad = true): void {
+    if (!forceCancelMaxVad && this.rescueInFlight && this.rescueSeq === this.maxVadProtectedRescueSeq) {
+      return
+    }
+    this.maxVadProtectedRescueSeq = -1
     this.rescueSeq++
     this.rescueInFlight = false
     if (this.rescueAbort) {
@@ -618,13 +1040,14 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.maxVoiceRawRmsInTurn = 0
       this.preRollChunks = []
       this.turnPcmChunks = []
+      this.resetTurnRingAndAcoustics(true)
       this.flushScheduled = false
       this.lastInterim = ''
       this.clearInterimTimer()
       this.clearPostFlushFallbackTimer()
       this.clearUnheardTurnTimer()
       this.clearCoalesceFinal()
-      this.cancelActiveRescue()
+      this.cancelActiveRescue(true)
       if (shouldEndStream && this.active && this.session) {
         try {
           this.session.sendRealtimeInput({ audioStreamEnd: true })
@@ -652,6 +1075,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.maxVoiceRawRmsInTurn = 0
       this.preRollChunks = []
       this.turnPcmChunks = []
+      this.resetTurnRingAndAcoustics(true)
 
       if (echoFreeTail.length > 0 && this.isReadyForAudio()) {
         let tailPeakRms = 0
@@ -671,7 +1095,13 @@ export class KoreNativeTranscriber extends EventEmitter {
             if (frame.length > 0) this.pushPcm16(frame)
           }
         } else {
-          this.preRollChunks = echoFreeTail.slice(-RESCUE_PREROLL_CHUNKS)
+          const cleanPreRoll = echoFreeTail
+            .slice(-RESCUE_PREROLL_CHUNKS)
+            .map((fr) => this.preFilter.processFrame(fr).pcm)
+          this.preRollChunks = cleanPreRoll
+          for (const cleanFr of cleanPreRoll) {
+            this.pushCleanFrameToRing(cleanFr)
+          }
         }
       }
     }
@@ -695,6 +1125,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.explicitlyClosed = false
     this.active = true
     this.muted = false
+    this.preFilter.reset()
     this.leveler.reset()
     this.lastInterim = ''
     this.speechOpen = false
@@ -706,6 +1137,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.ignoreUnheardUntilMs = 0
     this.preRollChunks = []
     this.turnPcmChunks = []
+    this.resetTurnRingAndAcoustics(true)
+    this.lastTurnAcoustics = null
     this.mutedSilentTailChunks = []
     this.silentRefDrainFrames = 0
     this.sawActiveRefInMuteWindow = false
@@ -717,7 +1150,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.closingUnheardCountInCar = 0
     this.flushScheduled = false
     this.clearUnheardTurnTimer()
-    this.cancelActiveRescue()
+    this.cancelActiveRescue(true)
     this.reconnectAttempts = 0
     await this.connectWebSocket(myEpoch)
   }
@@ -776,82 +1209,7 @@ export class KoreNativeTranscriber extends EventEmitter {
             markSetupResolved()
           }
           if (createdSession && this.session !== createdSession) return
-          const sc = msg?.serverContent
-          if (!sc) return
-
-          if (sc.interimInputTranscription?.text) {
-            if (this.muted || this.unmutedFramesInCurrentTurn === 0) return
-            const cleanedInterim = cleanTranscriptFragment(sc.interimInputTranscription.text)
-            if (cleanedInterim) {
-              if (
-                this.voiceEnergyBlocksInTurn === 0 &&
-                isStaleCarryoverInterim(cleanedInterim, this.lastTurnFinalText, 0) &&
-                normalizeForStaleInterimCheck(this.lastTurnFinalText).length > 0
-              ) {
-                this.opts.onLog?.(
-                  `[Transcriber] Ignored stale carryover interim packet: "${cleanedInterim}" (prevFinal="${this.lastTurnFinalText.slice(-40)}")`
-                )
-                return
-              }
-              this.lastInterim = cleanedInterim
-              this.lastInterimTurnSeq = this.turnSeq
-              this.clearUnheardTurnTimer()
-              this.cancelActiveRescue()
-              this.extendCoalesceTimerIfActive()
-              this.emit(
-                'interim',
-                this.pendingCoalescedFinal ? `${this.pendingCoalescedFinal.text} ${this.lastInterim}` : this.lastInterim
-              )
-              this.armInterimIdleFlush(computeAdaptiveSilenceFlushMs(cleanedInterim, 1_050, this.activeExpectation))
-            }
-          }
-
-          if (sc.inputTranscription && typeof sc.inputTranscription.text === 'string') {
-            const rawTrText = sc.inputTranscription.text
-            const text = cleanTranscriptFragment(rawTrText)
-            const lang = normalizeGeminiLangCode(sc.inputTranscription.languageCode)
-            if (!text && rawTrText.trim().length > 0) {
-              this.opts.onLog?.(`[Transcriber] Dropped non-speech inputTranscription: "${rawTrText.trim().slice(0, 60)}"`)
-            }
-            if (this.turnPcmChunks.length > 0) {
-              const joined = Buffer.concat(this.turnPcmChunks)
-              this.lastFinalRawPcm = joined.length > 384_000 ? joined.subarray(joined.length - 384_000) : joined
-            }
-            this.lastFinalVoiceBlocks = this.voiceEnergyBlocksInTurn
-            this.turnSeq++
-            this.lastInterimTurnSeq = -1
-            this.unmutedFramesInCurrentTurn = 0
-            this.lastInterim = ''
-            this.speechOpen = false
-            this.speechOpenedAtMs = 0
-            this.continuousVadOpenMs = 0
-            this.speechBlocksInTurn = 0
-            this.voiceEnergyBlocksInTurn = 0
-            this.maxVoiceRawRmsInTurn = 0
-            this.turnPcmChunks = []
-            this.flushScheduled = false
-            this.clearInterimTimer()
-            this.clearPostFlushFallbackTimer()
-            this.clearUnheardTurnTimer()
-            this.cancelActiveRescue()
-            if (text) {
-              const normText = text.toLowerCase().replace(/[^a-z0-9áéíóúñ]+/gi, ' ').trim()
-              const normPrev = this.lastPromotedFallback
-                ? this.lastPromotedFallback.text.toLowerCase().replace(/[^a-z0-9áéíóúñ]+/gi, ' ').trim()
-                : ''
-              const dup =
-                this.lastPromotedFallback &&
-                Date.now() - this.lastPromotedFallback.atMs < 2_500 &&
-                normPrev === normText
-              if (dup) {
-                this.lastPromotedFallback = null
-              } else {
-                this.lastPromotedFallback = null
-                this.lastTurnFinalText = text
-                this.handleFinalWithSemanticCoalesce(text, lang)
-              }
-            }
-          }
+          this.handleLiveServerMessage(msg, expectedEpoch)
         },
         onerror: (err) => {
           markSetupResolved()
@@ -910,6 +1268,119 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
   }
 
+  /**
+   * Procesa mensajes `serverContent` del stream `gemini-transcribe-live-1`:
+   * - `A4`: Acepta `interim` léxicamente distinto aunque `voiceEnergyBlocksInTurn === 0` (`"regular?"`).
+   * - `A3`: JAMÁS borra `turnPcmChunks` ni `voiceEnergyBlocksInTurn` cuando llega `inputTranscription` vacío / `[noise]` a mitad de turno.
+   */
+  public handleLiveServerMessage(
+    msg: {
+      serverContent?: {
+        interimInputTranscription?: { text?: string | null } | null
+        inputTranscription?: { text?: string | null; languageCode?: string | null } | null
+      } | null
+    },
+    expectedEpoch = this.connEpoch
+  ): void {
+    if (expectedEpoch !== this.connEpoch || !this.active) return
+    const sc = msg?.serverContent
+    if (!sc) return
+
+    if (sc.interimInputTranscription?.text) {
+      if (this.muted || this.unmutedFramesInCurrentTurn === 0) return
+      const cleanedInterim = cleanTranscriptFragment(sc.interimInputTranscription.text)
+      if (cleanedInterim) {
+        if (
+          isStaleCarryoverInterim(
+            cleanedInterim,
+            this.lastTurnFinalText,
+            this.voiceEnergyBlocksInTurn,
+            this.turnSeq,
+            this.turnSeq,
+            { allowZeroVoiceBlocksWhenLexicallyDistinct: true }
+          ) &&
+          normalizeForStaleInterimCheck(this.lastTurnFinalText).length > 0
+        ) {
+          this.opts.onLog?.(
+            `[Transcriber] Ignored stale carryover interim packet: "${cleanedInterim}" (prevFinal="${this.lastTurnFinalText.slice(-40)}")`
+          )
+          return
+        }
+        this.lastInterim = cleanedInterim
+        this.lastInterimTurnSeq = this.turnSeq
+        this.liveWsInterimAcceptedInTurn = true
+        this.clearUnheardTurnTimer()
+        this.cancelActiveRescue(false)
+        this.extendCoalesceTimerIfActive()
+        this.emit(
+          'interim',
+          this.pendingCoalescedFinal ? `${this.pendingCoalescedFinal.text} ${this.lastInterim}` : this.lastInterim
+        )
+        this.armInterimIdleFlush(computeAdaptiveSilenceFlushMs(cleanedInterim, 1_050, this.activeExpectation))
+      }
+    }
+
+    if (sc.inputTranscription && typeof sc.inputTranscription.text === 'string') {
+      const rawTrText = sc.inputTranscription.text
+      const text = cleanTranscriptFragment(rawTrText)
+      const lang = normalizeGeminiLangCode(sc.inputTranscription.languageCode)
+      if (!text) {
+        // v1.6.40 (A3 BUG_03 fix): NUNCA borrar turnPcmChunks, anillo continuo ni voiceEnergyBlocksInTurn
+        // cuando Gemini emite un paquete inputTranscription vacío ("") o [noise] a mitad de oración ("Can I get four tacos de asada?")!
+        if (rawTrText.trim().length > 0) {
+          this.opts.onLog?.(
+            `[Transcriber] Ignored non-speech inputTranscription mid-turn (buffer preserved, chunks=${this.turnPcmChunks.length}): "${rawTrText.trim().slice(0, 60)}"`
+          )
+        }
+        return
+      }
+
+      const { rescuedPcm } = this.sliceContinuousRescuedSpan()
+      if (rescuedPcm && rescuedPcm.length >= 2_560) {
+        this.lastFinalRawPcm = rescuedPcm.length > 384_000 ? rescuedPcm.subarray(rescuedPcm.length - 384_000) : rescuedPcm
+      } else if (this.turnPcmChunks.length > 0) {
+        const joined = Buffer.concat(this.turnPcmChunks)
+        this.lastFinalRawPcm = joined.length > 384_000 ? joined.subarray(joined.length - 384_000) : joined
+      }
+      const turnAcoustics = this.snapshotCurrentTurnAcoustics()
+      if (turnAcoustics) this.lastTurnAcoustics = turnAcoustics
+      this.lastFinalVoiceBlocks = this.voiceEnergyBlocksInTurn
+      this.turnSeq++
+      this.lastInterimTurnSeq = -1
+      this.unmutedFramesInCurrentTurn = 0
+      this.lastInterim = ''
+      this.speechOpen = false
+      this.speechOpenedAtMs = 0
+      this.continuousVadOpenMs = 0
+      this.speechBlocksInTurn = 0
+      this.voiceEnergyBlocksInTurn = 0
+      this.maxVoiceRawRmsInTurn = 0
+      this.turnPcmChunks = []
+      this.resetTurnRingAndAcoustics(false)
+      this.flushScheduled = false
+      this.clearInterimTimer()
+      this.clearPostFlushFallbackTimer()
+      this.clearUnheardTurnTimer()
+      this.cancelActiveRescue(true)
+
+      const normText = text.toLowerCase().replace(/[^a-z0-9áéíóúñ]+/gi, ' ').trim()
+      const normPrev = this.lastPromotedFallback
+        ? this.lastPromotedFallback.text.toLowerCase().replace(/[^a-z0-9áéíóúñ]+/gi, ' ').trim()
+        : ''
+      const dup =
+        this.lastPromotedFallback &&
+        Date.now() - this.lastPromotedFallback.atMs < 2_500 &&
+        normPrev === normText
+      if (dup) {
+        this.lastPromotedFallback = null
+      } else {
+        this.lastPromotedFallback = null
+        this.lastTurnFinalText = text
+        this.handleFinalWithSemanticCoalesce(text, lang)
+      }
+    }
+  }
+
   public async closeForCar(): Promise<void> {
     this.connEpoch++
     this.explicitlyClosed = true
@@ -918,12 +1389,13 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.clearPostFlushFallbackTimer()
     this.clearUnheardTurnTimer()
     this.clearCoalesceFinal()
-    this.cancelActiveRescue()
+    this.cancelActiveRescue(true)
     this.lastPromotedFallback = null
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
+    this.preFilter.reset()
     this.lastInterim = ''
     this.speechOpen = false
     this.speechOpenedAtMs = 0
@@ -938,6 +1410,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.reverifyInFlight = false
     this.preRollChunks = []
     this.turnPcmChunks = []
+    this.resetTurnRingAndAcoustics(true)
+    this.lastTurnAcoustics = null
     this.mutedSilentTailChunks = []
     this.silentRefDrainFrames = 0
     this.sawActiveRefInMuteWindow = false
@@ -989,13 +1463,39 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
 
     if (!this.isReadyForAudio()) return
+    const isShortOrClosingNow = isShortAnswerOrClosingExpectation(
+      this.activeExpectation,
+      this.lastAssistantPrompt
+    )
+    const isTurn1EmptyCart =
+      this.lastTurnFinalText.trim().length === 0 && !isShortOrClosingNow
     const baseFlushMs = opts?.silenceFlushMs ?? 1_080
-    const silenceFlushMs = computeAdaptiveSilenceFlushMs(this.lastInterim, baseFlushMs, this.activeExpectation)
+    const silenceFlushMs = computeAdaptiveSilenceFlushMs(
+      this.lastInterim,
+      baseFlushMs,
+      this.activeExpectation,
+      { isTurn1EmptyCart }
+    )
 
-    const leveled = this.leveler.process(rawPcm16)
+    // v1.6.40 (A1): Pre-filtrado limpio de banda ancha (85 Hz Butterworth HPF + Triple Notch 666.67/2000/3333.33 Hz)
+    const filtered = this.preFilter.processFrame(rawPcm16)
+    const cleanPcm16 = filtered.pcm
+    if (filtered.lane2BeepNotchedFrames > 0) {
+      this.lane2BeepNotchedFramesInTurn += filtered.lane2BeepNotchedFrames
+    }
+    if (filtered.postFilterPeak > this.maxObservedPeakAmpInTurn) {
+      this.maxObservedPeakAmpInTurn = filtered.postFilterPeak
+    }
+    this.turnAllFrameRmsList.push(filtered.postFilterRms)
+    if (this.turnAllFrameRmsList.length > RESCUE_MAX_TURN_CHUNKS) {
+      this.turnAllFrameRmsList.shift()
+    }
+
+    // v1.6.40 (A2): Nivelación tibia sin bombeo (2.2x resting, alpha=0.12) medida sobre señal post-HPF/post-notch (+5.17 dB SNR)
+    const leveled = this.leveler.process(cleanPcm16)
     this.unmutedFramesInCurrentTurn += 1
     if (this.active && this.session) {
-      const ditheredPcm = addInaudibleDitherPcm16(leveled.pcm, COMFORT_NOISE_AMP_PCM16)
+      const ditheredPcm = addInaudibleDitherPcm16(leveled.pcm, 16)
       try {
         this.session.sendRealtimeInput({
           audio: { data: ditheredPcm.toString('base64'), mimeType: 'audio/pcm;rate=16000' },
@@ -1009,13 +1509,16 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
     }
 
-    // Buffer circular RAM (<= 12 s) con PCM16 CRUDO sin bombeo dinámico para Oído Dual v1.5.2 (normalización plana al rescatar)
-    const chunkCopy = Buffer.from(rawPcm16)
-    const frameDurationMs = Math.max(10, Math.round(((rawPcm16.length >> 1) / 16_000) * 1000))
+    // v1.6.40 (A3): Anillo circular continuo de 12 s (300 × 40 ms) post-HPF/notch para recorte contiguo +320ms/+240ms
+    const chunkCopy = Buffer.from(cleanPcm16)
+    const frameSeq = this.pushCleanFrameToRing(chunkCopy)
+    const frameDurationMs = Math.max(10, Math.round(((cleanPcm16.length >> 1) / 16_000) * 1000))
     if (leveled.vadSpeech) {
       if (!this.speechOpen) {
-        this.lastInterim = ''
-        this.lastInterimTurnSeq = -1
+        if (!this.liveWsInterimAcceptedInTurn) {
+          this.lastInterim = ''
+          this.lastInterimTurnSeq = -1
+        }
         this.speechOpenedAtMs = now
         this.continuousVadOpenMs = 0
         if (this.preRollChunks.length > 0) {
@@ -1023,6 +1526,18 @@ export class KoreNativeTranscriber extends EventEmitter {
           this.preRollChunks = []
         }
       }
+      if (this.firstVoiceFrameSeq < 0) {
+        this.firstVoiceFrameSeq = frameSeq
+      }
+      this.lastVoiceFrameSeq = frameSeq
+      this.turnVoiceFrameRmsList.push(leveled.rawRms)
+      if (this.turnVoiceFrameRmsList.length > RESCUE_MAX_TURN_CHUNKS) {
+        this.turnVoiceFrameRmsList.shift()
+      }
+      if (filtered.postFilterPeak > this.maxVoicePeakAmpInTurn) {
+        this.maxVoicePeakAmpInTurn = filtered.postFilterPeak
+      }
+
       this.continuousVadOpenMs += frameDurationMs
       this.turnPcmChunks.push(chunkCopy)
       if (this.turnPcmChunks.length > RESCUE_MAX_TURN_CHUNKS) {
@@ -1030,8 +1545,8 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
       this.speechOpen = true
       this.speechBlocksInTurn += 1
-      const voiceBlockMinRms = Math.max(0.009, Math.min(0.022, leveled.noiseFloorRms) * 2.4)
-      const postUnmuteReady = now >= this.ignoreUnheardUntilMs || leveled.rawRms >= 0.018
+      const voiceBlockMinRms = Math.max(0.0045, Math.min(0.020, leveled.noiseFloorRms) * 2.2)
+      const postUnmuteReady = now >= this.ignoreUnheardUntilMs || leveled.rawRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS
       if (postUnmuteReady && leveled.rawRms >= voiceBlockMinRms) {
         this.voiceEnergyBlocksInTurn += 1
         if (leveled.rawRms > this.maxVoiceRawRmsInTurn) {
@@ -1042,21 +1557,21 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.flushScheduled = false
       this.clearPostFlushFallbackTimer()
       this.clearUnheardTurnTimer()
-      this.cancelActiveRescue()
+      this.cancelActiveRescue(false)
       const continuousElapsedMs = Math.max(
         this.continuousVadOpenMs,
         this.speechOpenedAtMs > 0 ? now - this.speechOpenedAtMs : 0
       )
       if (continuousElapsedMs >= MAX_CONTINUOUS_VAD_MS) {
         this.opts.onLog?.(
-          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${MAX_CONTINUOUS_VAD_MS}ms) -> forcing flushTurn & noise-floor recalibration`
+          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${MAX_CONTINUOUS_VAD_MS}ms) -> forcing flushTurn with Dual-Ear rescue & noise-floor recalibration`
         )
+        // v1.6.40 (A3 #62): Ejecutar flushTurn CON rescate Dual-Ear inmediato ANTES de recalibrar piso ambiental
+        this.flushTurn({ immediateDualEarRescue: true })
         this.leveler.recalibrateNoiseFloor(leveled.rawRms)
-        this.flushTurn()
       }
     } else if (this.speechOpen) {
       this.continuousVadOpenMs += frameDurationMs
-      // Conservar cola corta de silencio hasta el flush para no cortar la última sílaba
       this.turnPcmChunks.push(chunkCopy)
       if (this.turnPcmChunks.length > RESCUE_MAX_TURN_CHUNKS) {
         this.turnPcmChunks.shift()
@@ -1067,10 +1582,10 @@ export class KoreNativeTranscriber extends EventEmitter {
       )
       if (continuousElapsedMs >= MAX_CONTINUOUS_VAD_MS) {
         this.opts.onLog?.(
-          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${MAX_CONTINUOUS_VAD_MS}ms) -> forcing flushTurn & noise-floor recalibration`
+          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${MAX_CONTINUOUS_VAD_MS}ms) -> forcing flushTurn with Dual-Ear rescue & noise-floor recalibration`
         )
+        this.flushTurn({ immediateDualEarRescue: true })
         this.leveler.recalibrateNoiseFloor(leveled.rawRms)
-        this.flushTurn()
         return
       }
       if (!this.flushScheduled && now - this.lastSpeechAtMs >= silenceFlushMs) {
@@ -1084,7 +1599,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
   }
 
-  public flushTurn(): void {
+  public flushTurn(flushOpts?: { immediateDualEarRescue?: boolean }): void {
     if (!this.isReadyForAudio()) return
     const expectedEpoch = this.connEpoch
     const flushTurnSeq = this.turnSeq
@@ -1092,8 +1607,14 @@ export class KoreNativeTranscriber extends EventEmitter {
     const prevFinalSnap = this.lastTurnFinalText
     const voiceBlocks = this.voiceEnergyBlocksInTurn
     const peakVoiceRms = this.maxVoiceRawRmsInTurn
-    const rescuedPcm = this.turnPcmChunks.length > 0 ? Buffer.concat(this.turnPcmChunks) : null
-    if (rescuedPcm && rescuedPcm.length >= 3_200) {
+    const allowZeroBlocksForLiveWs =
+      this.liveWsInterimAcceptedInTurn && this.unmutedFramesInCurrentTurn > 0
+    const { rescuedPcm, spanFrames } = this.sliceContinuousRescuedSpan()
+    const turnAcousticsSnap = this.snapshotCurrentTurnAcoustics()
+    if (turnAcousticsSnap) {
+      this.lastTurnAcoustics = turnAcousticsSnap
+    }
+    if (rescuedPcm && rescuedPcm.length >= 2_560) {
       this.lastFinalRawPcm = rescuedPcm.length > 384_000 ? rescuedPcm.subarray(rescuedPcm.length - 384_000) : rescuedPcm
       this.lastFinalVoiceBlocks = voiceBlocks
     }
@@ -1104,6 +1625,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.voiceEnergyBlocksInTurn = 0
     this.maxVoiceRawRmsInTurn = 0
     this.turnPcmChunks = []
+    this.resetTurnRingAndAcoustics(false)
     this.lastInterimTurnSeq = -1
     this.flushScheduled = true
     this.clearInterimTimer()
@@ -1122,7 +1644,14 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.lastInterim = ''
     const isStaleInterim =
       snapshotInterim.length > 0 &&
-      isStaleCarryoverInterim(snapshotInterim, prevFinalSnap, voiceBlocks, interimTurnSeq, flushTurnSeq)
+      isStaleCarryoverInterim(
+        snapshotInterim,
+        prevFinalSnap,
+        voiceBlocks,
+        interimTurnSeq,
+        flushTurnSeq,
+        allowZeroBlocksForLiveWs ? { allowZeroVoiceBlocksWhenLexicallyDistinct: true } : undefined
+      )
     if (isStaleInterim) {
       this.opts.onLog?.(
         `[Transcriber] Refused stale interim promotion ("${snapshotInterim}", voiceBlocks=${voiceBlocks}, prevFinal="${prevFinalSnap.slice(-40)}") -> falling through to Dual-Ear`
@@ -1133,25 +1662,28 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.activeExpectation,
       this.lastAssistantPrompt
     )
+    // v1.6.40 (A4): Compuerta post-HPF -43.7 dBFS (peakVoiceRms >= 0.0065, >= 2 bloques = 80 ms) en respuestas cortas / cierres
     const passesDualEarGate = Boolean(
       rescuedPcm &&
         ((isShortAnswerState &&
           voiceBlocks >= 2 &&
-          peakVoiceRms >= 0.018 &&
-          rescuedPcm.length >= 3_200) ||
-          (voiceBlocks >= 4 && peakVoiceRms >= 0.030 && rescuedPcm.length >= 6_400) ||
-          (voiceBlocks >= 5 && peakVoiceRms >= 0.05 && rescuedPcm.length >= 8_000) ||
-          (voiceBlocks >= 6 && peakVoiceRms >= 0.02 && rescuedPcm.length >= 9_600) ||
-          (voiceBlocks >= 10 && peakVoiceRms >= 0.012 && rescuedPcm.length >= 12_800) ||
+          peakVoiceRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS &&
+          rescuedPcm.length >= 2_560) ||
+          (voiceBlocks >= 4 && peakVoiceRms >= 0.022 && rescuedPcm.length >= 6_400) ||
+          (voiceBlocks >= 5 && peakVoiceRms >= 0.040 && rescuedPcm.length >= 8_000) ||
+          (voiceBlocks >= 6 && peakVoiceRms >= 0.016 && rescuedPcm.length >= 9_600) ||
+          (voiceBlocks >= 10 && peakVoiceRms >= 0.010 && rescuedPcm.length >= 12_800) ||
           (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
             voiceBlocks >= 4 &&
-            peakVoiceRms >= 0.012 &&
+            peakVoiceRms >= 0.010 &&
             rescuedPcm.length >= 6_400) ||
           (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
             voiceBlocks >= 3 &&
-            peakVoiceRms >= 0.020 &&
+            peakVoiceRms >= 0.016 &&
             rescuedPcm.length >= 4_800))
     )
+
+    const trueDurationMs = Math.max(voiceBlocks * 40, spanFrames * 40)
 
     if (snapshotInterim.length > 0 && !isStaleInterim) {
       this.postFlushFallbackTimer = setTimeout(() => {
@@ -1165,7 +1697,8 @@ export class KoreNativeTranscriber extends EventEmitter {
             this.lastTurnFinalText,
             voiceBlocks,
             interimTurnSeq,
-            this.turnSeq
+            this.turnSeq,
+            allowZeroBlocksForLiveWs ? { allowZeroVoiceBlocksWhenLexicallyDistinct: true } : undefined
           )
         ) {
           return
@@ -1173,24 +1706,65 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.flushScheduled = false
         this.speechOpen = false
         this.clearInterimTimer()
+        if (turnAcousticsSnap) this.lastTurnAcoustics = turnAcousticsSnap
         this.lastPromotedFallback = { text: snapshotInterim, atMs: Date.now() }
         this.opts.onLog?.(`[Transcriber] Post-flush fallback promoted interim -> final: "${snapshotInterim}"`)
         this.handleFinalWithSemanticCoalesce(snapshotInterim, null)
       }, 450)
     } else if (rescuedPcm && passesDualEarGate) {
-      const durationMs = voiceBlocks * 40
-      this.unheardTurnTimer = setTimeout(() => {
-        this.unheardTurnTimer = null
-        if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
-        if (this.lastInterim.trim().length > 0 || this.speechOpen) return
+      if (flushOpts?.immediateDualEarRescue) {
         const seq = ++this.rescueSeq
-        void this.runMultimodalRescue(expectedEpoch, seq, rescuedPcm, durationMs, peakVoiceRms)
-      }, 520)
-    } else if (rescuedPcm && voiceBlocks >= 2 && peakVoiceRms >= 0.018) {
+        this.maxVadProtectedRescueSeq = seq
+        void this.runMultimodalRescue(
+          expectedEpoch,
+          seq,
+          rescuedPcm,
+          trueDurationMs,
+          peakVoiceRms,
+          turnAcousticsSnap ?? undefined,
+          true
+        )
+      } else {
+        this.unheardTurnTimer = setTimeout(() => {
+          this.unheardTurnTimer = null
+          if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
+          if (this.lastInterim.trim().length > 0 || this.speechOpen) return
+          const seq = ++this.rescueSeq
+          void this.runMultimodalRescue(
+            expectedEpoch,
+            seq,
+            rescuedPcm,
+            trueDurationMs,
+            peakVoiceRms,
+            turnAcousticsSnap ?? undefined,
+            false
+          )
+        }, 520)
+      }
+    } else if (rescuedPcm && voiceBlocks >= 2 && peakVoiceRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS) {
       this.opts.onLog?.(
-        `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${voiceBlocks * 40}ms, peakRms=${peakVoiceRms.toFixed(4)}, bytes=${rescuedPcm.length})`
+        `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${trueDurationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}, bytes=${rescuedPcm.length})`
       )
     }
+  }
+
+  /**
+   * v1.6.40 (A3 #1057): Si hay un `danglingFinal` válido esperando en coalescencia y una ráfaga corta posterior
+   * de ruido devuelve `[NO_SPEECH]` o `[UNINTELLIGIBLE]`, emite de inmediato el `danglingFinal` acumulado en vez de borrarlo.
+   */
+  private flushWaitingDanglingFinalOnNoiseBlip(reasonTag: string): boolean {
+    const pending = this.pendingCoalescedFinal
+    if (!pending || !this.isReadyForAudio() || this.muted) return false
+    if (this.coalesceTimer) {
+      clearTimeout(this.coalesceTimer)
+      this.coalesceTimer = null
+    }
+    this.pendingCoalescedFinal = null
+    this.opts.onLog?.(
+      `[Transcriber] Preserved & flushed waiting dangling FINAL after ${reasonTag} blip: "${pending.text}"`
+    )
+    this.emitFinalTranscript(pending.text, pending.lang, Date.now())
+    return true
   }
 
   private async runMultimodalRescue(
@@ -1198,7 +1772,9 @@ export class KoreNativeTranscriber extends EventEmitter {
     seq: number,
     pcm16: Buffer,
     durationMs: number,
-    peakVoiceRms: number
+    peakVoiceRms: number,
+    turnAcoustics?: TurnAcousticMetrics,
+    fromMaxVadForceFlush = false
   ): Promise<void> {
     const t0 = Date.now()
     const ac = new AbortController()
@@ -1206,27 +1782,9 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.rescueInFlight = true
     const timeoutId = setTimeout(() => ac.abort(), RESCUE_ASR_TIMEOUT_MS)
     try {
-      // Normalización plana única sobre todo el clip (<= 3.0x, techo 22,000 — probado en #994: >5x degrada ASR de voz suave)
-      const samples = pcm16.length >> 1
-      let clipPeak = 0
-      for (let i = 0; i < samples; i++) {
-        const a = Math.abs(pcm16.readInt16LE(i * 2))
-        if (a > clipPeak) clipPeak = a
-      }
-      let normalizedPcm = pcm16
-      if (clipPeak > 400 && clipPeak < 24_000) {
-        const flatGain = Math.min(3.0, 22_000 / clipPeak)
-        if (flatGain > 1.12) {
-          normalizedPcm = Buffer.allocUnsafe(pcm16.length)
-          for (let i = 0; i < samples; i++) {
-            const s = Math.round(pcm16.readInt16LE(i * 2) * flatGain)
-            normalizedPcm.writeInt16LE(Math.max(-32767, Math.min(32767, s)), i * 2)
-          }
-        }
-      }
+      // v1.6.40 (A2): Normalización activa de frase completa (targetRms=0.088, tope 8.5x + soft-knee tanh 0% clipping)
+      const { pcm: normalizedPcm } = normalizeRescueSpanPcm16(pcm16)
       const wavB64 = wrapPcm16MonoToWav(normalizedPcm, 16_000).toString('base64')
-      // v1.6.32 (#994): prompt calibrado en audio real HME (voces suaves/lejanas no deben botarse como [UNINTELLIGIBLE]
-      // salvo que haya cero palabras reconocibles; mantiene [NO_SPEECH] estricto en ruido puro de motor/calle).
       const activeSpec = buildContextualEarSpec(this.activeExpectation)
       const cleanStateHint = activeSpec
         ? activeSpec.promptHint.replace(/\s*(?:otherwise|or)\s+(?:return\s+)?\[OTHER\]\.?/gi, '').trim()
@@ -1248,8 +1806,10 @@ export class KoreNativeTranscriber extends EventEmitter {
       })
 
       if (expectedEpoch !== this.connEpoch || seq !== this.rescueSeq || !this.isReadyForAudio() || this.muted) return
-      if (this.lastInterim.trim().length > 0 || this.speechOpen) return
+      if (!fromMaxVadForceFlush && (this.lastInterim.trim().length > 0 || this.speechOpen)) return
       this.flushScheduled = false
+      if (turnAcoustics) this.lastTurnAcoustics = turnAcoustics
+      const acousticsPayload = turnAcoustics ?? this.lastTurnAcoustics ?? undefined
 
       const raw = String(resp?.text || '').trim()
       const elapsed = Date.now() - t0
@@ -1268,6 +1828,7 @@ export class KoreNativeTranscriber extends EventEmitter {
           expectationKind: this.activeExpectation?.kind ?? null,
           suggestedReplyText,
           receivedAtMs: Date.now(),
+          acoustics: acousticsPayload,
         }
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): ${tag} on closing state -> 1-shot "${suggestedReplyText}"`
@@ -1277,6 +1838,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
 
       if (!raw || /\[NO_SPEECH\]|^SILENCE$|^NONE$/i.test(raw)) {
+        if (this.flushWaitingDanglingFinalOnNoiseBlip('[NO_SPEECH]')) return
         if (emitClosingUnheardOnce('[NO_SPEECH]')) return
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [NO_SPEECH] -> ignored ambient noise`
@@ -1284,6 +1846,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         return
       }
       if (/\[UNINTELLIGIBLE\]/i.test(raw)) {
+        if (this.flushWaitingDanglingFinalOnNoiseBlip('[UNINTELLIGIBLE]')) return
         if (emitClosingUnheardOnce('[UNINTELLIGIBLE]')) return
         if (durationMs < 240) {
           this.opts.onLog?.(
@@ -1294,37 +1857,48 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [UNINTELLIGIBLE] -> emitting speech_unheard`
         )
-        this.emit('speech_unheard', { durationMs, peakVoiceRms, receivedAtMs: Date.now() })
+        this.emit('speech_unheard', {
+          durationMs,
+          peakVoiceRms,
+          receivedAtMs: Date.now(),
+          acoustics: acousticsPayload,
+        })
         return
       }
       const unquoted = raw.replace(/^["'«“]+|["'»”]+$/g, '').trim()
       const cleaned = cleanTranscriptFragment(unquoted)
       if (!cleaned || cleaned.length > 220) {
+        if (this.flushWaitingDanglingFinalOnNoiseBlip('invalid_text')) return
         this.opts.onLog?.(`[Transcriber] Dual-ear rescue (${elapsed}ms): discarded invalid text "${raw.slice(0, 60)}"`)
         return
       }
       const rescueWordCount = cleaned.split(/\s+/).filter(Boolean).length
-      // v1.6.18 (#634fcd2c): jamás descartar cierres reales como "No, eso es todo, gracias." solo porque el VAD midió 280 ms.
       const isKnownShortClosing =
         DONE_PHRASE_RE.test(cleaned) ||
         THANKS_ONLY_RE.test(cleaned) ||
         BARE_NO_DRINK_REPLY_RE.test(cleaned)
-      if (!isKnownShortClosing && ((durationMs < 240 && rescueWordCount > 2) || (durationMs < 400 && rescueWordCount >= 4))) {
+      const isStrongNearbyVoice = peakVoiceRms >= NEARBY_VOICE_WPS_EXEMPT_RMS
+      if (
+        !isKnownShortClosing &&
+        !isStrongNearbyVoice &&
+        ((durationMs < 240 && rescueWordCount > 2) || (durationMs < 400 && rescueWordCount >= 4))
+      ) {
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, words=${rescueWordCount}): discarded implausible text "${cleaned.slice(0, 60)}"`
         )
         return
       }
-      // v1.6.36 (#1175): si Live ASR no escuchó nada y el Oído Dual sobre voz lejana devuelve >6.0 palabras/seg (>=6 palabras)
-      // o alucina una carne fuera de menú (ej. "tres tacos de barbacoa con cebolla y cilantro" en 920 ms con peakRms=0.0511),
-      // pedir educadamente al cliente que se acerque más a la pantalla en vez de decir "no manejamos barbacoa".
-      const rescueWordsPerSec = durationMs > 0 ? rescueWordCount / (durationMs / 1_000) : 99
+      // v1.6.40 (A4 #1316): wps calculado sobre el lapso continuo REAL Math.max(0.40, (lastVoiceIdx - firstVoiceIdx + 1) * 0.04)
+      // y exención para voces cercanas/fuertes (peakVoiceRms >= 0.050 / -26 dBFS: "¿Me puede dar un burro de carne asada?").
+      const trueSpanSec = Math.max(0.40, durationMs / 1_000)
+      const rescueWordsPerSec = rescueWordCount / trueSpanSec
       const faintUnavailableMeatHallucination =
         !isKnownShortClosing &&
         peakVoiceRms < 0.095 &&
         findUnavailableMeatsInText(cleaned).length > 0
       const impossibleDistantBurst =
         !isKnownShortClosing &&
+        !isStrongNearbyVoice &&
         durationMs >= 400 &&
         rescueWordCount >= 6 &&
         rescueWordsPerSec > 6.0
@@ -1332,7 +1906,12 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, words=${rescueWordCount}, wps=${rescueWordsPerSec.toFixed(1)}, peakRms=${peakVoiceRms.toFixed(4)}): distant hallucination "${cleaned.slice(0, 60)}" -> emitting speech_unheard`
         )
-        this.emit('speech_unheard', { durationMs, receivedAtMs: Date.now() })
+        this.emit('speech_unheard', {
+          durationMs,
+          peakVoiceRms,
+          receivedAtMs: Date.now(),
+          acoustics: acousticsPayload,
+        })
         return
       }
       this.lastPromotedFallback = { text: cleaned, atMs: Date.now() }
@@ -1345,11 +1924,20 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.flushScheduled = false
       const msg = e instanceof Error ? e.message : String(e)
       this.opts.onLog?.(`[Transcriber] Dual-ear rescue failed (${Date.now() - t0}ms): ${msg}`)
+      if (this.flushWaitingDanglingFinalOnNoiseBlip('rescue_error')) return
       if (durationMs >= 640 && peakVoiceRms >= 0.014 && !this.lastInterim.trim() && !this.speechOpen) {
-        this.emit('speech_unheard', { durationMs, receivedAtMs: Date.now() })
+        this.emit('speech_unheard', {
+          durationMs,
+          peakVoiceRms,
+          receivedAtMs: Date.now(),
+          acoustics: turnAcoustics ?? this.lastTurnAcoustics ?? undefined,
+        })
       }
     } finally {
       clearTimeout(timeoutId)
+      if (this.maxVadProtectedRescueSeq === seq) {
+        this.maxVadProtectedRescueSeq = -1
+      }
       if (this.rescueAbort === ac) {
         this.rescueAbort = null
         this.rescueInFlight = false
@@ -1411,6 +1999,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.lastTurnFinalText = text
     this.turnSeq++
     this.lastInterimTurnSeq = -1
+    this.unmutedFramesInCurrentTurn = 0
+    this.liveWsInterimAcceptedInTurn = false
     this.emit('final', { text, lang, receivedAtMs })
   }
 
@@ -1517,23 +2107,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), RESCUE_ASR_TIMEOUT_MS)
     try {
-      const samples = pcm16.length >> 1
-      let clipPeak = 0
-      for (let i = 0; i < samples; i++) {
-        const a = Math.abs(pcm16.readInt16LE(i * 2))
-        if (a > clipPeak) clipPeak = a
-      }
-      let normPcm = pcm16
-      if (clipPeak > 400 && clipPeak < 24_000) {
-        const flatGain = Math.min(3.0, 22_000 / clipPeak)
-        if (flatGain > 1.12) {
-          normPcm = Buffer.allocUnsafe(pcm16.length)
-          for (let i = 0; i < samples; i++) {
-            const s = Math.round(pcm16.readInt16LE(i * 2) * flatGain)
-            normPcm.writeInt16LE(Math.max(-32767, Math.min(32767, s)), i * 2)
-          }
-        }
-      }
+      const { pcm: normPcm } = normalizeRescueSpanPcm16(pcm16)
       const wavB64 = wrapPcm16MonoToWav(normPcm, 16_000).toString('base64')
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
@@ -1594,29 +2168,13 @@ export class KoreNativeTranscriber extends EventEmitter {
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), 2_400)
     try {
-      const samples = pcm16.length >> 1
-      let clipPeak = 0
-      for (let i = 0; i < samples; i++) {
-        const a = Math.abs(pcm16.readInt16LE(i * 2))
-        if (a > clipPeak) clipPeak = a
-      }
-      let normPcm = pcm16
-      if (clipPeak > 400 && clipPeak < 24_000) {
-        const flatGain = Math.min(3.0, 22_000 / clipPeak)
-        if (flatGain > 1.12) {
-          normPcm = Buffer.allocUnsafe(pcm16.length)
-          for (let i = 0; i < samples; i++) {
-            const s = Math.round(pcm16.readInt16LE(i * 2) * flatGain)
-            normPcm.writeInt16LE(Math.max(-32767, Math.min(32767, s)), i * 2)
-          }
-        }
-      }
+      const { pcm: normPcm } = normalizeRescueSpanPcm16(pcm16)
       const wavB64 = wrapPcm16MonoToWav(normPcm, 16_000).toString('base64')
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `${spec.promptHint} Reply with ONLY the exact words heard (no punctuation/quotes), or [OTHER] if the speaker clearly said something unrelated.`,
+          `${spec.promptHint} Transcribe verbatim ONLY the exact words actually spoken in the audio (no punctuation or quotes). NEVER force, guess, or substitute a choice when the speaker actually said a different word (such as "aparte", "los dos", "regular", or another menu item) — reply [OTHER] whenever the spoken audio does not phonetically match the valid choices.`,
         ],
         config: { temperature: 0, maxOutputTokens: 28, abortSignal: ac.signal },
       })

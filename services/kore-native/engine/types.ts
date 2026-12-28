@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.39'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.40'
 
 export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
 
@@ -194,6 +194,14 @@ export interface ActiveEarExpectation {
   afterClosingPrompt?: boolean
 }
 
+export interface TurnAcousticMetrics {
+  speechPeakDbFs: number
+  speechP90DbFs: number
+  noiseFloorHp85DbFs: number
+  snrHp85Db: number
+  lane2BeepNotchedFrames: number
+}
+
 export interface SpeechUnheardEvent {
   durationMs: number
   receivedAtMs: number
@@ -201,6 +209,7 @@ export interface SpeechUnheardEvent {
   closingState?: boolean
   expectationKind?: ActiveEarExpectation['kind'] | null
   suggestedReplyText?: string
+  acoustics?: TurnAcousticMetrics
 }
 
 export interface BrainTurnResult {
