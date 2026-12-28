@@ -166,6 +166,9 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   // v1.6.36 — Invitación educada a acercarse a la pantalla cuando Kora no escucha bien (1.00x claro en RAM)
   repeat_pull_screen_es: '¿Podría acercarse un poco más a la pantalla, por favor? No logro escucharle bien.',
   repeat_pull_screen_en: "Could you please pull a little closer to the screen? I'm having trouble hearing you clearly.",
+  // v1.6.38 — Confirmación suave 1-shot cuando el cierre suena ininteligible (<240 ms) en vez de 12 s de silencio (#1542)
+  ask_complete_today_es: '¿Sería todo por hoy?',
+  ask_complete_today_en: 'Will that complete your order?',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -289,6 +292,8 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   silence_nudge_bilingual_final: 'es',
   repeat_pull_screen_es: 'es',
   repeat_pull_screen_en: 'en',
+  ask_complete_today_es: 'es',
+  ask_complete_today_en: 'en',
 }
 
 const PREWARMED_KEY_BY_LOWER_TEXT = new Map<string, string>(
@@ -700,6 +705,124 @@ export function trimTrailingSilencePcm24k(pcm24k: Buffer): Buffer {
   const targetEnd = Math.min(pcm24k.length, Math.max(MIN_KEEP_BYTES, lastActiveEnd + TAIL_KEEP_BYTES))
   const evenEnd = targetEnd - (targetEnd % 2)
   return evenEnd < pcm24k.length ? pcm24k.subarray(0, evenEnd) : pcm24k
+}
+
+export const SSE_EOF_SILENCE_TRIM_RMS = 0.0025
+const SSE_EOF_TRIM_BLOCK_BYTES = 960 // 20 ms @ 24 kHz PCM16 mono
+const SSE_EOF_MAX_HELD_SILENT_BLOCKS = 36 // 720 ms máx. de cola candidata al final del stream
+
+export function computePcm16Rms(pcm16: Buffer): number {
+  const samples = pcm16 ? pcm16.length >> 1 : 0
+  if (samples <= 0) return 0
+  let sumSq = 0
+  for (let i = 0; i < samples; i++) {
+    const s = pcm16.readInt16LE(i * 2) / 32768
+    sumSq += s * s
+  }
+  return Math.sqrt(sumSq / samples)
+}
+
+/**
+ * v1.6.38 (P0-1): Recorta bloques finales casi mudos (`rms < 0.0025`) únicamente al final del buffer/stream (EOF),
+ * preservando al 100% cualquier pausa intermedia entre palabras u oraciones y toda consonante audible.
+ */
+export function trimTrailingEofSilencePcm24k(
+  pcm24k: Buffer,
+  maxSilenceRms = SSE_EOF_SILENCE_TRIM_RMS
+): Buffer {
+  if (!pcm24k || pcm24k.length < SSE_EOF_TRIM_BLOCK_BYTES) return pcm24k
+  const evenLen = pcm24k.length - (pcm24k.length % 2)
+  let cutEnd = evenLen
+  let foundAudible = false
+  while (cutEnd >= SSE_EOF_TRIM_BLOCK_BYTES) {
+    const blockStart = cutEnd - SSE_EOF_TRIM_BLOCK_BYTES
+    const block = pcm24k.subarray(blockStart, cutEnd)
+    if (computePcm16Rms(block) >= maxSilenceRms) {
+      foundAudible = true
+      break
+    }
+    cutEnd = blockStart
+  }
+  if (!foundAudible) return pcm24k
+  return cutEnd < pcm24k.length ? pcm24k.subarray(0, cutEnd) : pcm24k
+}
+
+/**
+ * v1.6.38 (P0-1): Recortador streaming de silencio final en SSE (`rms < 0.0025` SOLO en EOF).
+ * - Pausas a mitad de frase se liberan intactas en cuanto llega el siguiente bloque audible (`0` bytes recortados).
+ * - Al llegar EOF del stream SSE, descarta los `300-600 ms` de bloques mudos finales antes de `onUtteranceEnd`.
+ */
+export class StreamingEofSilenceTrimmerPcm24k {
+  private carry: Buffer = Buffer.alloc(0)
+  private heldSilentBlocks: Buffer[] = []
+  private hasEmittedAudible = false
+  private trimmedBytes = 0
+
+  constructor(
+    private readonly onEmit: (chunk: Buffer) => void,
+    private readonly maxSilenceRms = SSE_EOF_SILENCE_TRIM_RMS
+  ) {}
+
+  public push(pcm24k: Buffer): void {
+    if (!pcm24k || pcm24k.length < 2) return
+    const evenChunk = pcm24k.length % 2 === 0 ? pcm24k : pcm24k.subarray(0, pcm24k.length - 1)
+    const combined = this.carry.length > 0 ? Buffer.concat([this.carry, evenChunk]) : evenChunk
+    let off = 0
+    while (off + SSE_EOF_TRIM_BLOCK_BYTES <= combined.length) {
+      const block = Buffer.from(combined.subarray(off, off + SSE_EOF_TRIM_BLOCK_BYTES))
+      off += SSE_EOF_TRIM_BLOCK_BYTES
+      const rms = computePcm16Rms(block)
+      if (rms >= this.maxSilenceRms) {
+        if (this.heldSilentBlocks.length > 0) {
+          const flushed = Buffer.concat(this.heldSilentBlocks)
+          this.heldSilentBlocks = []
+          this.onEmit(flushed)
+        }
+        this.hasEmittedAudible = true
+        this.onEmit(block)
+      } else if (!this.hasEmittedAudible) {
+        this.onEmit(block)
+      } else {
+        this.heldSilentBlocks.push(block)
+        if (this.heldSilentBlocks.length > SSE_EOF_MAX_HELD_SILENT_BLOCKS) {
+          this.onEmit(this.heldSilentBlocks.shift()!)
+        }
+      }
+    }
+    this.carry = off < combined.length ? Buffer.from(combined.subarray(off)) : Buffer.alloc(0)
+  }
+
+  public finishAtEof(): void {
+    if (this.carry.length >= 2) {
+      const carryRms = computePcm16Rms(this.carry)
+      if (carryRms >= this.maxSilenceRms || !this.hasEmittedAudible) {
+        if (this.heldSilentBlocks.length > 0) {
+          const flushed = Buffer.concat(this.heldSilentBlocks)
+          this.heldSilentBlocks = []
+          this.onEmit(flushed)
+        }
+        if (carryRms >= this.maxSilenceRms) this.hasEmittedAudible = true
+        this.onEmit(this.carry)
+        this.carry = Buffer.alloc(0)
+        return
+      }
+    }
+    if (!this.hasEmittedAudible && this.heldSilentBlocks.length > 0) {
+      this.onEmit(Buffer.concat(this.heldSilentBlocks))
+      this.heldSilentBlocks = []
+      this.carry = Buffer.alloc(0)
+      return
+    }
+    const droppedSilentBytes =
+      this.heldSilentBlocks.reduce((acc, b) => acc + b.length, 0) + this.carry.length
+    this.trimmedBytes += droppedSilentBytes
+    this.heldSilentBlocks = []
+    this.carry = Buffer.alloc(0)
+  }
+
+  public getTrimmedMs(): number {
+    return Math.round((this.trimmedBytes / 48_000) * 1000)
+  }
 }
 
 /**
@@ -2087,11 +2210,16 @@ export class KoreVoiceSynth {
       const requiredPreVerify = isLite ? PRE_VERIFY_LITE_BYTES : PRE_VERIFY_FLASH_BYTES
       const streamWsola = new StreamingWsolaPcm24k(rateOverride ?? this.speechRate, 24000)
 
-      const emitChunk = (buf: Buffer) => {
+      const rawEmitChunk = (buf: Buffer) => {
         if (buf.length === 0 || this.activeCancelToken !== myToken) return
         if (ttfaMs < 0) ttfaMs = Date.now() - t0
         emittedAudio = true
         this.opts.onAudioChunk(lane, buf)
+      }
+      const eofTrimmer = new StreamingEofSilenceTrimmerPcm24k(rawEmitChunk, SSE_EOF_SILENCE_TRIM_RMS)
+      const emitChunk = (buf: Buffer) => {
+        if (buf.length === 0 || this.activeCancelToken !== myToken) return
+        eofTrimmer.push(buf)
       }
       const emitStretched = (rawPcm: Buffer) => {
         if (rawPcm.length === 0 || this.activeCancelToken !== myToken) return
@@ -2253,10 +2381,16 @@ export class KoreVoiceSynth {
         if (!rejectedPitch && hasVerifiedFemale && this.activeCancelToken === myToken) {
           const tail = streamWsola.flush()
           if (tail.length > 0) emitChunk(tail)
+          eofTrimmer.finishAtEof()
+          const trimmedMs = eofTrimmer.getTrimmedMs()
+          if (trimmedMs >= 60) {
+            this.opts.onLog?.(`${this.laneTag} Trimmed ${trimmedMs}ms trailing SSE silence at EOF`)
+          }
         }
       }
 
-      const fullPcm = allPcmParts.length > 0 ? Buffer.concat(allPcmParts) : Buffer.alloc(0)
+      const rawFullPcm = allPcmParts.length > 0 ? Buffer.concat(allPcmParts) : Buffer.alloc(0)
+      const fullPcm = rawFullPcm.length > 0 ? trimTrailingEofSilencePcm24k(rawFullPcm, SSE_EOF_SILENCE_TRIM_RMS) : rawFullPcm
       return {
         emittedAudio,
         ttfaMs,

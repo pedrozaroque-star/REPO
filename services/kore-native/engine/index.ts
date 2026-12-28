@@ -44,7 +44,7 @@ import {
   type SpecialHourOverrideRow,
   type StoreSleepWakeEvaluation,
 } from '../../../lib/store-hours-schedule'
-import { PULL_CLOSER_SCREEN_EN, PULL_CLOSER_SCREEN_ES } from './asr-normalizer'
+import { matchUnavailableNonMenuFast, PULL_CLOSER_SCREEN_EN, PULL_CLOSER_SCREEN_ES } from './asr-normalizer'
 import { AudioIoClient } from './audio-io-client'
 import { BargeInDetector, type KoreBargeInMode } from './barge-in-detector'
 import { ensureKoreNativeEnvLoaded } from './env'
@@ -53,7 +53,7 @@ import { KoreOrderBrain } from './order-brain'
 import { NEXT_SUBORDER_RE } from './sub-order-state'
 import { createTimeoutSupabaseClient, KoreTabletSync } from './tablet-sync'
 import { resolveDefaultMenuCachePath } from './menu-disk-cache'
-import { detectCustomerTurnLang } from './contextual-ear'
+import { CLOSING_FOLLOWUP_PROMPT_RE, detectCustomerTurnLang, isClosingTurnExpectation } from './contextual-ear'
 import { KoreNativeTranscriber } from './transcriber'
 import {
   KORE_NATIVE_ENGINE_VERSION,
@@ -63,6 +63,7 @@ import {
   type PlaybackAbortedEvent,
   type PlaybackDoneEvent,
   type SerialSignalEvent,
+  type SpeechUnheardEvent,
 } from './types'
 import { buildTacosGavilanCustomVocabulary } from './vocab'
 import {
@@ -89,9 +90,17 @@ const POST_CONFIRM_SUBORDER_WINDOW_MS = 35_000
 const POST_CONFIRM_EDIT_WINDOW_MS = 35_000
 const POST_CONFIRM_CAR2_ROLLOVER_MS = 18_000
 const MAX_CART_IDLE_DEFERRALS = 3
+export const MAX_EMPTY_CART_VAD_DEFERRALS = 2
+const EMPTY_CART_VAD_RETRY_MS = 4_000
 const MAX_PENDING_NUDGE_DEFERRALS = 1
 const MAX_IDLE_NUDGES_PER_CAR = 6
 const STORE_HOURS_REFRESH_MS = 30 * 60_000
+
+export function resolveClosingUnheardPrompt(lang: 'es' | 'en'): { text: string; clipKey: string } {
+  return lang === 'en'
+    ? { text: 'Will that complete your order?', clipKey: 'ask_complete_today_en' }
+    : { text: '¿Sería todo por hoy?', clipKey: 'ask_complete_today_es' }
+}
 
 const CUSTOMER_WAIT_MOMENT_RE =
   /\b(?:un\s+momento|un\s+momentito|un\s+minuto|un\s+minutito|un\s+segundo|un\s+segundito|esp[eé]r[ae]me|perm[ií]t[ae]me|d[eé]jame\s+ver|d[eé]jeme\s+ver|aguanta|hold\s+on|wait\s+a\s+(?:sec|second|moment|minute)|one\s+(?:moment|second|sec|minute)|give\s+me\s+a\s+(?:sec|second|moment|minute)|let\s+me\s+(?:check|see|ask)|just\s+a\s+(?:sec|second|moment))\b/i
@@ -464,7 +473,128 @@ const PASSENGER_CHITCHAT_IGNORE_RE =
 
 /** Intención explícita de agregar o editar el ticket recién confirmado (Auto 1). */
 const POST_CONFIRM_EDIT_INTENT_RE =
-  /\b(?:agreg(?:a|ar|ue|uen|ame|arme)|a[ñn]ad(?:e|ir|eme)|tambi[eé]n|otra\s+cosa|algo\s+m[aá]s|se\s+me\s+olvid[oó]|me\s+falt[oó]|cambi(?:a|ar|ame|e)|quit(?:a|ar|ame|e)|sin\s+\w+|con\s+(?:extra|queso|salsa|crema|guac|cebolla)|add|also|forgot|actually|wait|change|remove|make\s+it|make\s+that|can\s+i\s+(?:also|get\s+another|add)|one\s+more|plus|and\s+(?:a|an|one|two|three|\d+)|y\s+(?:un|una|dos|tres|\d+))\b/i
+  /\b(?:agreg(?:a|ar|ue|uen|ame|arme)|a[ñn]ad(?:e|ir|eme)|se\s+me\s+olvid[oó]|me\s+falt[oó]|cambi(?:a|ar|ame|e)|quit(?:a|ar|ame|e)|elimina(?:r)?|cancel(?:a|ar)|add|forgot|change|remove|make\s+(?:it|that|them)|switch\s+(?:it|that)|instead\s+of|en\s+vez\s+de|can\s+i\s+(?:also|get\s+another|have\s+another|add)|could\s+i\s+(?:also|get\s+another|have\s+another|add)|let\s+me\s+(?:also|add)|one\s+more|un[ao]\s+m[aá]s|otr[ao]\s+m[aá]s)\b/i
+
+const POST_CONFIRM_CONNECTOR_OR_REQUEST_RE =
+  /\b(?:actually|wait|esp[eé]r(?:e|ame|ate)|perd[oó]n|disculpe|excuse\s+me|also|tambi[eé]n|plus|otra\s+cosa|algo\s+m[aá]s|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|may\s+i\s+(?:get|have)|let\s+me\s+(?:get|have)|i(?:'d\s+like|\s+want|\s+need)|me\s+(?:da|das|puede\s+dar|puedes\s+dar|regala|pone|pones)|dame|reg[aá]lame|ponme|quiero|quisiera|sin\s+\w+|no\s+(?:onions?|cilantro|crema|sour\s+cream|cheese|queso|guac(?:amole)?|salsa|beans?|frijol(?:es)?|rice|arroz|ice|hielo)|con\s+(?:extra|queso|salsa|crema|guac|cebolla)|extra\s+\w+)\b|^(?:(?:oh|ah|uh|um|este|hey)\s*,?\s*)*(?:and\s+(?:a|an|one|two|three|four|five|\d+)|y\s+(?:un|una|unos|unas|dos|tres|cuatro|cinco|\d+))\b/i
+
+function isLikelyPostConfirmCartReadback(cleanText: string, existingLineNames?: string[]): boolean {
+  if (!existingLineNames || existingLineNames.length === 0) return false
+  if (
+    /\b(?:otr[ao]s?|another|second|segund[ao]|m[aá]s|more|extra|also|tambi[eé]n|actually|forgot|olvid[oó]|sin|without|no\s+(?:onions?|cheese|crema|cilantro))\b/i.test(
+      cleanText
+    )
+  ) {
+    return false
+  }
+  const normTurn = cleanText
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+  const dishTokens = ['taco', 'burrito', 'quesadilla', 'mulita', 'torta', 'sope', 'nacho', 'plato', 'horchata', 'jamaica', 'tamarindo', 'pina', 'champurrado', 'coke', 'coca', 'sprite', 'fanta', 'flan', 'cheesecake']
+  const meatTokens = ['asada', 'pastor', 'pollo', 'carnitas', 'cabeza', 'lengua', 'buche', 'chorizo', 'milanesa', 'cubana']
+  const existingNorm = existingLineNames.map((n) =>
+    String(n || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+  )
+  const mentionedDishes = dishTokens.filter((d) => normTurn.includes(d))
+  if (mentionedDishes.length === 0) return false
+  const mentionedMeats = meatTokens.filter((m) => normTurn.includes(m))
+  return mentionedDishes.every((d) =>
+    existingNorm.some(
+      (line) =>
+        line.includes(d) &&
+        (mentionedMeats.length === 0 || mentionedMeats.some((m) => line.includes(m)))
+    )
+  )
+}
+
+const POST_CONFIRM_REAL_TG_TARGET_RE =
+  /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|vampiros?|huevos?|horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|tamarindo|pi[ñn]a|pineapple|champurrado|caf[eé]|coffee|coca|coke|diet\s+coke|sprite|fanta|jarritos?|sidral|sangria|lemonade|limonada|iced\s+tea|flan|cheesecake|cup\s+of\s+water|vaso\s+de\s+agua|bottled?\s+water|botella\s+de\s+agua|agua\s+fresca|agua\s+de\s+(?:horchata|jamaica|tamarindo|pi[ñn]a)|salsa\s+(?:verde|roja)|(?:green|red)\s+(?:salsa|sauce)|cebolla\s+asada|grilled\s+onions?|chiles?|jalape[ñn]os?|limon(?:es)?|limes?|lemons?|arroz|frijol(?:es)?|rice|beans|guacamole|crema|sour\s+cream|queso|cheese|cebolla|onions?|cilantro|regular|super|mediana|mediano|medium|grande|large|sin\s+hielo|poco\s+hielo|no\s+ice|light\s+ice)\b/i
+
+const POST_CONFIRM_DIRECT_QUESTION_RE =
+  /\b(?:how\s+much|what(?:'s|\s+is|\s+was)\s+(?:my|the)\s+total|cu[aá]nto\s+(?:es|va\s+a\s+ser|ser[ií]a|fue|cuesta)|qu[eé]\s+(?:lleva|tiene)\s+mi\s+orden|did\s+you\s+(?:get|add|put|include)\s+my|¿?\s*s[ií]\s+(?:anot[oó]|puso|agreg[oó]))\b/i
+
+const POST_CONFIRM_OFF_MENU_OVERHEAR_RE =
+  /\b(?:coconut\s+water|agua\s+de\s+coco|french\s+fries|papas\s+fritas|hamburger|cheeseburger)\b/i
+
+export interface PostConfirmReopenEvalInput {
+  text: string
+  elapsedMs: number
+  existingLineNames?: string[]
+  menu?: import('../../../lib/drive-thru-kore-order').KoreMenuItem[]
+}
+
+export type PostConfirmReopenDecision = 'ignore' | 'reopen_suborder' | 'reopen_edit' | 'rollover_car2'
+
+/**
+ * v1.6.38 (P0-HW #1553 / #204 / #896): Clasificador estricto post-confirmación.
+ * - Reabre SOLO cuando existe intención clara y accionable de agregar/editar un producto real de Tacos Gavilan,
+ *   `NEXT_SUBORDER_RE`, cancelación explícita o pregunta directa del total/orden (`#896` `"Actually add a medium horchata"`).
+ * - Ignora sobre-escuchas ambiguas/fuera de menú (`#1553` `"And the coconut water"`, `"And uh, the cup of water?"`)
+ *   y lecturas repetidas a cajera de platillos ya existentes sin verbo aditivo (`#204`), evitando voltear `confirmed -> abandoned`.
+ */
+export function shouldReopenConfirmedOrder(input: PostConfirmReopenEvalInput): PostConfirmReopenDecision {
+  const cleanText = String(input.text || '').trim()
+  if (!cleanText || cleanText.length < 2) return 'ignore'
+  const elapsedMs = Math.max(0, Number(input.elapsedMs) || 0)
+
+  const isNextSubOrder = NEXT_SUBORDER_RE.test(cleanText)
+  if (isNextSubOrder && elapsedMs <= POST_CONFIRM_SUBORDER_WINDOW_MS) {
+    return 'reopen_suborder'
+  }
+
+  const hasStrongEditVerb = POST_CONFIRM_EDIT_INTENT_RE.test(cleanText)
+  const isCourtesyOrChatter =
+    POST_CONFIRM_COURTESY_RE.test(cleanText) ||
+    PASSENGER_CHITCHAT_IGNORE_RE.test(cleanText) ||
+    POST_CONFIRM_AI_COMMENT_RE.test(cleanText)
+  if (!hasStrongEditVerb && isCourtesyOrChatter) {
+    return 'ignore'
+  }
+
+  // Bloquear sobre-escuchas fuera de menú (#1553 "And the coconut water")
+  if (
+    POST_CONFIRM_OFF_MENU_OVERHEAR_RE.test(cleanText) ||
+    matchUnavailableNonMenuFast(cleanText, 'en', input.menu) !== null ||
+    matchUnavailableNonMenuFast(cleanText, 'es', input.menu) !== null
+  ) {
+    return 'ignore'
+  }
+
+  if (
+    elapsedMs > POST_CONFIRM_CAR2_ROLLOVER_MS &&
+    CAR2_GREETING_START_RE.test(cleanText) &&
+    !hasStrongEditVerb &&
+    !/\b(?:actually|also|tambi[eé]n|forgot|olvid[oó]|add|agreg)\b/i.test(cleanText)
+  ) {
+    return 'rollover_car2'
+  }
+
+  if (elapsedMs > POST_CONFIRM_EDIT_WINDOW_MS) {
+    return 'ignore'
+  }
+
+  if (POST_CONFIRM_DIRECT_QUESTION_RE.test(cleanText)) {
+    return 'reopen_edit'
+  }
+
+  if (hasStrongEditVerb) {
+    return 'reopen_edit'
+  }
+
+  if (
+    POST_CONFIRM_CONNECTOR_OR_REQUEST_RE.test(cleanText) &&
+    POST_CONFIRM_REAL_TG_TARGET_RE.test(cleanText) &&
+    !isLikelyPostConfirmCartReadback(cleanText, input.existingLineNames)
+  ) {
+    return 'reopen_edit'
+  }
+
+  return 'ignore'
+}
 
 /** Saludo o arranque de un nuevo cliente (Auto 2) tras >18 s de silencio en orden confirmada. */
 const CAR2_GREETING_START_RE =
@@ -646,6 +776,9 @@ export class KoreLaneRunner {
   /** v1.5.6/v1.6.0: tras confirmar y mandar a ventanilla, si el auto sigue en el loop (DSR=true), aplica defensa-con-defensa antes de reabrir o rodar a Auto 2. */
   private orderConfirmedAwaitingDeparture = false
   private orderConfirmedAtMs = 0
+  private hadConfirmedOrderInSession = false
+  private closingUnheardReaskSent = false
+  private awaitingClosingUnheardConfirm = false
   private silenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
   private silenceNudgeCount = 0
   private silenceNudgeSkipRetries = 0
@@ -745,57 +878,47 @@ export class KoreLaneRunner {
         this.emitSnapshot('live')
         return
       }
-      // Blindaje defensa-con-defensa (v1.6.0) cuando la orden ya fue confirmada y el auto sigue en el loop (DSR=true o gracia)
-      if (this.orderConfirmedAwaitingDeparture || this.postConfirmGraceTimer) {
-        const cleanText = text.trim()
+      // Blindaje defensa-con-defensa (v1.6.38 P0-HW) cuando la orden ya fue confirmada y el auto sigue en el loop (DSR=true o gracia)
+      if ((this.orderConfirmedAwaitingDeparture || this.postConfirmGraceTimer) && this.brain.order.status === 'confirmed') {
         const elapsedMs = this.orderConfirmedAtMs > 0 ? Math.max(0, Date.now() - this.orderConfirmedAtMs) : 0
-        const isNextSubOrder = NEXT_SUBORDER_RE.test(cleanText)
-        const isEditIntent = POST_CONFIRM_EDIT_INTENT_RE.test(cleanText)
-        const isCourtesyOrChatter =
-          POST_CONFIRM_COURTESY_RE.test(cleanText) ||
-          PASSENGER_CHITCHAT_IGNORE_RE.test(cleanText) ||
-          POST_CONFIRM_AI_COMMENT_RE.test(cleanText)
+        const decision = shouldReopenConfirmedOrder({
+          text,
+          elapsedMs,
+          existingLineNames: this.brain.order.lines.map((l) => l.name),
+          menu: this.brain.menu,
+        })
 
-        if (!isNextSubOrder && !isEditIntent && isCourtesyOrChatter) {
-          log(`[Lane ${this.lane}] Post-confirm courtesy/chatter ignored while awaiting departure: "${text}" (${Math.round(elapsedMs / 1000)}s)`)
+        if (decision === 'ignore') {
+          log(
+            `[Lane ${this.lane}] [DefenseInDepth] Post-confirm ambiguous/non-edit overhear ignored while awaiting departure: "${text}" (${Math.round(elapsedMs / 1000)}s)`
+          )
           return
         }
 
-        if (this.orderConfirmedAwaitingDeparture && this.brain.order.status === 'confirmed') {
-          if (isNextSubOrder && elapsedMs <= POST_CONFIRM_SUBORDER_WINDOW_MS) {
-            log(`[Lane ${this.lane}] [DefenseInDepth] NEXT_SUBORDER within ${Math.round(elapsedMs / 1000)}s <= 35s -> reopening Car 1 for sub-order: "${text}"`)
-            this.orderConfirmedAwaitingDeparture = false
-            this.orderConfirmedAtMs = 0
-            this.brain.order = { ...this.brain.order, status: 'building' }
-          } else if (isEditIntent && elapsedMs <= POST_CONFIRM_EDIT_WINDOW_MS) {
-            log(`[Lane ${this.lane}] [DefenseInDepth] Add/edit intent within ${Math.round(elapsedMs / 1000)}s <= 20s -> reopening Car 1: "${text}"`)
-            this.orderConfirmedAwaitingDeparture = false
-            this.orderConfirmedAtMs = 0
-            this.brain.order = { ...this.brain.order, status: 'building' }
-          } else if (elapsedMs > POST_CONFIRM_CAR2_ROLLOVER_MS && CAR2_GREETING_START_RE.test(cleanText) && !isEditIntent) {
-            log(`[Lane ${this.lane}] [DefenseInDepth] Car 1 confirmed ${Math.round(elapsedMs / 1000)}s ago + Car 2 greeting -> sealing Car 1 & starting Car 2: "${text}"`)
-            const car1Epoch = this.sessionEpoch
-            this.orderConfirmedAwaitingDeparture = false
-            this.orderConfirmedAtMs = 0
-            this.cancelPendingClose()
-            this.processingQueue = this.processingQueue
-              .then(() => this.rolloverConfirmedCarToNextCar(text, lang, receivedAtMs, car1Epoch))
-              .catch((err: unknown) => {
-                const msg = err instanceof Error ? err.message : String(err)
-                log(`[Lane ${this.lane}] rolloverConfirmedCarToNextCar failed (recovered): ${msg}`)
-                this.clearSpeakingAndUnmute('rollover_error')
-              })
-            return
-          } else if (elapsedMs <= POST_CONFIRM_CAR2_ROLLOVER_MS) {
-            log(`[Lane ${this.lane}] REOPENING confirmed order while car still on loop (${Math.round(elapsedMs / 1000)}s) -> customer said: "${text}"`)
-            this.orderConfirmedAwaitingDeparture = false
-            this.orderConfirmedAtMs = 0
-            this.brain.order = { ...this.brain.order, status: 'building' }
-          } else {
-            log(`[Lane ${this.lane}] [DefenseInDepth] Post-confirm non-edit utterance ignored after ${Math.round(elapsedMs / 1000)}s: "${text}"`)
-            return
-          }
+        if (decision === 'rollover_car2') {
+          log(
+            `[Lane ${this.lane}] [DefenseInDepth] Car 1 confirmed ${Math.round(elapsedMs / 1000)}s ago + Car 2 greeting -> sealing Car 1 & starting Car 2: "${text}"`
+          )
+          const car1Epoch = this.sessionEpoch
+          this.orderConfirmedAwaitingDeparture = false
+          this.orderConfirmedAtMs = 0
+          this.cancelPendingClose()
+          this.processingQueue = this.processingQueue
+            .then(() => this.rolloverConfirmedCarToNextCar(text, lang, receivedAtMs, car1Epoch))
+            .catch((err: unknown) => {
+              const msg = err instanceof Error ? err.message : String(err)
+              log(`[Lane ${this.lane}] rolloverConfirmedCarToNextCar failed (recovered): ${msg}`)
+              this.clearSpeakingAndUnmute('rollover_error')
+            })
+          return
         }
+
+        log(
+          `[Lane ${this.lane}] [DefenseInDepth] ${decision === 'reopen_suborder' ? 'NEXT_SUBORDER' : 'Actionable add/edit/question'} within ${Math.round(elapsedMs / 1000)}s -> reopening Car 1: "${text}"`
+        )
+        this.orderConfirmedAwaitingDeparture = false
+        this.orderConfirmedAtMs = 0
+        this.brain.order = { ...this.brain.order, status: 'building' }
       }
       this.cancelPendingClose()
       const turnEpoch = this.sessionEpoch
@@ -810,7 +933,14 @@ export class KoreLaneRunner {
 
     // Recuperación #1018 (v1.4.2): si el cliente habló (>= 480 ms VAD) pero Google devolvió vacío tras flush,
     // responder en 1 ms RAM con `repeat_es`/`repeat_en` (y al 2.º consecutivo transferir limpio a cajera).
-    this.transcriber.on('speech_unheard', ({ durationMs }: { durationMs: number; receivedAtMs: number }) => {
+    this.transcriber.on('speech_unheard', (ev: SpeechUnheardEvent) => {
+      const { durationMs } = ev
+      const isClosingReaskCandidate =
+        Boolean(ev.closingState || this.isClosingTurnPromptActive()) &&
+        this.brain.order.lines.length > 0 &&
+        !this.brain.pending &&
+        !this.closingUnheardReaskSent
+      const minCooldownMs = isClosingReaskCandidate ? 1_500 : 9_000
       if (
         !this.sessionActive ||
         this.cfg.mode !== 'live' ||
@@ -819,7 +949,7 @@ export class KoreLaneRunner {
         this.isCashierTakeoverActive() ||
         this.orderConfirmedAwaitingDeparture ||
         this.postConfirmGraceTimer ||
-        Date.now() - this.lastUnheardReplyAtMs < 9_000
+        Date.now() - this.lastUnheardReplyAtMs < minCooldownMs
       ) {
         return
       }
@@ -827,6 +957,12 @@ export class KoreLaneRunner {
       const turnEpoch = this.sessionEpoch
       this.processingQueue = this.processingQueue
         .then(async () => {
+          const closingNow =
+            Boolean(ev.closingState || this.isClosingTurnPromptActive()) &&
+            this.brain.order.lines.length > 0 &&
+            !this.brain.pending &&
+            !this.closingUnheardReaskSent
+          const cooldownNow = closingNow ? 1_500 : 9_000
           if (
             !this.sessionActive ||
             this.sessionEpoch !== turnEpoch ||
@@ -835,14 +971,49 @@ export class KoreLaneRunner {
             this.orderConfirmedAwaitingDeparture ||
             this.postConfirmGraceTimer ||
             this.transcriber.isSpeechActiveRecently(1_200) ||
-            Date.now() - this.lastUnheardReplyAtMs < 9_000 ||
+            Date.now() - this.lastUnheardReplyAtMs < cooldownNow ||
             !this.voice
           ) {
             return
           }
           this.lastUnheardReplyAtMs = Date.now()
-          this.consecutiveUnheardCount += 1
           const lang = this.brain.lang
+          if (closingNow) {
+            this.closingUnheardReaskSent = true
+            this.awaitingClosingUnheardConfirm = true
+            const { text: closingPrompt, clipKey: closingClipKey } = resolveClosingUnheardPrompt(lang)
+            log(`[Lane ${this.lane}] SPEECH_UNHEARD_CLOSING (${durationMs}ms) -> 1-SHOT "${closingPrompt}" (${closingClipKey})`)
+            const uttId = this.nextUtteranceId('unheard-closing')
+            this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(closingPrompt))
+            this.transcriber.setLastAssistantPrompt(closingPrompt)
+            this.transcriber.setActiveExpectation({
+              kind: 'close_condiments',
+              lastKoreText: closingPrompt,
+              lang,
+              afterClosingPrompt: true,
+            })
+            this.brain.history.push({
+              id: `k-unheard-close-${Date.now()}`,
+              role: 'kore',
+              text: closingPrompt,
+              final: true,
+              at: new Date().toISOString(),
+              lang,
+            })
+            this.emitSnapshot('live')
+            const spClose = await this.voice.speak(this.lane, closingPrompt, {
+              clipKey: closingClipKey,
+              utteranceId: uttId,
+              lang,
+            })
+            if (this.sessionEpoch !== turnEpoch) return
+            if (!spClose.emittedAudio || spClose.cancelled || !this.audioIo) {
+              this.clearSpeakingAndUnmute('unheard_closing_done')
+              this.emitSnapshot('live')
+            }
+            return
+          }
+          this.consecutiveUnheardCount += 1
           // v1.4.3: dar 2 oportunidades reales de repetir antes de pasar a compañera (evita falsos handoffs por ruido)
           const isHandoff = this.consecutiveUnheardCount >= 3
           const clipKey = isHandoff
@@ -1067,6 +1238,22 @@ export class KoreLaneRunner {
     }, delayMs)
   }
 
+  private isClosingTurnPromptActive(): boolean {
+    const lastKoreText = [...this.brain.history].reverse().find((h) => h.role === 'kore')?.text || ''
+    if (!lastKoreText) return false
+    if (/ya\s+lleva\s+sus\s+condimentos|need\s+anything\s+extra\??|gusta\s+algo\s+extra\??/i.test(lastKoreText)) {
+      return true
+    }
+    if (
+      /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
+        lastKoreText
+      )
+    ) {
+      return true
+    }
+    return isClosingTurnExpectation({ kind: 'open_menu', lastKoreText })
+  }
+
   private armSilenceNudge(expectedEpoch: number, overrideDelayMs?: number): void {
     this.clearSilenceNudge()
     if (this.silenceNudgeCount >= 2 || this.cfg.mode !== 'live' || !this.voice) return
@@ -1085,17 +1272,24 @@ export class KoreLaneRunner {
       }
       const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
       if (hasHumanTurn || this.brain.order.lines.length > 0) return
+      let forcedPastVadRumble = false
       if (this.transcriber.isSpeechActiveRecently(2_500)) {
-        if (this.silenceNudgeSkipRetries < 2) {
+        if (this.silenceNudgeSkipRetries < MAX_EMPTY_CART_VAD_DEFERRALS) {
           this.silenceNudgeSkipRetries += 1
           log(
-            `[Lane ${this.lane}] Silence nudge #${this.silenceNudgeCount + 1} deferred (speech detected) -> retrying in 10s (${this.silenceNudgeSkipRetries}/2)`
+            `[Lane ${this.lane}] Silence nudge #${this.silenceNudgeCount + 1} deferred (speech detected) -> retrying in ${EMPTY_CART_VAD_RETRY_MS}ms (${this.silenceNudgeSkipRetries}/${MAX_EMPTY_CART_VAD_DEFERRALS})`
           )
-          this.armSilenceNudge(expectedEpoch, 10_000)
-        } else {
-          log(`[Lane ${this.lane}] Silence nudge #${this.silenceNudgeCount + 1} skipped — max defer retries reached`)
+          this.armSilenceNudge(expectedEpoch, EMPTY_CART_VAD_RETRY_MS)
+          return
         }
-        return
+        if (this.interimText.trim().length > 0) {
+          return
+        }
+        forcedPastVadRumble = true
+        this.transcriber.flushTurn()
+        log(
+          `[Lane ${this.lane}] Silence nudge #${this.silenceNudgeCount + 1} forcing prompt after ${this.silenceNudgeSkipRetries}/${MAX_EMPTY_CART_VAD_DEFERRALS} empty-cart VAD deferrals (engine rumble guard)`
+        )
       }
       this.silenceNudgeSkipRetries = 0
       const nudgeNumber = ++this.silenceNudgeCount
@@ -1117,7 +1311,9 @@ export class KoreLaneRunner {
             !this.sessionActive ||
             this.sessionEpoch !== expectedEpoch ||
             this.isCashierTakeoverActive() ||
-            this.transcriber.isSpeechActiveRecently(2_500) ||
+            this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') ||
+            (!forcedPastVadRumble && this.transcriber.isSpeechActiveRecently(2_500)) ||
+            (forcedPastVadRumble && this.interimText.trim().length > 0) ||
             !this.voice
           ) {
             return
@@ -1210,17 +1406,30 @@ export class KoreLaneRunner {
       ) {
         return
       }
+      let forcedEmptyCartPastVad = false
+      const maxDeferralsHere =
+        this.brain.order.lines.length === 0 ? MAX_EMPTY_CART_VAD_DEFERRALS : MAX_CART_IDLE_DEFERRALS
       if (this.transcriber.isSpeechActiveRecently(2_500)) {
-        if (this.cartIdleDeferrals < MAX_CART_IDLE_DEFERRALS) {
+        if (this.cartIdleDeferrals < maxDeferralsHere) {
           this.cartIdleDeferrals += 1
+          const retryDelay =
+            this.brain.order.lines.length === 0 ? EMPTY_CART_VAD_RETRY_MS : CART_IDLE_RETRY_MS
           log(
-            `[Lane ${this.lane}] Contextual ice-breaker (${ib.stage}) deferred (speech detected) -> retrying in ${CART_IDLE_RETRY_MS}ms (${this.cartIdleDeferrals}/${MAX_CART_IDLE_DEFERRALS})`
+            `[Lane ${this.lane}] Contextual ice-breaker (${ib.stage}) deferred (speech detected) -> retrying in ${retryDelay}ms (${this.cartIdleDeferrals}/${maxDeferralsHere})`
           )
-          this.armCartIdleNudge(expectedEpoch, CART_IDLE_RETRY_MS)
-        } else {
-          log(`[Lane ${this.lane}] Contextual ice-breaker skipped — max defer retries (${MAX_CART_IDLE_DEFERRALS}) reached`)
+          this.armCartIdleNudge(expectedEpoch, retryDelay)
+          return
         }
-        return
+        if (this.brain.order.lines.length === 0 && this.interimText.trim().length === 0) {
+          forcedEmptyCartPastVad = true
+          this.transcriber.flushTurn()
+          log(
+            `[Lane ${this.lane}] Contextual ice-breaker (${ib.stage}) forcing prompt after ${this.cartIdleDeferrals}/${maxDeferralsHere} empty-cart VAD deferrals`
+          )
+        } else {
+          log(`[Lane ${this.lane}] Contextual ice-breaker skipped — max defer retries (${maxDeferralsHere}) reached`)
+          return
+        }
       }
       this.cartIdleDeferrals = 0
       this.cartIdleTurnCount += 1
@@ -1234,7 +1443,8 @@ export class KoreLaneRunner {
             this.sessionEpoch !== expectedEpoch ||
             this.isCashierTakeoverActive() ||
             this.koreSpeaking ||
-            this.transcriber.isSpeechActiveRecently(2_500) ||
+            (!forcedEmptyCartPastVad && this.transcriber.isSpeechActiveRecently(2_500)) ||
+            (forcedEmptyCartPastVad && this.interimText.trim().length > 0) ||
             this.brain.pending ||
             !this.voice
           ) {
@@ -1306,7 +1516,6 @@ export class KoreLaneRunner {
   }
 
   public pushRefAudio24k(pcm24k: Buffer): void {
-    if (this.bargeInMode === 'off') return
     this.bargeIn.pushRefPcm24k(pcm24k)
   }
 
@@ -1413,14 +1622,17 @@ export class KoreLaneRunner {
     if (pc.utteranceId && completedUtteranceId && pc.utteranceId !== completedUtteranceId) return
 
     this.cancelPendingClose()
+    if (pc.outcome === 'confirmed') {
+      this.hadConfirmedOrderInSession = true
+    } else if (pc.outcome === 'cancelled') {
+      this.hadConfirmedOrderInSession = false
+    }
     if (pc.outcome === 'confirmed' && this.carPresent) {
-      // v1.5.6: Línea sigue abierta (DSR=true) -> NO cerrar micrófono ni bloquear la orden.
-      // La orden ya está confirmada (verde en tableta); si el cliente agrega algo más se reabre en el mismo ticket.
-      // Se sella y guarda definitivamente en BD al detectar CAR DEPARTED (DSR=false).
+      // v1.5.6/v1.6.38: Línea sigue abierta (DSR=true) -> NO cerrar micrófono ni bloquear la orden, pero exigir intención clara para reabrir.
       this.orderConfirmedAwaitingDeparture = true
       this.orderConfirmedAtMs = Date.now()
       this.clearSilenceNudge()
-      log(`[Lane ${this.lane}] Order confirmed -> staying silently open for add-ons until CAR DEPARTED (DSR=false)`)
+      log(`[Lane ${this.lane}] Order confirmed -> staying silently open for actionable add-ons until CAR DEPARTED (DSR=false)`)
       return
     }
     const graceMs = pc.outcome === 'cancelled' ? 400 : POST_CONFIRM_GRACE_MS
@@ -1559,9 +1771,11 @@ export class KoreLaneRunner {
 
   public handlePcmIn(pcm16: Buffer): void {
     if (!this.sessionActive) return
-    if (this.bargeInMode !== 'off' && !this.isCashierTakeoverActive()) {
+    let refRms = 0
+    if (!this.isCashierTakeoverActive()) {
       const bi = this.bargeIn.pushMicPcm16(pcm16)
-      if (bi.triggered && this.koreSpeaking) {
+      refRms = this.koreSpeaking ? (bi.metrics.playoutRefRms ?? bi.metrics.refRms) : 0
+      if (this.bargeInMode !== 'off' && bi.triggered && this.koreSpeaking) {
         const m = bi.metrics
         if (this.bargeInMode === 'shadow') {
           if (this.bargeIn.shouldLogShadow()) {
@@ -1583,7 +1797,7 @@ export class KoreLaneRunner {
         }
       }
     }
-    this.transcriber.pushPcm16(pcm16)
+    this.transcriber.pushPcm16(pcm16, { refRms })
   }
 
   public handlePlaybackDone(ev: PlaybackDoneEvent): void {
@@ -1655,6 +1869,9 @@ export class KoreLaneRunner {
     this.tabletSync.bumpResetKey()
     this.orderConfirmedAwaitingDeparture = false
     this.orderConfirmedAtMs = 0
+    this.hadConfirmedOrderInSession = false
+    this.closingUnheardReaskSent = false
+    this.awaitingClosingUnheardConfirm = false
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
@@ -1815,6 +2032,18 @@ export class KoreLaneRunner {
     this.cartIdleNudgeSent = false
     this.cartIdleDeferrals = 0
 
+    let effectiveCustomerText = text
+    if (this.awaitingClosingUnheardConfirm) {
+      this.awaitingClosingUnheardConfirm = false
+      if (
+        /^(?:(?:ah|oh|uh|um|bueno|pues)\s*,?\s*)*(?:s[ií]|si|yes|yeah|yep|yup|correcto|correct|as[ií]\s+es|that'?s\s+right)(?:\s*,?\s*(?:por\s+favor|please|gracias|thank\s+you|thanks))*[.!?]*$/i.test(
+          text.trim()
+        )
+      ) {
+        effectiveCustomerText = (langHint || this.brain.lang) === 'en' ? "Yes, that's all." : 'Sí, es todo.'
+      }
+    }
+
     // v1.6.25/v1.6.26 (Punto B): si el cerebro LLM sigue pensando a los 1,600 ms (solo turnos lentos), emitir micro-acuse 0 ms RAM cancelable.
     const microAckLang = detectCustomerTurnLang(text, langHint, this.brain.lang)
     const microAckKey = microAckLang === 'en' ? 'micro_ack_en' : 'micro_ack_es'
@@ -1855,7 +2084,7 @@ export class KoreLaneRunner {
         : null
     let res: Awaited<ReturnType<KoreOrderBrain['processCustomerTurn']>>
     try {
-      res = await this.brain.processCustomerTurn(text, langHint)
+      res = await this.brain.processCustomerTurn(effectiveCustomerText, langHint)
     } finally {
       if (microAckTimer) clearTimeout(microAckTimer)
     }
@@ -1896,10 +2125,16 @@ export class KoreLaneRunner {
             lang: res.lang,
           }
         : askedCloseCondimentsNow
-          ? { kind: 'close_condiments', lastKoreText: res.replyText, lang: res.lang }
+          ? { kind: 'close_condiments', lastKoreText: res.replyText, lang: res.lang, afterClosingPrompt: true }
           : askedDrinkOrDessertNow
-            ? { kind: 'drink_or_dessert', lastKoreText: res.replyText, lang: res.lang }
-            : { kind: 'open_menu', lastKoreText: res.replyText, lang: res.lang }
+            ? { kind: 'drink_or_dessert', lastKoreText: res.replyText, lang: res.lang, afterClosingPrompt: true }
+            : {
+                kind: 'open_menu',
+                lastKoreText: res.replyText,
+                lang: res.lang,
+                afterClosingPrompt:
+                  this.brain.order.lines.length > 0 && CLOSING_FOLLOWUP_PROMPT_RE.test(res.replyText.trim()),
+              }
     )
     this.emitSnapshot('live')
 
@@ -1956,6 +2191,7 @@ export class KoreLaneRunner {
 
     if (res.shouldCloseSession && this.sessionEpoch === turnEpoch && !this.isCashierTakeoverActive()) {
       const closeOutcome = res.closeReason === 'customer_cancelled' ? 'cancelled' : 'confirmed'
+      this.hadConfirmedOrderInSession = closeOutcome === 'confirmed'
       if (waitingForSpeakerDrain) {
         this.pendingClose = {
           epoch: turnEpoch,
@@ -2025,6 +2261,9 @@ export class KoreLaneRunner {
     this.lastPendingNudgedAskedAtMs = 0
     this.orderConfirmedAwaitingDeparture = false
     this.orderConfirmedAtMs = 0
+    this.hadConfirmedOrderInSession = false
+    this.closingUnheardReaskSent = false
+    this.awaitingClosingUnheardConfirm = false
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
@@ -2057,9 +2296,13 @@ export class KoreLaneRunner {
 
   public async onCarDeparted(): Promise<void> {
     log(`[Lane ${this.lane}] === CAR DEPARTED ===`)
+    const wasPreviouslyConfirmed = this.hadConfirmedOrderInSession
     this.manualSessionActive = false
     this.orderConfirmedAwaitingDeparture = false
     this.orderConfirmedAtMs = 0
+    this.hadConfirmedOrderInSession = false
+    this.closingUnheardReaskSent = false
+    this.awaitingClosingUnheardConfirm = false
     this.carTakeoverLatchedUntilDeparture = false
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
@@ -2084,10 +2327,14 @@ export class KoreLaneRunner {
 
     try {
       if (this.sessionActive) {
+        const preservedPriorConfirm =
+          wasPreviouslyConfirmed &&
+          this.brain.order.lines.length > 0 &&
+          !this.brain.pending
         const pullForwardConfirmed =
           this.brain.order.status !== 'confirmed' &&
           !this.cashierIntervention?.triggered &&
-          this.brain.canAutoConfirmOnDeparture()
+          (this.brain.canAutoConfirmOnDeparture() || preservedPriorConfirm)
         const outcome = this.brain.order.status === 'confirmed' || pullForwardConfirmed ? 'confirmed' : 'abandoned'
         await this.finalizeSession(outcome, this.sessionEpoch, pullForwardConfirmed)
       }

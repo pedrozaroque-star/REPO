@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.37'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.38'
 
 export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
 
@@ -191,6 +191,16 @@ export interface ActiveEarExpectation {
   rawDishName?: string
   lastKoreText?: string
   lang?: KoreLang
+  afterClosingPrompt?: boolean
+}
+
+export interface SpeechUnheardEvent {
+  durationMs: number
+  receivedAtMs: number
+  peakVoiceRms?: number
+  closingState?: boolean
+  expectationKind?: ActiveEarExpectation['kind'] | null
+  suggestedReplyText?: string
 }
 
 export interface BrainTurnResult {

@@ -14,6 +14,8 @@
  *
  * @notes
  * - Refactor puro y verbatim; cero cambios de reglas de negocio.
+ * - `v1.6.38` (2026-12-27, `P1-4` `#243`): `"poco arroz"` / `"poquito arroz"` / `"light rice"` / `"easy rice"` / `"menos arroz"`
+ *   extrae `'Poco arroz'` (nota `$0.00`) antes de evaluar `'No Rice'` y jamás se mapea a `[No Rice]`.
  */
 
 import { type KoreMenuItem, normalizeKoreText } from '../../../lib/drive-thru-kore-order'
@@ -119,7 +121,7 @@ export const DISH_OR_DRINK_NOUN_RE =
   /\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|plates?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|pinas?|cocas?|cokes?|sprites?|fantas?|lemonades?|iced\s*teas?|teas?|aguas?|waters?|sodas?|drinks?|champurrados?|caf[eé]s?|cafes?|coffees?|flans?|cheesecakes?|chips|fries|otro|otra|another|more|m[aá]s)\b/i
 
 export const MODIFIER_FOLLOWUP_SIGNAL_RE =
-  /\b(?:salsa|sauce|onions?|cebollas?|cebollitas?|cilantro|crema|sour\s*cream|cream|cheese|queso|guacamole|guac|aguacate|avocado|inside|adentro|on\s+the\s+side|aparte|al\s+lado|a\s+un\s+lado|por\s+separado|side|limes?|limon(?:es)?|jalape[ñn]os?|carrots?|zanahorias?|chiles?|tomate|tomato|lechuga|lettuce|mayo|mayonesa|hielo|ice|dorad[ao]s?|grill(?:ed)?|toast(?:ed)?|preparad[oa]s?|sin\s+grasa|no\s+grasa|extra\s+carne|doble\s+carne|double\s+meat|frijol(?:es)?\s+de\s+(?:la\s+)?olla|sin\s+\w+|no\s+\w+|without\s+\w+|extra\s+\w+)\b/i
+  /\b(?:salsa|sauce|onions?|cebollas?|cebollitas?|cilantro|crema|sour\s*cream|cream|cheese|queso|guacamole|guac|aguacate|avocado|inside|adentro|on\s+the\s+side|aparte|al\s+lado|a\s+un\s+lado|por\s+separado|side|limes?|limon(?:es)?|jalape[ñn]os?|carrots?|zanahorias?|chiles?|tomate|tomato|lechuga|lettuce|mayo|mayonesa|hielo|ice|dorad[ao]s?|grill(?:ed)?|toast(?:ed)?|preparad[oa]s?|sin\s+grasa|no\s+grasa|extra\s+carne|doble\s+carne|double\s+meat|frijol(?:es)?\s+de\s+(?:la\s+)?olla|(?:poc[oa]s?|poquit[oa]s?|menos|light|easy|less)\s+(?:de\s+)?(?:arroz|rice|frijol(?:es)?|beans?|queso|cheese|crema|sour\s*cream|guacamole|guac|aguacate|avocado|hielo|ice)|sin\s+\w+|no\s+\w+|without\s+\w+|extra\s+\w+)\b/i
 
 /** Detecta turnos que SOLO agregan/ajustan modificadores al último platillo (ej. "onions and cilantro inside, please.", "avocado.", "y cebolla asada"). */
 export function isModifierOnlyTurn(customerText: string): boolean {
@@ -318,7 +320,15 @@ export function inferBurritoTierFromRecipe(
   return { tier: null, extraMods: [] }
 }
 
+export const LIGHT_RICE_CUE_RE =
+  /\b(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|menos|(?:no|sin)\s+(?:mucho|tanto)|not\s+(?:too\s+)?much|light|easy(?:\s+on(?:\s+the)?)?|a?\s*little(?:\s+bit(?:\s+of)?)?|less)\s+(?:de\s+)?(?:arroz|rice)\b/gi
+
+export const LIGHT_BEANS_CUE_RE =
+  /\b(?:(?:un\s+)?(?:poquit[oa]s?|poc[oa]s?|pizca\s+de)|menos|(?:no|sin)\s+(?:muchos?|tantos?)|not\s+(?:too\s+)?(?:much|many)|light|easy(?:\s+on(?:\s+the)?)?|a?\s*little(?:\s+bit(?:\s+of)?)?|less)\s+(?:de\s+)?(?:frijol(?:es)?|beans?)\b/gi
+
 export const EXPLICIT_MODIFIER_RULES: ReadonlyArray<{ re: RegExp; mod: string }> = [
+  { re: LIGHT_RICE_CUE_RE, mod: 'Poco arroz' },
+  { re: LIGHT_BEANS_CUE_RE, mod: 'Pocos frijoles' },
   { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:(?:sour\s*)?cream|crema)\b/gi, mod: 'No Sour Cream' },
   { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:queso|cheese)\b/gi, mod: 'No Cheese' },
   { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:guacamole|guac|aguacate|avocado)\b/gi, mod: 'No Guacamole' },
@@ -335,15 +345,21 @@ export const EXPLICIT_MODIFIER_RULES: ReadonlyArray<{ re: RegExp; mod: string }>
 ]
 
 /**
- * Extrae modificadores explícitos (exclusiones "sin crema/no sour cream", salsas verde/roja, cebolla y cilantro) de texto libre.
+ * Extrae modificadores explícitos (porciones ligeras "poco arroz" #243, exclusiones "sin crema/no sour cream", salsas verde/roja, cebolla y cilantro) de texto libre.
  * Devuelve también el residuo no consumido para saber si hubo otros modificadores complejos que ameriten LLM.
  */
 export function extractExplicitModifiers(text: string): { mods: string[]; remaining: string } {
   const mods: string[] = []
-  let work = normalizeKoreText(text)
-    // v1.6.37 (SH-1): expandir negaciones encadenadas ("sin crema ni cebolla", "no sour cream or onion")
+  // Pre-normalizar orden posnominal "arroz poco/poquito" ANTES de que normalizeKoreText elimine comas ("sin arroz, poquito frijol" conserva su coma)
+  const preFolded = String(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/(?<!\b(?:sin|without)\s+)\b(arroz|rice)\s+(?:poquit[oa]|poc[oa]|light|easy)\b/gi, 'poco arroz')
+    .replace(/(?<!\b(?:sin|without)\s+)\b(frijol(?:es)?|beans?)\s+(?:poquit[oa]s?|poc[oa]s?|light|easy)\b/gi, 'pocos frijoles')
+  let work = normalizeKoreText(preFolded)
+    // v1.6.37 (SH-1): expandir negaciones encadenadas ("sin crema ni cebolla", "no sour cream or onion") sin convertir "ni poco arroz" en "sin poco arroz"
     .replace(
-      /\b(sin|no|without)\s+(nada\s+de\s+)?(sour\s+cream|crema|queso|cheese|guacamole|guac|aguacate|avocado|arroz|rice|frijol(?:es)?|beans?|cebollas?|onions?|cilantro|tomates?|jitomates?|tomato(?:es)?|mayonesa|mayo|lechuga|lettuce)\s+(?:ni|or|and\s+no|y\s+sin)\s+(?!sin\b|no\b|without\b)/gi,
+      /\b(sin|no|without)\s+(nada\s+de\s+)?(sour\s+cream|crema|queso|cheese|guacamole|guac|aguacate|avocado|arroz|rice|frijol(?:es)?|beans?|cebollas?|onions?|cilantro|tomates?|jitomates?|tomato(?:es)?|mayonesa|mayo|lechuga|lettuce)\s+(?:ni|or|and\s+no|y\s+sin)\s+(?!sin\b|no\b|without\b|poc[oa]s?\b|poquit[oa]s?\b|light\b|easy\b)/gi,
       '$1 $2$3 $1 '
     )
   // Quitar primero negaciones explícitas para no agregarlas como positivas
@@ -355,6 +371,8 @@ export function extractExplicitModifiers(text: string): { mods: string[]; remain
     if (rule.mod === 'Salsa Verde' && negGreenSalsa) continue
     if (rule.mod === 'Salsa Roja' && negRedSalsa) continue
     if (rule.mod === 'Onions & Cilantro' && negOnionsCilantro) continue
+    if (rule.mod === 'No Rice' && mods.includes('Poco arroz')) continue
+    if (rule.mod === 'No Beans' && mods.includes('Pocos frijoles')) continue
     rule.re.lastIndex = 0
     if (rule.re.test(work)) {
       if (!mods.includes(rule.mod)) mods.push(rule.mod)
@@ -370,6 +388,8 @@ export function extractExplicitModifiers(text: string): { mods: string[]; remain
     )
     .replace(/\b(?:y|e|and|con|with|pero|but|el|la|lo|los|las|un|una|por\s+favor|please|gracias|thanks|si|yes|yeah|make\s+it|hazlo|ponlo|ponle|que\s+sea)\b/gi, ' ')
     .replace(/[^a-z0-9]+/gi, ' ')
+    .trim()
+    .replace(/^(?:no|nope|nah)(?:\s+(?:no|nope|nah))*$/i, '')
     .trim()
 
   return { mods, remaining }
@@ -599,6 +619,18 @@ export function extractTurnExplicitModifiersForItem(
   const lightCream = /\b(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|light|easy|a?\s*little(?:\s+bit(?:\s+of)?)?)\s+(?:de\s+)?(?:(?:sour\s*)?cream|crema(?:\s+agria)?)\b/i.test(work)
   if (!negCream && /\b(?:sour\s*cream|crema)\b/i.test(work)) {
     pushMod(lightCream ? 'Poca crema' : 'Sour Cream')
+  }
+
+  // 4b) v1.6.38 (P1-4 #243): "poco arroz" / "poquito arroz" / "light rice" / "easy rice" -> nota "Poco arroz" (JAMÁS [No Rice])
+  if (out.some((x) => normalizeKoreText(x) === 'poco arroz')) {
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (normalizeKoreText(out[i]) === 'no rice') out.splice(i, 1)
+    }
+  }
+  if (out.some((x) => normalizeKoreText(x) === 'pocos frijoles')) {
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (normalizeKoreText(out[i]) === 'no beans') out.splice(i, 1)
+    }
   }
 
   // 5) Cortesías: Cebolla Asada (#10 Toast #1090), Frijol de la Olla, Limes, Pickled Jalapeños

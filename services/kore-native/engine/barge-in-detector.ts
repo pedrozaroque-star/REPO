@@ -29,6 +29,7 @@ export type KoreBargeInMode = 'off' | 'shadow' | 'live'
 export interface BargeInMetrics {
   micRms: number
   refRms: number
+  playoutRefRms?: number
   residualRms: number
   erleDb: number
   lagMs: number
@@ -64,6 +65,9 @@ export class BargeInDetector {
   private refResampleCarry = 0
   private refPrevSample = 0
   private hasRefPrev = false
+  private refPlayQueue: number[] = []
+  private refPlayReadIdx = 0
+  private lastPlayoutRefRms = 0
 
   private preRoll: Buffer[] = []
   private ambientFloorRms = 0.002
@@ -83,6 +87,9 @@ export class BargeInDetector {
     this.isSpeaking = false
     this.sustainedBlocks = 0
     this.preRoll = []
+    this.refPlayQueue = []
+    this.refPlayReadIdx = 0
+    this.lastPlayoutRefRms = 0
   }
 
   public reset(): void {
@@ -92,6 +99,9 @@ export class BargeInDetector {
     this.refResampleCarry = 0
     this.refPrevSample = 0
     this.hasRefPrev = false
+    this.refPlayQueue = []
+    this.refPlayReadIdx = 0
+    this.lastPlayoutRefRms = 0
     this.preRoll = []
     this.ambientFloorRms = 0.002
     this.sustainedBlocks = 0
@@ -101,9 +111,13 @@ export class BargeInDetector {
     this.lastShadowLogAtMs = 0
   }
 
+  public getLastPlayoutRefRms(): number {
+    return this.isSpeaking ? this.lastPlayoutRefRms : 0
+  }
+
   /**
    * Registra audio de referencia (`24 kHz` PCM16 mono enviado a bocina) remuestreándolo
-   * en línea `3:2` hacia `16 kHz` dentro del buffer circular.
+   * en línea `3:2` hacia `16 kHz` en la cola de reproducción tiempo-real `1:1`.
    */
   public pushRefPcm24k(pcm24k: Buffer): void {
     const inSamples = pcm24k.length >> 1
@@ -111,6 +125,7 @@ export class BargeInDetector {
 
     const step = REF_SAMPLE_RATE_IN / WORK_SAMPLE_RATE // 1.5
     let pos = this.refResampleCarry
+    const MAX_QUEUE_SAMPLES = WORK_SAMPLE_RATE * 35 // 35s safety cap
     while (pos < inSamples) {
       const idx0 = Math.floor(pos)
       const frac = pos - idx0
@@ -121,14 +136,43 @@ export class BargeInDetector {
       const s1 =
         idx0 + 1 < inSamples ? pcm24k.readInt16LE((idx0 + 1) * 2) / 32768 : s0
       const sample16k = s0 + (s1 - s0) * frac
-      this.refBuf[this.refWritePos] = sample16k
-      this.refWritePos = (this.refWritePos + 1) % REF_BUFFER_SAMPLES
-      if (this.refFilled < REF_BUFFER_SAMPLES) this.refFilled += 1
+      if (this.refPlayQueue.length - this.refPlayReadIdx < MAX_QUEUE_SAMPLES) {
+        this.refPlayQueue.push(sample16k)
+      }
       pos += step
     }
     this.refPrevSample = pcm24k.readInt16LE((inSamples - 1) * 2) / 32768
     this.hasRefPrev = true
     this.refResampleCarry = pos - inSamples
+  }
+
+  private advanceRefPlayoutForMicBlock(n: number): number {
+    if (n <= 0) return 0
+    let sumSq = 0
+    const avail = this.refPlayQueue.length - this.refPlayReadIdx
+    const take = Math.min(n, Math.max(0, avail))
+    for (let i = 0; i < take; i++) {
+      const s = this.refPlayQueue[this.refPlayReadIdx++]
+      sumSq += s * s
+      this.refBuf[this.refWritePos] = s
+      this.refWritePos = (this.refWritePos + 1) % REF_BUFFER_SAMPLES
+      if (this.refFilled < REF_BUFFER_SAMPLES) this.refFilled += 1
+    }
+    for (let i = take; i < n; i++) {
+      this.refBuf[this.refWritePos] = 0
+      this.refWritePos = (this.refWritePos + 1) % REF_BUFFER_SAMPLES
+      if (this.refFilled < REF_BUFFER_SAMPLES) this.refFilled += 1
+    }
+    if (this.refPlayReadIdx >= 8_000 && this.refPlayReadIdx * 2 >= this.refPlayQueue.length) {
+      this.refPlayQueue = this.refPlayQueue.slice(this.refPlayReadIdx)
+      this.refPlayReadIdx = 0
+    } else if (this.refPlayReadIdx >= this.refPlayQueue.length) {
+      this.refPlayQueue.length = 0
+      this.refPlayReadIdx = 0
+    }
+    const rms = Math.sqrt(sumSq / n)
+    this.lastPlayoutRefRms = rms
+    return rms
   }
 
   public shouldLogShadow(nowMs = Date.now(), minIntervalMs = 600): boolean {
@@ -164,6 +208,7 @@ export class BargeInDetector {
 
     // Cuando Kore no habla, calibrar piso ambiental suave y salir rápido
     if (!this.isSpeaking) {
+      this.lastPlayoutRefRms = 0
       if (micRms > 0.0005 && micRms < 0.015) {
         this.ambientFloorRms = this.ambientFloorRms * 0.92 + micRms * 0.08
       }
@@ -171,9 +216,11 @@ export class BargeInDetector {
       return {
         triggered: false,
         preRollChunks: [],
-        metrics: { ...zeroMetrics, micRms },
+        metrics: { ...zeroMetrics, micRms, playoutRefRms: 0 },
       }
     }
+
+    const playoutRefRms = this.advanceRefPlayoutForMicBlock(n)
 
     // Guardar pre-roll de audio crudo mientras Kore habla para no perder la primera sílaba
     this.preRoll.push(Buffer.from(pcm16))
@@ -186,7 +233,7 @@ export class BargeInDetector {
       return {
         triggered: false,
         preRollChunks: [],
-        metrics: { ...zeroMetrics, micRms },
+        metrics: { ...zeroMetrics, micRms, refRms: playoutRefRms, playoutRefRms },
       }
     }
 
@@ -195,7 +242,7 @@ export class BargeInDetector {
       return {
         triggered: false,
         preRollChunks: [],
-        metrics: { ...zeroMetrics, micRms, sustainedBlocks: this.sustainedBlocks },
+        metrics: { ...zeroMetrics, micRms, refRms: playoutRefRms, playoutRefRms, sustainedBlocks: this.sustainedBlocks },
       }
     }
 
@@ -274,6 +321,7 @@ export class BargeInDetector {
     const metrics: BargeInMetrics = {
       micRms,
       refRms,
+      playoutRefRms,
       residualRms,
       erleDb,
       lagMs: Math.round((bestLag / WORK_SAMPLE_RATE) * 1000),

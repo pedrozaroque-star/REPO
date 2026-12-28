@@ -30,8 +30,13 @@ import { EventEmitter } from 'node:events'
 import { AudioTranscriptionConfigMode, GoogleGenAI, Modality, type Session } from '@google/genai'
 import { findUnavailableMeatsInText } from '../../../lib/drive-thru-kore-order'
 import { BARE_NO_DRINK_REPLY_RE, DONE_PHRASE_RE, isGreetingEchoTranscript, THANKS_ONLY_RE } from './asr-normalizer'
-import { buildContextualEarSpec, isOutOfContextForActiveState } from './contextual-ear'
-import type { ActiveEarExpectation, KoreLang } from './types'
+import {
+  buildContextualEarSpec,
+  isClosingTurnExpectation,
+  isOutOfContextForActiveState,
+  isShortAnswerOrClosingExpectation,
+} from './contextual-ear'
+import type { ActiveEarExpectation, KoreLang, SpeechUnheardEvent } from './types'
 
 const NON_SPEECH_TAG_RE =
   /^(?:\s*(?:\[[^\]]{1,40}\]|\([^)]{1,40}\)|<[^>]{1,40}>|[.,!?;:…\-—~*]+)\s*)+$/i
@@ -137,6 +142,60 @@ const RESCUE_ASR_MODEL = 'gemini-3.5-flash-lite'
 const RESCUE_ASR_TIMEOUT_MS = 4_200
 const RESCUE_PREROLL_CHUNKS = 15 // 600 ms pre-roll @ 40 ms/chunk (v1.6.16: evita recortar "Es todo." / "No.")
 const RESCUE_MAX_TURN_CHUNKS = 300 // 12.0 s máx. @ 40 ms/chunk (~384 KB RAM — cubre frases pausadas largas como #994)
+export const SILENT_TAIL_PREROLL_MAX_CHUNKS = 18 // v1.6.38 (P0-1): 720 ms (18 × 40 ms @ 16 kHz PCM16) cola libre de eco
+export const SILENT_TAIL_MAX_REF_RMS = 0.006 // v1.6.38 (P0-1): solo guarda cuadros donde salida a bocina refRms < 0.006
+export const SILENT_TAIL_MIN_SPEECH_PEAK_RMS = 0.014 // v1.6.38 (P0-1): umbral mínimo de inicio vocal para replay post-unmute
+export const MAX_CONTINUOUS_VAD_MS = 9_500 // v1.6.38 (P1-5 #1522): tope 9.5 s de VAD continuo bajo sirenas/ruido extremo
+
+export function computeRawPcm16Rms(pcm16: Buffer): number {
+  const samples = pcm16 ? pcm16.length >> 1 : 0
+  if (samples <= 0) return 0
+  let sumSq = 0
+  for (let i = 0; i < samples; i++) {
+    const s = pcm16.readInt16LE(i * 2) / 32768
+    sumSq += s * s
+  }
+  return Math.sqrt(sumSq / samples)
+}
+
+export function normalizeForStaleInterimCheck(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * v1.6.38 (P0-3 #85 / #45): Detecta si un `interim` capturado al hacer flush es un reciclado fantasma
+ * del turno anterior (`voiceEnergyBlocksInTurn === 0`, `turnSeq` viejo, o igual/sufijo del `FINAL` previo).
+ */
+export function isStaleCarryoverInterim(
+  candidateInterim: string,
+  prevFinalText: string,
+  voiceEnergyBlocksInTurn: number,
+  interimTurnSeq?: number,
+  currentTurnSeq?: number
+): boolean {
+  const candNorm = normalizeForStaleInterimCheck(candidateInterim)
+  if (!candNorm) return true
+  if (voiceEnergyBlocksInTurn <= 0) return true
+  if (
+    typeof interimTurnSeq === 'number' &&
+    interimTurnSeq >= 0 &&
+    typeof currentTurnSeq === 'number' &&
+    interimTurnSeq !== currentTurnSeq
+  ) {
+    return true
+  }
+  const prevNorm = normalizeForStaleInterimCheck(prevFinalText)
+  if (prevNorm.length > 0 && (prevNorm === candNorm || prevNorm.endsWith(` ${candNorm}`))) {
+    return true
+  }
+  return false
+}
 
 /**
  * v1.6.32 (#994): Detecta un fragmento severamente incompleto de Live ASR (ej. "chiles" o "y cebolla y"
@@ -155,7 +214,7 @@ export function shouldRescueUnderTranscribedStub(text: string, activeVoiceBlocks
 }
 
 const DUAL_EAR_RESCUE_PROMPT_BASE =
-  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber for Tacos Gavilan listening to an outdoor drive-thru speaker post microphone (voices may sound distant, soft, or slightly muffled). Transcribe ONLY the exact words spoken by the human customer, keeping their exact language. Official Tacos Gavilan meats are: asada (carne asada), pastor (al pastor), pollo (chicken), carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana (we do NOT serve barbacoa, birria, suadero, or tripa — NEVER guess generic taqueria phrases like "tres tacos de barbacoa con cebolla y cilantro" from distant audio). Pay careful attention to both full menu orders (tacos, burritos, tortas, quesadillas, mulitas, sopes, nachos, aguas frescas, horchata, jamaica, tamarindo, piña, champurrado, frijoles, cebolla, chiles) and brief replies ("No", "Sí", "Yes", "Regular", "Super", "Es todo", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Gracias", "That's all", "That's it", "Nothing else").`
+  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber for Tacos Gavilan listening to an outdoor drive-thru speaker post microphone (voices may sound distant, soft, or slightly muffled). Transcribe ONLY the exact words spoken by the human customer, keeping their exact language. Official Tacos Gavilan meats are: asada (carne asada), pastor (al pastor), pollo (chicken), carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or meatless/veggie ("No meat", "Sin carne", "Veggie", "Solo frijol y queso") — we do NOT serve barbacoa, birria, suadero, or tripa, so NEVER guess generic taqueria phrases like "tres tacos de barbacoa con cebolla y cilantro" from distant audio. Pay careful attention to both full menu orders (tacos, burritos, tortas, quesadillas, mulitas, sopes, nachos, huevos a la mexicana, huevos rancheros, aguas frescas, horchata, jamaica — including English-accented "har-my-ka" / "hibiscus" — tamarindo, piña, champurrado, frijoles, cebolla, chiles) and brief replies ("No", "Sí", "Yes", "Regular", "Super", "Es todo", "Nomás eso", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Solo la comida", "Gracias", "That's all", "That's it", "Nothing else").`
 
 function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
   const header = Buffer.alloc(44)
@@ -239,6 +298,23 @@ export class SoftLinearLeveler {
    * limpia `steadyBlocks` y conserva el piso ambiental real aprendido (`0.002..0.018`, jamás lo baja a `0.0014`),
    * arrancando en `1.0x` para no bombear estática de calle hacia Google tras quitar `VocaEffectPack`.
    */
+  public getNoiseFloorRms(): number {
+    return this.noiseFloorRms
+  }
+
+  /**
+   * v1.6.38 (P1-5 #1522): Recalibra el piso ambiental tras `>= 9.5 s` continuos de VAD abierto
+   * (ej. sirena de emergencia de 21 s o motor pesado), liberando el bloqueo del endpointing.
+   */
+  public recalibrateNoiseFloor(observedRawRms: number): void {
+    const clamped = Math.max(0.004, Math.min(MAX_AMBIENT_FLOOR_RMS, observedRawRms * 0.85))
+    this.noiseFloorRms = clamped
+    this.prevRawRms = clamped
+    this.steadyBlocks = 18
+    this.currentGain = 1.0
+    this.prevAppliedGain = 1.0
+  }
+
   public resetOnUnmute(): void {
     this.steadyBlocks = 0
     this.noiseFloorRms = Math.max(0.002, Math.min(this.noiseFloorRms, 0.018))
@@ -407,6 +483,16 @@ export class KoreNativeTranscriber extends EventEmitter {
   private reverifyInFlight = false
   private speechOpen = false
   private flushScheduled = false
+  private explicitlyClosed = false
+  private mutedSilentTailChunks: Buffer[] = []
+  private audioSentSinceStreamEnd = false
+  private turnSeq = 0
+  private lastInterimTurnSeq = -1
+  private unmutedFramesInCurrentTurn = 0
+  private lastTurnFinalText = ''
+  private speechOpenedAtMs = 0
+  private continuousVadOpenMs = 0
+  private closingUnheardCountInCar = 0
 
   constructor(private readonly opts: KoreNativeTranscriberOptions) {
     super()
@@ -425,6 +511,38 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   public get isMuted(): boolean {
     return this.muted
+  }
+
+  public getTurnSeq(): number {
+    return this.turnSeq
+  }
+
+  public getMutedSilentTailCount(): number {
+    return this.mutedSilentTailChunks.length
+  }
+
+  public getLastTurnFinalText(): string {
+    return this.lastTurnFinalText
+  }
+
+  private isReadyForAudio(): boolean {
+    return this.active || !this.explicitlyClosed
+  }
+
+  private recordMutedSilentTailFrame(rawPcm16: Buffer, refRms?: number): void {
+    if (!rawPcm16 || rawPcm16.length < 2) return
+    if (typeof refRms !== 'number' || !Number.isFinite(refRms)) return
+    if (refRms < SILENT_TAIL_MAX_REF_RMS) {
+      this.mutedSilentTailChunks.push(Buffer.from(rawPcm16))
+      while (this.mutedSilentTailChunks.length > SILENT_TAIL_PREROLL_MAX_CHUNKS) {
+        this.mutedSilentTailChunks.shift()
+      }
+    } else {
+      // refRms >= 0.006 -> bocina de Kora activa: purgar cola para conservar SOLO cuadros contiguos libres de eco post-sílaba
+      if (this.mutedSilentTailChunks.length > 0) {
+        this.mutedSilentTailChunks = []
+      }
+    }
   }
 
   /** Registra la última pregunta/frase hablada por Kora para dar contexto sin inventar palabras al Oído Dual. */
@@ -467,14 +585,20 @@ export class KoreNativeTranscriber extends EventEmitter {
     const prevMuted = this.muted
     this.muted = muted
     if (muted && !prevMuted) {
-      // SOLO enviar audioStreamEnd si realmente había un interim abierto; nunca reiniciar el VAD en silencio!
-      const hadOpenInterim = this.lastInterim.trim().length > 0
+      // v1.6.38 (P0-3): enviar SIEMPRE audioStreamEnd:true al mutear si hubo interim abierto O cuadros de audio desde el último audioStreamEnd
+      const shouldEndStream = this.lastInterim.trim().length > 0 || this.audioSentSinceStreamEnd
+      this.turnSeq++
+      this.lastInterimTurnSeq = -1
+      this.unmutedFramesInCurrentTurn = 0
       this.speechOpen = false
+      this.speechOpenedAtMs = 0
+      this.continuousVadOpenMs = 0
       this.speechBlocksInTurn = 0
       this.voiceEnergyBlocksInTurn = 0
       this.maxVoiceRawRmsInTurn = 0
       this.preRollChunks = []
       this.turnPcmChunks = []
+      this.mutedSilentTailChunks = []
       this.flushScheduled = false
       this.lastInterim = ''
       this.clearInterimTimer()
@@ -482,25 +606,55 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.clearUnheardTurnTimer()
       this.clearCoalesceFinal()
       this.cancelActiveRescue()
-      if (hadOpenInterim && this.active && this.session) {
+      if (shouldEndStream && this.active && this.session) {
         try {
           this.session.sendRealtimeInput({ audioStreamEnd: true })
+          this.audioSentSinceStreamEnd = false
           this.lastSentAtMs = Date.now()
         } catch {
           // noop
         }
+      } else {
+        this.audioSentSinceStreamEnd = false
       }
     } else if (!muted && prevMuted) {
+      const echoFreeTail = this.mutedSilentTailChunks.splice(0)
       this.leveler.resetOnUnmute()
-      // 40 ms de gracia post-unmute (PLAYBACK_DONE ya incluye 60 ms HME_PLAYBACK_TAIL_MS + drenaje WASAPI);
-      // 100 ms aún podía recortar respuestas inmediatas como "Es todo." en Orden #888.
+      this.turnSeq++
+      this.lastInterimTurnSeq = -1
+      this.unmutedFramesInCurrentTurn = 0
       this.lastUnmutedAtMs = Date.now()
-      this.ignoreUnheardUntilMs = this.lastUnmutedAtMs + 40
+      this.ignoreUnheardUntilMs = echoFreeTail.length > 0 ? 0 : this.lastUnmutedAtMs + 40
       this.lastInterim = ''
+      this.speechOpen = false
+      this.speechOpenedAtMs = 0
+      this.continuousVadOpenMs = 0
       this.voiceEnergyBlocksInTurn = 0
       this.maxVoiceRawRmsInTurn = 0
       this.preRollChunks = []
       this.turnPcmChunks = []
+
+      if (echoFreeTail.length > 0 && this.isReadyForAudio()) {
+        let tailPeakRms = 0
+        for (const frame of echoFreeTail) {
+          const rms = computeRawPcm16Rms(frame)
+          if (rms > tailPeakRms) tailPeakRms = rms
+        }
+        const onsetMinRms = Math.max(
+          SILENT_TAIL_MIN_SPEECH_PEAK_RMS,
+          this.leveler.getNoiseFloorRms() * 2.2
+        )
+        if (tailPeakRms >= onsetMinRms) {
+          this.opts.onLog?.(
+            `[Transcriber] Replaying ${echoFreeTail.length} echo-free silent-tail frames (${echoFreeTail.length * 40}ms, peakRms=${tailPeakRms.toFixed(4)} >= ${onsetMinRms.toFixed(4)})`
+          )
+          for (const frame of echoFreeTail) {
+            if (frame.length > 0) this.pushPcm16(frame)
+          }
+        } else {
+          this.preRollChunks = echoFreeTail.slice(-RESCUE_PREROLL_CHUNKS)
+        }
+      }
     }
   }
 
@@ -519,17 +673,27 @@ export class KoreNativeTranscriber extends EventEmitter {
   public async openForCar(): Promise<void> {
     await this.closeForCar()
     const myEpoch = ++this.connEpoch
+    this.explicitlyClosed = false
     this.active = true
     this.muted = false
     this.leveler.reset()
     this.lastInterim = ''
     this.speechOpen = false
+    this.speechOpenedAtMs = 0
+    this.continuousVadOpenMs = 0
     this.speechBlocksInTurn = 0
     this.voiceEnergyBlocksInTurn = 0
     this.maxVoiceRawRmsInTurn = 0
     this.ignoreUnheardUntilMs = 0
     this.preRollChunks = []
     this.turnPcmChunks = []
+    this.mutedSilentTailChunks = []
+    this.audioSentSinceStreamEnd = false
+    this.turnSeq = 0
+    this.lastInterimTurnSeq = -1
+    this.unmutedFramesInCurrentTurn = 0
+    this.lastTurnFinalText = ''
+    this.closingUnheardCountInCar = 0
     this.flushScheduled = false
     this.clearUnheardTurnTimer()
     this.cancelActiveRescue()
@@ -595,10 +759,21 @@ export class KoreNativeTranscriber extends EventEmitter {
           if (!sc) return
 
           if (sc.interimInputTranscription?.text) {
-            if (this.muted) return
+            if (this.muted || this.unmutedFramesInCurrentTurn === 0) return
             const cleanedInterim = cleanTranscriptFragment(sc.interimInputTranscription.text)
             if (cleanedInterim) {
+              if (
+                this.voiceEnergyBlocksInTurn === 0 &&
+                isStaleCarryoverInterim(cleanedInterim, this.lastTurnFinalText, 0) &&
+                normalizeForStaleInterimCheck(this.lastTurnFinalText).length > 0
+              ) {
+                this.opts.onLog?.(
+                  `[Transcriber] Ignored stale carryover interim packet: "${cleanedInterim}" (prevFinal="${this.lastTurnFinalText.slice(-40)}")`
+                )
+                return
+              }
               this.lastInterim = cleanedInterim
+              this.lastInterimTurnSeq = this.turnSeq
               this.clearUnheardTurnTimer()
               this.cancelActiveRescue()
               this.extendCoalesceTimerIfActive()
@@ -622,7 +797,13 @@ export class KoreNativeTranscriber extends EventEmitter {
               this.lastFinalRawPcm = joined.length > 384_000 ? joined.subarray(joined.length - 384_000) : joined
             }
             this.lastFinalVoiceBlocks = this.voiceEnergyBlocksInTurn
+            this.turnSeq++
+            this.lastInterimTurnSeq = -1
+            this.unmutedFramesInCurrentTurn = 0
             this.lastInterim = ''
+            this.speechOpen = false
+            this.speechOpenedAtMs = 0
+            this.continuousVadOpenMs = 0
             this.speechBlocksInTurn = 0
             this.voiceEnergyBlocksInTurn = 0
             this.maxVoiceRawRmsInTurn = 0
@@ -645,6 +826,7 @@ export class KoreNativeTranscriber extends EventEmitter {
                 this.lastPromotedFallback = null
               } else {
                 this.lastPromotedFallback = null
+                this.lastTurnFinalText = text
                 this.handleFinalWithSemanticCoalesce(text, lang)
               }
             }
@@ -709,6 +891,7 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   public async closeForCar(): Promise<void> {
     this.connEpoch++
+    this.explicitlyClosed = true
     this.active = false
     this.clearInterimTimer()
     this.clearPostFlushFallbackTimer()
@@ -722,6 +905,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
     this.lastInterim = ''
     this.speechOpen = false
+    this.speechOpenedAtMs = 0
+    this.continuousVadOpenMs = 0
     this.speechBlocksInTurn = 0
     this.voiceEnergyBlocksInTurn = 0
     this.maxVoiceRawRmsInTurn = 0
@@ -732,6 +917,12 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.reverifyInFlight = false
     this.preRollChunks = []
     this.turnPcmChunks = []
+    this.mutedSilentTailChunks = []
+    this.audioSentSinceStreamEnd = false
+    this.lastInterimTurnSeq = -1
+    this.unmutedFramesInCurrentTurn = 0
+    this.lastTurnFinalText = ''
+    this.closingUnheardCountInCar = 0
     this.flushScheduled = false
     const s = this.session
     this.session = null
@@ -753,21 +944,19 @@ export class KoreNativeTranscriber extends EventEmitter {
    * Envía un bloque PCM16 16 kHz mono (40 ms = 1280 bytes).
    * Usa `SoftLinearLeveler` adaptativo + cierre por silencio (`900 ms`) o inactividad de `interim`.
    */
-  public pushPcm16(rawPcm16: Buffer, opts?: { silenceFlushMs?: number }): void {
-    if (!this.active || !this.session) return
+  public pushPcm16(rawPcm16: Buffer, opts?: { silenceFlushMs?: number; refRms?: number }): void {
     const now = Date.now()
-    const baseFlushMs = opts?.silenceFlushMs ?? 1_080
-    const silenceFlushMs = computeAdaptiveSilenceFlushMs(this.lastInterim, baseFlushMs, this.activeExpectation)
-
     if (this.muted) {
+      this.recordMutedSilentTailFrame(rawPcm16, opts?.refRms)
       // Oído Siempre Caliente v1.4.1: seguir enviando comfort noise -60 dB (±22 PCM16) cada bloque mientras Kora habla
       // para que el VAD en la nube jamás quede frío/dormido al abrir el micrófono (`6:57`/`6:58`/`#935`).
-      if (this.opts.keepAliveWhileMuted !== false) {
+      if (this.active && this.session && this.opts.keepAliveWhileMuted !== false) {
         const comfort = createComfortNoisePcm16(rawPcm16.length >= 2 ? rawPcm16.length : 1280, COMFORT_NOISE_AMP_PCM16)
         try {
           this.session.sendRealtimeInput({
             audio: { data: comfort.toString('base64'), mimeType: 'audio/pcm;rate=16000' },
           })
+          this.audioSentSinceStreamEnd = true
           this.lastSentAtMs = now
         } catch {
           // noop
@@ -776,29 +965,42 @@ export class KoreNativeTranscriber extends EventEmitter {
       return
     }
 
+    if (!this.isReadyForAudio()) return
+    const baseFlushMs = opts?.silenceFlushMs ?? 1_080
+    const silenceFlushMs = computeAdaptiveSilenceFlushMs(this.lastInterim, baseFlushMs, this.activeExpectation)
+
     const leveled = this.leveler.process(rawPcm16)
-    const ditheredPcm = addInaudibleDitherPcm16(leveled.pcm, COMFORT_NOISE_AMP_PCM16)
-    try {
-      this.session.sendRealtimeInput({
-        audio: { data: ditheredPcm.toString('base64'), mimeType: 'audio/pcm;rate=16000' },
-      })
-      this.lastSentAtMs = now
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e)
-      this.opts.onLog?.(`[Transcriber] sendRealtimeInput failed: ${msg}`)
-      return
+    this.unmutedFramesInCurrentTurn += 1
+    if (this.active && this.session) {
+      const ditheredPcm = addInaudibleDitherPcm16(leveled.pcm, COMFORT_NOISE_AMP_PCM16)
+      try {
+        this.session.sendRealtimeInput({
+          audio: { data: ditheredPcm.toString('base64'), mimeType: 'audio/pcm;rate=16000' },
+        })
+        this.audioSentSinceStreamEnd = true
+        this.lastSentAtMs = now
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e)
+        this.opts.onLog?.(`[Transcriber] sendRealtimeInput failed: ${msg}`)
+        return
+      }
     }
 
-    // Buffer circular RAM (<= 8 s) con PCM16 CRUDO sin bombeo dinámico para Oído Dual v1.5.2 (normalización plana al rescatar)
+    // Buffer circular RAM (<= 12 s) con PCM16 CRUDO sin bombeo dinámico para Oído Dual v1.5.2 (normalización plana al rescatar)
     const chunkCopy = Buffer.from(rawPcm16)
+    const frameDurationMs = Math.max(10, Math.round(((rawPcm16.length >> 1) / 16_000) * 1000))
     if (leveled.vadSpeech) {
       if (!this.speechOpen) {
         this.lastInterim = ''
+        this.lastInterimTurnSeq = -1
+        this.speechOpenedAtMs = now
+        this.continuousVadOpenMs = 0
         if (this.preRollChunks.length > 0) {
           this.turnPcmChunks.push(...this.preRollChunks)
           this.preRollChunks = []
         }
       }
+      this.continuousVadOpenMs += frameDurationMs
       this.turnPcmChunks.push(chunkCopy)
       if (this.turnPcmChunks.length > RESCUE_MAX_TURN_CHUNKS) {
         this.turnPcmChunks.shift()
@@ -806,7 +1008,8 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.speechOpen = true
       this.speechBlocksInTurn += 1
       const voiceBlockMinRms = Math.max(0.009, Math.min(0.022, leveled.noiseFloorRms) * 2.4)
-      if (now >= this.ignoreUnheardUntilMs && leveled.rawRms >= voiceBlockMinRms) {
+      const postUnmuteReady = now >= this.ignoreUnheardUntilMs || leveled.rawRms >= 0.018
+      if (postUnmuteReady && leveled.rawRms >= voiceBlockMinRms) {
         this.voiceEnergyBlocksInTurn += 1
         if (leveled.rawRms > this.maxVoiceRawRmsInTurn) {
           this.maxVoiceRawRmsInTurn = leveled.rawRms
@@ -817,11 +1020,35 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.clearPostFlushFallbackTimer()
       this.clearUnheardTurnTimer()
       this.cancelActiveRescue()
+      const continuousElapsedMs = Math.max(
+        this.continuousVadOpenMs,
+        this.speechOpenedAtMs > 0 ? now - this.speechOpenedAtMs : 0
+      )
+      if (continuousElapsedMs >= MAX_CONTINUOUS_VAD_MS) {
+        this.opts.onLog?.(
+          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${MAX_CONTINUOUS_VAD_MS}ms) -> forcing flushTurn & noise-floor recalibration`
+        )
+        this.leveler.recalibrateNoiseFloor(leveled.rawRms)
+        this.flushTurn()
+      }
     } else if (this.speechOpen) {
+      this.continuousVadOpenMs += frameDurationMs
       // Conservar cola corta de silencio hasta el flush para no cortar la última sílaba
       this.turnPcmChunks.push(chunkCopy)
       if (this.turnPcmChunks.length > RESCUE_MAX_TURN_CHUNKS) {
         this.turnPcmChunks.shift()
+      }
+      const continuousElapsedMs = Math.max(
+        this.continuousVadOpenMs,
+        this.speechOpenedAtMs > 0 ? now - this.speechOpenedAtMs : 0
+      )
+      if (continuousElapsedMs >= MAX_CONTINUOUS_VAD_MS) {
+        this.opts.onLog?.(
+          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${MAX_CONTINUOUS_VAD_MS}ms) -> forcing flushTurn & noise-floor recalibration`
+        )
+        this.leveler.recalibrateNoiseFloor(leveled.rawRms)
+        this.flushTurn()
+        return
       }
       if (!this.flushScheduled && now - this.lastSpeechAtMs >= silenceFlushMs) {
         this.flushTurn()
@@ -835,8 +1062,11 @@ export class KoreNativeTranscriber extends EventEmitter {
   }
 
   public flushTurn(): void {
-    if (!this.active || !this.session) return
+    if (!this.isReadyForAudio()) return
     const expectedEpoch = this.connEpoch
+    const flushTurnSeq = this.turnSeq
+    const interimTurnSeq = this.lastInterimTurnSeq
+    const prevFinalSnap = this.lastTurnFinalText
     const voiceBlocks = this.voiceEnergyBlocksInTurn
     const peakVoiceRms = this.maxVoiceRawRmsInTurn
     const rescuedPcm = this.turnPcmChunks.length > 0 ? Buffer.concat(this.turnPcmChunks) : null
@@ -845,30 +1075,78 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.lastFinalVoiceBlocks = voiceBlocks
     }
     this.speechOpen = false
+    this.speechOpenedAtMs = 0
+    this.continuousVadOpenMs = 0
     this.speechBlocksInTurn = 0
     this.voiceEnergyBlocksInTurn = 0
     this.maxVoiceRawRmsInTurn = 0
     this.turnPcmChunks = []
+    this.lastInterimTurnSeq = -1
     this.flushScheduled = true
     this.clearInterimTimer()
     this.clearPostFlushFallbackTimer()
     this.clearUnheardTurnTimer()
-    try {
-      this.session.sendRealtimeInput({ audioStreamEnd: true })
-      this.lastSentAtMs = Date.now()
-    } catch {
-      // noop
+    if (this.active && this.session) {
+      try {
+        this.session.sendRealtimeInput({ audioStreamEnd: true })
+        this.audioSentSinceStreamEnd = false
+        this.lastSentAtMs = Date.now()
+      } catch {
+        // noop
+      }
     }
-    // Rescate 7:21 PM + fix v1.6.8 (#676): capturar snapshot del interim actual y limpiar `this.lastInterim`
-    // inmediatamente para evitar arrastrar fragmentos de turnos anteriores (ej. "tres tacos a guacamole."),
-    // y pasar el promovido por `handleFinalWithSemanticCoalesce` para no cortar frases abiertas.
     const snapshotInterim = cleanTranscriptFragment(this.lastInterim)
     this.lastInterim = ''
-    if (snapshotInterim.length > 0) {
+    const isStaleInterim =
+      snapshotInterim.length > 0 &&
+      isStaleCarryoverInterim(snapshotInterim, prevFinalSnap, voiceBlocks, interimTurnSeq, flushTurnSeq)
+    if (isStaleInterim) {
+      this.opts.onLog?.(
+        `[Transcriber] Refused stale interim promotion ("${snapshotInterim}", voiceBlocks=${voiceBlocks}, prevFinal="${prevFinalSnap.slice(-40)}") -> falling through to Dual-Ear`
+      )
+    }
+
+    const isShortAnswerState = isShortAnswerOrClosingExpectation(
+      this.activeExpectation,
+      this.lastAssistantPrompt
+    )
+    const passesDualEarGate = Boolean(
+      rescuedPcm &&
+        ((isShortAnswerState &&
+          voiceBlocks >= 2 &&
+          peakVoiceRms >= 0.018 &&
+          rescuedPcm.length >= 3_200) ||
+          (voiceBlocks >= 4 && peakVoiceRms >= 0.030 && rescuedPcm.length >= 6_400) ||
+          (voiceBlocks >= 5 && peakVoiceRms >= 0.05 && rescuedPcm.length >= 8_000) ||
+          (voiceBlocks >= 6 && peakVoiceRms >= 0.02 && rescuedPcm.length >= 9_600) ||
+          (voiceBlocks >= 10 && peakVoiceRms >= 0.012 && rescuedPcm.length >= 12_800) ||
+          (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
+            voiceBlocks >= 4 &&
+            peakVoiceRms >= 0.012 &&
+            rescuedPcm.length >= 6_400) ||
+          (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
+            voiceBlocks >= 3 &&
+            peakVoiceRms >= 0.020 &&
+            rescuedPcm.length >= 4_800))
+    )
+
+    if (snapshotInterim.length > 0 && !isStaleInterim) {
       this.postFlushFallbackTimer = setTimeout(() => {
         this.postFlushFallbackTimer = null
-        if (expectedEpoch !== this.connEpoch || !this.active || this.muted) return
+        if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
+        if (this.turnSeq !== flushTurnSeq) return
         if (this.lastInterim.trim().length > 0 || this.speechOpen) return
+        if (
+          isStaleCarryoverInterim(
+            snapshotInterim,
+            this.lastTurnFinalText,
+            voiceBlocks,
+            interimTurnSeq,
+            this.turnSeq
+          )
+        ) {
+          return
+        }
         this.flushScheduled = false
         this.speechOpen = false
         this.clearInterimTimer()
@@ -876,32 +1154,16 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(`[Transcriber] Post-flush fallback promoted interim -> final: "${snapshotInterim}"`)
         this.handleFinalWithSemanticCoalesce(snapshotInterim, null)
       }, 450)
-    } else if (
-      rescuedPcm &&
-      ((voiceBlocks >= 4 && peakVoiceRms >= 0.030 && rescuedPcm.length >= 6_400) ||
-        (voiceBlocks >= 5 && peakVoiceRms >= 0.05 && rescuedPcm.length >= 8_000) ||
-        (voiceBlocks >= 6 && peakVoiceRms >= 0.02 && rescuedPcm.length >= 9_600) ||
-        (voiceBlocks >= 10 && peakVoiceRms >= 0.012 && rescuedPcm.length >= 12_800) ||
-        (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
-          voiceBlocks >= 4 &&
-          peakVoiceRms >= 0.012 &&
-          rescuedPcm.length >= 6_400) ||
-        (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
-          voiceBlocks >= 3 &&
-          peakVoiceRms >= 0.020 &&
-          rescuedPcm.length >= 4_800))
-    ) {
-      // Oído Dual v1.6.34: mínimo >= 200 ms fuerte / >= 240 ms claro / >= 400 ms suave (bloquea ráfagas cortas 80-160 ms),
-      // y espera 520 ms (después del fallback Live de 450 ms) para que gemini-transcribe-live-1 siempre tenga prioridad sin añadir latencia muerta.
+    } else if (rescuedPcm && passesDualEarGate) {
       const durationMs = voiceBlocks * 40
       this.unheardTurnTimer = setTimeout(() => {
         this.unheardTurnTimer = null
-        if (expectedEpoch !== this.connEpoch || !this.active || this.muted) return
+        if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
         if (this.lastInterim.trim().length > 0 || this.speechOpen) return
         const seq = ++this.rescueSeq
         void this.runMultimodalRescue(expectedEpoch, seq, rescuedPcm, durationMs, peakVoiceRms)
       }, 520)
-    } else if (rescuedPcm && voiceBlocks >= 2 && peakVoiceRms >= 0.02) {
+    } else if (rescuedPcm && voiceBlocks >= 2 && peakVoiceRms >= 0.018) {
       this.opts.onLog?.(
         `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${voiceBlocks * 40}ms, peakRms=${peakVoiceRms.toFixed(4)}, bytes=${rescuedPcm.length})`
       )
@@ -943,7 +1205,12 @@ export class KoreNativeTranscriber extends EventEmitter {
       // v1.6.32 (#994): prompt calibrado en audio real HME (voces suaves/lejanas no deben botarse como [UNINTELLIGIBLE]
       // salvo que haya cero palabras reconocibles; mantiene [NO_SPEECH] estricto en ruido puro de motor/calle).
       const activeSpec = buildContextualEarSpec(this.activeExpectation)
-      const stateContextLine = activeSpec ? ` Current conversation context: ${activeSpec.promptHint}` : ''
+      const cleanStateHint = activeSpec
+        ? activeSpec.promptHint.replace(/\s*(?:otherwise|or)\s+(?:return\s+)?\[OTHER\]\.?/gi, '').trim()
+        : ''
+      const stateContextLine = cleanStateHint
+        ? ` Current conversation context: ${cleanStateHint} NEVER output [OTHER] — if the customer spoke any real Spanish or English words (including "A la mexicana", "rancheros", "Sí, un champurrado", "No meat", or another menu item/question), transcribe their exact spoken words verbatim.`
+        : ''
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
@@ -957,19 +1224,44 @@ export class KoreNativeTranscriber extends EventEmitter {
         },
       })
 
-      if (expectedEpoch !== this.connEpoch || seq !== this.rescueSeq || !this.active || this.muted) return
+      if (expectedEpoch !== this.connEpoch || seq !== this.rescueSeq || !this.isReadyForAudio() || this.muted) return
       if (this.lastInterim.trim().length > 0 || this.speechOpen) return
       this.flushScheduled = false
 
       const raw = String(resp?.text || '').trim()
       const elapsed = Date.now() - t0
+      const isClosingExp = isClosingTurnExpectation(this.activeExpectation, this.lastAssistantPrompt)
+      const emitClosingUnheardOnce = (tag: string): boolean => {
+        if (!isClosingExp || durationMs < 160 || peakVoiceRms < 0.020 || this.closingUnheardCountInCar >= 1) {
+          return false
+        }
+        this.closingUnheardCountInCar += 1
+        const lang = this.activeExpectation?.lang === 'en' ? 'en' : 'es'
+        const suggestedReplyText = lang === 'en' ? 'Will that complete your order?' : '¿Sería todo por hoy?'
+        const payload: SpeechUnheardEvent = {
+          durationMs,
+          peakVoiceRms,
+          closingState: true,
+          expectationKind: this.activeExpectation?.kind ?? null,
+          suggestedReplyText,
+          receivedAtMs: Date.now(),
+        }
+        this.opts.onLog?.(
+          `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): ${tag} on closing state -> 1-shot "${suggestedReplyText}"`
+        )
+        this.emit('speech_unheard', payload)
+        return true
+      }
+
       if (!raw || /\[NO_SPEECH\]|^SILENCE$|^NONE$/i.test(raw)) {
+        if (emitClosingUnheardOnce('[NO_SPEECH]')) return
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [NO_SPEECH] -> ignored ambient noise`
         )
         return
       }
       if (/\[UNINTELLIGIBLE\]/i.test(raw)) {
+        if (emitClosingUnheardOnce('[UNINTELLIGIBLE]')) return
         if (durationMs < 240) {
           this.opts.onLog?.(
             `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [UNINTELLIGIBLE] short burst -> ignored`
@@ -979,7 +1271,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [UNINTELLIGIBLE] -> emitting speech_unheard`
         )
-        this.emit('speech_unheard', { durationMs, receivedAtMs: Date.now() })
+        this.emit('speech_unheard', { durationMs, peakVoiceRms, receivedAtMs: Date.now() })
         return
       }
       const unquoted = raw.replace(/^["'«“]+|["'»”]+$/g, '').trim()
@@ -1092,13 +1384,20 @@ export class KoreNativeTranscriber extends EventEmitter {
     }, Math.min(DANGLING_FINAL_COALESCE_MS, remainingCap))
   }
 
+  private emitFinalTranscript(text: string, lang: KoreLang | null, receivedAtMs: number): void {
+    this.lastTurnFinalText = text
+    this.turnSeq++
+    this.lastInterimTurnSeq = -1
+    this.emit('final', { text, lang, receivedAtMs })
+  }
+
   private flushCoalescedFinal(expectedEpoch: number): void {
     if (this.coalesceTimer) {
       clearTimeout(this.coalesceTimer)
       this.coalesceTimer = null
     }
     const pending = this.pendingCoalescedFinal
-    if (!pending || expectedEpoch !== this.connEpoch || !this.active || this.muted) {
+    if (!pending || expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) {
       this.pendingCoalescedFinal = null
       return
     }
@@ -1112,7 +1411,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       return
     }
     this.pendingCoalescedFinal = null
-    this.emit('final', { text: pending.text, lang: pending.lang, receivedAtMs: Date.now() })
+    this.emitFinalTranscript(pending.text, pending.lang, Date.now())
   }
 
   /**
@@ -1174,7 +1473,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       void this.reverifyUnderTranscribedFinal(this.connEpoch, mergedText, mergedLang, rawSnap, finalVoiceBlocks, now)
       return
     }
-    this.emit('final', { text: mergedText, lang: mergedLang, receivedAtMs: now })
+    this.emitFinalTranscript(mergedText, mergedLang, now)
   }
 
   /**
@@ -1221,7 +1520,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         ],
         config: { temperature: 0, maxOutputTokens: 120, abortSignal: ac.signal },
       })
-      if (expectedEpoch !== this.connEpoch || !this.active) return
+      if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio()) return
       const candidate = cleanTranscriptFragment(
         String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
       )
@@ -1236,7 +1535,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(
           `[Transcriber] Under-transcribed stub rescue (${voiceBlocks * 40}ms voice, ${Date.now() - t0}ms): "${originalText}" -> "${candidate}"`
         )
-        this.emit('final', { text: candidate, lang, receivedAtMs })
+        this.emitFinalTranscript(candidate, lang, receivedAtMs)
         return
       }
     } catch {
@@ -1245,8 +1544,8 @@ export class KoreNativeTranscriber extends EventEmitter {
       clearTimeout(timer)
       this.reverifyInFlight = false
     }
-    if (expectedEpoch !== this.connEpoch || !this.active) return
-    this.emit('final', { text: originalText, lang, receivedAtMs })
+    if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio()) return
+    this.emitFinalTranscript(originalText, lang, receivedAtMs)
   }
 
   /**
@@ -1264,7 +1563,7 @@ export class KoreNativeTranscriber extends EventEmitter {
   ): Promise<void> {
     const spec = buildContextualEarSpec(exp)
     if (!spec) {
-      this.emit('final', { text: originalText, lang, receivedAtMs })
+      this.emitFinalTranscript(originalText, lang, receivedAtMs)
       return
     }
     this.reverifyInFlight = true
@@ -1298,7 +1597,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         ],
         config: { temperature: 0, maxOutputTokens: 28, abortSignal: ac.signal },
       })
-      if (expectedEpoch !== this.connEpoch || !this.active) return
+      if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio()) return
       const candidate = cleanTranscriptFragment(
         String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
       )
@@ -1311,7 +1610,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(
           `[Transcriber] Contextual-ear fix (${spec.stateLabel}, ${Date.now() - t0}ms): "${originalText}" -> "${candidate}"`
         )
-        this.emit('final', { text: candidate, lang, receivedAtMs })
+        this.emitFinalTranscript(candidate, lang, receivedAtMs)
         return
       }
     } catch {
@@ -1320,7 +1619,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       clearTimeout(timer)
       this.reverifyInFlight = false
     }
-    if (expectedEpoch !== this.connEpoch || !this.active) return
-    this.emit('final', { text: originalText, lang, receivedAtMs })
+    if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio()) return
+    this.emitFinalTranscript(originalText, lang, receivedAtMs)
   }
 }

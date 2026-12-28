@@ -20,6 +20,8 @@
  * @notes
  * - Evolución `v1.6.0`: reemplaza el par booleano `[Orden 1]`/`[Orden 2]` por `expectedSubOrders`/`activeSubOrder` (`1..4`)
  *   manteniendo 100 % de retrocompatibilidad con `stripSplitTag` y etiquetas legacy en `line.notes`.
+ * - `v1.6.38` (`P1-1`, `#213`): agrega *negative lookahead* `(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)` tras `ordenes`/`órdenes`/`orders`/`pedidos`
+ *   para que frases de porciones/acompañamientos (`"dos órdenes de frijoles"`, `"una orden de arroz"`, `"two orders of tacos"`) jamás abran la Orden #2.
  */
 
 import {
@@ -46,7 +48,7 @@ export interface SubOrderState {
 }
 
 export const SPLIT_ORDER_1_CUE_RE =
-  /\b(?:(?:dos|2|two|tres|3|three|cuatro|4|four)\s+ordenes(?:\s+separadas|\s+por\s+separado)?|(?:separate|two|three|four)\s+orders?|ordenes\s+separadas|por\s+separado|primera\s+orden|first\s+order|orden\s*(?:#\s*)?(?:1|uno)|order\s*(?:#\s*)?(?:1|one))\b/i
+  /\b(?:(?:dos|2|two|tres|3|three|cuatro|4|four)\s+(?:[oó]rdenes|orders|pedidos)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)(?:\s+separad[oa]s?|\s+por\s+separado)?|(?:separate|two|three|four)\s+orders?\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|[oó]rdenes\s+separadas\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|por\s+separado|primera\s+[oó]rden\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|first\s+order\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|[oó]rden\s*(?:#\s*)?(?:1|uno)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|order\s*(?:#\s*)?(?:1|one)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+))\b/i
 
 /**
  * Detecta la intención explícita de pasar a otra / siguiente orden separada (`#1162/#1165`, `1->2->3->4`).
@@ -54,7 +56,7 @@ export const SPLIT_ORDER_1_CUE_RE =
  * Excluye explícitamente frases de cancelación (`"cancelar la segunda orden"`, `"no second order"`, `"solo la primera"`).
  */
 export const NEXT_SUBORDER_RE =
-  /^(?!.*\b(?:cancel(?:ar|a|e)?|ya\s+no\s+quiero|no\s+quiero\s+(?:la\s+|otra\s+)?(?:segunda|tercera|cuarta|otra)|skip|sin\s+la\s+(?:segunda|tercera|cuarta)|nada\s+(?:para|en)\s+la\s+(?:segunda|tercera|cuarta|orden\s+[234])|solo\s+la\s+primera|just\s+the\s+first|no\s+second(?:\s+order)?)\b).*\b(?:(?:en\s+)?(?:una\s+)?otra\s+[oó]rden(?:\s+separada)?|(?:una\s+)?[oó]rden\s+(?:m[aá]s|nueva|aparte|separada)|(?:la\s+)?(?:segunda|tercera|cuarta)\s+[oó]rden|(?:la\s+)?siguiente\s+[oó]rden|[oó]rden\s*(?:#\s*)?(?:2|3|4|dos|tres|cuatro)|(?:another|one\s+more|new|next|second|third|fourth)\s+order|separate\s+order(?:\s+(?:two|2|three|3|four|4))?|order\s*(?:#\s*)?(?:2|3|4|two|three|four))\b/i
+  /^(?!.*\b(?:cancel(?:ar|a|e)?|ya\s+no\s+quiero|no\s+quiero\s+(?:la\s+|otra\s+)?(?:segunda|tercera|cuarta|otra)|skip|sin\s+la\s+(?:segunda|tercera|cuarta)|nada\s+(?:para|en)\s+la\s+(?:segunda|tercera|cuarta|orden\s+[234])|solo\s+la\s+primera|just\s+the\s+first|no\s+second(?:\s+order)?)\b).*\b(?:(?:en\s+)?(?:una\s+)?otra\s+[oó]rden\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)(?:\s+separada\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+))?|(?:una\s+)?[oó]rden\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)\s+(?:m[aá]s|nueva|aparte|separada)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|(?:la\s+)?(?:segunda|tercera|cuarta)\s+[oó]rden\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|(?:la\s+)?siguiente\s+[oó]rden\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|[oó]rden\s*(?:#\s*)?(?:2|3|4|dos|tres|cuatro)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|(?:another|one\s+more|new|next|second|third|fourth)\s+orders?\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|separate\s+orders?\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)(?:\s+(?:two|2|three|3|four|4))?|order\s*(?:#\s*)?(?:2|3|4|two|three|four)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+))\b/i
 
 export const SPLIT_ORDER_2_CUE_RE = NEXT_SUBORDER_RE
 
@@ -93,26 +95,26 @@ export function makeSubOrderState(expected: number, active: number): SubOrderSta
 
 /** Detecta si el cliente anunció explícitamente cuántas órdenes separadas va a hacer (`2..4`). */
 export function detectRequestedSubOrderCount(norm: string): SubOrderNum | null {
-  if (/\b(?:cuatro|4|four)\s+(?:ordenes|orders|pedidos)(?:\s+(?:separad[oa]s?|por\s+separado|separate))?\b/i.test(norm)) {
+  if (/\b(?:cuatro|4|four)\s+(?:[oó]rdenes|orders|pedidos)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)(?:\s+(?:separad[oa]s?|por\s+separado|separate))?\b/i.test(norm)) {
     return 4
   }
-  if (/\b(?:tres|3|three)\s+(?:ordenes|orders|pedidos)(?:\s+(?:separad[oa]s?|por\s+separado|separate))?\b/i.test(norm)) {
+  if (/\b(?:tres|3|three)\s+(?:[oó]rdenes|orders|pedidos)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)(?:\s+(?:separad[oa]s?|por\s+separado|separate))?\b/i.test(norm)) {
     return 3
   }
-  if (/\b(?:dos|2|two)\s+(?:ordenes|orders|pedidos)(?:\s+(?:separad[oa]s?|por\s+separado|separate))?\b/i.test(norm)) {
+  if (/\b(?:dos|2|two)\s+(?:[oó]rdenes|orders|pedidos)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)(?:\s+(?:separad[oa]s?|por\s+separado|separate))?\b/i.test(norm)) {
     return 2
   }
-  if (/\b(?:ordenes\s+separadas|separate\s+orders|pedidos\s+separados|por\s+separado)\b/i.test(norm)) {
+  if (/\b(?:[oó]rdenes\s+separadas\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|separate\s+orders\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|pedidos\s+separados\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)|por\s+separado)\b/i.test(norm)) {
     return 2
   }
   return null
 }
 
 function detectExplicitTargetSubOrder(norm: string): SubOrderNum | null {
-  if (/\b(?:cuarta\s+orden|fourth\s+order|orden\s*(?:#\s*)?(?:4|cuatro)|order\s*(?:#\s*)?(?:4|four))\b/i.test(norm)) return 4
-  if (/\b(?:tercera\s+orden|third\s+order|orden\s*(?:#\s*)?(?:3|tres)|order\s*(?:#\s*)?(?:3|three))\b/i.test(norm)) return 3
-  if (/\b(?:segunda\s+orden|second\s+order|orden\s*(?:#\s*)?(?:2|dos)|order\s*(?:#\s*)?(?:2|two))\b/i.test(norm)) return 2
-  if (/\b(?:primera\s+orden|first\s+order|orden\s*(?:#\s*)?(?:1|uno)|order\s*(?:#\s*)?(?:1|one))\b/i.test(norm)) return 1
+  if (/\b(?:cuarta\s+[oó]rden|fourth\s+order|[oó]rden\s*(?:#\s*)?(?:4|cuatro)|order\s*(?:#\s*)?(?:4|four))\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)/i.test(norm)) return 4
+  if (/\b(?:tercera\s+[oó]rden|third\s+order|[oó]rden\s*(?:#\s*)?(?:3|tres)|order\s*(?:#\s*)?(?:3|three))\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)/i.test(norm)) return 3
+  if (/\b(?:segunda\s+[oó]rden|second\s+order|[oó]rden\s*(?:#\s*)?(?:2|dos)|order\s*(?:#\s*)?(?:2|two))\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)/i.test(norm)) return 2
+  if (/\b(?:primera\s+[oó]rden|first\s+order|[oó]rden\s*(?:#\s*)?(?:1|uno)|order\s*(?:#\s*)?(?:1|one))\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)/i.test(norm)) return 1
   return null
 }
 

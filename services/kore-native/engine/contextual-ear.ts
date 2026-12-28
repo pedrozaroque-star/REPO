@@ -31,13 +31,13 @@ const GLOBAL_NEVER_INTERCEPT_RE =
   /\b(?:cancel|cancelar|manager|gerente|supervisor|representative|representante|somebody|anybody|anyone|alguien|person|persona|cashier|cajer[ao]|human|humano|wait|moment|momento|segundo|hold\s+on|es\s+todo|ser[ií]a\s+todo|eso\s+es\s+todo|that'?s\s+(?:it|all)|all\s+set|nothing\s+else|nada\s+m[aá]s|what|why|how|cu[aá]nto|cuesta|precio|price|how\s+much|lleva|trae|tiene|do\s+you\s+have|tienen|doordash|uber\s*eats|grubhub|pick\s*up|recoger)\b/i
 
 const DISH_SWITCH_RE =
-  /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|vampiros?|champurrado|caf[eé]|horchata|jamaica|tamarindo|pi[ñn]a|sprite|fanta|coke|coca|diet\s+coke|lemonade|iced\s+tea|flan|cheesecake|water|agua)\b/i
+  /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|vampiros?|huevos?|eggs?|mexicana|rancheros?|champurrado|caf[eé]|horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|jamyka|tamarindo|pi[ñn]a|sprite|fanta|coke|coca|diet\s+coke|lemonade|iced\s+tea|flan|cheesecake|water|agua)\b/i
 
 const TORTILLA_OK_RE =
   /\b(?:corn|maiz|mais|flour|harina|both|ambas|las\s+dos|los\s+dos|half|mitad|none|ninguna|no\s+tortillas?|sin\s+tortillas?)\b/i
 
 const MEAT_OK_RE =
-  /\b(?:asada|steak|beef|pastor|pollo|chicken|carnitas|pork|cabeza|lengua|tongue|buche|chorizo|jamon|ham|salchicha|milanesa|cubana|queso|cheese|veggie|vegetarian|vegetariano|frijol|beans?|arroz|rice|ninguna|none|same|igual|misma|mismo)\b/i
+  /\b(?:asada|steak|beef|pastor|pollo|chicken|carnitas|pork|cabeza|lengua|tongue|buche|chorizo|jamon|ham|salchicha|sausage|milanesa|cubana|queso|cheese|veggie|vegetarian|vegetariano|vegetariana|meatless|no\s+meat|sin\s+carne|solo\s+frijol(?:\s+y\s+queso)?|frijol(?:es)?(?:\s+(?:y|con)\s+queso)?|beans?(?:\s+and\s+cheese)?|arroz|rice|mexicana|a\s+la\s+mexicana|rancheros?|huevos?|eggs?|ninguna|none|same|igual|misma|mismo)\b/i
 
 const TIER_OK_RE =
   /\b(?:regular|normal|sencill[ao]|super|supreme|suprem[ao]|guacamole|guac|crema|sour\s*cream|queso|cheese|sin|no|plain)\b/i
@@ -46,13 +46,13 @@ const DRINK_SIZE_OK_RE =
   /\b(?:medium|mediana|mediano|med|large|grande|lg|regular|small|chica|chico|sm|22|32|16)\b/i
 
 const DRINK_FLAVOR_OK_RE =
-  /\b(?:horchata|jamaica|hibiscus|tamarindo|tamarind|pina|pineapple|coca|coke|diet\s+coke|sprite|fanta|lemonade|limonada|iced\s+tea|tea|agua|water|champurrado|cafe|coffee|de\s+la\s+olla|ninguna|none|no)\b/i
+  /\b(?:horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|ha[\s-]*my[\s-]*ka|jamyka|tamarindo|tamarind|pina|pineapple|coca|coke|diet\s+coke|pepsi|sprite|fanta|jarritos?|sidral|sangria|lemonade|limonada|iced\s+tea|tea|agua|water|champurrado|cafe|coffee|de\s+la\s+olla|ninguna|none|no)\b/i
 
 const SALSA_COLOR_OK_RE =
   /\b(?:verde|green|roja|red|both|ambas|las\s+dos|mix|mixed|none|ninguna|no\s+salsa|sin\s+salsa|mild|hot|spicy|picosa|no|sin)\b/i
 
 const EGG_STYLE_OK_RE =
-  /\b(?:over\s+easy|sunny\s+side|scrambled|revueltos?|medium\s+well|well\s+done|no\s+yolk|sin\s+yema|aparte|separate|encima|on\s+top|normal|regular|asada|pollo|chorizo|jamon|salchicha|mexicana|queso)\b/i
+  /\b(?:over\s+easy|sunny\s+side|scrambled|revueltos?|medium\s+well|well\s+done|no\s+yolk|sin\s+yema|aparte|separate|encima|on\s+top|normal|regular|asada|pollo|chorizo|jamon|ham|salchicha|sausage|a\s+la\s+mexicana|mexicana|rancheros?|queso)\b/i
 
 const PLACEMENT_OK_RE =
   /\b(?:inside|adentro|dentro|en\s+su\s+platillo|on\s+top|encima|arriba|on\s+the\s+chips|todo\s+encima|side|aparte|al\s+lado|a\s+un\s+lado|separad[oa]|both|todo|all|everything|yes|si|no|igual|same|crema|sour\s*cream|cream|guac|guacamole|aguacate|avocado|queso|cheese|nacho\s+cheese|salsa|cebolla|onion|cilantro|normal|regular|no\s+crema|no\s+guac|sin\s+crema|sin\s+guacamole|sin\s+queso)\b/i
@@ -64,7 +64,49 @@ const CONFIRM_YESNO_OK_RE =
   /\b(?:si|yes|yeah|yep|yup|claro|sure|correcto|correct|ok|okay|okey|no|nope|nah|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|solo|solamente|nada)\b/i
 
 const CLOSE_EXTRA_OK_RE =
-  /\b(?:no|nope|nah|si|yes|yeah|yep|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|extra|salsa|verde|roja|green|red|frijol(?:es)?|beans?|cebolla|onions?|cilantro|jalapeno|chiles?|limon(?:es)?|limes?|lemons?|vinagre|pickled|crema|guac|aguacate|queso|cheese|arroz|rice|tortilla|chips|nada|nothing|ningun[ao]|solo|solamente)\b/i
+  /\b(?:no|nope|nah|si|yes|yeah|yep|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|extra|salsa|verde|roja|green|red|frijol(?:es)?|beans?|cebolla|onions?|cilantro|jalapeno|chiles?|limon(?:es)?|limes?|lemons?|vinagre|pickled|crema|guac|aguacate|queso|cheese|arroz|rice|tortilla|chips|nada|nothing|ningun[ao]|solo|solamente|nomas|no\s+mas)\b/i
+
+const DRINK_OR_DESSERT_OK_RE =
+  /\b(?:no|nope|nah|si|yes|yeah|yep|yup|claro|sure|ok|okay|okey|gracias|thanks|thank\s+you|todo|eso|nomas|no\s+mas|nada|nothing|none|ningun[ao]?|all|set|good|fine|bien|solo|solamente|just|only|comida|food|orden|order|horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|ha[\s-]*my[\s-]*ka|jamyka|tamarindo|tamarind|pina|pineapple|coca|coke|diet|pepsi|sprite|fanta|jarritos?|sidral|sangria|lemonade|limonada|iced\s+tea|tea|te|agua|fresca|water|botella|bottle|bottled|vaso|cup|champurrado|cafe|coffee|de\s+la\s+olla|olla|bebida|drinks?|soda|refresco|flan|cheesecake|postres?|desserts?|mediana|mediano|medium|med|grande|large|lg|regular|chica|chico|small|hielo|ice|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|vampiros?|huevos?|eggs?|mexicana|rancheros?|breakfast|desayuno|asada|steak|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|jamon|ham|salchicha|sausage|milanesa|cubana|veggie|vegetarian[oa]?|no\s+meat|sin\s+carne|frijol(?:es)?|beans?|arroz|rice|queso|cheese|crema|cream|guac(?:amole)?|aguacate|salsa|verde|roja|green|red|cebolla|onions?|cilantro|chiles?|jalapenos?|limon(?:es)?|limes?|lemons?|tortillas?|maiz|harina|corn|flour|chips|aparte|side|extra)\b/i
+
+export const CLOSING_FOLLOWUP_PROMPT_RE =
+  /(?:¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?|¿\s*qu[eé]\s+m[aá]s\s+le\s+(?:pongo|agrego)|¿\s*(?:le\s+gustar[ií]a\s+agregar\s+algo\s+m[aá]s\s+o\s+)?(?:eso\s+)?ser[ií]a\s+todo(?:\s+por\s+hoy)?|¿\s*es\s+todo|anything\s+else(?:\s+for\s+(?:you|your\s+order))?|what\s+else(?:\s+can\s+i\s+get\s+you)?|is\s+that\s+(?:it|all|everything)|would\s+you\s+like\s+to\s+add\s+anything\s+else[^?]*|will\s+that\s+complete\s+your\s+order)\s*\?\s*$/i
+
+const SHORT_ANSWER_EXPECTATION_KINDS = new Set<ActiveEarExpectation['kind']>([
+  'close_condiments',
+  'drink_or_dessert',
+  'drink_size',
+  'tortilla',
+  'salsa_color',
+  'tier',
+  'nachos_placement',
+  'condiment_placement',
+  'high_qty',
+  'sopes_confirm',
+  'burrito_confirm',
+])
+
+export function isClosingTurnExpectation(
+  exp: ActiveEarExpectation | null | undefined,
+  fallbackPrompt?: string
+): boolean {
+  if (!exp) return Boolean(fallbackPrompt && CLOSING_FOLLOWUP_PROMPT_RE.test(fallbackPrompt.trim()))
+  if (exp.kind === 'close_condiments' || exp.kind === 'drink_or_dessert') return true
+  if (exp.kind === 'open_menu') {
+    if (exp.afterClosingPrompt) return true
+    const promptText = (exp.lastKoreText || fallbackPrompt || '').trim()
+    return Boolean(promptText && CLOSING_FOLLOWUP_PROMPT_RE.test(promptText))
+  }
+  return false
+}
+
+export function isShortAnswerOrClosingExpectation(
+  exp: ActiveEarExpectation | null | undefined,
+  fallbackPrompt?: string
+): boolean {
+  if (exp && SHORT_ANSWER_EXPECTATION_KINDS.has(exp.kind)) return true
+  return isClosingTurnExpectation(exp, fallbackPrompt)
+}
 
 /** Construye la guía contextual exacta para el oído de respaldo según el paso activo del menú. */
 export function buildContextualEarSpec(exp: ActiveEarExpectation | null): ContextualEarSpec | null {
@@ -88,7 +130,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
       return {
         stateLabel: 'drink_flavor',
         promptHint:
-          'The customer was just asked which drink flavor they want at Tacos Gavilan. Valid drinks: Horchata, Jamaica, Tamarindo, Piña, Coca-Cola/Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla. Return exact spoken words; otherwise [OTHER].',
+          'The customer was just asked which drink flavor they want at Tacos Gavilan. Valid drinks: Horchata, Jamaica (often pronounced "har-my-ka" or "hibiscus" in English), Tamarindo, Piña, Coca-Cola/Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla. Return exact spoken words; otherwise [OTHER].',
         matchesChoice: (n) => DRINK_FLAVOR_OK_RE.test(n),
       }
     case 'tier':
@@ -98,13 +140,19 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
           'The customer was just asked: "Regular or Super?" Valid answers are usually "regular", "normal", "sencillo", "super", "supreme", or modifiers ("no sour cream", "sin crema"). Return exact spoken words; otherwise [OTHER].',
         matchesChoice: (n) => TIER_OK_RE.test(n),
       }
+    case 'breakfast_burrito':
+      return {
+        stateLabel: 'breakfast_burrito',
+        promptHint:
+          'The customer was just asked which breakfast burrito or egg dish they want at Tacos Gavilan. Valid answers include: chorizo, jamón/ham, asada, salchicha/sausage, a la mexicana (huevos a la mexicana), rancheros (huevos rancheros), huevo con queso / egg and cheese, no meat, sin carne, veggie, vegetariano, solo frijol y queso, beans and cheese (never tripa or fajita). Do NOT confuse "no meat" with "de pastor", and never discard valid Spanish replies like "A la mexicana", "rancheros", or "Sí, un champurrado". Return exact spoken words; otherwise [OTHER].',
+        matchesChoice: (n) => MEAT_OK_RE.test(n),
+      }
     case 'meat':
     case 'meat_and_tier':
-    case 'breakfast_burrito':
       return {
         stateLabel: exp.kind,
         promptHint:
-          'The customer was just asked which meat they want at Tacos Gavilan. Official meats ONLY: asada, carne asada, pastor, al pastor, pollo, chicken, carnitas, cabeza, lengua, buche, chorizo, jamón, salchicha, milanesa, cubana, solo queso (never tripa or fajita). Return exact spoken words; otherwise [OTHER].',
+          'The customer was just asked which meat they want at Tacos Gavilan. Valid options: asada, carne asada, pastor, al pastor, pollo, chicken, carnitas, cabeza, lengua, buche, chorizo, jamón, salchicha, milanesa, cubana, solo queso, no meat, sin carne, veggie, vegetariano, solo frijol y queso, beans and cheese, a la mexicana, rancheros (never tripa or fajita). Do NOT mishear "no meat" as "de pastor". Return exact spoken words; otherwise [OTHER].',
         matchesChoice: (n) => MEAT_OK_RE.test(n),
       }
     case 'salsa_color':
@@ -165,8 +213,8 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
       return {
         stateLabel: 'drink_or_dessert',
         promptHint:
-          'The customer was just asked: "Any drink or dessert?" Valid answers include a drink (Horchata, Jamaica, Tamarindo, Piña, Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla — usually 1 or 2 medium/large drinks; do NOT mishear "una horchata grande" + headset beep as "solo 8 te grande" or "8 iced teas"), a dessert (flan, cheesecake), another menu dish, or "no", "no gracias", "es todo", "that\'s all". Return exact spoken words; otherwise [OTHER].',
-        matchesChoice: () => true,
+          'The customer was just asked: "Any drink or dessert?" Valid answers include a drink (Horchata, Jamaica — also spoken with English accent "har-my-ka" or "hibiscus" — Tamarindo, Piña, Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla, e.g. "Sí, un champurrado" — usually 1 or 2 medium/large drinks; do NOT mishear "una horchata grande" + headset beep as "solo 8 te grande" or "8 iced teas"), a dessert (flan, cheesecake), another menu dish ("A la mexicana", "rancheros", tacos, burritos), or declining/closing ("no", "no gracias", "solo la comida", "just the food", "es todo", "nomás eso", "that\'s all"). Return exact spoken words; otherwise [OTHER].',
+        matchesChoice: (n) => DRINK_OR_DESSERT_OK_RE.test(n),
       }
     case 'close_condiments':
       return {

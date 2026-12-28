@@ -13,6 +13,8 @@
  *
  * @notes
  * - `v1.6.0`: strip Spanglish `puedo (agarrar|ordenar|llevar|tener|tomar|pedir)` (`#1160`), cero `[Orden N]` en `notes`, aislamiento por `activeSubOrder`, flag `autoDefaultRegular`.
+ * - `v1.6.38` (2026-12-27): `P1-3` soporte `0 ms` para `"a second"` / `"una segunda"` / `"one more"` / `"uno más"` / `"another one"` (`#1388`);
+ *   `P1-4` `"una quesadilla regular"` / `"a regular quesadilla"` sin carne -> `Quesadilla Queso` (`$5.49`, `#213` sin heredar carne previa) y bloqueo estricto de preguntas de ingredientes (`#2`).
  */
 
 import {
@@ -231,8 +233,16 @@ export function tryAnswerTotalOrPendingPriceFastImpl(ctx: FastPathsCtx, customer
 export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: string, norm: string, toolsExecuted: string[], autoResolvedPrefix = ''): { reply: string; clipKey?: string } | null {
     if (!norm || ctx.menu.length === 0) return null
 
-    // Exclusiones estrictas (siempre al LLM para cero regresiones)
-    if (CUSTOMER_QUESTION_RE.test(customerText)) return null
+    // Exclusiones estrictas (siempre al LLM / FAQ para cero regresiones — v1.6.38 #2 blindaje doble sobre raw y norm + interrogativos)
+    if (
+      CUSTOMER_QUESTION_RE.test(customerText) ||
+      CUSTOMER_QUESTION_RE.test(norm) ||
+      /^(?:what|which|how|where|when|who|does|do\s+(?:the|your|they)|are\s+(?:the|your|there)|is\s+(?:the|there|that)|qu[eé]\s+(?:lleva|trae|tiene|viene|incluye|contiene|es|son|hay)|cu[aá]l(?:es)?|con\s+qu[eé]|de\s+qu[eé]\s+(?:viene|son|es|estan))\b/i.test(
+        norm
+      )
+    ) {
+      return null
+    }
     if (isModifierOnlyTurn(customerText)) return null
     const trimmedLeadConnector = customerText.replace(/^[¿¡.,!?\s]*(?:(?:hola|hi|hello|si|sí|yes|ok|okay)\s*[,!?.]*\s*)?(?:y|and)\s+/i, '')
     if (
@@ -262,12 +272,15 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
 
     if (!strippedForSingle || strippedForSingle.split(/\s+/).length > 13) return null
 
-    // Extraer cantidad inicial (SIN límite rápido artificial — Orden #627: hasta KORE_MAX_LINE_QUANTITY = 999!)
+    // Extraer cantidad inicial (SIN límite rápido artificial — Orden #627: hasta KORE_MAX_LINE_QUANTITY = 999! + v1.6.38 #1388 "a second / una segunda / one more")
     let qty = 1
     let body = strippedForSingle
-    const qtyLead = /^(\d+|un|una|uno|unos|unas|otro|otra|otros|otras|another|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|veinte|veinticinco|treinta|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|a|an)\s+(.+)$/i.exec(body)
+    const qtyLead =
+      /^(a\s+second|un[ao]?\s+segund[ao]|one\s+more|un[ao]?\s+mas|another\s+one|\d+|un|una|uno|unos|unas|otro|otra|otros|otras|another|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|veinte|veinticinco|treinta|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|a|an)\s+(.+)$/i.exec(
+        body
+      )
     if (qtyLead) {
-      const rawQ = qtyLead[1].toLowerCase()
+      const rawQ = qtyLead[1].toLowerCase().replace(/\s+/g, ' ')
       const parsedQ =
         rawQ === 'a' ||
         rawQ === 'an' ||
@@ -277,7 +290,11 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         rawQ === 'otra' ||
         rawQ === 'otros' ||
         rawQ === 'otras' ||
-        rawQ === 'another'
+        rawQ === 'another' ||
+        rawQ === 'another one' ||
+        rawQ === 'a second' ||
+        rawQ === 'one more' ||
+        /^un[ao]?\s+(?:segund[ao]|mas)$/.test(rawQ)
           ? 1
           : NUMBER_WORD_MAP[rawQ] ?? Number.parseInt(rawQ, 10)
       if (!Number.isFinite(parsedQ) || parsedQ <= 0 || parsedQ > 999) return null
@@ -520,7 +537,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       const { mods: explicitMods, remaining: modRemaining } = extractExplicitModifiers(body)
       const meatlessResidue = modRemaining
         .replace(
-          /\b(?:burritos?|quesadillas?|mulitas?|arroz|rice|frijol(?:es)?|beans?|queso|cheese|crema|sour\s*cream|solo|solamente|puro|pura|just|only|a|an|un|una|de|of|with|con|y|e|and)\b/gi,
+          /\b(?:burritos?|quesadillas?|mulitas?|arroz|rice|frijol(?:es)?|beans?|queso|cheese|crema|sour\s*cream|solo|solamente|puro|pura|just|only|plain|regular|regulares|normal|normales|sencill[ao]s?|a|an|un|una|de|of|with|con|y|e|and)\b/gi,
           ' '
         )
         .replace(/\s+/g, ' ')
@@ -544,7 +561,35 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
           if (res) return res
         }
       }
-      if (!meatlessResidue && /\bquesadillas?\b/i.test(body) && hasCheeseWord && !hasCreamWord && !hasBeansWord && !hasRiceWord) {
+      // v1.6.38 (P1-4 #213): "una quesadilla regular" / "a regular quesadilla" / "quesadilla sencilla" sin carne -> Quesadilla Queso ($5.49, jamás heredar carne del platillo previo!)
+      const hasPlainRegularQuesadillaCue = /\b(?:regular|regulares|normal|normales|sencill[ao]s?|plain)\b/i.test(body)
+      const isAdditiveQuesadilla =
+        /^(?:y|and|plus)\s+/i.test(norm) || /\b(?:tambien|also)\b/i.test(norm) || ADDITIVE_QTY_CUE_RE.test(norm)
+      const isDownwardFixOnRecentMeatQuesadilla =
+        !isAdditiveQuesadilla &&
+        !hasCheeseWord &&
+        ctx.order.lines.some((l) => {
+          const isRecent =
+            (ctx.lastTurnAddedLineIds.size > 0 &&
+              Date.now() - ctx.lastTurnAddedAtMs <= 30_000 &&
+              ctx.lastTurnAddedLineIds.has(l.lineId)) ||
+            (l.lineId === ctx.lastAddedLineId && Date.now() - ctx.lastAddedAtMs <= 30_000)
+          return (
+            isRecent &&
+            (l.subOrder ?? 1) === (ctx.activeSubOrder ?? 1) &&
+            /\bquesadillas?\b/i.test(l.name) &&
+            !/\bqueso\b/i.test(l.name) &&
+            l.quantity > qty
+          )
+        })
+      if (
+        !meatlessResidue &&
+        /\bquesadillas?\b/i.test(body) &&
+        (hasCheeseWord || (hasPlainRegularQuesadillaCue && !isDownwardFixOnRecentMeatQuesadilla)) &&
+        !hasCreamWord &&
+        !hasBeansWord &&
+        !hasRiceWord
+      ) {
         const res = tryCommitFastItem('Quesadilla Queso', explicitMods, '', `${customerText} regular`)
         if (res) return res
       }

@@ -15,6 +15,11 @@
  *
  * @notes
  * - Cero ciclos de importación; refactor 100 % retrocompatible (`v1.6.0`, sin cambios de lógica ni de texto).
+ * - `v1.6.38` (2026-12-27, Auditoría Forense 66 WAVs / 75 Autos Reales #6 LA Central):
+ *   * `P1-3`: `ADDITIVE_QTY_CUE_RE` incluye `a second`, `un(a) segundo/a`, `one more`, `uno/a más`, `another one` (`#1388`);
+ *     `DRIVER_NAME_STOPWORDS_RE` + `extractSingleDriverOrderFromSegment` rechaza con `.some()` nombres con tokens de plataforma/acción (`#1526`, `#1527`) preservando `"Ray"` / `"Sartoni"` (`#23`).
+ *   * `P1-4`: `AI_IDENTITY_QUESTION_RE` cubre `"¿Es un robot?"` / `"Are you a real person?"` (`#1450`), `\bsupre\b -> supreme` y `"burrito supreme" -> "super burrito"` (`#21`), y `CUSTOMER_QUESTION_RE` cubre preguntas multi-palabra de ingredientes (`#2`).
+ *   * `P1-5`: rescates fonéticos Spanglish `"huarache" -> "horchata"` (`#1494`), `"har-my-ka" -> "jamaica"` (`#236`), `"those are chatas / those horchatas" -> "dos horchatas"` (`#1551`) y colapso de autocorrección `"un agua, una horchata" -> "una horchata"` (`#122`).
  */
 
 import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
@@ -39,9 +44,9 @@ export const BARE_NUMBER_ONLY_RE =
 export const BARE_NO_DRINK_REPLY_RE =
   /^(?:(?:ah+|eh+|oh+|uh+|um+|mm+|hmm+|bueno|pues)[.,\s]+)?(?:(?:(?:no|nope|nah|nel|nop|nada)(?:[.,\s]+(?:no|nope|nah|nel|nop|nada|ya\s+no))*|ya\s+no)(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|por\s+ahora|ahorita\s+no|right\s+now|de\s+tomar\s+no|nada\s+de\s+tomar|nothing\s+to\s+drink|no\s+drinks?|(?:as[ií]\s*,?\s*)?est[aá]\s+bien(?:\s*,?\s*(?:as[ií]|(?:la|mi)\s+orden))?|todo\s+(?:est[aá]\s+)?bien|that'?s\s+(?:fine|good|all|it)|i'?m\s+(?:good|all\s+set)|we'?re\s+(?:good|all\s+set)|all\s+(?:good|set)))*|(?:(?:no\s+quiero|sin)\s+(?:condimentos?|extras?|salsa\s+extra|nada\s+extra)|no\s+(?:condiments?|extras?)|nada\s+de\s+tomar|de\s+tomar\s+nada|nothing\s+to\s+drink|no\s+drinks?|(?:no[.,\s]*)?(?:(?:as[ií]\s*,?\s*)?est[aá]\s+bien(?:\s*,?\s*(?:as[ií]|(?:la|mi)\s+orden))?|todo\s+(?:est[aá]\s+)?bien|we'?re\s+(?:good|all\s+set)|i'?m\s+(?:good|all\s+set)|all\s+(?:good|set)|that'?s\s+(?:fine|good)|that(?:'ll|\s+will)\s+do))(?:[.,\s]*(?:gracias|muchas\s+gracias|thanks|thank\s+you|as[ií]))*)[.!?]*$/i
 
-/** v1.6.25 (#f6ead452 / regla #9j): detecta preguntas o comentarios sobre si Kora es IA/máquina/robot. */
+/** v1.6.25 (#f6ead452 / regla #9j) + v1.6.38 (#1450): detecta preguntas o comentarios sobre si Kora es IA/máquina/robot (incluyendo "¿Es un robot?" sin pronombre y "Are you a real person?"). */
 export const AI_IDENTITY_QUESTION_RE =
-  /\b(?:(?:usted\s+es|t[uú]\s+eres|eres|sos|es\s+usted|est[aá]\s+hablando\s+con|estaba\s+hablando\s+con|hablo\s+con)\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|inteligencia\s+artificial|computadora|sistema\s+autom[aá]tico|grabaci[oó]n|bot)|(?:are\s+you|is\s+this|am\s+i\s+talking\s+to|i\s+just\s+talked\s+to|talking\s+to)\s+(?:an?\s+|the\s+)?(?:ai|a\.i\.|robot|machine|computer|bot|automated\s+(?:system|voice)|artificial\s+intelligence))\b/i
+  /(?:(?:¿\s*)?\b(?:s[ií]\s*,?\s+)?(?:usted\s+es|t[uú]\s+eres|eres|sos|es(?:\s+usted)?|est[aá]s?\s+hablando\s+con|estaba\s+hablando\s+con|hablo\s+con|esto\s+es)\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|a\.?i\.?|inteligencia\s+artificial|computadora|sistema\s+autom[aá]tico|grabaci[oó]n|bot|persona(?:\s+real|\s+de\s+verdad)?)\b|\b(?:are\s+you|is\s+this|am\s+i\s+(?:talking|speaking)\s+(?:to|with)|i\s+just\s+talked\s+to|talking\s+to)\s+(?:an?\s+|the\s+)?(?:ai|a\.i\.|robot|machine|computer|bot|recording|real\s+person|live\s+person|automated\s+(?:system|voice)|artificial\s+intelligence)\b)/i
 
 export function formatUnavailableMeatLabel(raw: string): string {
   const cleaned = raw.trim().toLowerCase()
@@ -80,7 +85,31 @@ export const STRAY_SINGLE_ARTICLE_RE =
   /^(?:el|la|los|las|un|una|unos|unas|de|del|al|a|an|the|of|to|y|and|o|or|uh|um|eh|ah|mm|hmm|este)[.,!?…]*$/i
 
 export const DRIVER_NAME_STOPWORDS_RE =
-  /^(?:uber|uber\s*eats|eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar|delivery|pickup|pick\s*up|order|orden|go\s+forward|window|ventana|drive\s*thru|yes|yeah|yep|no|nope|ok|okay|okey|thanks|thank\s+you|gracias|hello|hola|hi|please|por\s+favor|wait|moment|minute|minuto|un\s+momento|tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|champurrados?|horchatas?|jamaicas?|cokes?|cocas?|coffee|caf[eé]|water|agua|me|my|the|here|now|today|for|para|t[aá]\s+bien|est[aá]\s+bien|as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|all\s+good|i'?m\s+good|we'?re\s+good|that'?ll\s+do|correcto|correcta)$/i
+  /^(?:uber|uber\s*eats|eats|doordash|door\s*dash|door|dash|grubhub|grub\s*hub|grub|hub|postmates|caviar|delivery|deliveries|delivering|pickup|pick\s*up|pick|picking|up|order|orders|orden|[oó]rdenes|driver|repartidor|recoger|recogiendo|go\s+forward|window|ventana|drive\s*thru|yes|yeah|yep|no|nope|ok|okay|okey|thanks|thank\s+you|gracias|hello|hola|hi|please|por\s+favor|wait|moment|minute|minuto|un\s+momento|tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|champurrados?|horchatas?|jamaicas?|cokes?|cocas?|coffee|caf[eé]|water|agua|me|my|the|here|aqu[ií]|now|today|for|para|have|got|tengo|vengo|traigo|t[aá]\s+bien|est[aá]\s+bien|as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|all\s+good|i'?m\s+good|we'?re\s+good|that'?ll\s+do|correcto|correcta)$/i
+
+function hasBlockedDriverNameToken(candidate: string): boolean {
+  const trimmed = candidate.trim()
+  if (!trimmed) return true
+  if (DRIVER_NAME_STOPWORDS_RE.test(trimmed)) return true
+  const contentWords = trimmed
+    .split(/\s+/)
+    .map((w) => w.replace(/^[.,!?¿¡'’-]+|[.,!?¿¡'’-]+$/g, ''))
+    .filter((w) => w.length > 0 && !/^(?:and|y|&)$/i.test(w))
+  if (contentWords.length === 0) return true
+  return contentWords.some((w) => DRIVER_NAME_STOPWORDS_RE.test(w))
+}
+
+function cleanExplicitDriverCandidate(rawCapture: string): string {
+  return rawCapture
+    .replace(/[.,!?]+$/, '')
+    .replace(
+      /\s+(?:(?:on|from|for|with|de|para|por|en)\s+)?(?:doordash|door\s*dash|uber\s*eats?|grubhub|grub\s*hub|postmates|caviar|delivery|pickup|pick\s*up)\b.*$/i,
+      ''
+    )
+    .replace(/\s+(?:and|y|&|on|from|for|with|para|por|de|order|orden|pickup|delivery|please|por\s+favor|thanks|gracias)$/i, '')
+    .replace(/\s+(?:one|another|second|otra|otro)$/i, '')
+    .trim()
+}
 
 function extractSingleDriverOrderFromSegment(
   rawSegment: string,
@@ -90,19 +119,24 @@ function extractSingleDriverOrderFromSegment(
   if (!raw) return null
   const nameAtom = "[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*"
   const nameSpan = `(?:${nameAtom}(?:\\s+(?:and|y|&)\\s+${nameAtom}|\\s+${nameAtom}){0,2})`
-  const nameMatch =
-    new RegExp(`\\b(?:pick(?:ing)?\\s+up\\s+for|for|para|name\\s+is|nombre(?:\\s+es)?|a\\s+nombre\\s+de)\\s+(?:a\\s+|an\\s+|el\\s+|la\\s+)?(${nameSpan})`, 'i').exec(raw) ||
-    new RegExp(`\\b(?:doordash|door\\s*dash|uber\\s*eats|uber|grubhub|grub\\s*hub|postmates|caviar)\\s*[,:\\-]\\s*(?:for\\s+|para\\s+|a\\s+|el\\s+|la\\s+)?(${nameSpan})`, 'i').exec(raw)
+  const explicitCuePatterns = [
+    new RegExp(`\\b(?:pick(?:ing)?\\s+up\\s+for|for|para|name\\s+is|nombre(?:\\s+es)?|a\\s+nombre\\s+de)\\s+(?:a\\s+|an\\s+|el\\s+|la\\s+)?(${nameSpan})`, 'gi'),
+    new RegExp(`\\b(?:doordash|door\\s*dash|uber\\s*eats|uber|grubhub|grub\\s*hub|postmates|caviar)\\s*[,:\\-]\\s*(?:for\\s+|para\\s+|a\\s+|el\\s+|la\\s+)?(${nameSpan})`, 'gi'),
+  ]
+  let validExplicitName = ''
+  for (const cueRe of explicitCuePatterns) {
+    let m: RegExpExecArray | null
+    while ((m = cueRe.exec(raw)) !== null) {
+      const cleaned = cleanExplicitDriverCandidate(m[1])
+      if (cleaned.length >= 2 && !hasBlockedDriverNameToken(cleaned)) {
+        validExplicitName = cleaned
+        break
+      }
+      cueRe.lastIndex = m.index + 1
+    }
+    if (validExplicitName) break
+  }
   const codeMatch = /\b(?:code|c[oó]digo|order\s*(?:number|#|id)?|orden\s*(?:n[uú]mero|#)?)\s*([A-Z0-9-]{3,10})\b/i.exec(raw)
-  const cleanExplicitName = nameMatch
-    ? nameMatch[1]
-        .replace(/[.,!?]+$/, '')
-        .replace(/\s+(?:and|y|&|please|por\s+favor|thanks|gracias)$/i, '')
-        .replace(/\s+(?:one|another|second|otra|otro)$/i, '')
-        .trim()
-    : ''
-  const validExplicitName =
-    cleanExplicitName.length >= 2 && !DRIVER_NAME_STOPWORDS_RE.test(cleanExplicitName) ? cleanExplicitName : ''
   const validCode = codeMatch && /\d/.test(codeMatch[1]) ? codeMatch[1].trim().toUpperCase() : ''
   if (validExplicitName || validCode) {
     return {
@@ -122,9 +156,8 @@ function extractSingleDriverOrderFromSegment(
     return { order_code: stripped.toUpperCase() }
   }
   if (/^[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*(?:\s+(?:and|y|&)\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*|\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][A-ZÁÉÍÓÚÑa-záéíóúñ.'-]*){0,2}$/.test(stripped)) {
+    if (hasBlockedDriverNameToken(stripped)) return null
     const words = stripped.split(/\s+/)
-    const contentWords = words.filter((w) => !/^(?:and|y|&)$/i.test(w))
-    if (contentWords.length === 0 || contentWords.every((w) => DRIVER_NAME_STOPWORDS_RE.test(w))) return null
     const formatted = words
       .map((w) => (/^(?:and|y|&)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)))
       .join(' ')
@@ -196,9 +229,9 @@ export const MULITA_MISHEAR_WITH_FILLING_RE =
 export const ISOLATED_BORRADO_RE =
   /^(?:(?:un|una|el|la|y|no|ah|eh|mm)\s*,?\s*)*borrad[oa]s?(?:\s*,?\s*(?:por\s+favor|please))?[.!?]*$/i
 
-/** Solicitud explícita del cliente de hablar con una persona / cajera / representante real (ampliado v1.6.28 #b79b361d). */
+/** Solicitud explícita del cliente de hablar con una persona / cajera / representante real (ampliado v1.6.28 #b79b361d; v1.6.38 #1450 excluye pregunta "¿Are you a real person?"). */
 export const HUMAN_CASHIER_REQUEST_RE =
-  /\b(?:(?:hablar|platicar)\s+con\s+(?:la\s+|el\s+|un[ao]?\s+)?(?:persona(?:\s+en\s+vivo|\s+de\s+verdad|\s+real)?|humano|cajer[ao]|representante|gerente|manager|encargad[ao]|supervisor[a]?|operador[a]?|compa[ñn]er[ao]|alguien(?:\s+real)?)|(?:una?\s+)?(?:persona(?:\s+real|\s+en\s+vivo|\s+de\s+verdad)?|representante|gerente)(?:\s*,?\s*por\s+favor)?\s*,?\s*para\s+hablar|con\s+(?:el\s+|la\s+|un[ao]?\s+)?(?:persona(?:\s+real|\s+en\s+vivo|\s+de\s+verdad)?|representante|gerente|cajer[ao]|alguien)(?:\s*,?\s*por\s+favor)?|agente\s+humano|p[aá]sa(?:me)?\s+(?:con\s+)?(?:la\s+|el\s+|un[ao]?\s+)?(?:cajer[ao]|persona(?:\s+en\s+vivo|\s+real)?|representante|gerente|encargad[ao]|alguien)|quiero\s+(?:a\s+)?(?:la\s+|el\s+|un[ao]?\s+)?(?:cajer[ao]|persona(?:\s+en\s+vivo|\s+real)?|representante|gerente|alguien)|(?:necesito|ocupo|dame)\s+(?:un[ao]?\s+)?(?:representante|gerente|cajer[ao]|persona\s+real)|put\s+me\s+(?:through\s+to\s+|with\s+|on\s+)?(?:a\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|representative|manager|supervisor|operator|team\s+member|somebody|someone)|(?:let\s+me|can\s+i|could\s+i|i\s+(?:want|need)\s+to|need\s+to|want\s+to)\s+(?:get|have|speak\s+(?:to|with)|talk\s+(?:to|with))\s+(?:a\s+|an\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|representative|rep|manager|supervisor|employee|associate|worker|operator|team\s+member|somebody|someone|anybody|anyone)|(?:have|need|want|is\s+there|give\s+me|get\s+(?:me\s+)?)\s*(?:a\s+|an\s+|the\s+)?(?:live\s+person|real\s+person|representative|manager|supervisor|human|cashier|team\s+member|operator|employee)|speak\s+(?:to|with)\s+(?:a\s+|an\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|representative|manager|supervisor|employee|team\s+member|somebody|someone|anybody|anyone)|talk\s+to\s+(?:a\s+|an\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|representative|manager|supervisor|employee|team\s+member|somebody|someone|anybody|anyone)|(?:live|real)\s+person(?:\s+please)?|(?:a\s+)?(?:representative|manager|cashier|person)\s+please|^representative[.!?]*$)\b/i
+  /\b(?:(?:hablar|platicar)\s+con\s+(?:la\s+|el\s+|un[ao]?\s+)?(?:persona(?:\s+en\s+vivo|\s+de\s+verdad|\s+real)?|humano|cajer[ao]|representante|gerente|manager|encargad[ao]|supervisor[a]?|operador[a]?|compa[ñn]er[ao]|alguien(?:\s+real)?)|(?:una?\s+)?(?:persona(?:\s+real|\s+en\s+vivo|\s+de\s+verdad)?|representante|gerente)(?:\s*,?\s*por\s+favor)?\s*,?\s*para\s+hablar|con\s+(?:el\s+|la\s+|un[ao]?\s+)?(?:persona(?:\s+real|\s+en\s+vivo|\s+de\s+verdad)?|representante|gerente|cajer[ao]|alguien)(?:\s*,?\s*por\s+favor)?|agente\s+humano|p[aá]sa(?:me)?\s+(?:con\s+)?(?:la\s+|el\s+|un[ao]?\s+)?(?:cajer[ao]|persona(?:\s+en\s+vivo|\s+real)?|representante|gerente|encargad[ao]|alguien)|quiero\s+(?:a\s+)?(?:la\s+|el\s+|un[ao]?\s+)?(?:cajer[ao]|persona(?:\s+en\s+vivo|\s+real)?|representante|gerente|alguien)|(?:necesito|ocupo|dame)\s+(?:un[ao]?\s+)?(?:representante|gerente|cajer[ao]|persona\s+real)|put\s+me\s+(?:through\s+to\s+|with\s+|on\s+)?(?:a\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|representative|manager|supervisor|operator|team\s+member|somebody|someone)|(?:let\s+me|can\s+i|could\s+i|i\s+(?:want|need)\s+to|need\s+to|want\s+to)\s+(?:get|have|speak\s+(?:to|with)|talk\s+(?:to|with))\s+(?:a\s+|an\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|representative|rep|manager|supervisor|employee|associate|worker|operator|team\s+member|somebody|someone|anybody|anyone)|(?:have|need|want|is\s+there|give\s+me|get\s+(?:me\s+)?)\s*(?:a\s+|an\s+|the\s+)?(?:live\s+person|real\s+person|representative|manager|supervisor|human|cashier|team\s+member|operator|employee)|speak\s+(?:to|with)\s+(?:a\s+|an\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|representative|manager|supervisor|employee|team\s+member|somebody|someone|anybody|anyone)|talk\s+to\s+(?:a\s+|an\s+|the\s+)?(?:live\s+person|real\s+person|person|human|cashier|representative|manager|supervisor|employee|team\s+member|somebody|someone|anybody|anyone)|(?<!\b(?:are\s+you|is\s+this|you'?re|you\s+are)\s+(?:a\s+|an\s+)?)(?<!\bam\s+i\s+(?:talking|speaking)\s+(?:to|with)\s+(?:a\s+|an\s+)?)(?:live|real)\s+person(?:\s+please)?|(?:a\s+)?(?:representative|manager|cashier|person)\s+please|^representative[.!?]*$)\b/i
 
 /** Contenedores de bebida caliente para llevar (Orden #764: "galón de champurrado" -> Champurrado To-Go Box 96oz). */
 export const BULK_CONTAINER_RE = /\b(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|ollas?|termo|jug)\b/i
@@ -343,6 +376,39 @@ export function normalizeAsrOrderPhrases(raw: string): string {
       /\b(otra|otro|una|un|dos|tres)\s+(quesadillas?|burritos?|mulitas?)\s+no\s+m[aá]s(?=\s+de\s+|\s*[.,!?]*$)/gi,
       '$1 $2 normal'
     )
+    // v1.6.38 (P1-4 #21): truncamiento ASR "supre" -> "supreme", y "burrito supreme" -> "super burrito" sin romper otros SKUs
+    .replace(/\bsupre\b/gi, 'supreme')
+    .replace(/\b(burritos?)\s+(?:supreme|suprem[oa]s?)\b/gi, 'super $1')
+    .replace(/\b(?:supreme|suprem[oa]s?)\s+(burritos?)\b/gi, 'super $1')
+    // v1.6.38 (P1-5 #122): colapsar autocorrección "un agua, una horchata" / "un agua— una horchata" / "una agua una horchata" -> "una horchata" (cero Bottled Water extra)
+    .replace(
+      /\bun[ao]?\s+agua(?:\s+fresca)?(?:\s*[,—–\-.;…]+\s*|\s+)(?:(?:no|digo|perd[oó]n|eh|uh|este)\s*,?\s*)?(un[ao]?)\s+(agua\s+(?:fresca\s+)?de\s+)?(horchatas?|jamaicas?|pi[ñn]as?|pinas?|tamarindos?)\b/gi,
+      (_m, art2: string, aguaDe: string | undefined, flavor: string) => `${art2} ${aguaDe || ''}${flavor}`
+    )
+    // v1.6.38 (P1-5 #1494): rescatar "an huarache" / "get a huarache" -> "horchata" (Tacos Gavilan NO vende huaraches)
+    .replace(
+      /\b(get|have|want|like|do|take|need|and|give\s+me|dame|deme|quiero|quisiera|me\s+das?|me\s+da|me\s+puede\s+dar)\s+(an?|una|un)\s+huarache(s)?\b(?!\s+(?:de|with|con)\s+(?:carne\s+asada|asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))/gi,
+      (_m, verb: string, art: string, pl: string | undefined) => `${verb} ${art} horchata${pl ? 's' : ''}`
+    )
+    .replace(
+      /\b(an|una|medium|large|med|lg|mediana?s?|medianos?|grandes?|agua\s+(?:fresca\s+)?de)\s+huarache(s)?\b(?!\s+(?:de|with|con)\s+(?:carne\s+asada|asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))/gi,
+      (_m, lead: string, pl: string | undefined) => `${lead} horchata${pl ? 's' : ''}`
+    )
+    .replace(
+      /^((?:(?:y|and|also|plus|s[ií]|si|yes|yeah|ok|okay)\s*[,!?.]*\s*)?(?:(?:a|an|un|una|one|two|dos|tres|three)\s+)?)huarache(s)?((?:\s+(?:mediana?s?|medianos?|medium|med|grandes?|large|lg|regular|normal|por\s+favor|please|gracias|thanks))*[.!?]*)$/i,
+      (_m, lead: string, pl: string | undefined, tail: string) => `${lead}horchata${pl ? 's' : ''}${tail}`
+    )
+    // v1.6.38 (P1-5 #236): rescatar jamaica con acento en inglés ("har-my-ka" / "ha-my-ka" / "ja-my-ka") -> "jamaica"
+    .replace(
+      /\b(?:har[-\s]?my[-\s]?ka|ha[-\s]?my[-\s]?ka|ja[-\s]?my[-\s]?ka|huh[-\s]?my[-\s]?ka|her[-\s]?my[-\s]?ka|har[-\s]?mai[-\s]?ka|ha[-\s]?mai[-\s]?ka|ja[-\s]?mai[-\s]?ka)(s)?\b/gi,
+      (_m, pl: string | undefined) => (pl ? 'jamaicas' : 'jamaica')
+    )
+    // v1.6.38 (P1-5 #1551): rescatar "those are chatas" y "those horchatas" al inicio de orden -> "dos horchatas"
+    .replace(/\bthose\s+(?:are|or|our)\s+chatas?\b/gi, 'dos horchatas')
+    .replace(
+      /^((?:(?:hola|hi|hello|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|s[ií]|si|yes|yeah|ok|okay|y|and|eh|uh|um|me\s+da(?:s)?|me\s+puede\s+dar|dame|deme|quiero|quisiera)\s*[,!?.]*\s*)*)those\s+(?:are\s+)?((?:(?:large|medium|med|grandes?|median[ao]s?)\s+)?horchatas?)\b/i,
+      '$1dos $2'
+    )
     .replace(/\s{2,}/g, ' ')
     .trim()
 }
@@ -473,7 +539,7 @@ export const ANY_DRINK_LINE_RE =
   /\b(?:horchata|jamaica|tamarindo|pi[ñn]a|pina|coke|coca|sprite|fanta|lemonade|iced\s*tea|water|agua|champurrado|coffee|caf[eé]|jarritos?|soda|drink)\b/i
 
 export const CUSTOMER_QUESTION_RE =
-  /\b(?:cu[aá]nt[oa]s?|vasos?\s+trae|cups?\s+does|rinde|serves?|precios?|prices?|costs?|cuestan?|valen?|salen?|how\s+much|qu[eé]\s+(?:[a-záéíóúñ]+\s+){0,2}(?:lleva[sn]?|trae[sn]?|tiene[sn]?|manejan?|hay|incluye[sn]?|contiene[sn]?|ofrecen?|son|es)|cu[aá]les?\s+(?:son|carnes?|sabores?|opciones?|tienen?|manejan?)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|no\s+le\s+est[aá]n\s+poniendo|what'?s\s+(?:in|on)|what\s+(?:is|comes|goes|do\s+you\s+put)\s+(?:in|on)|what\s+does\s+(?:it|that|this|the\s+\w+)\s+(?:have|come\s+with|include)|what\s+(?:(?:kind|type|sort)s?\s+of\s+)?(?:meats?|flavors?|options?|choices?|drinks?|desserts?|salsas?|tortillas?|toppings?)|which\s+(?:meats?|flavors?|options?)\s+do\s+you|what\s+is|comes?\s+with|includes?|tienen|do\s+you\s+have|horario|horarios|hours|schedule|open|opens|opening|close|closes|closing|abr(?:e|en|ir|ieron)|cierr(?:a|an|ar)|abiert[oa]s?|cerrad[oa]s?|comedor|dining\s+room|festiv\w*|feriad\w*|holidays?|navidad|nochebuena|christmas|eve|a[ñn]o\s+nuevo|fin\s+de\s+a[ñn]o|new\s+year'?s?|thanksgiving|acci[oó]n\s+de\s+gracias|black\s+friday|viernes\s+santo|good\s+friday|cinco\s+de\s+mayo|easter|pascua|4\s+de\s+julio|july\s+4|labor\s+day|taco\s*tuesday|tuesday|martes|especial(?:es)?|specials?|promoci[oó]n(?:es)?|promos?|descuent\w*|discounts?|ma[ñn]ana|tomorrow|lunes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|wednesday|thursday|friday|saturday|sunday|ebt|calfresh|card|cash|efectivo|tarjeta|gluten|vegan|vegetarian|alerg|allerg|ubicaci[oó]n|address|direcci[oó]n|ba[ñn]o|restroom|catering|party\s+tray|charola|paquete|diferencia|difference)\b/i
+  /\b(?:cu[aá]nt[oa]s?|vasos?\s+trae|cups?\s+does|rinde|serves?|precios?|prices?|costs?|cuestan?|valen?|salen?|how\s+much|ingredientes?|ingredients?|qu[eé]\s+(?:[a-záéíóúñ]+\s+){0,2}(?:lleva[sn]?|trae[sn]?|tiene[sn]?|viene[sn]?|manejan?|hay|incluye[sn]?|contiene[sn]?|ofrecen?|son|es)|(?:con|de)\s+qu[eé]\s+viene[sn]?|cu[aá]les?\s+(?:son|carnes?|sabores?|opciones?|tienen?|manejan?)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|no\s+le\s+est[aá]n\s+poniendo|what'?s\s+(?:in|on|inside)|what\s+(?:is|are|comes?|goes|do\s+you\s+put)\s+(?:in|on|inside|with)|what\s+(?:does|do)\s+(?:it|that|this|they|(?:a|an|the|your)\s+(?:[a-z]+\s+){0,3}[a-z]+|[a-z]+(?:\s+[a-z]+){0,2})\s+(?:have|come\s+with|include|contain)|what\s+(?:(?:kind|type|sort)s?\s+of\s+)?(?:meats?|flavors?|options?|choices?|drinks?|desserts?|salsas?|tortillas?|toppings?)|which\s+(?:meats?|flavors?|options?)\s+do\s+you|what\s+is|comes?\s+with|includes?|tienen|do\s+you\s+have|horario|horarios|hours|schedule|open|opens|opening|close|closes|closing|abr(?:e|en|ir|ieron)|cierr(?:a|an|ar)|abiert[oa]s?|cerrad[oa]s?|comedor|dining\s+room|festiv\w*|feriad\w*|holidays?|navidad|nochebuena|christmas|eve|a[ñn]o\s+nuevo|fin\s+de\s+a[ñn]o|new\s+year'?s?|thanksgiving|acci[oó]n\s+de\s+gracias|black\s+friday|viernes\s+santo|good\s+friday|cinco\s+de\s+mayo|easter|pascua|4\s+de\s+julio|july\s+4|labor\s+day|taco\s*tuesday|tuesday|martes|especial(?:es)?|specials?|promoci[oó]n(?:es)?|promos?|descuent\w*|discounts?|ma[ñn]ana|tomorrow|lunes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|wednesday|thursday|friday|saturday|sunday|ebt|calfresh|card|cash|efectivo|tarjeta|gluten|vegan|vegetarian|alerg|allerg|ubicaci[oó]n|address|direcci[oó]n|ba[ñn]o|restroom|catering|party\s+tray|charola|paquete|diferencia|difference)\b/i
 
 /** Señal explícita de "Meat Only Burrito" ("only the meat", "just meat", "pura carne", "solo con carne", "más con carne", #34 Toast #1312, #580). Fix v1.6.31 (#962): jamás disparar ante coma antes de arroz/frijoles ("nomás la carne, arroz y frijoles"). */
 export const MEAT_ONLY_BURRITO_CUE_RE =
@@ -528,9 +594,9 @@ export function isGreetingEchoTranscript(transcript: string, lastAssistantPrompt
 export const RECAP_TURN_INTRO_RE =
   /^(?:(?:s[ií]|si|yes|yeah|eh|uh|um|bueno|pues)\s*[,!.?]*\s*)?(?:o\s+sea|entonces\s+(?:son|ser[ií]an|es)|en\s+total(?:\s+son)?|so\s+that'?s|that'?s\s+gonna\s+be|altogether)\b/i
 
-/** Palabras explícitamente aditivas (distinguen "otros dos tacos" de una corrección inmediata "dame dos champurrados"). */
+/** Palabras explícitamente aditivas (distinguen "otros dos tacos" / "a second large horchata" #1388 de una corrección inmediata). */
 export const ADDITIVE_QTY_CUE_RE =
-  /\b(?:otr[oa]s?|m[aá]s|more|another|also|tambi[eé]n|adem[aá]s|plus|add|agrega|agr[eé]gale)\b/i
+  /\b(?:a\s+second|un[ao]?\s+segund[ao](?!\s*(?:por\s+favor|please)\b)|one\s+more|un[ao]?\s+m[aá]s|another(?:\s+one)?|otr[oa]s?|m[aá]s|more|also|tambi[eé]n|adem[aá]s|plus|add|agrega|agr[eé]gale)\b/i
 
 export const RECAP_DONE_CUE_RE =
   /\b(?:es\s+todo|ser[ií]a\s+todo|ya\s+es\s+todo|nada\s+m[aá]s|solamente|eso\s+es\s+todo|that'?s\s+(?:it|all)|nothing\s+else|all\s+set)\b/i
