@@ -14,6 +14,9 @@
  *
  * @notes
  * - `v1.6.0`: cero `[Orden N]` en `notes`, soporte `advanceSubOrderAndReply` en `alsoDone` y flag `autoDefaultRegular`.
+ * - `v1.6.39`: `P1-1` (`#567`) recorta sufijos de chequeo de audio (`"Beef. Hello?"` -> `"Beef"`) vía `stripPendingTrailingAudioCheck`
+ *   antes de evaluar `CUSTOMER_QUESTION_RE` y resuelve sinónimos en inglés (`"Beef"` -> `Asada`, `"Beef head"` -> `Cabeza`,
+ *   `"Beef tongue"` -> `Lengua`) en `< 10 ms` fast-path preservando intacto `"Hello?"` aislado.
  * - `v1.6.38`: `P0-3` re-pregunta determinista en `salsa_color` cuando no indican color (`"extra"`, `"salsa"`, `"on the side"`, `#85`);
  *   `P1-3` blindaje `drink_size` contra palabras de carne (`"asada"`, `#1509`); `P1-4` soporte `"no meat"` / `"sin carne"` en `meat`
  *   (`Super Burrito Beans/Rice/Cheese` `$9.49`, `#146`), preservación de `p.quantity` en `dish_for_meat` (`6 -> 6x Taco Asada`, `#156`)
@@ -41,6 +44,7 @@ import {
   formatUnavailableMeatLabel,
   MODIFIER_IN_REPLY_RE,
   REJECT_PENDING_RE,
+  stripPendingTrailingAudioCheck,
 } from './asr-normalizer'
 import {
   appendNoteUnique,
@@ -92,6 +96,14 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
   } | null {
     const p = ctx.pending
     if (!p) return null
+
+    // v1.6.39 (P1-1 #567): limpiar sufijos de chequeo de audio ("Beef. Hello?", "Mediana. ¿Me escuchas?") preservando "Hello?" aislado.
+    const strippedAudioCheck = stripPendingTrailingAudioCheck(customerText)
+    if (strippedAudioCheck !== customerText.trim()) {
+      customerText = strippedAudioCheck
+      norm = normalizeKoreText(customerText)
+      askedTotal = askedTotal && /\b(?:total|cu[aá]nto|how\s+much)\b/i.test(customerText)
+    }
 
     // Orden #757 ("El super, ¿qué es lo que le ponen?"): JAMÁS auto-agregar en 0 ms si el cliente hizo una pregunta de ingredientes/precio — delegar al LLM para responderla primero!
     // Excepción Orden #883: si el cliente eligió tamaño/tier Y preguntó el total en la misma frase ("Mediana, ¿cuánto va a ser?"),
@@ -331,6 +343,10 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const swapMeats = Object.entries(CANONICAL_MEAT_LABEL).filter(([k]) =>
           new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(norm)
         )
+        const hasEnglishBeefSwap =
+          findUnavailableMeatsInText(customerText).length === 0 &&
+          /\b(?:beef|tongue)\b/i.test(norm) &&
+          !/\b(?:ground|roast|corned)\s+beef\b/i.test(norm)
         const swapDishDefs: ReadonlyArray<{ re: RegExp; es: string; en: string; raw: string; supportsSuper: boolean }> = [
           { re: /\btaco\s+plates?\b/i, es: 'taco plate', en: 'taco plate', raw: 'Taco Plate', supportsSuper: false },
           { re: /\bquesadillas?\b/i, es: 'quesadilla', en: 'quesadilla', raw: 'Quesadilla', supportsSuper: true },
@@ -345,7 +361,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const matchedDishes = swapDishDefs.filter((d) =>
           d.raw === 'Taco Plate' ? normNoTp.includes('__TP__') : d.re.test(normNoTp)
         )
-        if (swapMeats.length === 0 && matchedDishes.length === 1 && !ANY_DRINK_LINE_RE.test(norm)) {
+        if (swapMeats.length === 0 && !hasEnglishBeefSwap && matchedDishes.length === 1 && !ANY_DRINK_LINE_RE.test(norm)) {
           const targetDish = matchedDishes[0]
           const wantsSuperSwap = targetDish.supportsSuper && /\bsuper\b/i.test(norm)
           const newRaw = wantsSuperSwap ? `Super ${targetDish.raw}` : targetDish.raw
@@ -384,6 +400,18 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(norm)
         )
         const uniqueMeatLabels = Array.from(new Set(matchedMeats.map(([, v]) => v)))
+        if (findUnavailableMeatsInText(customerText).length === 0) {
+          if (/\bbeef\s+head\b/i.test(norm) && !uniqueMeatLabels.includes('Cabeza')) uniqueMeatLabels.push('Cabeza')
+          if (/\b(?:beef\s+)?tongue\b/i.test(norm) && !uniqueMeatLabels.includes('Lengua')) uniqueMeatLabels.push('Lengua')
+          const scrubbedBeef = norm.replace(/\bbeef\s+(?:head|tongue|tripe)\b/gi, ' ')
+          if (
+            /\bbeef\b/i.test(scrubbedBeef) &&
+            !/\b(?:ground|roast|corned)\s+beef\b/i.test(scrubbedBeef) &&
+            !uniqueMeatLabels.includes('Asada')
+          ) {
+            uniqueMeatLabels.push('Asada')
+          }
+        }
 
         if (uniqueMeatLabels.length === 0) {
           // Carnes no manejadas (#1362: "tripa", "suadero", "birria", etc.) -> informar amablemente manteniendo `this.pending` activo!
@@ -746,10 +774,10 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           } else {
             // Fix v1.5.9 (M9/M10, #1191): respetar cantidad explícita 1..999 (incluye "uno"/"one"/"1" y >50 según Regla #5 sin límites)
             const meatReplyQtyMatch =
-              /^(?:(?:de|al|of|the|y|and|por\s+favor|please)\s+)*(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:de|al|of))?(?:\s+(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))(?:\s+(?:por\s+favor|please))?$/i.exec(
+              /^(?:(?:de|al|of|the|y|and|por\s+favor|please)\s+)*(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:de|al|of))?(?:\s+(?:carne\s+asada|asada|steak|beef|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))(?:\s+(?:por\s+favor|please))?$/i.exec(
                 norm
               ) ||
-              /^(?:(?:de|al|of|the)\s+)*(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\s+(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:por\s+favor|please))?$/i.exec(
+              /^(?:(?:de|al|of|the)\s+)*(?:carne\s+asada|asada|steak|beef|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\s+(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:por\s+favor|please))?$/i.exec(
                 norm
               )
             const rawMeatQtyTok = meatReplyQtyMatch ? meatReplyQtyMatch[1].toLowerCase() : ''

@@ -15,6 +15,9 @@
  *
  * @notes
  * - Cero ciclos de importación; refactor 100 % retrocompatible (`v1.6.0`, sin cambios de lógica ni de texto).
+ * - `v1.6.39` (2026-12-27, Auditoría Forense Corte 5:30 PM — 11 WAVs / 16 Autos Reales #6 LA Central):
+ *   * `P0-2`: `OPEN_FILLER_STARTER_RE` y `STRAY_SINGLE_ARTICLE_RE` admiten puntuación invertida inicial `^[¿¡\s]*` y final `[?.…,!¡\s]*$` (`"¿Me das"`, `"¿Me puedes dar"`, `#585`); agrega `TURN1_BARE_ACK_OR_APOLOGY_RE` (`"Sí."`, `"Sorry,"`, `"Perdón"`, `"Disculpe"`, `#585`/`#610`).
+ *   * `P1-1`: `stripPendingTrailingAudioCheck` recorta sufijos de chequeo de audio (`"Beef. Hello?"` -> `"Beef"`, `#567`) preservando `"Hello?"` aislado; `normalizeAsrOrderPhrases` rescata `"free <platillo>" -> "three <platillo>"` bajo triple-beep HME de Carril 2 solo en arranques explícitos de orden (`#575`), preservando preguntas reales (`"Do you have free tacos?"`) y cortesías (`"free side beans"`).
  * - `v1.6.38` (2026-12-27, Auditoría Forense 66 WAVs / 75 Autos Reales #6 LA Central):
  *   * `P1-3`: `ADDITIVE_QTY_CUE_RE` incluye `a second`, `un(a) segundo/a`, `one more`, `uno/a más`, `another one` (`#1388`);
  *     `DRIVER_NAME_STOPWORDS_RE` + `extractSingleDriverOrderFromSegment` rechaza con `.some()` nombres con tokens de plataforma/acción (`#1526`, `#1527`) preservando `"Ray"` / `"Sartoni"` (`#23`).
@@ -76,13 +79,17 @@ export const POQUITO_BURRITO_RE =
 export const OUTSIDE_NOISE_REPEAT_RE =
   /^(?:(?:ah|eh|uh|perd[oó]n|sorry)\s*,?\s*)*(?:¿?c[oó]mo\??|¿?mande\??|no\s+te\s+escuch[eé]|no\s+escuch[eé]|what\??|huh\??|i\s+can'?t\s+hear\s+you|couldn'?t\s+hear\s+you)[.!?]*$/i
 
-/** Arranque abierto cortado tras una pausa larga ("Can I get a", "And a large", "Y una grande", "Me puede dar un", "Y una"). */
+/** Arranque abierto cortado tras una pausa larga ("Can I get a", "And a large", "Y una grande", "¿Me das", "¿Me puedes dar", "Y una"). */
 export const OPEN_FILLER_STARTER_RE =
-  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and)\s*,?\s*)*(?:(?:(?:can|could)\s+i|i\s+can)\s+(?:also\s+)?(?:get|have)(?:\s+(?:a|an|some))?|let\s+me\s+get(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:have|like|take)(?:\s+(?:a|an|some))?|i\s+want(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|me\s+(?:puede|puedes|da|das)\s*(?:dar)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|(?:y|and)\s+(?:un|una|unos|unas|a|an)|(?:un|una|a|an))(?:\s+(?:small|medium|med|large|lg|chic[ao]|median[ao]|grande))?(?:\s*,?\s*(?:uh|um|este|eh))*\s*[,….!?]*$/i
+  /^[¿¡\s]*(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and)[,.\s¿¡]*)*[¿¡\s]*(?:(?:(?:can|could|may)\s+i|i\s+can)\s+(?:also\s+)?(?:get|have)(?:\s+(?:a|an|some))?|let\s+me\s+(?:get|have)(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:have|like|take)(?:\s+(?:a|an|some))?|i\s+want(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|me\s+(?:puede|puedes|podr[ií]as?|da|das|regala|regalas)\s*(?:dar|regalar)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|(?:y|and)\s+(?:un|una|unos|unas|a|an)|(?:un|una|a|an))(?:\s+(?:small|medium|med|large|lg|chic[ao]|median[ao]|grande))?(?:\s*,?\s*(?:uh|um|este|eh))*[?.…,!¡\s]*$/i
 
 /** Fragmento de 1 palabra artículo/preposición/muletilla sin platillo (08:34 AM "la" -> jamás disparar "¿De qué carne?"). */
 export const STRAY_SINGLE_ARTICLE_RE =
-  /^(?:el|la|los|las|un|una|unos|unas|de|del|al|a|an|the|of|to|y|and|o|or|uh|um|eh|ah|mm|hmm|este)[.,!?…]*$/i
+  /^[¿¡\s]*(?:el|la|los|las|un|una|unos|unas|de|del|al|a|an|the|of|to|y|and|o|or|uh|um|eh|ah|mm|hmm|este)[?.…,!¡\s]*$/i
+
+/** v1.6.39 (P0-2 #585/#610): acuse de saludo o micro-disculpa de 1 palabra en Turno 1 con carrito vacío ("Sí.", "Yes", "Sorry,", "Perdón", "Disculpe"). */
+export const TURN1_BARE_ACK_OR_APOLOGY_RE =
+  /^[¿¡\s]*(?:s[ií]|yes|yeah|yep|yup|sorry|perd[oó]n|disculp[ae])[?.…,!¡\s]*$/i
 
 export const DRIVER_NAME_STOPWORDS_RE =
   /^(?:uber|uber\s*eats|eats|doordash|door\s*dash|door|dash|grubhub|grub\s*hub|grub|hub|postmates|caviar|delivery|deliveries|delivering|pickup|pick\s*up|pick|picking|up|order|orders|orden|[oó]rdenes|driver|repartidor|recoger|recogiendo|go\s+forward|window|ventana|drive\s*thru|yes|yeah|yep|no|nope|ok|okay|okey|thanks|thank\s+you|gracias|hello|hola|hi|please|por\s+favor|wait|moment|minute|minuto|un\s+momento|tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|champurrados?|horchatas?|jamaicas?|cokes?|cocas?|coffee|caf[eé]|water|agua|me|my|the|here|aqu[ií]|now|today|for|para|have|got|tengo|vengo|traigo|t[aá]\s+bien|est[aá]\s+bien|as[ií]\s*,?\s*est[aá]\s+bien|est[aá]\s+bien\s*,?\s*as[ií]|todo\s+bien|all\s+good|i'?m\s+good|we'?re\s+good|that'?ll\s+do|correcto|correcta)$/i
@@ -251,6 +258,19 @@ export function hasBulkDrinkContainer(text: string): boolean {
 export const HELLO_OR_PRESENCE_RE =
   /^(?:(?:ah|eh|uh|oiga|oye|disculpa|disculpe|excuse\s+me)\s*,?\s*)*(?:¿?hola\??|¿?al[oó]\??|¿?bueno\??|¿?(?:s[ií]\s+)?me\s+escuchas?\??|¿?est[aá]s?\s+ah[ií]\??|¿?hay\s+alguien\??|hello\??|hi\s+there\??|are\s+you\s+there\??|can\s+you\s+hear\s+me\??|anyone\s+there\??)(?:\s*,?\s*(?:hola|hello|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches))*[.!?]*$/i
 
+/** v1.6.39 (P1-1 #567): sufijo de chequeo de audio pegado tras una respuesta pendiente ("Beef. Hello?", "Asada, ¿me escuchas?"). */
+export const PENDING_TRAILING_AUDIO_CHECK_RE =
+  /(?:[,.;!\s?]+(?:[¿¡]*\s*(?:hello|hola|al[oó]|bueno|buenos|are\s+you\s+there|can\s+you\s+hear\s+me|anyone\s+there|(?:s[ií]\s+)?me\s+escucha[sn]?|est[aá]s?\s+ah[ií])\s*\?*))+[.!?\s]*$/i
+
+/** Recorta sufijos de chequeo de audio en turnos con `pending` activo, dejando intacto un `"Hello?"` aislado. */
+export function stripPendingTrailingAudioCheck(raw: string): string {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed || HELLO_OR_PRESENCE_RE.test(trimmed)) return trimmed
+  const stripped = trimmed.replace(PENDING_TRAILING_AUDIO_CHECK_RE, '').replace(/[,.;!\s]+$/, '').trim()
+  if (!stripped || HELLO_OR_PRESENCE_RE.test(stripped)) return trimmed
+  return stripped
+}
+
 /** Turnos benignos (saludos, esperas, cortesías o muletillas cortas) que JAMÁS deben subir `consecutiveFailureTurns`. */
 export const BENIGN_NON_CONFUSION_TURN_RE =
   /^(?:(?:buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|hola|hi|hello|hey|good\s+(?:morning|afternoon|evening)|un\s+(?:momento|momentito|segundo|segundito|minuto|minutito)|(?:me\s+da(?:s)?|dame|reg[aá]lame)\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito)|perm[ií]tame|perm[ií]teme|esp[eé]rame|esp[eé]reme|d[eé]j(?:ame|eme)\s+ver|estoy\s+viendo|todav[ií]a\s+no|ahorita|no\s+es\s+que|es\s+que|a\s+ver|one\s+(?:moment|second|sec|minute|min)|give\s+me\s+a\s+(?:second|sec|moment|minute|min)|let\s+me\s+(?:see|check|look)|still\s+looking|hold\s+on|just\s+a\s+(?:second|sec|moment|minute)|wait|por\s+favor|please|okay|ok|okey|gracias|muchas\s+gracias|thank\s+you|thanks|s[ií]|si|no|aj[aá]|yeah|yep|nope|uh|um|eh|ah|hmm|mm|just|so|well|bueno|este|pues)\s*[,!.?¿¡]*\s*)+$/i
@@ -408,6 +428,12 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     .replace(
       /^((?:(?:hola|hi|hello|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|s[ií]|si|yes|yeah|ok|okay|y|and|eh|uh|um|me\s+da(?:s)?|me\s+puede\s+dar|dame|deme|quiero|quisiera)\s*[,!?.]*\s*)*)those\s+(?:are\s+)?((?:(?:large|medium|med|grandes?|median[ao]s?)\s+)?horchatas?)\b/i,
       '$1dos $2'
+    )
+    // v1.6.39 (P1-1 #575): rescatar "free <platillo>" -> "three <platillo>" bajo triple-beep HME de Carril 2
+    // SOLO en arranques explícitos de orden (preserva intactas preguntas "Do you have free tacos?" / "Are tacos free?" y cortesías "free side beans").
+    .replace(
+      /(?<!\b(?:do|don'?t|did|didn'?t|if|whether|why)\s+)\b((?:(?:yes|yeah|yep|hi|hello|please)[,.\s]+)?(?:let\s+me\s+(?:have|get)|can\s+(?:i|we)\s+(?:have|get)|could\s+(?:i|we)\s+(?:have|get)|may\s+(?:i|we)\s+(?:have|get)|i(?:'ll|\s+will)?\s+(?:have|take|get)|i\s+want|give\s+me|we\s+have|we(?:'ll|\s+will)?\s+(?:have|take|get)))\s+free\s+((?:(?:super|regular|carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|steak|beef|cabeza|lengua|buche|chorizo|carnitas)\s+)?(?:tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|plates?|platos?))\b/gi,
+      '$1 three $2'
     )
     .replace(/\s{2,}/g, ' ')
     .trim()

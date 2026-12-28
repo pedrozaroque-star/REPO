@@ -142,7 +142,8 @@ const RESCUE_ASR_MODEL = 'gemini-3.5-flash-lite'
 const RESCUE_ASR_TIMEOUT_MS = 4_200
 const RESCUE_PREROLL_CHUNKS = 15 // 600 ms pre-roll @ 40 ms/chunk (v1.6.16: evita recortar "Es todo." / "No.")
 const RESCUE_MAX_TURN_CHUNKS = 300 // 12.0 s máx. @ 40 ms/chunk (~384 KB RAM — cubre frases pausadas largas como #994)
-export const SILENT_TAIL_PREROLL_MAX_CHUNKS = 18 // v1.6.38 (P0-1): 720 ms (18 × 40 ms @ 16 kHz PCM16) cola libre de eco
+export const SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES = 9 // v1.6.39 (P0-1 #570/#667): 360 ms (9 × 40 ms) drenaje acústico físico bocina exterior -> aire -> mic tras refRms >= 0.006
+export const SILENT_TAIL_PREROLL_MAX_CHUNKS = 5 // v1.6.39 (P0-1): 200 ms (5 × 40 ms @ 16 kHz PCM16) ventana final limpia justo antes de PLAYBACK_DONE
 export const SILENT_TAIL_MAX_REF_RMS = 0.006 // v1.6.38 (P0-1): solo guarda cuadros donde salida a bocina refRms < 0.006
 export const SILENT_TAIL_MIN_SPEECH_PEAK_RMS = 0.014 // v1.6.38 (P0-1): umbral mínimo de inicio vocal para replay post-unmute
 export const MAX_CONTINUOUS_VAD_MS = 9_500 // v1.6.38 (P1-5 #1522): tope 9.5 s de VAD continuo bajo sirenas/ruido extremo
@@ -485,6 +486,8 @@ export class KoreNativeTranscriber extends EventEmitter {
   private flushScheduled = false
   private explicitlyClosed = false
   private mutedSilentTailChunks: Buffer[] = []
+  private silentRefDrainFrames = 0
+  private sawActiveRefInMuteWindow = false
   private audioSentSinceStreamEnd = false
   private turnSeq = 0
   private lastInterimTurnSeq = -1
@@ -521,6 +524,10 @@ export class KoreNativeTranscriber extends EventEmitter {
     return this.mutedSilentTailChunks.length
   }
 
+  public getSilentRefDrainFrames(): number {
+    return this.silentRefDrainFrames
+  }
+
   public getLastTurnFinalText(): string {
     return this.lastTurnFinalText
   }
@@ -533,12 +540,20 @@ export class KoreNativeTranscriber extends EventEmitter {
     if (!rawPcm16 || rawPcm16.length < 2) return
     if (typeof refRms !== 'number' || !Number.isFinite(refRms)) return
     if (refRms < SILENT_TAIL_MAX_REF_RMS) {
+      if (this.sawActiveRefInMuteWindow) {
+        this.silentRefDrainFrames += 1
+        if (this.silentRefDrainFrames <= SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES) {
+          return
+        }
+      }
       this.mutedSilentTailChunks.push(Buffer.from(rawPcm16))
       while (this.mutedSilentTailChunks.length > SILENT_TAIL_PREROLL_MAX_CHUNKS) {
         this.mutedSilentTailChunks.shift()
       }
     } else {
-      // refRms >= 0.006 -> bocina de Kora activa: purgar cola para conservar SOLO cuadros contiguos libres de eco post-sílaba
+      // refRms >= 0.006 -> bocina de Kora activa: reiniciar drenaje acústico físico de 360 ms (9 cuadros) y purgar cola
+      this.sawActiveRefInMuteWindow = true
+      this.silentRefDrainFrames = 0
       if (this.mutedSilentTailChunks.length > 0) {
         this.mutedSilentTailChunks = []
       }
@@ -584,6 +599,11 @@ export class KoreNativeTranscriber extends EventEmitter {
   public setMuted(muted: boolean): void {
     const prevMuted = this.muted
     this.muted = muted
+    if (muted) {
+      this.silentRefDrainFrames = 0
+      this.sawActiveRefInMuteWindow = false
+      this.mutedSilentTailChunks = []
+    }
     if (muted && !prevMuted) {
       // v1.6.38 (P0-3): enviar SIEMPRE audioStreamEnd:true al mutear si hubo interim abierto O cuadros de audio desde el último audioStreamEnd
       const shouldEndStream = this.lastInterim.trim().length > 0 || this.audioSentSinceStreamEnd
@@ -598,7 +618,6 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.maxVoiceRawRmsInTurn = 0
       this.preRollChunks = []
       this.turnPcmChunks = []
-      this.mutedSilentTailChunks = []
       this.flushScheduled = false
       this.lastInterim = ''
       this.clearInterimTimer()
@@ -688,6 +707,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.preRollChunks = []
     this.turnPcmChunks = []
     this.mutedSilentTailChunks = []
+    this.silentRefDrainFrames = 0
+    this.sawActiveRefInMuteWindow = false
     this.audioSentSinceStreamEnd = false
     this.turnSeq = 0
     this.lastInterimTurnSeq = -1
@@ -918,6 +939,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.preRollChunks = []
     this.turnPcmChunks = []
     this.mutedSilentTailChunks = []
+    this.silentRefDrainFrames = 0
+    this.sawActiveRefInMuteWindow = false
     this.audioSentSinceStreamEnd = false
     this.lastInterimTurnSeq = -1
     this.unmutedFramesInCurrentTurn = 0

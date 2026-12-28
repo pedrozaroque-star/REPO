@@ -102,6 +102,109 @@ export function resolveClosingUnheardPrompt(lang: 'es' | 'en'): { text: string; 
     : { text: '¿Sería todo por hoy?', clipKey: 'ask_complete_today_es' }
 }
 
+export const KORE_SELF_ECHO_PREFIX_WINDOW_MS = 5_000
+export const KORE_SELF_ECHO_SHORT_TAIL_WINDOW_MS = 3_200
+const KORE_SELF_ECHO_MIN_PREFIX_WORDS = 3
+const KORE_SELF_ECHO_MAX_PREFIX_WORDS = 8
+
+const KORE_PROMPT_META_TAIL_WORDS = new Set([
+  'dessert', 'postre', 'orden', 'order', 'pongo', 'gustaria', 'ayudo', 'ayudarle',
+  'else', 'today', 'hoy', 'ordenar', 'agregar', 'complete', 'algo', 'pantalla', 'screen',
+])
+const KORE_PROMPT_META_TAIL_PAIR_CONNECTORS = new Set([
+  'que', 'mas', 'le', 'algun', 'alguna', 'anything', 'any', 'su', 'your', 'por', 'for', 'or', 'o',
+])
+const CUSTOMER_STANDALONE_CHOICE_GUARD_WORDS = new Set([
+  'maiz', 'harina', 'corn', 'flour', 'roja', 'verde', 'red', 'green', 'super', 'regular',
+  'grande', 'mediana', 'mediano', 'large', 'medium', 'aparte', 'encima', 'todo', 'asada',
+  'pollo', 'pastor', 'carnitas', 'cabeza', 'lengua', 'buche', 'chorizo', 'milanesa', 'cubana',
+  'jamon', 'salchicha', 'si', 'yes', 'yeah', 'yep', 'no', 'nope', 'nada', 'agua', 'water',
+  'horchata', 'jamaica', 'tamarindo', 'pina', 'champurrado', 'cafe', 'coca', 'coke', 'sprite',
+  'fanta', 'flan', 'cheesecake', 'ambas', 'both',
+])
+
+function extractEchoWordSpans(raw: string): Array<{ norm: string; start: number; end: number }> {
+  const spans: Array<{ norm: string; start: number; end: number }> = []
+  const re = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu
+  let m: RegExpExecArray | null
+  while ((m = re.exec(raw)) !== null) {
+    const norm = m[0].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/['’]+/g, '')
+    if (norm) spans.push({ norm, start: m.index, end: m.index + m[0].length })
+  }
+  return spans
+}
+
+/**
+ * v1.6.39 (P0-1 #570 / #667 / #632): Escudo determinista contra auto-eco acústico reciente de Kora
+ * (`<= 5,000 ms` para prefijos `>= 3` palabras; `<= 3,200 ms` para colas meta de `1..2` palabras).
+ */
+export function stripRecentKoreSelfEchoFromTranscript(
+  transcript: string,
+  lastKoreReplyText: string,
+  msSinceKoreEnded: number
+): { cleanedText: string; strippedEcho: boolean; isPureSelfEcho: boolean } {
+  const rawTx = String(transcript ?? '')
+  const rawKore = String(lastKoreReplyText ?? '').trim()
+  if (
+    !rawTx.trim() ||
+    !rawKore ||
+    typeof msSinceKoreEnded !== 'number' ||
+    !Number.isFinite(msSinceKoreEnded) ||
+    msSinceKoreEnded < 0 ||
+    msSinceKoreEnded > KORE_SELF_ECHO_PREFIX_WINDOW_MS
+  ) {
+    return { cleanedText: rawTx, strippedEcho: false, isPureSelfEcho: false }
+  }
+  const koreSpans = extractEchoWordSpans(rawKore)
+  const txSpans = extractEchoWordSpans(rawTx)
+  if (koreSpans.length === 0 || txSpans.length === 0) {
+    return { cleanedText: rawTx, strippedEcho: false, isPureSelfEcho: false }
+  }
+  const maxPrefixK = Math.min(KORE_SELF_ECHO_MAX_PREFIX_WORDS, koreSpans.length, txSpans.length)
+  for (let k = maxPrefixK; k >= KORE_SELF_ECHO_MIN_PREFIX_WORDS; k--) {
+    let matches = true
+    const koreOffset = koreSpans.length - k
+    for (let i = 0; i < k; i++) {
+      if (koreSpans[koreOffset + i].norm !== txSpans[i].norm) {
+        matches = false
+        break
+      }
+    }
+    if (matches) {
+      if (k >= txSpans.length) return { cleanedText: '', strippedEcho: true, isPureSelfEcho: true }
+      const remaining = rawTx.slice(txSpans[k - 1].end).replace(/^[\s.,!?;:…\-—~*"'”»)]+/, '').trim()
+      return remaining
+        ? { cleanedText: remaining, strippedEcho: true, isPureSelfEcho: false }
+        : { cleanedText: '', strippedEcho: true, isPureSelfEcho: true }
+    }
+  }
+  if (
+    msSinceKoreEnded <= KORE_SELF_ECHO_SHORT_TAIL_WINDOW_MS &&
+    txSpans.length >= 1 &&
+    txSpans.length <= 2 &&
+    koreSpans.length >= txSpans.length
+  ) {
+    const k = txSpans.length
+    const koreOffset = koreSpans.length - k
+    let matchesTail = true
+    for (let i = 0; i < k; i++) {
+      if (koreSpans[koreOffset + i].norm !== txSpans[i].norm) {
+        matchesTail = false
+        break
+      }
+    }
+    if (matchesTail && !txSpans.some((w) => CUSTOMER_STANDALONE_CHOICE_GUARD_WORDS.has(w.norm))) {
+      const isPromptMetaTail =
+        k === 1
+          ? KORE_PROMPT_META_TAIL_WORDS.has(txSpans[0].norm)
+          : txSpans.some((w) => KORE_PROMPT_META_TAIL_WORDS.has(w.norm)) &&
+            txSpans.every((w) => KORE_PROMPT_META_TAIL_WORDS.has(w.norm) || KORE_PROMPT_META_TAIL_PAIR_CONNECTORS.has(w.norm))
+      if (isPromptMetaTail) return { cleanedText: '', strippedEcho: true, isPureSelfEcho: true }
+    }
+  }
+  return { cleanedText: rawTx, strippedEcho: false, isPureSelfEcho: false }
+}
+
 const CUSTOMER_WAIT_MOMENT_RE =
   /\b(?:un\s+momento|un\s+momentito|un\s+minuto|un\s+minutito|un\s+segundo|un\s+segundito|esp[eé]r[ae]me|perm[ií]t[ae]me|d[eé]jame\s+ver|d[eé]jeme\s+ver|aguanta|hold\s+on|wait\s+a\s+(?:sec|second|moment|minute)|one\s+(?:moment|second|sec|minute)|give\s+me\s+a\s+(?:sec|second|moment|minute)|let\s+me\s+(?:check|see|ask)|just\s+a\s+(?:sec|second|moment))\b/i
 const KORE_DRINK_PROMPT_RE =
@@ -798,6 +901,7 @@ export class KoreLaneRunner {
   private consecutiveUnheardCount = 0
   private lastUnheardReplyAtMs = 0
   private lastKoreSpeakEndedMs = 0
+  private lastKoreSpokenText = ''
   private readonly bargeIn = new BargeInDetector()
   private bargeInMode: KoreBargeInMode = (() => {
     const raw = String(process.env.KORE_BARGE_IN_MODE || 'shadow').trim().toLowerCase()
@@ -880,9 +984,22 @@ export class KoreLaneRunner {
       }
       // Blindaje defensa-con-defensa (v1.6.38 P0-HW) cuando la orden ya fue confirmada y el auto sigue en el loop (DSR=true o gracia)
       if ((this.orderConfirmedAwaitingDeparture || this.postConfirmGraceTimer) && this.brain.order.status === 'confirmed') {
+        const lastKoreAfterConfirm =
+          this.lastKoreSpokenText || [...this.brain.history].reverse().find((h) => h.role === 'kore')?.text || ''
+        const msAfterConfirmSpeak = this.koreSpeaking
+          ? 0
+          : this.lastKoreSpeakEndedMs > 0
+            ? Math.max(0, (receivedAtMs > 0 ? receivedAtMs : Date.now()) - this.lastKoreSpeakEndedMs)
+            : -1
+        const postConfirmEcho = stripRecentKoreSelfEchoFromTranscript(text, lastKoreAfterConfirm, msAfterConfirmSpeak)
+        if (postConfirmEcho.isPureSelfEcho) {
+          log(`[Lane ${this.lane}] Dropped pure Kora self-echo: "${text}"`)
+          return
+        }
+        const evalText = postConfirmEcho.cleanedText
         const elapsedMs = this.orderConfirmedAtMs > 0 ? Math.max(0, Date.now() - this.orderConfirmedAtMs) : 0
         const decision = shouldReopenConfirmedOrder({
-          text,
+          text: evalText,
           elapsedMs,
           existingLineNames: this.brain.order.lines.map((l) => l.name),
           menu: this.brain.menu,
@@ -985,6 +1102,7 @@ export class KoreLaneRunner {
             log(`[Lane ${this.lane}] SPEECH_UNHEARD_CLOSING (${durationMs}ms) -> 1-SHOT "${closingPrompt}" (${closingClipKey})`)
             const uttId = this.nextUtteranceId('unheard-closing')
             this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(closingPrompt))
+            this.lastKoreSpokenText = closingPrompt
             this.transcriber.setLastAssistantPrompt(closingPrompt)
             this.transcriber.setActiveExpectation({
               kind: 'close_condiments',
@@ -1035,6 +1153,7 @@ export class KoreLaneRunner {
           )
           const uttId = this.nextUtteranceId(isHandoff ? 'unheard-handoff' : 'unheard-repeat')
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(replyText))
+          this.lastKoreSpokenText = replyText
           this.brain.history.push({
             id: `k-unheard-${Date.now()}`,
             role: 'kore',
@@ -1212,6 +1331,7 @@ export class KoreLaneRunner {
           }
           const uttId = this.nextUtteranceId('pending-nudge')
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(reprompt))
+          this.lastKoreSpokenText = reprompt
           this.brain.history.push({
             id: `k-pnudge-${Date.now()}`,
             role: 'kore',
@@ -1320,6 +1440,7 @@ export class KoreLaneRunner {
           }
           const uttId = this.nextUtteranceId(isSecondPrompt ? 'nudge' : 'nudge-final')
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(ib.text))
+          this.lastKoreSpokenText = ib.text
           this.brain.history.push({
             id: `k-nudge-${Date.now()}`,
             role: 'kore',
@@ -1452,6 +1573,7 @@ export class KoreLaneRunner {
           }
           const uttId = this.nextUtteranceId(`idle-${ib.stage}`)
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(ib.text))
+          this.lastKoreSpokenText = ib.text
           this.brain.history.push({
             id: `k-cidle-${Date.now()}`,
             role: 'kore',
@@ -1552,6 +1674,7 @@ export class KoreLaneRunner {
       const clipKey = lang === 'en' ? 'barge_in_sorry_en' : 'barge_in_sorry_es'
       const uttId = this.nextUtteranceId('barge-sorry')
       this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(text))
+      this.lastKoreSpokenText = text
       log(`[Lane ${this.lane}] Barge-in had no transcript within 2.4s -> "${text}"`)
       void this.voice
         .speak(this.lane, text, { clipKey, utteranceId: uttId, lang })
@@ -1879,6 +2002,7 @@ export class KoreLaneRunner {
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
+    this.lastKoreSpokenText = ''
     this.latenciesMs = []
     this.interimText = ''
     this.cashierIntervention = null
@@ -1959,6 +2083,7 @@ export class KoreLaneRunner {
     const greetUttId = this.nextUtteranceId('greet')
     this.markSpeakingStarted(greetUttId)
     const greetingText = 'Bienvenido a Tacos Gavilan. What can I get started for you?'
+    this.lastKoreSpokenText = greetingText
     this.transcriber?.setLastAssistantPrompt(greetingText)
     this.transcriber?.setActiveExpectation({ kind: 'open_menu', lastKoreText: greetingText, lang: 'es' })
     this.brain.history.push({
@@ -1990,12 +2115,39 @@ export class KoreLaneRunner {
   }
 
   private async handleCustomerUtterance(
-    text: string,
+    rawText: string,
     langHint: 'es' | 'en' | null,
     receivedAtMs: number,
     turnEpoch: number
   ): Promise<void> {
     if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
+    const lastKoreReplyText =
+      this.lastKoreSpokenText || [...this.brain.history].reverse().find((h) => h.role === 'kore')?.text || ''
+    const refTurnMs = receivedAtMs > 0 ? receivedAtMs : Date.now()
+    const msSinceKoreEnded = this.koreSpeaking
+      ? 0
+      : this.lastKoreSpeakEndedMs > 0
+        ? Math.max(0, refTurnMs - this.lastKoreSpeakEndedMs)
+        : -1
+    const echoCheck = stripRecentKoreSelfEchoFromTranscript(rawText, lastKoreReplyText, msSinceKoreEnded)
+    if (echoCheck.isPureSelfEcho) {
+      log(`[Lane ${this.lane}] Dropped pure Kora self-echo: "${rawText}"`)
+      if (this.brain.pending) {
+        this.armPendingSilenceNudge(turnEpoch)
+      } else if (!this.orderConfirmedAwaitingDeparture) {
+        const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+        if (!hasHumanTurn && this.brain.order.lines.length === 0) {
+          this.armSilenceNudge(turnEpoch)
+        } else {
+          this.armCartIdleNudge(turnEpoch)
+        }
+      }
+      return
+    }
+    const text = echoCheck.cleanedText
+    if (echoCheck.strippedEcho) {
+      log(`[Lane ${this.lane}] Stripped Kora self-echo prefix -> "${text}"`)
+    }
     // Si el cliente empieza a hablar durante los 2 s previos al saludo, cancelar la bienvenida y atender su orden.
     this.clearPendingGreetingTimer()
     // Respaldo verbal anti-cajera 100% por software v1.5.3 (con guarda anti-eco 1.8 s para prompts breves):
@@ -2109,6 +2261,7 @@ export class KoreLaneRunner {
     log(
       `[Lane ${this.lane}] KORE (${res.lang}, ${res.usedFastPath ? 'FAST-PATH' : 'LLM'}, ${res.brainMs}ms, tools=[${res.toolsExecuted.join(',')}]${res.shouldHandoffToCashier ? ', AUTO-HANDOFF' : ''}): "${res.replyText}"`
     )
+    this.lastKoreSpokenText = res.replyText
     this.transcriber.setLastAssistantPrompt(res.replyText)
     const askedCloseCondimentsNow =
       /ya\s+lleva\s+sus\s+condimentos|need\s+anything\s+extra\??|gusta\s+algo\s+extra\??/i.test(res.replyText)
@@ -2271,6 +2424,7 @@ export class KoreLaneRunner {
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
+    this.lastKoreSpokenText = ''
     this.latenciesMs = []
     this.interimText = ''
     this.cashierIntervention = null
@@ -2310,6 +2464,7 @@ export class KoreLaneRunner {
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
+    this.lastKoreSpokenText = ''
     this.lastPendingNudgedAskedAtMs = 0
     this.pendingNudgeCount = 0
     this.pendingNudgeDeferrals = 0

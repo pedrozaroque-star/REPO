@@ -13,6 +13,7 @@
  *
  * @notes
  * - `v1.6.0`: strip Spanglish `puedo (agarrar|ordenar|llevar|tener|tomar|pedir)` (`#1160`), cero `[Orden N]` en `notes`, aislamiento por `activeSubOrder`, flag `autoDefaultRegular`.
+ * - `v1.6.39` (2026-12-27): `P1-1` (`#580`) `trySwapRecentDishFamilyFastImpl` reemplaza en sitio (`0 ms`) el platillo recién agregado ante corrección escueta de familia (`"Pues... ¡Mulitas!"`, `"Mulitas"`, `"No, mulitas"`, `"Super mulitas"`, `"Quesadillas"`, `"Burritos"`, `"Tortas"`, `"Sopes"`) conservando cantidad, tier `Regular`/`Super`, carne y modificadores compatibles sin preguntar `"¿de qué carne?"`; `P1-1` (`#575`) limpia arranques `"we have / we'll take / may i have"` en `tryFastPathSingleItemImpl`.
  * - `v1.6.38` (2026-12-27): `P1-3` soporte `0 ms` para `"a second"` / `"una segunda"` / `"one more"` / `"uno más"` / `"another one"` (`#1388`);
  *   `P1-4` `"una quesadilla regular"` / `"a regular quesadilla"` sin carne -> `Quesadilla Queso` (`$5.49`, `#213` sin heredar carne previa) y bloqueo estricto de preguntas de ingredientes (`#2`).
  */
@@ -224,6 +225,149 @@ export function tryAnswerTotalOrPendingPriceFastImpl(ctx: FastPathsCtx, customer
     return null
   }
 
+const BARE_DISH_FAMILY_CORRECTION_RE =
+  /^[¿¡.,!?\s]*(?:(no(?:\s*,?\s*no)*|pues|perd[oó]n|disculp[ae]|dije|era[n]?|son|quise\s+decir|mejor|sorry|actually|instead|i\s+meant|change(?:\s+(?:it|them))?(?:\s+to)?|make\s+(?:it|them)|not\s+[a-záéíóúñ]+)[\s.,!¡¿…]+)*(?:(un|una|uno|a|an|one|dos|tres|cuatro|cinco|seis|two|three|four|five|six|[1-6])\s+)?(?:(super|supreme|suprem[ao]s?|regular(?:es)?)\s+)?(mulitas?|quesadillas?|burritos?|tortas?|sopes?|tacos?)(?:\s+(super|supreme|suprem[ao]s?|regular(?:es)?))?(?:\s*,?\s*\4)?[?.…,!¡\s]*$/i
+
+/**
+ * v1.6.39 (P1-1 #580): Reemplazo inmediato en sitio (`0 ms`) cuando el turno anterior acaba de agregar 1 platillo con carne
+ * (ej. `2x Super Burrito Asada`) y el cliente corrige la familia del platillo (`"Pues... ¡Mulitas!"`, `"Mulitas"`,
+ * `"No, mulitas"`, `"Super mulitas"`, `"Quesadillas"`, `"Burritos"`, `"Tortas"`, `"Sopes"`) sin conector aditivo ni otra carne.
+ */
+export function trySwapRecentDishFamilyFastImpl(
+  ctx: FastPathsCtx,
+  customerText: string,
+  norm: string,
+  toolsExecuted: string[]
+): { reply: string } | null {
+  if (ctx.pending || ctx.order.lines.length < 1 || !norm) return null
+  const rawTrimmed = customerText.trim()
+  if (
+    /^[¿¡.,!?\s]*(?:(?:s[ií]|si|yes|yeah|ok|okay)\s*[,!?.]*\s*)?(?:y|e|and|plus)\b/i.test(rawTrimmed) ||
+    /\b(?:y|e|and|plus|otr[oa]s?|m[aá]s|more|also|tambi[eé]n|adem[aá]s|another|second|segund[ao]|agrega|agr[eé]gale|add)\b/i.test(norm) ||
+    ADDITIVE_QTY_CUE_RE.test(norm)
+  ) {
+    return null
+  }
+  if (
+    /\b(?:me\s+(?:da|das|puede|puedes|podr[ií]as?|regala|regalas)|dame|deme|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|can\s+(?:i|we)|could\s+(?:i|we)|may\s+(?:i|we)|let\s+me|i(?:'ll|'d|\s+will)?\s+(?:have|like|take|get|do)|i\s+want|i\s+need|give\s+me|we(?:'ll|\s+will)?\s+(?:have|take|get|want))\b/i.test(
+      norm
+    )
+  ) {
+    return null
+  }
+  const m = BARE_DISH_FAMILY_CORRECTION_RE.exec(rawTrimmed)
+  if (!m) return null
+  const hasInsistentRepeat = /,\s*(?:mulitas?|quesadillas?|burritos?|tortas?|sopes?|tacos?)[?.…,!¡\s]*$/i.test(rawTrimmed)
+  const hasCue = Boolean(m[1]) || hasInsistentRepeat
+  const numRaw = (m[2] || '').toLowerCase()
+  const tierRaw = (m[3] || m[5] || '').toLowerCase()
+  const dishRaw = m[4].toLowerCase()
+  const newDishCap = /^mulita/.test(dishRaw)
+    ? 'Mulita'
+    : /^quesadilla/.test(dishRaw)
+      ? 'Quesadilla'
+      : /^burrito/.test(dishRaw)
+        ? 'Burrito'
+        : /^torta/.test(dishRaw)
+          ? 'Torta'
+          : /^sope/.test(dishRaw)
+            ? 'Sope'
+            : 'Taco'
+
+  // Proteger #213 ("una quesadilla regular") y pedidos nuevos con artículo indefinido singular ("un taco", "una torta") sin palabra de corrección.
+  if (!hasCue && newDishCap === 'Quesadilla' && /^regular/.test(tierRaw)) return null
+  if (!hasCue && /^(?:un|una|uno|a|an|one|1)$/.test(numRaw)) return null
+  if (!hasCue && newDishCap === 'Taco') return null
+
+  const nowMs = Date.now()
+  const activeSub = ctx.activeSubOrder ?? 1
+  const prevTurnFoodLines =
+    ctx.lastTurnAddedLineIds.size > 0 && nowMs - ctx.lastTurnAddedAtMs <= 25_000
+      ? ctx.order.lines.filter(
+          (l) => ctx.lastTurnAddedLineIds.has(l.lineId) && (l.subOrder ?? 1) === activeSub && !ANY_DRINK_LINE_RE.test(l.name)
+        )
+      : []
+
+  let targetLine = prevTurnFoodLines.length === 1 ? prevTurnFoodLines[0] : null
+  if (!targetLine && hasCue && ctx.lastAddedLineId && nowMs - ctx.lastAddedAtMs <= 25_000) {
+    const lastLine = ctx.order.lines[ctx.order.lines.length - 1]
+    if (lastLine && lastLine.lineId === ctx.lastAddedLineId && (lastLine.subOrder ?? 1) === activeSub && !ANY_DRINK_LINE_RE.test(lastLine.name)) {
+      targetLine = lastLine
+    }
+  }
+  if (!targetLine) return null
+
+  const lastDishNorm = normalizeKoreText(targetLine.name)
+  if (/\b(?:taco\s+plate|plato|nachos?|huevos?|breakfast|chilaquiles|side)\b/.test(lastDishNorm)) return null
+  const lastDishFam = /\bburrito\b/.test(lastDishNorm)
+    ? 'Burrito'
+    : /\bmulita\b/.test(lastDishNorm)
+      ? 'Mulita'
+      : /\bquesadilla\b/.test(lastDishNorm)
+        ? 'Quesadilla'
+        : /\btorta\b/.test(lastDishNorm)
+          ? 'Torta'
+          : /\bsope\b/.test(lastDishNorm)
+            ? 'Sope'
+            : /\btaco\b/.test(lastDishNorm)
+              ? 'Taco'
+              : null
+  if (!lastDishFam || lastDishFam === newDishCap) return null
+
+  const lastMeats = Array.from(
+    new Set(
+      Object.entries(CANONICAL_MEAT_LABEL)
+        .filter(([k]) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lastDishNorm))
+        .map(([, v]) => v)
+    )
+  )
+  if (lastMeats.length !== 1) return null
+
+  const parsedNum = numRaw
+    ? numRaw === 'a' || numRaw === 'an'
+      ? 1
+      : NUMBER_WORD_MAP[numRaw] ?? Number.parseInt(numRaw, 10)
+    : null
+  if (!hasCue) {
+    if (parsedNum !== null && parsedNum !== targetLine.quantity) return null
+    if (parsedNum === null && targetLine.quantity >= 2 && !dishRaw.endsWith('s')) return null
+  }
+  const nextQty = hasCue && parsedNum && Number.isFinite(parsedNum) && parsedNum >= 1 ? parsedNum : targetLine.quantity
+
+  const baseTarget = `${newDishCap} ${lastMeats[0]}`
+  const explicitSuper = /^(?:super|supreme|suprem)/.test(tierRaw)
+  const explicitRegular = /^regular/.test(tierRaw)
+  const wantSuper =
+    (explicitSuper || (!explicitRegular && /\bsuper\b/i.test(targetLine.name))) && ctx.itemHasSuperCounterpart(baseTarget)
+  const targetSku = wantSuper ? `Super ${baseTarget}` : baseTarget
+
+  const out = applyKoreTool(
+    ctx.order,
+    ctx.menu,
+    'update_item',
+    { line_id: targetLine.lineId, item_name: targetSku, quantity: nextQty },
+    ctx.buildToolOpts(`${targetSku} ${wantSuper ? 'super' : 'regular'}`)
+  )
+  if (!out.result.ok) return null
+
+  ctx.order = out.state
+  ctx.hadCorrectionOrEditInSession = true
+  ctx.lastAddedLineId = targetLine.lineId
+  ctx.lastAddedAtMs = Date.now()
+  ctx.recordTierPreferenceIfMeat(targetSku)
+  toolsExecuted.push(`update_item:dish_family_swap(${targetLine.lineId}:${targetLine.name}->${nextQty}x ${targetSku})`)
+  const updatedLine = ctx.order.lines.find((l) => l.lineId === targetLine.lineId)
+  const spoken = formatKoreSpokenOrderReadback(
+    { ...ctx.order, lines: updatedLine ? [updatedLine] : [] },
+    { lang: ctx.lang, includeTotal: false }
+  ).itemsReadback
+  const reply =
+    ctx.lang === 'en'
+      ? `Sorry about that, updated to ${spoken}. Anything else?`
+      : `Disculpe, corregido: ${spoken}. ¿Algo más?`
+  return { reply }
+}
+
 /**
    * Fast-Path determinista conservador de 1 solo ítem (`0–2 ms`):
    * Maneja pedidos limpios de una sola cláusula (burritos sin carne, "solo queso", champurrado, bebidas frías
@@ -261,7 +405,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       .replace(/\b(?:tambien|also)\b/gi, ' ')
       .replace(/\s{2,}/g, ' ')
       .trim()
-      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|(?:no\s*,?\s*)?can\s+it\s+be|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|(?:i\s+)?might\s+(?:get|have|do)|i(?:'d|'ll)\s+(?:like|have|take)|i\s+want|let\s+me\s+(?:get|have|do)|(?:can|could)\s+i\s+do|i(?:'d|'ll)\s+(?:do|get)|i\s+need|i\s+would\s+like|give\s+me)\s+)+/i, '')
+      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|(?:no\s*,?\s*)?can\s+it\s+be|(?:can|could|may)\s+(?:i|we)\s+(?:get|have|do)|(?:i\s+)?might\s+(?:get|have|do)|i(?:'d|'ll|\s+will)?\s+(?:like|have|take|get|do)|i\s+want|let\s+me\s+(?:get|have|do)|i\s+need|i\s+would\s+like|give\s+me|we(?:'ll|\s+will)?\s+(?:have|take|get|do)|we\s+want)\s+)+/i, '')
       .replace(/^(?:otros?|otras?)\s+(?=\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)/i, '')
       .replace(/\b(?:por\s+favor|please|gracias|thanks|thank\s+you)\b/gi, '')
       .replace(/\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less|sin|no|without|cero|zero|nada\s+de|extra|mucho|mas|more|aparte|on\s+the\s+side|al\s+lado)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
@@ -529,10 +673,27 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
     const hasRiceWord = /\b(?:arroz|rice)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:arroz|rice)\b/i.test(body)
     const hasBeansWord = /\b(?:frijol(?:es)?|beans?)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:frijol(?:es)?|beans?)\b/i.test(body)
 
+    const hasNoMeatCue = /\b(?:no\s+meat|without\s+meat|sin\s+carne|nada\s+de\s+carne|meatless)\b/i.test(body)
+    const bodyWithoutNoMeat = body.replace(/\b(?:no\s+meat|without\s+meat|sin\s+carne|nada\s+de\s+carne|meatless)\b/gi, ' ')
     const hasNonMeatlessProteinOrSpecial =
       /\b(?:jamon|ham|salchicha|sausage|wiener|milanesa|tocino|bacon|carne|meat|vegetariano|veggie|papa|potato|chicharron|camaron|shrimp|pescado|fish|chile\s+relleno)\b/i.test(
-        body
+        bodyWithoutNoMeat
       )
+    if (matchedMeats.length === 0 && hasNoMeatCue && !hasNonMeatlessProteinOrSpecial && /\bburritos?\b/i.test(bodyWithoutNoMeat)) {
+      const { mods: explicitNoMeatMods, remaining: noMeatRem } = extractExplicitModifiers(bodyWithoutNoMeat)
+      const cleanNoMeatRem = noMeatRem
+        .replace(/\b(?:super|supreme|suprem[ao]s?|regular|regulares|normal|normales|sencill[ao]s?|burritos?|a|an|un|una|de|of|with|con)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!cleanNoMeatRem) {
+        const superBrcSku = ctx.findMenuItem('Super Burrito Beans/Rice/Cheese')
+          ? 'Super Burrito Beans/Rice/Cheese'
+          : 'Super Burrito Vegetariano'
+        const targetNoMeatSku = hasSuperWord ? superBrcSku : 'Burrito Beans/Cheese/Rice'
+        const res = tryCommitFastItem(targetNoMeatSku, explicitNoMeatMods, '', `${customerText} ${hasSuperWord ? 'super' : 'regular'}`)
+        if (res) return res
+      }
+    }
     if (matchedMeats.length === 0 && !hasSuperWord && !hasGuacWord && !hasNonMeatlessProteinOrSpecial) {
       const { mods: explicitMods, remaining: modRemaining } = extractExplicitModifiers(body)
       const meatlessResidue = modRemaining
@@ -719,6 +880,9 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
               return { reply: `${ctx.ackForLines(recentSameFamilyAll, ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
             }
           }
+          // v1.6.39 (P1-1 #580): antes de abrir pending='meat' para un 2.º platillo, verificar si es corrección de familia ("Pues... ¡Mulitas!", "Mulitas") sobre el platillo recién agregado!
+          const swappedFamily = trySwapRecentDishFamilyFastImpl(ctx, customerText, norm, toolsExecuted)
+          if (swappedFamily) return swappedFamily
           const rawDishName =
             hasSuperWord && bareDish.supportsSuper ? `Super ${bareDish.canonical}` : bareDish.canonical
           ctx.pending = {

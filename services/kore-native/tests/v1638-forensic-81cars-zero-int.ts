@@ -109,6 +109,7 @@ import {
   isStaleCarryoverInterim,
   KoreNativeTranscriber,
   MAX_CONTINUOUS_VAD_MS,
+  SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES,
   SILENT_TAIL_MAX_REF_RMS,
   SILENT_TAIL_PREROLL_MAX_CHUNKS,
 } from '../engine/transcriber'
@@ -154,9 +155,9 @@ function makePcm16Mono(sampleRate: number, durationMs: number, targetRms: number
 
 async function main(): Promise<void> {
   // ═══════════════════════════════════════════════════════════════════════════
-  // PASS 1 — Versión 1.6.38, Vocabulario 100/100 y TEG Assistant Sync
+  // PASS 1 — Versión >= 1.6.38, Vocabulario 100/100 y TEG Assistant Sync
   // ═══════════════════════════════════════════════════════════════════════════
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.38')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:3[89]|[4-9]\d)$/)
   assert.equal(CORE_TACOS_GAVILAN_VOCABULARY.length, 100)
   for (const term of ['no meat', 'a la mexicana', 'hibiscus', 'har-my-ka', 'agua de jamaica', 'agua de horchata']) {
     assert.ok(CORE_TACOS_GAVILAN_VOCABULARY.includes(term), `Missing "${term}" in CORE_TACOS_GAVILAN_VOCABULARY`)
@@ -165,16 +166,17 @@ async function main(): Promise<void> {
   assert.equal(PREWARMED_CLIPS.ask_complete_today_en, 'Will that complete your order?')
   const supportRouteSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/api/support-chat/route.ts'), 'utf8')
   assert.ok(
-    supportRouteSrc.includes('TEG-KoreNative v1.6.38'),
-    'app/api/support-chat/route.ts must be synced with TEG-KoreNative v1.6.38'
+    /TEG-KoreNative v1\.6\.(?:3[89]|[4-9]\d)/.test(supportRouteSrc),
+    'app/api/support-chat/route.ts must be synced with TEG-KoreNative >= v1.6.38'
   )
-  console.log(`PASS 1 versión exacta ${KORE_NATIVE_ENGINE_VERSION} + vocab 100/100 + support-chat sincronizado`)
+  console.log(`PASS 1 versión ${KORE_NATIVE_ENGINE_VERSION} (>= 1.6.38) + vocab 100/100 + support-chat sincronizado`)
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // PASS 2 — P0-1: Echo-Free Silent-Tail Pre-Roll (#1513, #212, #242) & Voice-Synth EOF Silence Trim
+  // PASS 2 — P0-1: Echo-Free Silent-Tail Pre-Roll (#1513, #212, #242) + 360ms Acoustic Drain & Voice-Synth EOF Trim
   // ═══════════════════════════════════════════════════════════════════════════
   {
-    assert.equal(SILENT_TAIL_PREROLL_MAX_CHUNKS, 18)
+    assert.equal(SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES, 9)
+    assert.equal(SILENT_TAIL_PREROLL_MAX_CHUNKS, 5)
     assert.equal(SILENT_TAIL_MAX_REF_RMS, 0.006)
 
     // 2a. BargeInDetector playoutRefRms: reporta refRms >= 0.006 mientras la bocina suena y < 0.006 en cola silenciosa
@@ -189,7 +191,7 @@ async function main(): Promise<void> {
     det.pushMicPcm16(micQuiet, 80)
     assert.ok(det.getLastPlayoutRefRms() < 0.006, 'Silent tail frame must report refRms < 0.006')
 
-    // 2b. KoreNativeTranscriber: descarta cuadros con eco (refRms >= 0.006) y re-inyecta cola limpia en setMuted(false)
+    // 2b. KoreNativeTranscriber: descarta cuadros con eco (refRms >= 0.006), drena 9 cuadros (360ms lag físico) y re-inyecta 5 cuadros limpios en setMuted(false)
     const sentPayloads: Array<Record<string, unknown>> = []
     const tr = new KoreNativeTranscriber({ apiKey: 'offline-p0-1', keepAliveWhileMuted: false })
     try {
@@ -207,17 +209,28 @@ async function main(): Promise<void> {
       tr.pushPcm16(speechFrame40ms, { refRms: 0.035 })
       assert.equal(tr.getMutedSilentTailCount(), 0, 'Echo frame (refRms >= 0.006) MUST purge silent-tail ring')
 
-      // Ahora la última sílaba de Kora terminó (refRms = 0.0008 < 0.006) y el cliente dice "Nomás eso" (7 bloques = 280 ms)
-      for (let i = 0; i < 7; i++) {
+      // Drenaje acústico físico bocina -> aire -> micrófono: primeros 9 bloques (360 ms) con refRms < 0.006 se descartan
+      for (let i = 0; i < SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES; i++) {
+        tr.pushPcm16(speechFrame40ms, { refRms: 0.0008 })
+        assert.equal(tr.getMutedSilentTailCount(), 0, `Acoustic drain frame ${i + 1}/9 must not enter pre-roll`)
+      }
+      assert.equal(tr.getSilentRefDrainFrames(), SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES)
+
+      // Tras los 360 ms de drenaje, el cliente dice "Nomás eso" / "Es todo" en los últimos 200 ms (5 bloques) antes de PLAYBACK_DONE
+      for (let i = 0; i < SILENT_TAIL_PREROLL_MAX_CHUNKS; i++) {
         tr.pushPcm16(speechFrame40ms, { refRms: 0.0008 })
       }
-      assert.equal(tr.getMutedSilentTailCount(), 7)
+      assert.equal(tr.getMutedSilentTailCount(), SILENT_TAIL_PREROLL_MAX_CHUNKS)
       sentPayloads.length = 0
 
-      // PLAYBACK_DONE -> setMuted(false) debe reproducir inmediatamente los 7 bloques al nivelador/stream!
+      // PLAYBACK_DONE -> setMuted(false) debe reproducir inmediatamente los 5 bloques al nivelador/stream!
       tr.setMuted(false)
       assert.equal(tr.getMutedSilentTailCount(), 0)
-      assert.equal(sentPayloads.length, 7, `Expected 7 echo-free tail frames replayed on unmute, got ${sentPayloads.length}`)
+      assert.equal(
+        sentPayloads.length,
+        SILENT_TAIL_PREROLL_MAX_CHUNKS,
+        `Expected ${SILENT_TAIL_PREROLL_MAX_CHUNKS} echo-free tail frames replayed on unmute, got ${sentPayloads.length}`
+      )
       assert.equal(
         (tr as unknown as { speechOpen: boolean }).speechOpen,
         true,

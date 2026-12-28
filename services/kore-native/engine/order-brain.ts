@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.39` (2026-12-27, Auditoría Forense Corte 5:30 PM — 11 WAVs / 16 Autos Reales #6 LA Central): `P0-2` pausa respiratoria `hold:open_filler_breath` con puntuación invertida inicial `¿` (`"¿Me das"`, `"¿Me puedes dar"`, `#585`), retención silenciosa de acuses/disculpas aisladas de Turno 1 con carrito vacío (`"Sí."`, `"Sorry,"`, `"Perdón"`, `"Disculpe"`, `#585`/`#610`, jamás con `pending` activo o líneas en carrito), y desambiguación determinista `0 ms` de cantidad suelta `2..12` con carrito vacío (`"tres"` -> `"Claro, ¿tres de qué platillo le gustaría: tacos, burritos, quesadillas o mulitas?"`, jamás `"ordenar de tres"` que TTS pronuncia `"de postre"`, preservando cantidad para `"super burritos de asada"` -> `3x Super Burrito Asada` `$35.07`); `P1-1` recorte de sufijo `"Hello?"`/`"¿Hola?"` en `pending` (`"Beef. Hello?"` -> `1x Super Burrito Asada` `$11.69` `<10 ms`, `#567`), reemplazo inmediato de familia recién agregada (`2x Super Burrito Asada` -> `"Pues... ¡Mulitas!"` -> `2x Super Mulita Asada` `$11.98`, `#580`) y rescate `"free <platillo>" -> "three <platillo>"` bajo beeps HME de Carril 2 (`#575`) con FAQ `0 ms` para preguntas reales `"Do you have free tacos?"`.
  * - `v1.6.38` (2026-12-27, Auditoría Forense 66 WAVs / 75 Autos Reales — Cero Regresión): `P0-3` guardia determinista `salsa_color` (`#85` re-pregunta verde/roja en `"extra"`/`"salsa"` y bloquea `Salsa Roja` inventada); `P1-1` aclaración envases separados `[1/1]` vs dos cuentas cuando dicen `"separate orders"`/`"por separado"` tras 1 línea `qty >= 2` (`#96`); `P1-2` prioridad `huevos modifiers`/`tortilla` antes de `meat` (excluyendo `half meat`) + preservación `Plato Asada [Half Pollo]` en `buildSafeReplyFromToolError` (`#166`); `P1-3` `guard:blocked_phantom_dedup` benigno al cerrar con ítem ya en carrito + cola `queuedFoodItem` / rescate multi-ítem en `drink_size` (`#1509`) + fast-path `0 ms` y filtro de stopwords en `register_driver_pickup` (`#1526`, `#1527`); `P1-4` FAQ `0 ms` de ingredientes para *Breakfast Burritos* (`#2`) y *Huevos a la Mexicana* (`#96`), re-saludo cálido en `"¿Cómo?"` con carrito vacío + `"¿Es un robot?"` (`#1450`), `"una quesadilla regular"` -> `Quesadilla Queso` sin heredar carne (`#213`), cantidad en `dish_for_meat` (`#156`), `"Poco arroz"` limpiando `[No Rice]` (`#243`) y filtro de `No <Ingredient>` no pedidos en `update_item` (`#282`); `P1-5` bloqueo de fast-close ante auto-corrección/artículo abierto (`"No, uh, a"`, `#1474`) o rechazo de platillo (`"No, not a..."`, `#9`).
  * - `v1.6.34` (2026-12-26, Turbo Agilidad & Voz Instantánea): compacta y memoiza `staticSystemPrompt` (recorta `learnedRules` de `26.5 KB` a `<= 13 KB` ahorrando `~3,400` tokens/turno y eliminando picos de `5 s` sin perder reglas prioritarias); agrega fast-path `0 ms` para saludos genéricos de delivery pickup (`"Hi, here to pick up an order."` / `"Vengo a recoger una orden."` -> clip RAM `ask_driver_platform_en/es`), en coordinación con caché WSOLA `WeakMap` (`< 3 ms`), `ram_stitch` 2-partes en `voice-synth.ts` y endpointing/rescate más ágiles en `transcriber.ts`.
  * - `v1.6.33` (2026-12-26, Auditoría Forense Orden #1001 + `c1bdede5`): agrega `"beans"`/`"side of beans"`/`"free beans"` y anti-confusión `"beans" vs "pizza"` en `contextual-ear.ts` (`close_condiments`, timeout `2,400 ms`, `flatGain <= 3.0x` — probado `1,401 ms` en WAV real de `#1001`); bloquea respuestas tipo `"We don't serve pizza here"` ante palabras sueltas mal oídas tras `close_condiments` pidiendo aclaración de extras en `0 ms`; rescata `"no veces"`/`"no ves"` -> `"No, that's it."` en sesiones en inglés (`#1001`); agrega `Torta Milanesa`/`milanesa torta`, `cubana torta`, `might get` y `larger/bigger champurrado` + `can it be` en `fast-paths.ts` (`0 ms`, evitando `"One quick sec."` y duplicado de Champurrado en `c1bdede5`).
@@ -78,6 +79,8 @@ import {
   findSuperCounterpartInMenu,
   findUnavailableMeatsInText,
   formatKoreSpokenOrderReadback,
+  formatKoreSpokenUsdEs,
+  formatKoreUsd,
   isExplicitWholeOrderCancelIntent,
   type KoreMenuItem,
   type KoreOrderState,
@@ -132,9 +135,12 @@ import {
   RECAP_TURN_INTRO_RE,
   REPEAT_NOISE_REPLY_EN,
   REPEAT_NOISE_REPLY_ES,
+  REJECT_PENDING_RE,
   SOPES_MISHEAR_RE,
   STRAY_SINGLE_ARTICLE_RE,
+  stripPendingTrailingAudioCheck,
   THANKS_ONLY_RE,
+  TURN1_BARE_ACK_OR_APOLOGY_RE,
 } from './asr-normalizer'
 import {
   type KoreSpecialHourRow,
@@ -146,6 +152,7 @@ import {
   type FastPathsCtx,
   tryAnswerTotalOrPendingPriceFastImpl,
   tryFastPathSingleItemImpl,
+  trySwapRecentDishFamilyFastImpl,
 } from './fast-paths'
 import {
   ALREADY_HAS_CHEESE_ITEM_RE,
@@ -470,6 +477,7 @@ export class KoreOrderBrain {
   private recentAcks: string[] = []
   private recentTails: string[] = []
   private lastSilentFillerHoldAtMs = 0
+  private lastTurn1AckHoldAtMs = 0
   private sessionMeatTierByFamily = new Map<'burrito' | 'quesadilla' | 'mulita', 'regular' | 'super'>()
   private askedDrinkPrompt = false
   private askedDessertPrompt = false
@@ -642,6 +650,7 @@ export class KoreOrderBrain {
     this.recentAcks = []
     this.recentTails = []
     this.lastSilentFillerHoldAtMs = 0
+    this.lastTurn1AckHoldAtMs = 0
     this.sessionMeatTierByFamily.clear()
     this.askedDrinkPrompt = false
     this.askedDessertPrompt = false
@@ -725,6 +734,7 @@ export class KoreOrderBrain {
     this.recentAcks = Array.isArray(snap.recentAcks) ? [...snap.recentAcks] : []
     this.recentTails = Array.isArray(snap.recentTails) ? [...snap.recentTails] : []
     this.lastSilentFillerHoldAtMs = Number.isFinite(snap.lastSilentFillerHoldAtMs) ? Number(snap.lastSilentFillerHoldAtMs) : 0
+    this.lastTurn1AckHoldAtMs = this.lastSilentFillerHoldAtMs
     this.sessionMeatTierByFamily = new Map(Array.isArray(snap.sessionMeatTierByFamily) ? snap.sessionMeatTierByFamily : [])
     this.askedDrinkPrompt = Boolean(snap.askedDrinkPrompt)
     this.askedDessertPrompt = Boolean(snap.askedDessertPrompt)
@@ -1534,7 +1544,7 @@ export class KoreOrderBrain {
     const t0 = Date.now()
     const normalizedInput = normalizeAsrOrderPhrases(rawCustomerText)
     // Fix Orden #1099 + #1180: tras "¿de qué carne?", "de asada" puede llegar como "ensalada" o "viajada" por ASR -> rescatar solo en pending='meat'.
-    const customerText =
+    let customerText =
       this.pending?.kind === 'meat' &&
       /^(?:(?:de|la|y|ah|eh|si|sí)\s*,?\s*)*(?:ensalada|viajada)(?:\s*,?\s*(?:por\s+favor|please))?[.!?]*$/i.test(normalizedInput)
         ? 'de asada'
@@ -1574,7 +1584,7 @@ export class KoreOrderBrain {
       this.pending = null
     }
 
-    const norm = normalizeKoreText(customerText)
+    let norm = normalizeKoreText(customerText)
     const customerAskedOunces = /\b(?:oz|onzas?|ounces?|cu[aá]ntas?\s+onzas|how\s+many\s+ounces)\b/i.test(customerText)
     const askedTotal = customerAskedOrderTotal(customerText)
 
@@ -1803,6 +1813,9 @@ export class KoreOrderBrain {
     // ─── FAST-PATH #1a: Saludo / verificación de presencia ("¿Hola?", "¿Aló?", "¿Me escuchas?", "Hello?", "Are you there?") ───
     // Jamás incrementa `consecutiveFailureTurns` ni dispara falso AUTO-HANDOFF (`7:26–7:27`).
     if (HELLO_OR_PRESENCE_RE.test(customerText)) {
+      if (this.pending) {
+        this.pending = { ...this.pending, askedAtMs: Date.now() }
+      }
       if (this.order.lines.length > 0) {
         this.recentPresenceReassuranceAtMs = Date.now()
         const rb = formatKoreSpokenOrderReadback(this.order, { lang: this.lang, includeTotal: false })
@@ -1908,11 +1921,29 @@ export class KoreOrderBrain {
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
-    // ─── FAST-PATH #1c (v1.6.24 S07): espera silenciosa en la 1ª pausa de respiración ("Let me get a...") ───
+    // ─── FAST-PATH #1c (v1.6.24 S07 + v1.6.39 P0-2 #585/#610): espera silenciosa en arranque abierto ("¿Me das...", "Let me get a...") y acuse/disculpa aislada de Turno 1 ("Sí.", "Sorry,") ───
     if (!this.pending && OPEN_FILLER_STARTER_RE.test(customerText)) {
       const nowMs = Date.now()
       if (nowMs - this.lastSilentFillerHoldAtMs >= 4_000) {
         this.lastSilentFillerHoldAtMs = nowMs
+        toolsExecuted.push('hold:open_filler_breath')
+        return this.finishTurn('', toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      const reply = this.lang === 'en' ? "Go ahead, I'm listening." : 'Sí, dígame, aquí le escucho.'
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+    if (
+      this.order.lines.length === 0 &&
+      !this.pending &&
+      this.order.sessionKind !== 'driver_pickup' &&
+      TURN1_BARE_ACK_OR_APOLOGY_RE.test(customerText)
+    ) {
+      const nowMs = Date.now()
+      if (
+        nowMs - this.lastTurn1AckHoldAtMs >= 6_000 &&
+        (this.lastSilentFillerHoldAtMs === 0 || nowMs - this.lastSilentFillerHoldAtMs >= 6_000)
+      ) {
+        this.lastTurn1AckHoldAtMs = nowMs
         toolsExecuted.push('hold:open_filler_breath')
         return this.finishTurn('', toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
@@ -1980,6 +2011,97 @@ export class KoreOrderBrain {
             : this.lang === 'en'
               ? "I'm the virtual assistant for Tacos Gavilan. What can I get started for you?"
               : 'Soy el asistente virtual de Tacos Gavilan. ¿En qué le puedo ayudar hoy?'
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+
+    // ─── FAST-PATH #1e2b (v1.6.39 P0-2 #585): Resolver cantidad suelta previa de Turno 1 ("tres" -> "super burritos de asada" => 3x Super Burrito Asada) ───
+    if (
+      this.pending?.kind === 'dish' &&
+      !this.pending.meat &&
+      !(this.pending.partialSelectedMeats && this.pending.partialSelectedMeats.length > 0) &&
+      !this.pending.rawDishName
+    ) {
+      const hintQty = Math.max(2, Math.min(12, Math.round(this.pending.quantity || 2)))
+      const spokenEs = ['', '', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once', 'doce'][hintQty] || String(hintQty)
+      const spokenEn = ['', '', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'][hintQty] || String(hintQty)
+      if (REJECT_PENDING_RE.test(customerText)) {
+        this.pending = null
+        toolsExecuted.push('pending:cleared_bare_qty_hint')
+        const reply =
+          this.lang === 'en'
+            ? 'No problem at all. What can I get started for you?'
+            : 'Sin problema. ¿Qué le gustaría ordenar?'
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      const nextBareNum = BARE_NUMBER_ONLY_RE.exec(customerText.trim())
+      if (nextBareNum) {
+        const rawNext = nextBareNum[1]
+        const parsedNext = NUMBER_WORD_MAP[rawNext.toLowerCase()] ?? Number.parseInt(rawNext, 10)
+        if (Number.isFinite(parsedNext) && parsedNext >= 2 && parsedNext <= 12) {
+          const nextDisp =
+            this.lang === 'en'
+              ? ['', '', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'][parsedNext] || String(parsedNext)
+              : ['', '', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once', 'doce'][parsedNext] || String(parsedNext)
+          this.pending = { kind: 'dish', rawDishName: '', quantity: parsedNext, askedAtMs: Date.now() }
+          toolsExecuted.push(`clarify:bare_qty_needs_dish(${parsedNext})`)
+          const reply =
+            this.lang === 'en'
+              ? `Sure, ${nextDisp} of which item would you like: tacos, burritos, quesadillas, or mulitas?`
+              : `Claro, ¿${nextDisp} de qué platillo le gustaría: tacos, burritos, quesadillas o mulitas?`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
+      }
+      if (TURN1_BARE_ACK_OR_APOLOGY_RE.test(customerText)) {
+        this.pending = { ...this.pending, askedAtMs: Date.now() }
+        toolsExecuted.push(`clarify:reask_dish_for_bare_qty(${hintQty})`)
+        const disp = this.lang === 'en' ? spokenEn : spokenEs
+        const reply =
+          this.lang === 'en'
+            ? `Sure, ${disp} of which item would you like: tacos, burritos, quesadillas, or mulitas?`
+            : `Claro, ¿${disp} de qué platillo le gustaría: tacos, burritos, quesadillas o mulitas?`
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      const hasDishOrMeatInTurn =
+        EXTRA_ITEM_IN_REPLY_RE.test(customerText) ||
+        extractCanonicalMeats(customerText).length > 0 ||
+        /\b(?:beef|steak|chicken|pork)\b/i.test(norm)
+      if (hasDishOrMeatInTurn && !CUSTOMER_QUESTION_RE.test(customerText)) {
+        this.pending = null
+        const hasOwnExplicitQty =
+          /\b(?:\d+|un|una|uno|one|a|an|dos|two|tres|three|cuatro|four|cinco|five|seis|six|siete|seven|ocho|eight|nueve|nine|diez|ten|once|eleven|doce|twelve|quince|fifteen|veinte|twenty|treinta|thirty|a\s+couple|par\s+de)\b/i.test(
+            norm
+          )
+        if (!hasOwnExplicitQty) {
+          const strippedDishTurn = customerText
+            .replace(
+              /^[¿¡\s]*(?:(?:s[ií]|si|yes|yeah|ok|okay|claro|sure|pues|well|uh|um|eh|ah)\s*[,!?.]*\s*)*(?:(?:que\s+sean|ser[ií]an|van\s+a\s+ser|de|of|unos|unas|some)\s+)?/i,
+              ''
+            )
+            .trim()
+          if (strippedDishTurn) {
+            const qtyWord = this.lang === 'en' ? spokenEn : spokenEs
+            customerText = `${qtyWord} ${strippedDishTurn}`
+            norm = normalizeKoreText(customerText)
+            toolsExecuted.push(`pending:applied_bare_qty_hint(${hintQty})`)
+          }
+        }
+      }
+    }
+
+    // ─── FAST-PATH #1e2c (v1.6.39 P1-1 #575): Preguntas genuinas sobre comida gratis ("Do you have free tacos?", "Are tacos free?") -> 0 ms, 0 ítems ───
+    if (
+      !this.pending &&
+      /\b(?:(?:do\s+(?:you|we)\s+have|are\s+(?:there|the|your)|is\s+there|give\s+out)\s+(?:any\s+)?free\s+(?:tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|food)|are\s+(?:the\s+|your\s+)?(?:tacos?|burritos?|mulitas?|quesadillas?)\s+free|(?:tienen|dan|hay|regalan)\s+(?:tacos?|burritos?|comida)\s+gratis)\b/i.test(
+        customerText
+      )
+    ) {
+      toolsExecuted.push('fast:faq_no_free_tacos')
+      const sampleTaco = this.findMenuItem('Taco Asada')
+      const tacoCents = sampleTaco ? Math.round(sampleTaco.price * 100) : 229
+      const reply =
+        this.lang === 'en'
+          ? `We don't have free tacos — our regular tacos start at ${formatKoreUsd(tacoCents)} each plus tax. How many would you like?`
+          : `No manejamos tacos gratis — nuestros tacos regulares están desde ${formatKoreSpokenUsdEs(tacoCents)} cada uno más impuesto. ¿Cuántos le gustaría ordenar?`
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
@@ -2782,7 +2904,14 @@ export class KoreOrderBrain {
       }
     }
 
-    // ─── FAST-PATH #2e2: Corrección inmediata de platillo recién mal escuchado (#30: "Super Burrito de asada" -> "Super Mulita" / "Mulita, mulita") ───
+    // ─── FAST-PATH #2e2: Corrección inmediata de platillo recién mal escuchado (#30 + v1.6.39 P1-1 #580: "2x Super Burrito Asada" -> "Pues... ¡Mulitas!" / "Mulitas") ───
+    if (!this.pending && this.order.lines.length > 0) {
+      const fastDishSwap = trySwapRecentDishFamilyFastImpl(this.getFastPathsCtx(), customerText, norm, toolsExecuted)
+      if (fastDishSwap) {
+        this.syncSessionMeatTierFromOrder()
+        return this.finishTurn(fastDishSwap.reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+    }
     if (!this.pending && this.lastAddedLineId && this.order.lines.length > 0 && Date.now() - this.lastAddedAtMs <= 25_000) {
       const lastLine = this.order.lines[this.order.lines.length - 1]
       if (lastLine && lastLine.lineId === this.lastAddedLineId && !ANY_DRINK_LINE_RE.test(lastLine.name)) {
@@ -3490,16 +3619,21 @@ export class KoreOrderBrain {
 
     // ─── FAST-PATH #3: Resolver aclaración pendiente en 0 ms (si no trae ítems extra ni modificadores complejos) ───
     if (this.pending) {
+      // v1.6.39 (P1-1, #567): recortar sufijos de chequeo de audio ("Beef. Hello?", "Asada. ¿Me escuchas?") antes de resolver pending!
+      const pendingCustomerText = stripPendingTrailingAudioCheck(customerText)
+      const pendingNorm = pendingCustomerText !== customerText.trim() ? normalizeKoreText(pendingCustomerText) : norm
+      const pendingAskedTotal =
+        pendingCustomerText !== customerText.trim() ? customerAskedOrderTotal(pendingCustomerText) : askedTotal
       // v1.6.38 (P1-3, #1509): si pending.kind === 'drink_size' recibe una carne suelta ("asada.", "de asada") del platillo acompañante,
       // JAMÁS mapear "asada" -> "mediana": completar el platillo en cola (ej. Taco -> Taco Asada) y volver a preguntar tamaño de bebida.
       if (
         this.pending.kind === 'drink_size' &&
-        !/\b(?:grandes?|large|lg|32\s*oz|mediana?s?|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(norm) &&
-        /^\s*(?:(?:de|al|con|of|with)\s+)?(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)[.!?]*\s*$/i.test(
-          norm
+        !/\b(?:grandes?|large|lg|32\s*oz|mediana?s?|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(pendingNorm) &&
+        /^\s*(?:(?:de|al|con|of|with)\s+)?(?:carne\s+asada|asada|steak|beef|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)[.!?]*\s*$/i.test(
+          pendingNorm
         )
       ) {
-        const trailingMeats = extractCanonicalMeats(norm)
+        const trailingMeats = extractCanonicalMeats(pendingNorm)
         const activeDrinkPending = { ...this.pending, askedAtMs: Date.now() }
         if (trailingMeats.length === 1 && this.queuedFoodItem && !this.queuedFoodItem.meat) {
           const qf = this.queuedFoodItem
@@ -3531,7 +3665,7 @@ export class KoreOrderBrain {
         const reaskDrink = formatDrinkSizeQuestion(activeDrinkPending.rawDishName, activeDrinkPending.quantity || 1, this.lang)
         return this.finishTurn(reaskDrink, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
-      const resolvedFast = this.tryResolvePendingFast(customerText, norm, toolsExecuted, askedTotal)
+      const resolvedFast = this.tryResolvePendingFast(pendingCustomerText, pendingNorm, toolsExecuted, pendingAskedTotal)
       if (resolvedFast) {
         return this.finishTurn(
           resolvedFast.reply,
@@ -3638,6 +3772,42 @@ export class KoreOrderBrain {
       /(?:cu[aá]nt[oa]s?|how\s+many|ordenes|orders|cremas?|az[uú]car|creamers?|sugars?|personas?|people|qu[eé]\s+tama[ñn]o|what\s+size)/i.test(
         priorKoreForBareNum
       )
+    // v1.6.39 (P0-2 #585): cantidad suelta 2..12 con carrito vacío ("tres", "dos", "four") -> preguntar platillo en 0 ms
+    // JAMÁS frasear "¿Qué le gustaría ordenar de tres?" (gemini-3.8-flash-tts lo pronuncia como "de postre") y guardar pending.kind='dish'.
+    if (
+      bareNumMatch &&
+      !this.pending &&
+      this.order.lines.length === 0 &&
+      this.order.sessionKind !== 'driver_pickup'
+    ) {
+      const rawEmptyNum = bareNumMatch[1]
+      const parsedEmptyNum = NUMBER_WORD_MAP[rawEmptyNum.toLowerCase()] ?? Number.parseInt(rawEmptyNum, 10)
+      if (Number.isFinite(parsedEmptyNum) && parsedEmptyNum >= 2 && parsedEmptyNum <= 12) {
+        if (!this.langLocked) {
+          if (/^(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)$/i.test(rawEmptyNum)) {
+            this.lang = 'en'
+          } else if (/^(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)$/i.test(rawEmptyNum)) {
+            this.lang = 'es'
+          }
+        }
+        const qtyDisplay =
+          this.lang === 'en'
+            ? ['', '', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'][parsedEmptyNum] || rawEmptyNum.toLowerCase()
+            : ['', '', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once', 'doce'][parsedEmptyNum] || rawEmptyNum.toLowerCase()
+        this.pending = {
+          kind: 'dish',
+          rawDishName: '',
+          quantity: parsedEmptyNum,
+          askedAtMs: Date.now(),
+        }
+        toolsExecuted.push(`clarify:bare_qty_needs_dish(${parsedEmptyNum})`)
+        const reply =
+          this.lang === 'en'
+            ? `Sure, ${qtyDisplay} of which item would you like: tacos, burritos, quesadillas, or mulitas?`
+            : `Claro, ¿${qtyDisplay} de qué platillo le gustaría: tacos, burritos, quesadillas o mulitas?`
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+    }
     if (bareNumMatch && !this.pending && this.order.lines.length > 0 && !priorAskedQuantity) {
       const rawNum = bareNumMatch[1]
       const parsedBareNum = NUMBER_WORD_MAP[rawNum.toLowerCase()] ?? Number.parseInt(rawNum, 10)
