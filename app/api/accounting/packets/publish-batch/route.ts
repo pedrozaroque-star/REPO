@@ -17,6 +17,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
 
+export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
 export async function POST(request: NextRequest) {
@@ -78,6 +79,7 @@ export async function POST(request: NextRequest) {
         const res = await fetch(`${baseUrl}/api/accounting/packets/${packet.id}/publish`, {
           method: 'POST',
           headers: forwardHeaders,
+          signal: AbortSignal.timeout(35_000),
         })
 
         const result = await res.json()

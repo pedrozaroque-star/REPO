@@ -20,6 +20,8 @@
  * - Credit card fees are calculated as: gross_cc - net_cc_deposit (from Toast payment data).
  * - Dine-in vs To-Go split: net_sales - uber - doordash - grubhub = dine_in + togo.
  *   We approximate using a configurable ratio or fetch from Toast if available.
+ * - [2026-12-28] Added maxDays guardrails, fail-closed existingPacket read check, and atomic conditional
+ *   updates (`neq('status', 'published').is('published_at', null)`) so concurrent recalculations never overwrite published packets.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -43,6 +45,16 @@ export async function GET(request: NextRequest) {
     const endDate = searchParams.get('endDate')
     const storeId = searchParams.get('storeId')
     const status = searchParams.get('status')
+
+    if (startDate && endDate) {
+      const diffDays = Math.ceil((new Date(endDate).getTime() - new Date(startDate).getTime()) / 86_400_000)
+      if (!Number.isFinite(diffDays) || diffDays < 0 || diffDays > 95) {
+        return NextResponse.json(
+          { error: 'Date range cannot exceed 95 days / El rango de fechas no puede exceder 95 días.' },
+          { status: 400 }
+        )
+      }
+    }
 
     let query = supabaseAdmin
       .from('accounting_sales_packets')
@@ -90,6 +102,14 @@ export async function POST(request: NextRequest) {
 
     if (!startDate || !endDate) {
       return NextResponse.json({ error: 'startDate and endDate are required' }, { status: 400 })
+    }
+
+    const postDiffDays = Math.ceil((new Date(endDate).getTime() - new Date(startDate).getTime()) / 86_400_000)
+    if (!Number.isFinite(postDiffDays) || postDiffDays < 0 || postDiffDays > 45) {
+      return NextResponse.json(
+        { error: 'Recalculation range cannot exceed 45 days / El rango de recálculo no puede exceder 45 días.' },
+        { status: 400 }
+      )
     }
 
     // 1. Get site mappings for all active stores (or specific stores)
@@ -269,15 +289,32 @@ export async function POST(request: NextRequest) {
           line_class_overrides: (mapping as any).line_class_overrides || {},
         }
 
-        // Check if an existing packet is already published to protect QuickBooks integrity
-        const { data: existingPacket } = await supabaseAdmin
+        // Check if an existing packet is already published to protect QuickBooks integrity (fail-closed on DB read error)
+        const { data: existingPacket, error: existingErr } = await supabaseAdmin
           .from('accounting_sales_packets')
           .select('id, status, cash_deposit, qb_journal_entry_id, qb_doc_number, published_at, qb_sync_response')
           .eq('store_id', mapping.store_id)
           .eq('business_date', sale.business_date)
           .maybeSingle()
 
-        if (existingPacket && existingPacket.status === 'published') {
+        if (existingErr) {
+          throw new Error(`Failed to verify existing packet status in DB: ${existingErr.message}`)
+        }
+
+        const isAlreadyPublished = Boolean(
+          existingPacket &&
+          (existingPacket.status === 'published' ||
+            (existingPacket.qb_journal_entry_id && existingPacket.published_at))
+        )
+
+        if (existingPacket && isAlreadyPublished) {
+          if (existingPacket.status !== 'published') {
+            await supabaseAdmin
+              .from('accounting_sales_packets')
+              .update({ status: 'published', updated_at: new Date().toISOString() })
+              .eq('id', existingPacket.id)
+            existingPacket.status = 'published'
+          }
           // Do NOT overwrite already-published packets
           generated.push(existingPacket as any)
           continue
@@ -404,14 +441,55 @@ export async function POST(request: NextRequest) {
           updated_at: new Date().toISOString(),
         }
 
-        const { data: upserted, error: upsertErr } = await supabaseAdmin
-          .from('accounting_sales_packets')
-          .upsert(packetData, { onConflict: 'store_id, business_date' })
-          .select()
-          .single()
+        // Atomic conditional write: prevents overwriting a packet published concurrently while Toast API was running
+        let upserted: any = null
+        let upsertErr: any = null
+
+        if (existingPacket?.id) {
+          const { data: updRow, error: updErr } = await supabaseAdmin
+            .from('accounting_sales_packets')
+            .update(packetData)
+            .eq('id', existingPacket.id)
+            .neq('status', 'published')
+            .is('published_at', null)
+            .select('id, status')
+            .maybeSingle()
+          upserted = updRow
+          upsertErr = updErr
+        } else {
+          const { data: insRow, error: insErr } = await supabaseAdmin
+            .from('accounting_sales_packets')
+            .insert(packetData)
+            .select('id, status')
+            .single()
+          if (insErr && insErr.code === '23505') {
+            const { data: updRow, error: updErr } = await supabaseAdmin
+              .from('accounting_sales_packets')
+              .update(packetData)
+              .eq('store_id', mapping.store_id)
+              .eq('business_date', sale.business_date)
+              .neq('status', 'published')
+              .is('published_at', null)
+              .select('id, status')
+              .maybeSingle()
+            upserted = updRow
+            upsertErr = updErr
+          } else {
+            upserted = insRow
+            upsertErr = insErr
+          }
+        }
 
         if (upsertErr) {
           errors.push({ store: storeName, date: sale.business_date, error: upsertErr.message })
+        } else if (!upserted) {
+          // Concurrently published while Toast API was fetching — preserve published packet untouched
+          generated.push({
+            id: existingPacket?.id,
+            store: storeName,
+            date: sale.business_date,
+            skippedAlreadyPublished: true,
+          })
         } else {
           generated.push({
             id: upserted?.id,

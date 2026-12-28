@@ -22,17 +22,23 @@
  * - The QuickBooks client is obtained via getQuickBooksClient() which handles
  *   token refresh automatically.
  * - AccountRef.value must be the QB internal account ID (not our account number).
- * - Duplicate guard (2026-10): before posting, QBO is queried for any JournalEntry with the
- *   same TxnDate + Department(Location); if found → 409 {duplicate:true}. Override with body {force:true}.
- *   Reason: Cohesion publishes as POS<date><STORE>#n, our DocNumber differs, so both could land in QBO.
+ * - Duplicate & Idempotency guard (2026-12-28): queries QBO with valid `SELECT * FROM JournalEntry WHERE TxnDate = ...`
+ *   (fixing the previous invalid `TotalAmt` field query that returned HTTP 400 and silently bypassed duplicate detection).
+ *   Excludes Delivery Platform Settlement JEs (`Settlement #` / `[IDEMPOTENCY:TEG-JE-...]`).
+ *   If QBO already has the exact same Daily Sales JE (`DocNumber` or `qb_journal_entry_id`), auto-reconciles the packet
+ *   to `'published'` in Supabase without posting a duplicate to QuickBooks Online. If a different Daily Sales JE exists
+ *   for that store & date (e.g. legacy `POS...`), returns HTTP 409 unless `{ force: true }` is passed.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { getQuickBooksClient, getAuthClient } from '@/lib/quickbooks'
+import { getAuthClient } from '@/lib/quickbooks'
 import { getQBStoreRefs } from '@/lib/qb-classes-locations'
 import type { JournalLine } from '@/lib/accounting-journal'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 /** Publishable statuses — packets must be in one of these to proceed */
 const PUBLISHABLE_STATUSES = ['ready', 'reviewed']
@@ -271,35 +277,130 @@ export async function POST(
       }).eq('id', integ.id)
     }
 
-    // 5b. Duplicate guard (Cohesion coexistence): if QBO already has a JournalEntry for the
-    // same TxnDate + Location (e.g. published by Cohesion as POS<date><STORE>#n), block with 409.
-    // Pass { force: true } in the body to override (e.g. intentional adjustment).
+    // 5b. Duplicate & Idempotency guard:
+    // Query QBO with valid Intuit SQL (`SELECT *`, since `TotalAmt` is not a valid selectable property on JournalEntry).
+    // 1) Exclude Delivery Platform Settlement JEs (`Settlement #` / `[IDEMPOTENCY:TEG-JE-...]`).
+    // 2) If QBO already has our exact Daily Sales JE (`DocNumber === packet.qb_doc_number` or `Id === packet.qb_journal_entry_id`),
+    //    auto-reconcile the packet to `published` in Supabase without creating a duplicate in QuickBooks!
+    // 3) If QBO has a different Daily Sales JE for the same store & date (e.g. legacy Cohesion `POS...`), block with 409.
     if (!(body as { force?: boolean }).force) {
       const dupQuery = encodeURIComponent(
-        `select Id, DocNumber, TotalAmt, Line from JournalEntry where TxnDate = '${packet.business_date}' maxresults 500`
+        `SELECT * FROM JournalEntry WHERE TxnDate = '${packet.business_date}' MAXRESULTS 500`
       )
       const dupRes = await fetch(
         `https://quickbooks.api.intuit.com/v3/company/${realmId}/query?query=${dupQuery}&minorversion=75`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } }
-      )
-      if (dupRes.ok) {
-        const dupJson = await dupRes.json()
-        const existing: any[] = dupJson?.QueryResponse?.JournalEntry || []
-        const clash = existing.find((je) =>
-          (je.Line || []).some(
-            (l: any) => String(l?.JournalEntryLineDetail?.DepartmentRef?.value) === String(storeRefs.locationId)
-          )
-        )
-        if (clash) {
-          return NextResponse.json(
-            {
-              error: `QuickBooks ya tiene una póliza para ${storeName} el ${packet.business_date} (DocNumber ${clash.DocNumber}, Id ${clash.Id}, $${clash.TotalAmt}). Publicarla de nuevo la duplicaría. / QuickBooks already has an entry for this store and date.`,
-              duplicate: true,
-              existing: { id: clash.Id, docNumber: clash.DocNumber, total: clash.TotalAmt },
-            },
-            { status: 409 }
-          )
+        {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          signal: AbortSignal.timeout(20_000),
         }
+      )
+      if (!dupRes.ok) {
+        const dupErrText = await dupRes.text().catch(() => '')
+        console.error('[Accounting] QuickBooks duplicate-check query failed:', dupRes.status, dupErrText)
+        return NextResponse.json(
+          {
+            error: 'No se pudo verificar en QuickBooks si la póliza ya existe antes de publicar. Intenta nuevamente en unos segundos. / Could not verify duplicate status in QuickBooks before publishing.',
+            details: dupErrText.slice(0, 300),
+          },
+          { status: 502 }
+        )
+      }
+
+      const dupJson = await dupRes.json()
+      const existing: any[] = dupJson?.QueryResponse?.JournalEntry || []
+      const targetDocUpper = String(packet.qb_doc_number || '').trim().toUpperCase()
+      const targetQbId = packet.qb_journal_entry_id ? String(packet.qb_journal_entry_id).trim() : ''
+
+      const isDeliverySettlementJe = (je: any) =>
+        /Settlement\s*#|\[IDEMPOTENCY:TEG-JE-/i.test(String(je?.PrivateNote || ''))
+
+      const sumJeDebits = (je: any) =>
+        Math.round(
+          (je?.Line || [])
+            .filter((l: any) => l?.JournalEntryLineDetail?.PostingType === 'Debit')
+            .reduce((s: number, l: any) => s + Number(l?.Amount || 0), 0) * 100
+        ) / 100
+
+      // Case A: Exact own Daily Sales JE already exists in QuickBooks Online -> Auto-heal to 'published' (idempotent, 0 duplicates!)
+      const exactOwnJe = existing.find((je) => {
+        if (isDeliverySettlementJe(je)) return false
+        const jeDocUpper = String(je?.DocNumber || '').trim().toUpperCase()
+        const jeId = String(je?.Id || '').trim()
+        return (targetDocUpper && jeDocUpper === targetDocUpper) || (targetQbId && jeId === targetQbId)
+      })
+
+      if (exactOwnJe) {
+        const existingId = String(exactOwnJe.Id)
+        const existingPublishedAt =
+          packet.published_at || exactOwnJe?.MetaData?.CreateTime || new Date().toISOString()
+
+        const { data: reconciledPacket, error: recErr } = await supabaseAdmin
+          .from('accounting_sales_packets')
+          .update({
+            status: 'published',
+            qb_journal_entry_id: existingId,
+            qb_sync_response: {
+              ...(packet.qb_sync_response || {}),
+              qbo_result: exactOwnJe,
+              qbo_auto_reconciled_at: new Date().toISOString(),
+            },
+            published_at: existingPublishedAt,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', id)
+          .select()
+          .single()
+
+        if (recErr) {
+          console.error('[Accounting] Auto-reconcile update failed:', recErr)
+        }
+
+        await supabaseAdmin.from('accounting_sync_logs').insert({
+          packet_id: id,
+          store_id: packet.store_id,
+          business_date: packet.business_date,
+          action: 'publish',
+          performed_by: isUuid(body.performed_by) ? body.performed_by : null,
+          details: {
+            qb_journal_entry_id: existingId,
+            doc_number: exactOwnJe.DocNumber || packet.qb_doc_number,
+            auto_reconciled_existing_qbo_entry: true,
+            qbo_debits: sumJeDebits(exactOwnJe),
+          },
+          qb_response: exactOwnJe,
+        })
+
+        return NextResponse.json({
+          success: true,
+          alreadyInQuickBooks: true,
+          reconciled: true,
+          packet: reconciledPacket || { id, status: 'published', qb_journal_entry_id: existingId },
+          qb_journal_entry_id: existingId,
+        })
+      }
+
+      // Case B: Another Daily Sales JE (e.g. legacy Cohesion POS...) already exists for this store & date -> Block with 409
+      const clash = existing.find((je) => {
+        if (isDeliverySettlementJe(je)) return false
+        const hasStoreDept = (je.Line || []).some(
+          (l: any) => String(l?.JournalEntryLineDetail?.DepartmentRef?.value) === String(storeRefs.locationId)
+        )
+        if (!hasStoreDept) return false
+        const note = String(je?.PrivateNote || '').trim()
+        const doc = String(je?.DocNumber || '').trim()
+        return note.startsWith('Daily Sales -') || /^POS\d{6,}/i.test(doc)
+      })
+
+      if (clash) {
+        const clashTotal = sumJeDebits(clash)
+        return NextResponse.json(
+          {
+            error: `QuickBooks ya tiene una póliza de ventas para ${storeName} el ${packet.business_date} (DocNumber ${clash.DocNumber}, Id ${clash.Id}, $${clashTotal.toFixed(2)}). Publicarla de nuevo la duplicaría. / QuickBooks already has a daily sales entry for this store and date.`,
+            duplicate: true,
+            existing: { id: clash.Id, docNumber: clash.DocNumber, total: clashTotal },
+          },
+          { status: 409 }
+        )
       }
     }
 
@@ -314,6 +415,7 @@ export async function POST(
           Accept: 'application/json',
         },
         body: JSON.stringify(journalEntry),
+        signal: AbortSignal.timeout(25_000),
       }
     )
 

@@ -25,6 +25,7 @@
  *   Raquel enters at 8:00 AM, verifies green indicators, and publishes all with 1 click.
  * - 2026-11-19 (Paquete 2A): Auditoría post-publicación en pólizas `published` (`dayIdx <= 2`) acotada a `laHour === 6 || laHour === 11` (2×/día en lugar de 7×/día; `?force=1` permite forzarla manualmente). Pólizas no publicadas/borradores se siguen sincronizando en cada corrida.
  * - Blindaje Fail-Closed (`verifyStaffAuth`): exige `CRON_SECRET` o sesión `admin`/`supervisor`.
+ * - 2026-12-28: Blindaje anti-condición de carrera (`neq('status', 'published').is('published_at', null)`): impide que el cron sobreescriba a `'ready'` pólizas que acaban de publicarse mientras corría Toast API, elimina `SELECT *` con chequeo fail-closed de error DB y usa `action: 'recalculate'` válido en `accounting_sync_logs`.
  */
 
 import { NextResponse } from 'next/server'
@@ -34,6 +35,7 @@ import { generateJournalLines, calculateExpectedCash, formatDocNumber } from '@/
 import type { SalesPacketData, SiteMappingConfig } from '@/lib/accounting-journal'
 import { verifyStaffAuth } from '@/lib/auth-server'
 
+export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
 export async function GET(request: Request) {
@@ -110,11 +112,16 @@ export async function GET(request: Request) {
       errors: [] as any[]
     }
 
-    // Pre-fetch all existing packets for the 7-day rolling window in 1 query
-    const { data: existingPacketsList } = await supabaseAdmin
+    // Pre-fetch all existing packets for the 7-day rolling window in 1 query (explicit columns + fail-closed error check)
+    const { data: existingPacketsList, error: preFetchErr } = await supabaseAdmin
       .from('accounting_sales_packets')
-      .select('*')
+      .select('id, store_id, business_date, status, net_sales, total_taxes, qb_doc_number, qb_journal_entry_id, published_at, qb_sync_response')
       .in('business_date', rollingDates)
+
+    if (preFetchErr) {
+      console.error('[sync-accounting] Error fatal leyendo paquetes existentes (abortando para no sobreescribir pólizas publicadas):', preFetchErr)
+      return NextResponse.json({ error: 'Failed to pre-fetch existing packets', details: preFetchErr.message }, { status: 500 })
+    }
 
     const existingPacketMap = new Map<string, any>()
     for (const ep of existingPacketsList || []) {
@@ -143,10 +150,29 @@ export async function GET(request: Request) {
 
           try {
             const existingPacket = existingPacketMap.get(`${mapping.store_id}_${targetDate}`)
+            const hasPublishedEvidence = Boolean(
+              existingPacket &&
+              (existingPacket.status === 'published' ||
+                (existingPacket.qb_journal_entry_id && existingPacket.published_at))
+            )
+
+            // Self-heal if a packet has QBO publication timestamps/ID (not manually reopened) but status drifted
+            if (
+              existingPacket &&
+              existingPacket.status !== 'published' &&
+              existingPacket.qb_journal_entry_id &&
+              existingPacket.published_at
+            ) {
+              await supabaseAdmin
+                .from('accounting_sales_packets')
+                .update({ status: 'published', updated_at: new Date().toISOString() })
+                .eq('id', existingPacket.id)
+              existingPacket.status = 'published'
+            }
 
             // If packet was already published: only run post-publish audit on the most recent 2 days
             // and only at 6:30 AM & 11:30 AM LA (2x/day instead of 7x/day) unless ?force=1 is passed.
-            if (existingPacket && existingPacket.status === 'published') {
+            if (hasPublishedEvidence) {
               if (dayIdx > 2) return
               if (!forcePostPublishAudit && laHour !== 6 && laHour !== 11) return
               const liveToast = await fetchToastAccountingData(extId, targetDateYMD)
@@ -390,14 +416,38 @@ export async function GET(request: Request) {
             updated_at: new Date().toISOString()
           }
 
-          // If existing packet was already published, do NOT overwrite status!
-          if (existingPacket && existingPacket.status === 'published') {
+          // Atomic race-free write: NEVER overwrite a packet that is already published (or was published concurrently while Toast API was running!)
+          if (hasPublishedEvidence) {
             return
           }
 
-          await supabaseAdmin
-            .from('accounting_sales_packets')
-            .upsert(packetData, { onConflict: 'store_id, business_date' })
+          if (existingPacket?.id) {
+            const { error: condUpdErr } = await supabaseAdmin
+              .from('accounting_sales_packets')
+              .update(packetData)
+              .eq('id', existingPacket.id)
+              .neq('status', 'published')
+              .is('published_at', null)
+            if (condUpdErr) throw condUpdErr
+          } else {
+            const { error: insErr } = await supabaseAdmin
+              .from('accounting_sales_packets')
+              .insert(packetData)
+            if (insErr) {
+              if (insErr.code === '23505') {
+                const { error: fallbackUpdErr } = await supabaseAdmin
+                  .from('accounting_sales_packets')
+                  .update(packetData)
+                  .eq('store_id', mapping.store_id)
+                  .eq('business_date', targetDate)
+                  .neq('status', 'published')
+                  .is('published_at', null)
+                if (fallbackUpdErr) throw fallbackUpdErr
+              } else {
+                throw insErr
+              }
+            }
+          }
 
         } catch (storeErr: any) {
           console.error(`[sync-accounting] Error en ${storeName} (${targetDate}):`, storeErr.message)
@@ -412,11 +462,12 @@ export async function GET(request: Request) {
     console.log(`   • Ayer (${yesterdayStr}): ${stats.yesterdayCleanReady} listas (READY), ${stats.yesterdayBlockedStep11} bloqueadas (PASO 11)`)
     console.log(`   • Auditoría Rodante: ${stats.olderPacketsRecalculated} pólizas recalculadas, ${stats.postPublishDiscrepanciesDetected} alertas post-publicación`)
 
-    // Log the execution to accounting_sync_logs
+    // Log the execution to accounting_sync_logs (uses valid action 'recalculate' per accounting_sync_logs_action_check)
     await supabaseAdmin.from('accounting_sync_logs').insert({
       business_date: yesterdayStr,
-      action: 'cron_rolling_7day_sentinel',
+      action: 'recalculate',
       details: {
+        source: 'cron_rolling_7day_sentinel',
         ...stats,
         durationSeconds: durationSec,
         executionTime: new Date().toISOString()
