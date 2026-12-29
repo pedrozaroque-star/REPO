@@ -3,7 +3,7 @@
  * @description API endpoint para consultar y administrar relaciones globales puesto-actividad (`position_activities`).
  * @businessRules
  * - GET requiere sesión autenticada válida (`A18`).
- * - POST requiere rol `admin` o `supervisor` (`A19`).
+ * - POST requiere rol `admin`, `supervisor` o `manager`/`gerente`/`general_manager` (`action: 'manage_catalog'`).
  * - Soporta operaciones individuales (`add`, `delete`) y reemplazo transaccional atómico por puesto
  *   (`replace_all` vía RPC `replace_position_activities_atomic` en PostgreSQL, con rollback completo ante fallos).
  * @dataFlow
@@ -75,11 +75,11 @@ export async function POST(req: Request) {
         const user = await getServerUser(req)
         const authScope = await authorizeStoreScope(user, null, supabaseAdmin, {
             action: 'manage_catalog',
-            allowedRoles: ['admin', 'supervisor'],
+            allowedRoles: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager'],
         })
         if (!authScope.authorized) {
             return NextResponse.json(
-                { error: authScope.error || 'Acceso denegado: Se requiere rol admin o supervisor' },
+                { error: authScope.error || 'Acceso denegado: Se requiere rol admin, supervisor o manager' },
                 { status: authScope.status }
             )
         }

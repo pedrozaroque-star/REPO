@@ -2,55 +2,73 @@
 
 /**
  * @module ProceduresTimeline
- * @description Renders a dynamic, visual timeline of operating procedures/checklists for restaurant branches.
+ * @description Renders a dynamic, visual timeline of operating procedures/checklists for restaurant branches (Paso 1 de /actividades).
  * @businessRules
- * - Filters tasks by frequency (Diario/Daily), shift type, and store models.
- * - Restricts actions based on roles (hide certain options from non-managers).
+ * - Filters tasks by search text, shift category (Apertura/Regular/Cierre), day of week (Diario/Lunes..Domingo), and store model (REGULAR/DRIVE_THRU).
+ * - Roles con permiso de edición/creación/reordenamiento (`canEditCatalog`): `admin`, `supervisor`, `manager`, `gerente`, `general_manager`.
+ * - Eliminación (`isAdminForDelete`) restringida estrictamente a `admin`.
+ * - `asistente`, `shift_leader` y `employee` ven el catálogo en modo solo lectura (`readOnly=true`).
  * - Enforces business hour constraints (6:00 AM start to 5:59 AM next day).
+ * - Reordenamiento 100% persistente sin snap-back: separa vista previa 60fps durante arrastre (`onReorder`) del guardado único en `onDragEnd`
+ *   vía `PATCH /api/procedimientos` (`action: 'reorder_batch'`), ajustando `start_time` automáticamente solo cuando se cruza un bloque horario,
+ *   soportando flechas ▲/▼, popover de posición exacta/cambio de categoría y botón Deshacer (Undo) en 1 clic.
  * @dataFlow
- * - Reads and writes operating procedures to `operating_procedures` table in Supabase.
- * - Subscribes to real-time changes to keep timelines updated across active views.
+ * - Reads/writes `operating_procedures` via `/api/procedimientos` (con respaldo de lectura Supabase) y lee `position_activities` vía `/api/roles/activities`.
+ * - Subscribes to real-time changes con refresco silencioso (`silent: true`) y ventana de supresión tras mutaciones propias para evitar parpadeos de loader.
  * @notes
- * - Built using framer-motion for drag-and-drop reordering.
- * - Integrated useLanguage context for full bilingual UI translation.
+ * - Built using framer-motion `Reorder.Group` + `TimelineProcedureItem` (`useDragControls` dedicado por tarjeta).
+ * - Integrated `useLanguage` context for full bilingual UI translation (`es`/`en`).
+ * - Adheres to native SM TEG clean light surface styling (`.agents/rules/ui-design-native-teg.md`) and `<SurpriseLoader />`.
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence, Reorder } from 'framer-motion';
-import { Clock, Users, Calendar, Filter, ChevronDown, ChevronRight, PlayCircle, Edit2, Save, X, Plus, Trash2, GripVertical, Info, Building2, Car, Printer } from 'lucide-react';
+import {
+  Calendar,
+  Filter,
+  Plus,
+  X,
+  Info,
+  Building2,
+  Car,
+  Printer,
+  Search,
+  ClipboardList,
+  RotateCcw,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  GripVertical,
+} from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/components/ProtectedRoute';
 import { useLanguage } from '@/lib/i18n';
 import SurpriseLoader from '@/components/SurpriseLoader';
 import { getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner';
 import {
-  evaluateProcedureSafetyReview,
   extractCatalogProceduresPayload,
-  sanitizeUnsafeProcedureDescription,
   filterApprovedPositionActivities,
+  normalizeText,
 } from '@/lib/actividades-resolution';
+import {
+  CATALOG_SHIFT_ORDER,
+  CatalogMovePlan,
+  CatalogShiftType,
+  DEFAULT_SHIFT_START_TIME,
+  ReorderBatchItemPayload,
+  computeDragReorderPlan,
+  sortCatalogProcedures,
+} from '@/lib/catalog-reorder';
+import TimelineProcedureItem, {
+  CatalogProcedure,
+  format12HourTo24Hour,
+  formatTimeString12h,
+  parseTimeTo12Hour,
+} from '@/components/procedimientos/TimelineProcedureItem';
 
-interface Procedure {
-  id: string;
-  start_time: string;
-  duration_minutes: number;
-  activity: string;
-  shift_type: string;
-  frequency: string;
-  role: string;
-  description: string;
-  overrides?: any;
-  store_model?: string;
-  shift?: string;
-  created_by_id?: string;
-  created_by_name?: string;
-  updated_by_id?: string;
-  updated_by_name?: string;
-  created_at?: string;
-  updated_at?: string;
-}
+const CATALOG_EDIT_ROLES = ['admin', 'supervisor', 'manager', 'gerente', 'general_manager'];
 
-const EMPTY_FORM: Partial<Procedure> = {
+const EMPTY_FORM: Partial<CatalogProcedure> = {
   start_time: '08:00:00',
   duration_minutes: undefined,
   activity: '',
@@ -59,48 +77,47 @@ const EMPTY_FORM: Partial<Procedure> = {
   role: '',
   description: '',
   store_model: 'AMBOS',
-  shift: 'AMBOS'
+  shift: 'AMBOS',
 };
 
-const parseTimeTo12Hour = (timeStr: string) => {
-  if (!timeStr) return { hour12: 8, minute: 0, ampm: 'AM' as const };
-  const [h, m] = timeStr.split(':').map(Number);
-  const ampm: 'AM' | 'PM' = h >= 12 ? 'PM' : 'AM';
-  let hour12 = h % 12;
-  hour12 = hour12 === 0 ? 12 : hour12;
-  return { hour12, minute: m || 0, ampm };
-};
-
-const format12HourTo24Hour = (hour12: number, minute: number, ampm: 'AM' | 'PM') => {
-  let h = hour12 % 12;
-  if (ampm === 'PM') h += 12;
-  const hh = String(h).padStart(2, '0');
-  const mm = String(minute).padStart(2, '0');
-  return `${hh}:${mm}:00`;
-};
+interface CatalogToast {
+  id: number;
+  kind: 'success' | 'error';
+  message: string;
+  subMessage?: string;
+  undoItems?: ReorderBatchItemPayload[];
+  undoSnapshot?: CatalogProcedure[];
+}
 
 export default function ProceduresTimeline({ readOnly = false }: { readOnly?: boolean }) {
   const { user } = useAuth();
   const { t } = useLanguage();
-  // Si readOnly === true (Manager viendo Catálogo), se deshabilitan todos los controles de edición
-  // If readOnly === true (Manager viewing Catalog), all edit controls are disabled
-  const isAdmin = !readOnly && ['admin', 'supervisor'].includes(user?.role?.toLowerCase() || '');
 
-  const [procedures, setProcedures] = useState<Procedure[]>([]);
+  const userRole = (user?.role || '').toLowerCase();
+  const canEditCatalog = !readOnly && CATALOG_EDIT_ROLES.includes(userRole);
+  const isAdminForDelete = !readOnly && userRole === 'admin';
+
+  const [procedures, setProcedures] = useState<CatalogProcedure[]>([]);
+  const proceduresRef = useRef<CatalogProcedure[]>([]);
+  useEffect(() => {
+    proceduresRef.current = procedures;
+  }, [procedures]);
+
   const [loading, setLoading] = useState(true);
   const [filterShift, setFilterShift] = useState<string>('Todos');
   const [filterDay, setFilterDay] = useState<string>('Diario');
   const [filterModel, setFilterModel] = useState<string>('Todos');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   // Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState<Partial<Procedure>>({});
+  const [editForm, setEditForm] = useState<Partial<CatalogProcedure>>({});
   const [saving, setSaving] = useState(false);
 
   // Create state
   const [isCreating, setIsCreating] = useState(false);
-  const [createForm, setCreateForm] = useState<Partial<Procedure>>(EMPTY_FORM);
+  const [createForm, setCreateForm] = useState<Partial<CatalogProcedure>>(EMPTY_FORM);
 
   // Delete confirmation
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -111,94 +128,396 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
   // Position activities state
   const [positionActivities, setPositionActivities] = useState<any[]>([]);
 
-  const fetchPositionActivities = async () => {
+  // Reorder / Drag / Move UX state
+  const [openMoveId, setOpenMoveId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [recentlyMovedId, setRecentlyMovedId] = useState<string | null>(null);
+  const [dragPreview, setDragPreview] = useState<{
+    shiftKey: CatalogShiftType;
+    ids: string[];
+  } | null>(null);
+
+  const dragPreviewRef = useRef<{ shiftKey: CatalogShiftType; ids: string[] } | null>(null);
+  const activeDragRef = useRef<{
+    shiftKey: CatalogShiftType;
+    draggedId: string;
+    initialIds: string[];
+  } | null>(null);
+  const lastDragEndAtRef = useRef<number>(0);
+  const suppressRealtimeUntilRef = useRef<number>(0);
+  const editingIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    editingIdRef.current = editingId;
+  }, [editingId]);
+
+  // Toast with optional Undo
+  const [toast, setToast] = useState<CatalogToast | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((nextToast: Omit<CatalogToast, 'id'>, durationMs = 8500) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    const id = Date.now();
+    setToast({ ...nextToast, id });
+    toastTimerRef.current = setTimeout(() => {
+      setToast((curr) => (curr?.id === id ? null : curr));
+    }, durationMs);
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast(null);
+  }, []);
+
+  const flashMovedCard = useCallback((id: string) => {
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    setRecentlyMovedId(id);
+    highlightTimerRef.current = setTimeout(() => {
+      setRecentlyMovedId((curr) => (curr === id ? null : curr));
+    }, 2000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  // Close move popover on Escape
+  useEffect(() => {
+    if (!openMoveId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMoveId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openMoveId]);
+
+  // ═══════════════════════════════════════
+  // FETCH (soporta silent=true para cero parpadeos de loader)
+  // ═══════════════════════════════════════
+  const fetchPositionActivities = useCallback(async () => {
+    try {
+      const apiRes = await fetch('/api/roles/activities', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: getTabletNoCacheHeaders(),
+      });
+      if (apiRes.ok) {
+        const rows = await apiRes.json();
+        if (Array.isArray(rows)) {
+          setPositionActivities(filterApprovedPositionActivities(rows as any));
+          return;
+        }
+      }
+    } catch {
+      // Fallback a lectura directa de Supabase
+    }
+
     try {
       const { data, error } = await supabase
         .from('position_activities')
-        .select('*');
+        .select('id, position_key, shift, activity_id, frequency, store_model, sort_order');
       if (error) throw error;
       setPositionActivities(filterApprovedPositionActivities((data || []) as any));
     } catch (e) {
       console.error('Error fetching position activities:', e);
     }
-  };
-
-  useEffect(() => {
-    fetchProcedures();
-    fetchPositionActivities();
   }, []);
 
+  const fetchProcedures = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    try {
+      if (!silent) setLoading(true);
+      try {
+        const apiRes = await fetch('/api/procedimientos', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: getTabletNoCacheHeaders(),
+        });
+        if (apiRes.ok) {
+          const payload = await apiRes.json();
+          const extracted = extractCatalogProceduresPayload<CatalogProcedure>(payload);
+          if (extracted && extracted.length > 0) {
+            const filteredApi = extracted.filter((p) => p.role !== 'ROLES_MODULE');
+            setProcedures(sortCatalogProcedures(filteredApi));
+            return;
+          }
+        }
+      } catch {
+        // Fallback a lectura directa de Supabase
+      }
+
+      const { data, error } = await supabase.from('operating_procedures').select('*');
+      if (error) throw error;
+
+      const filteredData = ((data || []) as CatalogProcedure[]).filter(
+        (p) => p.role !== 'ROLES_MODULE'
+      );
+      setProcedures(sortCatalogProcedures(filteredData));
+    } catch (error) {
+      console.error('Error fetching procedures:', error);
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchProcedures({ silent: false });
+    fetchPositionActivities();
+  }, [fetchProcedures, fetchPositionActivities]);
+
   // ═══════════════════════════════════════
-  // REALTIME: Sincronización instantánea entre dispositivos
+  // REALTIME: Sincronización silenciosa entre dispositivos
   // ═══════════════════════════════════════
   useEffect(() => {
-    let debounceTimer: NodeJS.Timeout | null = null;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     const channel = supabase
       .channel('procedures-realtime')
-      .on('postgres_changes', {
-        event: '*',  // INSERT, UPDATE, DELETE
-        schema: 'public',
-        table: 'operating_procedures',
-      }, () => {
-        // Debounce: si llegan varios cambios seguidos, solo recargamos una vez
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          fetchProcedures();
-        }, 800);
-      })
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'position_activities',
-      }, () => {
-        fetchPositionActivities();
-      })
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'operating_procedures',
+        },
+        () => {
+          // Nunca interrumpir un arrastre o una edición en curso, ni hacer eco de nuestra propia mutación
+          if (
+            activeDragRef.current ||
+            editingIdRef.current ||
+            Date.now() < suppressRealtimeUntilRef.current
+          ) {
+            return;
+          }
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            if (activeDragRef.current || editingIdRef.current) return;
+            fetchProcedures({ silent: true });
+          }, 900);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'position_activities',
+        },
+        () => {
+          fetchPositionActivities();
+        }
+      )
       .subscribe();
 
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [fetchProcedures, fetchPositionActivities]);
 
   // ═══════════════════════════════════════
-  // Sorting: día laboral 6 AM → 5:59 AM
+  // LABELS & FILTRADO
   // ═══════════════════════════════════════
-  const getSortValue = (timeStr: string) => {
-    if (!timeStr) return 9999;
-    const [h, m] = timeStr.split(':').map(Number);
-    const effectiveHour = h >= 6 ? h : h + 24;
-    return effectiveHour * 60 + m;
+  const shiftColors: Record<string, string> = {
+    Apertura: 'from-amber-400 to-orange-500',
+    Regular: 'from-blue-500 to-cyan-500',
+    Cierre: 'from-indigo-600 to-purple-700',
   };
 
-  const sortProcedures = (data: Procedure[]) => {
-    return [...data].sort((a, b) => {
-      const timeDiff = getSortValue(a.start_time) - getSortValue(b.start_time);
-      if (timeDiff !== 0) return timeDiff;
-      // If times are equal, sort by order_index
-      const aOrder = a.overrides?.order_index || 0;
-      const bOrder = b.overrides?.order_index || 0;
-      return aOrder - bOrder;
-    });
+  const shiftIcons: Record<string, string> = {
+    Apertura: '🌅',
+    Regular: '☀️',
+    Cierre: '🌙',
   };
 
-  const handleReorder = async (shiftType: string, newOrder: Procedure[]) => {
-    // 1. Update local state immediately for snappy UI
-    setProcedures(prev => {
-      const otherShifts = prev.filter(p => p.shift_type !== shiftType);
-      
-      // Update the overrides.order_index of the newOrder
-      const updatedOrder = newOrder.map((proc, index) => ({
-        ...proc,
-        overrides: { ...(proc.overrides || {}), order_index: index }
-      }));
-      
-      const updatedById = new Map(updatedOrder.map(p => [p.id, p]));
-      return sortProcedures(prev.map(p => updatedById.get(p.id) || p));
-    });
+  const shiftLabels: Record<string, string> = useMemo(
+    () => ({
+      Apertura: t('procedures.filters.opening'),
+      Regular: t('procedures.filters.regular'),
+      Cierre: t('procedures.filters.closing'),
+    }),
+    [t]
+  );
 
-    // 2. Persist changes to backend in 1 single batch request (`ci_small` Law 2)
+  // Mapa rápido de nombres de puestos por actividad para que la búsqueda también encuentre por puesto
+  const positionsTextByActivityId = useMemo(() => {
+    const keyMap: Record<string, string> = {
+      MANAGER: t('roles_hub.manager'),
+      ASSISTANT: t('roles_hub.assistant'),
+      SHIFT_LEADER_MALE: t('roles_hub.shift_leader_male'),
+      SHIFT_LEADER_FEMALE: t('roles_hub.shift_leader_female'),
+      COOK_MALE: t('roles_hub.cook_male'),
+      CASHIER: t('roles_hub.cashier'),
+    };
+    const map = new Map<string, string>();
+    for (const pa of positionActivities) {
+      const aid = String(pa.activity_id || '');
+      if (!aid) continue;
+      const label = keyMap[pa.position_key] || pa.position_key || '';
+      const prev = map.get(aid) || '';
+      map.set(aid, prev ? `${prev} ${label}` : label);
+    }
+    return map;
+  }, [positionActivities, t]);
+
+  const filteredProcedures = useMemo(() => {
+    const cleanSearch = normalizeText(searchQuery);
+    return procedures.filter((p) => {
+      if (filterShift !== 'Todos' && p.shift_type !== filterShift) return false;
+
+      if (filterModel !== 'Todos') {
+        const model = p.store_model || 'AMBOS';
+        if (model !== 'AMBOS' && model !== filterModel) return false;
+      }
+
+      if (filterDay !== 'Diario') {
+        const freqNorm = normalizeText(p.frequency || '');
+        if (freqNorm !== 'DIARIO' && !freqNorm.includes(normalizeText(filterDay))) {
+          return false;
+        }
+      }
+
+      if (cleanSearch) {
+        const haystack = normalizeText(
+          `${p.activity || ''} ${p.description || ''} ${p.role || ''} ${positionsTextByActivityId.get(String(p.id)) || ''}`
+        );
+        if (!haystack.includes(cleanSearch)) return false;
+      }
+
+      return true;
+    });
+  }, [procedures, filterShift, filterModel, filterDay, searchQuery, positionsTextByActivityId]);
+
+  const groupedProcedures = useMemo(() => {
+    const acc: Record<string, CatalogProcedure[]> = {};
+    for (const proc of filteredProcedures) {
+      if (!acc[proc.shift_type]) acc[proc.shift_type] = [];
+      acc[proc.shift_type].push(proc);
+    }
+    return acc;
+  }, [filteredProcedures]);
+
+  // Mapa de posición real (1-based) dentro de la categoría completa para que el badge #N
+  // coincida 1:1 con el popover "Mover actividad" y el toast incluso con filtros o búsqueda activos
+  const sectionPositionById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const sk of CATALOG_SHIFT_ORDER) {
+      const fullInCat = procedures.filter((p) => p.shift_type === sk);
+      fullInCat.forEach((p, i) => map.set(p.id, i + 1));
+    }
+    return map;
+  }, [procedures]);
+
+  // Ref con listas visibles actuales para drag/nudge sin closures obsoletos
+  const groupedProceduresRef = useRef(groupedProcedures);
+  useEffect(() => {
+    groupedProceduresRef.current = groupedProcedures;
+  }, [groupedProcedures]);
+
+  // ═══════════════════════════════════════
+  // PERSISTENCIA ATÓMICA DE REORDENAMIENTO + UNDO
+  // ═══════════════════════════════════════
+  const commitMovePlan = useCallback(
+    async (plan: CatalogMovePlan<CatalogProcedure>) => {
+      if (!plan.changed || plan.batchItems.length === 0) return;
+
+      const prevSnapshot = proceduresRef.current;
+
+      // 1. Actualizar estado local inmediatamente (sin snap-back)
+      setProcedures(plan.nextProcedures);
+      proceduresRef.current = plan.nextProcedures;
+      suppressRealtimeUntilRef.current = Date.now() + 3500;
+      setSavingOrder(true);
+      flashMovedCard(plan.movedId);
+
+      // Si cambió de categoría o quedó fuera de pantalla, enfocar suavemente la tarjeta movida
+      if (plan.categoryChanged && filterShift !== 'Todos' && filterShift !== plan.toShiftType) {
+        setFilterShift('Todos');
+      }
+      requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-procedure-id="${plan.movedId}"]`);
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          if (rect.top < 110 || rect.bottom > window.innerHeight - 90) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }
+      });
+
+      try {
+        const res = await fetch('/api/procedimientos', {
+          method: 'PATCH',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getTabletNoCacheHeaders(),
+          },
+          body: JSON.stringify({
+            action: 'reorder_batch',
+            items: plan.batchItems,
+          }),
+        });
+
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || `HTTP ${res.status}`);
+        }
+
+        const targetCatLabel = shiftLabels[plan.toShiftType] || plan.toShiftType;
+        const msg = t('procedures.toast.moved')
+          .replace('{title}', plan.movedTitle)
+          .replace('{pos}', String(plan.targetPosition1Based))
+          .replace('{category}', targetCatLabel);
+
+        const subMessage = plan.timeAdjusted
+          ? t('procedures.toast.time_adjusted')
+              .replace('{from}', formatTimeString12h(plan.previousStartTime))
+              .replace('{to}', formatTimeString12h(plan.newStartTime))
+          : undefined;
+
+        showToast({
+          kind: 'success',
+          message: msg,
+          subMessage,
+          undoItems: plan.undoItems,
+          undoSnapshot: prevSnapshot,
+        });
+      } catch (e: any) {
+        console.error('Failed to persist catalog move:', e);
+        // Rollback inmediato sin perder scroll
+        setProcedures(prevSnapshot);
+        proceduresRef.current = prevSnapshot;
+        showToast(
+          {
+            kind: 'error',
+            message: `${t('procedures.errors.save_error')}${e?.message || 'Error'}`,
+          },
+          6000
+        );
+      } finally {
+        setSavingOrder(false);
+      }
+    },
+    [filterShift, flashMovedCard, shiftLabels, showToast, t]
+  );
+
+  const handleUndoMove = useCallback(async () => {
+    if (!toast?.undoItems || !toast.undoSnapshot || savingOrder) return;
+    const undoItems = toast.undoItems;
+    const undoSnapshot = toast.undoSnapshot;
+    const currentSnapshot = proceduresRef.current;
+
+    dismissToast();
+    setProcedures(undoSnapshot);
+    proceduresRef.current = undoSnapshot;
+    suppressRealtimeUntilRef.current = Date.now() + 3500;
+    setSavingOrder(true);
+
     try {
       const res = await fetch('/api/procedimientos', {
         method: 'PATCH',
@@ -210,130 +529,227 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
         },
         body: JSON.stringify({
           action: 'reorder_batch',
-          items: newOrder.map((proc, index) => ({
-            id: proc.id,
-            order_index: index,
-          })),
+          items: undoItems,
         }),
       });
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        await fetchProcedures();
-        alert(t('procedures.errors.save_error') + (errJson.error || `HTTP ${res.status}`));
+        throw new Error(errJson.error || `HTTP ${res.status}`);
       }
+      showToast({ kind: 'success', message: t('procedures.toast.undone') }, 4500);
     } catch (e: any) {
-      console.error('Failed to save order_index', e);
-      await fetchProcedures();
-      alert(t('procedures.errors.save_error') + (e?.message || 'Error'));
+      console.error('Undo failed:', e);
+      setProcedures(currentSnapshot);
+      proceduresRef.current = currentSnapshot;
+      showToast(
+        {
+          kind: 'error',
+          message: `${t('procedures.errors.save_error')}${e?.message || 'Error'}`,
+        },
+        6000
+      );
+    } finally {
+      setSavingOrder(false);
     }
-  };
+  }, [dismissToast, savingOrder, showToast, t, toast]);
 
   // ═══════════════════════════════════════
-  // FETCH
+  // DRAG PREVIEW (60fps, cero red) + DROP COMMIT (1 petición)
   // ═══════════════════════════════════════
-  const fetchProcedures = async () => {
-    try {
-      setLoading(true);
-      try {
-        const apiRes = await fetch('/api/procedimientos', {
-          credentials: 'include',
-          cache: 'no-store',
-          headers: getTabletNoCacheHeaders(),
-        });
-        if (apiRes.ok) {
-          const payload = await apiRes.json();
-          const extracted = extractCatalogProceduresPayload<Procedure>(payload);
-          if (extracted && extracted.length > 0) {
-            const filteredApi = extracted.filter(p => p.role !== 'ROLES_MODULE');
-            setProcedures(sortProcedures(filteredApi));
-            return;
-          }
-        }
-      } catch {
-        // Fallback a lectura directa de Supabase
+  const handleDragStartItem = useCallback((shiftKey: CatalogShiftType, id: string) => {
+    const visibleList = groupedProceduresRef.current[shiftKey] || [];
+    const initialIds = visibleList.map((p) => p.id);
+    activeDragRef.current = { shiftKey, draggedId: id, initialIds };
+    dragPreviewRef.current = { shiftKey, ids: initialIds };
+    setDraggingId(id);
+    setDragPreview({ shiftKey, ids: initialIds });
+    setOpenMoveId(null);
+  }, []);
+
+  const handleDragPreview = useCallback(
+    (shiftKey: CatalogShiftType, newOrder: CatalogProcedure[]) => {
+      if (!canEditCatalog || !activeDragRef.current) return;
+      const ids = newOrder.map((p) => p.id);
+      dragPreviewRef.current = { shiftKey, ids };
+      setDragPreview({ shiftKey, ids });
+    },
+    [canEditCatalog]
+  );
+
+  const handleDragEndItem = useCallback(
+    (shiftKey: CatalogShiftType, draggedId: string) => {
+      lastDragEndAtRef.current = Date.now();
+      const active = activeDragRef.current;
+      const preview = dragPreviewRef.current;
+
+      activeDragRef.current = null;
+      dragPreviewRef.current = null;
+      setDraggingId(null);
+      setDragPreview(null);
+
+      if (!canEditCatalog || !active || !preview || preview.shiftKey !== shiftKey) {
+        return;
       }
 
-      const { data, error } = await supabase
-        .from('operating_procedures')
-        .select('*');
+      const orderChanged =
+        active.initialIds.length === preview.ids.length &&
+        active.initialIds.some((id, idx) => preview.ids[idx] !== id);
 
-      if (error) throw error;
-      
-      const filteredData = (data || []).filter(p => p.role !== 'ROLES_MODULE');
-      setProcedures(sortProcedures(filteredData));
-    } catch (error) {
-      console.error('Error fetching procedures:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+      if (!orderChanged) return;
+
+      const plan = computeDragReorderPlan(
+        proceduresRef.current,
+        shiftKey,
+        preview.ids,
+        draggedId
+      );
+      void commitMovePlan(plan);
+    },
+    [canEditCatalog, commitMovePlan]
+  );
+
+  // Nudge ▲ / ▼ de 1 posición visible
+  const handleNudge = useCallback(
+    (shiftKey: CatalogShiftType, procId: string, direction: -1 | 1) => {
+      if (!canEditCatalog || savingOrder) return;
+      const visibleList = groupedProceduresRef.current[shiftKey] || [];
+      const currentIdx = visibleList.findIndex((p) => p.id === procId);
+      const targetIdx = currentIdx + direction;
+      if (currentIdx < 0 || targetIdx < 0 || targetIdx >= visibleList.length) return;
+
+      const newVisibleIds = visibleList.map((p) => p.id);
+      const [moved] = newVisibleIds.splice(currentIdx, 1);
+      newVisibleIds.splice(targetIdx, 0, moved);
+
+      const plan = computeDragReorderPlan(
+        proceduresRef.current,
+        shiftKey,
+        newVisibleIds,
+        procId
+      );
+      void commitMovePlan(plan);
+    },
+    [canEditCatalog, commitMovePlan, savingOrder]
+  );
+
+  const handleToggleExpand = useCallback((id: string) => {
+    // Evitar expandir accidentalmente justo al soltar un drag
+    if (Date.now() - lastDragEndAtRef.current < 260) return;
+    setExpandedId((curr) => (curr === id ? null : id));
+  }, []);
 
   // ═══════════════════════════════════════
   // EDIT
   // ═══════════════════════════════════════
-  const handleEditClick = (proc: Procedure, e: React.MouseEvent) => {
+  const handleEditClick = useCallback((proc: CatalogProcedure, e: React.MouseEvent) => {
     e.stopPropagation();
+    setOpenMoveId(null);
+    setDeletingId(null);
     setEditingId(proc.id);
     setEditForm(proc);
-    if (expandedId !== proc.id) setExpandedId(proc.id);
-  };
+    setExpandedId(proc.id);
+  }, []);
 
-  const handleCancelEdit = (e: React.MouseEvent) => {
+  const handleCancelEdit = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
     setEditingId(null);
     setEditForm({});
-  };
+  }, []);
 
-  const handleSaveEdit = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!editingId) return;
+  const handleEditFieldChange = useCallback((field: keyof CatalogProcedure, value: any) => {
+    setEditForm((prev) => ({ ...prev, [field]: value }));
+  }, []);
 
-    try {
-      setSaving(true);
-      const res = await fetch('/api/procedimientos', {
-        method: 'PATCH',
-        credentials: 'include',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getTabletNoCacheHeaders(),
-        },
-        body: JSON.stringify({
+  const handleSaveEdit = useCallback(
+    async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!editingId) return;
+
+      try {
+        setSaving(true);
+        suppressRealtimeUntilRef.current = Date.now() + 3000;
+        const res = await fetch('/api/procedimientos', {
+          method: 'PATCH',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getTabletNoCacheHeaders(),
+          },
+          body: JSON.stringify({
+            ...editForm,
+            id: editingId,
+            user_id: user?.id,
+            user_name: user?.name,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || 'Error');
+
+        const savedRow = (json.data || {
           ...editForm,
-          id: editingId,
-          user_id: user?.id,
-          user_name: user?.name,
-        })
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Error');
+          updated_by_name: user?.name,
+          updated_at: new Date().toISOString(),
+        }) as CatalogProcedure;
 
-      // Actualizar y re-ordenar automáticamente
-      const updatedProc = { ...editForm, updated_by_name: user?.name, updated_at: new Date().toISOString() };
-      setProcedures(prev => sortProcedures(
-        prev.map(p => p.id === editingId ? { ...p, ...updatedProc } as Procedure : p)
-      ));
-      setEditingId(null);
-      setEditForm({});
-    } catch (err: any) {
-      console.error('Error:', err);
-      alert(t('procedures.errors.save_error') + err.message);
-    } finally {
-      setSaving(false);
-    }
-  };
+        setProcedures((prev) =>
+          sortCatalogProcedures(
+            prev.map((p) => (p.id === editingId ? { ...p, ...savedRow } : p))
+          )
+        );
+        setEditingId(null);
+        setEditForm({});
+        showToast({ kind: 'success', message: t('procedures.toast.saved') }, 4000);
+      } catch (err: any) {
+        console.error('Error:', err);
+        showToast(
+          { kind: 'error', message: `${t('procedures.errors.save_error')}${err.message}` },
+          6000
+        );
+      } finally {
+        setSaving(false);
+      }
+    },
+    [editForm, editingId, showToast, t, user?.id, user?.name]
+  );
 
   // ═══════════════════════════════════════
   // CREATE
   // ═══════════════════════════════════════
+  const openCreateForm = useCallback(
+    (presetCategory?: CatalogShiftType) => {
+      const cat: CatalogShiftType =
+        presetCategory ||
+        (filterShift !== 'Todos' &&
+        CATALOG_SHIFT_ORDER.includes(filterShift as CatalogShiftType)
+          ? (filterShift as CatalogShiftType)
+          : 'Apertura');
+      setCreateForm({
+        ...EMPTY_FORM,
+        shift_type: cat,
+        start_time: DEFAULT_SHIFT_START_TIME[cat],
+        store_model: filterModel !== 'Todos' ? filterModel : 'AMBOS',
+      });
+      setIsCreating(true);
+      setOpenMoveId(null);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [filterModel, filterShift]
+  );
+
+  const handleCreateChange = (field: keyof CatalogProcedure, value: any) => {
+    setCreateForm((prev) => ({ ...prev, [field]: value }));
+  };
+
   const handleCreate = async () => {
     if (!createForm.activity?.trim()) {
-      alert(t('procedures.errors.activity_required'));
+      showToast({ kind: 'error', message: t('procedures.errors.activity_required') }, 5000);
       return;
     }
 
     try {
       setSaving(true);
+      suppressRealtimeUntilRef.current = Date.now() + 3000;
       const res = await fetch('/api/procedimientos', {
         method: 'POST',
         credentials: 'include',
@@ -346,265 +762,254 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
           ...createForm,
           user_id: user?.id,
           user_name: user?.name,
-        })
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Error');
 
-      // Agregar y re-ordenar automáticamente
-      setProcedures(prev => sortProcedures([...prev, json.data as Procedure]));
+      const created = json.data as CatalogProcedure;
+      setProcedures((prev) => sortCatalogProcedures([...prev, created]));
       setIsCreating(false);
       setCreateForm(EMPTY_FORM);
+      flashMovedCard(created.id);
+      showToast({ kind: 'success', message: t('procedures.toast.created') }, 4500);
     } catch (err: any) {
       console.error('Error:', err);
-      alert(t('procedures.errors.create_error') + err.message);
+      showToast(
+        { kind: 'error', message: `${t('procedures.errors.create_error')}${err.message}` },
+        6000
+      );
     } finally {
       setSaving(false);
     }
   };
 
   // ═══════════════════════════════════════
-  // DELETE
+  // DELETE (SOLO ADMIN)
   // ═══════════════════════════════════════
-  const isAdminForDelete = !readOnly && user?.role?.toLowerCase() === 'admin';
-
-  const handleDelete = async (id: string, e: React.MouseEvent) => {
+  const handleToggleDelete = useCallback((id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    setOpenMoveId(null);
+    setDeletingId((curr) => (curr === id ? null : id));
+  }, []);
 
-    // Solo admin puede eliminar
-    if (!isAdminForDelete) {
-      alert(t('procedures.delete_admin_only'));
-      setDeletingId(null);
-      return;
-    }
+  const handleCancelDelete = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    setDeletingId(null);
+  }, []);
 
-    try {
-      setSaving(true);
-      const res = await fetch('/api/procedimientos', {
-        method: 'DELETE',
-        credentials: 'include',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getTabletNoCacheHeaders(),
-        },
-        body: JSON.stringify({ id, role: user?.role })
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        if (json.error === 'ADMIN_ONLY') {
-          alert(t('procedures.delete_admin_only'));
-          setDeletingId(null);
-          return;
-        }
-        throw new Error(json.error || 'Error');
+  const handleDelete = useCallback(
+    async (id: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!isAdminForDelete) {
+        showToast({ kind: 'error', message: t('procedures.delete_admin_only') }, 5000);
+        setDeletingId(null);
+        return;
       }
 
-      setProcedures(prev => prev.filter(p => p.id !== id));
-      setDeletingId(null);
-      if (expandedId === id) setExpandedId(null);
-    } catch (err: any) {
-      console.error('Error:', err);
-      alert(t('procedures.errors.delete_error') + err.message);
-    } finally {
-      setSaving(false);
-    }
-  };
+      try {
+        setSaving(true);
+        suppressRealtimeUntilRef.current = Date.now() + 3000;
+        const res = await fetch('/api/procedimientos', {
+          method: 'DELETE',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getTabletNoCacheHeaders(),
+          },
+          body: JSON.stringify({ id, role: user?.role }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          if (json.error === 'ADMIN_ONLY') {
+            showToast({ kind: 'error', message: t('procedures.delete_admin_only') }, 5000);
+            setDeletingId(null);
+            return;
+          }
+          throw new Error(json.error || 'Error');
+        }
 
-  const handleChange = (field: keyof Procedure, value: any) => {
-    setEditForm(prev => ({ ...prev, [field]: value }));
-  };
-
-  const handleCreateChange = (field: keyof Procedure, value: any) => {
-    setCreateForm(prev => ({ ...prev, [field]: value }));
-  };
-
-  // ═══════════════════════════════════════
-  // Colores y configuración visual
-  // ═══════════════════════════════════════
-  const shiftColors: Record<string, string> = {
-    'Apertura': 'from-amber-400 to-orange-500',
-    'Regular': 'from-blue-400 to-cyan-500',
-    'Cierre': 'from-indigo-600 to-purple-800'
-  };
-  
-  const shiftIcons: Record<string, string> = {
-    'Apertura': '🌅',
-    'Regular': '☀️',
-    'Cierre': '🌙'
-  };
-
-  // Translated shift labels for display (values stay as DB values)
-  const shiftLabels: Record<string, string> = {
-    'Apertura': t('procedures.filters.opening'),
-    'Regular': t('procedures.filters.regular'),
-    'Cierre': t('procedures.filters.closing'),
-  };
-
-  const filteredProcedures = procedures.filter(p => {
-    // Filtro de turno (Apertura/Regular/Cierre)
-    if (filterShift !== 'Todos' && p.shift_type !== filterShift) return false;
-    
-    // Filtro de modelo de tienda (Regular/Drive-Thru)
-    if (filterModel !== 'Todos') {
-      const model = p.store_model || 'AMBOS';
-      if (model !== 'AMBOS' && model !== filterModel) return false;
-    }
-    
-    // Filtro de día
-    // 'Diario' = Todos → muestra TODAS las actividades sin importar frecuencia
-    if (filterDay === 'Diario') return true;
-    
-    // Día específico → muestra las de frecuencia 'Diario' + las de ese día (insensible a acentos)
-    const normalize = (str: string) => str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
-    const freqNorm = normalize(p.frequency || '');
-    if (freqNorm === 'DIARIO') return true;
-    return freqNorm.includes(normalize(filterDay));
-  });
-
-  const groupedProcedures = filteredProcedures.reduce((acc, proc) => {
-    if (!acc[proc.shift_type]) acc[proc.shift_type] = [];
-    acc[proc.shift_type].push(proc);
-    return acc;
-  }, {} as Record<string, Procedure[]>);
-
-  // ═══════════════════════════════════════
-  // Formateo de tiempo
-  // ═══════════════════════════════════════
-  const formatSingleTime = (hours: number, mins: number) => {
-    const ampm = (hours % 24) >= 12 ? 'PM' : 'AM';
-    let displayHour = hours % 12;
-    displayHour = displayHour ? displayHour : 12; 
-    const displayMin = mins.toString().padStart(2, '0');
-    return `${displayHour}:${displayMin} ${ampm}`;
-  };
-
-  const getTimeData = (timeStr: string, durationMin?: number) => {
-    if (!timeStr) return { start: '', end: '' };
-    const [h, m] = timeStr.split(':').map(Number);
-    const start = formatSingleTime(h, m);
-    if (!durationMin) return { start, end: '' };
-    let endM = m + durationMin;
-    let endH = h + Math.floor(endM / 60);
-    endM = endM % 60;
-    return { start, end: formatSingleTime(endH, endM) };
-  };
-
-  const getShortTime = (timeStr: string) => {
-    if (!timeStr) return '';
-    const parts = timeStr.split(':');
-    return `${parts[0]}:${parts[1]}`;
-  };
+        setProcedures((prev) => prev.filter((p) => p.id !== id));
+        setDeletingId(null);
+        setExpandedId((curr) => (curr === id ? null : curr));
+        showToast({ kind: 'success', message: t('procedures.toast.deleted') }, 4000);
+      } catch (err: any) {
+        console.error('Error:', err);
+        showToast(
+          { kind: 'error', message: `${t('procedures.errors.delete_error')}${err.message}` },
+          6000
+        );
+      } finally {
+        setSaving(false);
+      }
+    },
+    [isAdminForDelete, showToast, t, user?.role]
+  );
 
   // ═══════════════════════════════════════
   // RENDER
   // ═══════════════════════════════════════
   if (loading) {
-    return <SurpriseLoader size="md" />;
+    return <SurpriseLoader size="md" message={t('procedures.loading')} />;
   }
 
   return (
-    <div className="w-full max-w-6xl mx-auto px-3 sm:p-6 pb-24">
-      
-      {/* ══════ Header Section ══════ */}
-      <div className="mb-6 sm:mb-8 p-4 sm:p-6 rounded-2xl sm:rounded-3xl bg-white/40 dark:bg-slate-900/40 backdrop-blur-xl border border-white/20 dark:border-slate-800/50 shadow-xl overflow-hidden relative">
-        <div className="absolute top-0 right-0 w-64 h-64 bg-orange-500/20 rounded-full blur-3xl -translate-y-1/2 translate-x-1/3"></div>
-        <div className="absolute bottom-0 left-0 w-64 h-64 bg-blue-500/20 rounded-full blur-3xl translate-y-1/2 -translate-x-1/3"></div>
-        
-        <div className="relative z-10">
-          <div className="mb-2 flex items-center gap-2 sm:gap-3">
-            <h1 className="text-xl sm:text-3xl font-extrabold bg-gradient-to-r from-orange-600 to-red-600 dark:from-orange-400 dark:to-red-400 bg-clip-text text-transparent">
-              {t('procedures.title')}
-            </h1>
+    <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6 pb-28">
+      {/* ══════ Clean Native SM TEG Header & Filters ══════ */}
+      <div className="mb-6 p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 mb-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="bg-red-50 dark:bg-red-950/40 text-[#DA291C] border border-red-200 dark:border-red-900/50 rounded-xl p-2.5 flex-shrink-0">
+              <ClipboardList className="w-5 h-5 sm:w-6 sm:h-6" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-xl md:text-2xl font-bold text-slate-900 dark:text-white leading-tight">
+                {t('procedures.title')}
+              </h1>
+              <p className="text-slate-500 dark:text-slate-400 mt-1 text-xs sm:text-sm max-w-2xl leading-relaxed">
+                {t('procedures.subtitle')}
+              </p>
+            </div>
+          </div>
+
+          {/* Primary & Secondary Actions */}
+          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap flex-shrink-0">
             <a
               href="/reunion"
               target="_blank"
               title={t('procedures.info_tooltip')}
-              className="flex items-center justify-center w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 hover:bg-blue-200 dark:hover:bg-blue-800/40 transition-all hover:scale-110 border border-blue-200 dark:border-blue-700/50"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
             >
               <Info className="w-4 h-4" />
             </a>
 
             <button
+              type="button"
               onClick={() => setIsPrintModalOpen(true)}
               title={t('procedures.print_tooltip') || 'Imprimir PDF (Filtros Activos)'}
-              className="flex items-center justify-center w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-all hover:scale-110 border border-slate-200 dark:border-slate-700/50"
+              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold transition-colors"
             >
               <Printer className="w-4 h-4" />
+              <span className="hidden md:inline">{t('procedures.print_modal.print')}</span>
             </button>
+
+            {canEditCatalog && (
+              <button
+                type="button"
+                onClick={() => openCreateForm()}
+                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 h-9 rounded-xl bg-[#DA291C] hover:bg-[#b82116] text-white text-xs sm:text-sm font-bold shadow-xs transition-all active:scale-[0.98] whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                {t('procedures.form.new_activity')}
+              </button>
+            )}
           </div>
-          <p className="text-slate-600 dark:text-slate-400 mb-4 sm:mb-6 max-w-2xl text-xs sm:text-base leading-relaxed">
-            {t('procedures.subtitle')}
-          </p>
+        </div>
 
-          <div className="flex flex-col gap-3">
-            {/* Fila 1: Filtro de Turno */}
-            <div className="flex items-center gap-1.5 sm:gap-2 bg-white/60 dark:bg-slate-800/60 rounded-2xl p-1 sm:p-1.5 shadow-inner border border-slate-200/50 dark:border-slate-700/50 overflow-x-auto scrollbar-hide">
-              <Filter className="w-4 h-4 text-slate-500 ml-1.5 sm:ml-2 flex-shrink-0" />
-              {[
-                { value: 'Todos', label: t('procedures.filters.all') },
-                { value: 'Apertura', label: t('procedures.filters.opening') },
-                { value: 'Regular', label: t('procedures.filters.regular') },
-                { value: 'Cierre', label: t('procedures.filters.closing') },
-              ].map(shift => (
-                <button
-                  key={shift.value}
-                  onClick={() => setFilterShift(shift.value)}
-                  className={`px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-300 whitespace-nowrap ${
-                    filterShift === shift.value 
-                      ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white shadow-md' 
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/50'
-                  }`}
-                >
-                  {shift.label}
-                </button>
-              ))}
-            </div>
+        {/* Search + Filter Bars */}
+        <div className="flex flex-col gap-3">
+          {/* Search Input */}
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t('procedures.search_placeholder')}
+              className="w-full pl-10 pr-10 py-2.5 rounded-xl text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                title={t('procedures.clear_search')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
 
-            {/* Fila 2: Filtro de Día */}
-            <div className="flex items-center gap-1 sm:gap-2 bg-white/60 dark:bg-slate-800/60 rounded-2xl p-1 sm:p-1.5 shadow-inner border border-slate-200/50 dark:border-slate-700/50 overflow-x-auto scrollbar-hide">
-              <Calendar className="w-4 h-4 text-slate-500 ml-1.5 sm:ml-2 flex-shrink-0" />
-              {[
-                { value: 'Diario', label: t('procedures.days.all'), short: t('procedures.days.all') },
-                { value: 'Lunes', label: t('procedures.days.monday'), short: t('procedures.days.monday_short') },
-                { value: 'Martes', label: t('procedures.days.tuesday'), short: t('procedures.days.tuesday_short') },
-                { value: 'Miercoles', label: t('procedures.days.wednesday'), short: t('procedures.days.wednesday_short') },
-                { value: 'Jueves', label: t('procedures.days.thursday'), short: t('procedures.days.thursday_short') },
-                { value: 'Viernes', label: t('procedures.days.friday'), short: t('procedures.days.friday_short') },
-                { value: 'Sabado', label: t('procedures.days.saturday'), short: t('procedures.days.saturday_short') },
-                { value: 'Domingo', label: t('procedures.days.sunday'), short: t('procedures.days.sunday_short') },
-              ].map(day => (
-                <button
-                  key={day.value}
-                  onClick={() => setFilterDay(day.value)}
-                  title={day.label}
-                  className={`px-2 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-300 whitespace-nowrap ${
-                    filterDay === day.value
-                      ? 'bg-gradient-to-r from-blue-500 to-cyan-500 text-white shadow-md'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/50'
-                  }`}
-                >
-                  <span className="hidden sm:inline">{day.label}</span>
-                  <span className="sm:hidden">{day.short}</span>
-                </button>
-              ))}
-            </div>
+          {/* Fila 1: Filtro de Categoría */}
+          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950/60 rounded-xl p-1 border border-slate-200 dark:border-slate-800 overflow-x-auto scrollbar-hide">
+            <Filter className="w-4 h-4 text-slate-400 ml-2 flex-shrink-0" />
+            {[
+              { value: 'Todos', label: t('procedures.filters.all') },
+              { value: 'Apertura', label: t('procedures.filters.opening') },
+              { value: 'Regular', label: t('procedures.filters.regular') },
+              { value: 'Cierre', label: t('procedures.filters.closing') },
+            ].map((shift) => (
+              <button
+                key={shift.value}
+                type="button"
+                onClick={() => setFilterShift(shift.value)}
+                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
+                  filterShift === shift.value
+                    ? 'bg-[#DA291C] text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                }`}
+              >
+                {shift.label}
+              </button>
+            ))}
+          </div>
 
-            {/* Fila 3: Filtro de Modelo de Tienda */}
-            <div className="flex items-center gap-1.5 sm:gap-2 bg-white/60 dark:bg-slate-800/60 rounded-2xl p-1 sm:p-1.5 shadow-inner border border-slate-200/50 dark:border-slate-700/50 overflow-x-auto scrollbar-hide">
-              <Building2 className="w-4 h-4 text-slate-500 ml-1.5 sm:ml-2 flex-shrink-0" />
+          {/* Fila 2: Filtro de Día */}
+          <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-950/60 rounded-xl p-1 border border-slate-200 dark:border-slate-800 overflow-x-auto scrollbar-hide">
+            <Calendar className="w-4 h-4 text-slate-400 ml-2 flex-shrink-0" />
+            {[
+              { value: 'Diario', label: t('procedures.days.all'), short: t('procedures.days.all') },
+              { value: 'Lunes', label: t('procedures.days.monday'), short: t('procedures.days.monday_short') },
+              { value: 'Martes', label: t('procedures.days.tuesday'), short: t('procedures.days.tuesday_short') },
+              { value: 'Miercoles', label: t('procedures.days.wednesday'), short: t('procedures.days.wednesday_short') },
+              { value: 'Jueves', label: t('procedures.days.thursday'), short: t('procedures.days.thursday_short') },
+              { value: 'Viernes', label: t('procedures.days.friday'), short: t('procedures.days.friday_short') },
+              { value: 'Sabado', label: t('procedures.days.saturday'), short: t('procedures.days.saturday_short') },
+              { value: 'Domingo', label: t('procedures.days.sunday'), short: t('procedures.days.sunday_short') },
+            ].map((day) => (
+              <button
+                key={day.value}
+                type="button"
+                onClick={() => setFilterDay(day.value)}
+                title={day.label}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
+                  filterDay === day.value
+                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                }`}
+              >
+                <span className="hidden sm:inline">{day.label}</span>
+                <span className="sm:hidden">{day.short}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Fila 3: Modelo de Tienda + Contador / Tip de Reordenamiento */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950/60 rounded-xl p-1 border border-slate-200 dark:border-slate-800 overflow-x-auto scrollbar-hide">
+              <Building2 className="w-4 h-4 text-slate-400 ml-2 flex-shrink-0" />
               {[
                 { value: 'Todos', label: t('procedures.store_model.all'), icon: null },
-                { value: 'REGULAR', label: t('procedures.store_model.regular'), icon: <Building2 className="w-3.5 h-3.5" /> },
-                { value: 'DRIVE_THRU', label: t('procedures.store_model.drive_thru'), icon: <Car className="w-3.5 h-3.5" /> },
-              ].map(model => (
+                {
+                  value: 'REGULAR',
+                  label: t('procedures.store_model.regular'),
+                  icon: <Building2 className="w-3.5 h-3.5" />,
+                },
+                {
+                  value: 'DRIVE_THRU',
+                  label: t('procedures.store_model.drive_thru'),
+                  icon: <Car className="w-3.5 h-3.5" />,
+                },
+              ].map((model) => (
                 <button
                   key={model.value}
+                  type="button"
                   onClick={() => setFilterModel(model.value)}
-                  className={`px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-300 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap ${
+                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                     filterModel === model.value
-                      ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-md'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/50'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
                   }`}
                 >
                   {model.icon}
@@ -612,89 +1017,141 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                 </button>
               ))}
             </div>
+
+            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 flex-wrap">
+              <span className="font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg">
+                {t('procedures.showing_count')
+                  .replace('{shown}', String(filteredProcedures.length))
+                  .replace('{total}', String(procedures.length))}
+              </span>
+              {savingOrder && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-semibold">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  {t('procedures.saving_order')}
+                </span>
+              )}
+            </div>
           </div>
+
+          {canEditCatalog && (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/40 text-xs text-amber-900 dark:text-amber-200">
+              <GripVertical className="w-4 h-4 text-[#DA291C] flex-shrink-0" />
+              <span>{t('procedures.reorder_hint')}</span>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* ══════ CREATE FORM (Modal-like card at top) ══════ */}
+      {/* ══════ CREATE FORM ══════ */}
       <AnimatePresence>
-        {isCreating && (
+        {isCreating && canEditCatalog && (
           <motion.div
-            initial={{ opacity: 0, y: -20 }}
+            initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            className="mb-6 sm:mb-8 p-4 sm:p-6 rounded-2xl bg-green-50 dark:bg-green-900/20 border-2 border-green-300 dark:border-green-700 shadow-lg"
+            exit={{ opacity: 0, y: -16 }}
+            className="mb-6 p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#DA291C]/40 border-l-4 border-l-[#DA291C] shadow-md"
           >
-            <h3 className="text-lg font-bold text-green-800 dark:text-green-300 mb-4 flex items-center gap-2">
-              <Plus className="w-5 h-5" />
-              {t('procedures.form.new_activity')}
-            </h3>
-            
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <span className="w-7 h-7 rounded-lg bg-red-50 dark:bg-red-950/40 text-[#DA291C] flex items-center justify-center">
+                  <Plus className="w-4 h-4" />
+                </span>
+                {t('procedures.form.new_activity')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCreating(false);
+                  setCreateForm(EMPTY_FORM);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-4">
               {/* Actividad */}
               <div className="sm:col-span-2 lg:col-span-3">
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">{t('procedures.form.activity_label')}</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t('procedures.form.activity_label')}
+                </label>
                 <input
                   type="text"
                   placeholder={t('procedures.form.activity_placeholder')}
-                  className="w-full border border-slate-300 dark:border-slate-600 rounded-xl p-2.5 text-sm dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-green-500 outline-none"
+                  className="w-full border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
                   value={createForm.activity || ''}
                   onChange={(e) => handleCreateChange('activity', e.target.value)}
                   autoFocus
                 />
               </div>
-              
+
               {/* Hora de inicio */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">{t('procedures.form.start_time')}</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t('procedures.form.start_time')}
+                </label>
                 <div className="flex gap-1.5 items-center">
-                  {/* Horas */}
                   <select
-                    className="w-16 border border-slate-300 dark:border-slate-600 rounded-xl p-2 text-sm dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-green-500 outline-none"
+                    className="w-16 border border-slate-300 dark:border-slate-700 rounded-xl p-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
                     value={parseTimeTo12Hour(createForm.start_time || '08:00:00').hour12}
                     onChange={(e) => {
-                      const { minute, ampm } = parseTimeTo12Hour(createForm.start_time || '08:00:00');
-                      const newTime = format12HourTo24Hour(Number(e.target.value), minute, ampm);
-                      handleCreateChange('start_time', newTime);
+                      const { minute, ampm } = parseTimeTo12Hour(
+                        createForm.start_time || '08:00:00'
+                      );
+                      handleCreateChange(
+                        'start_time',
+                        format12HourTo24Hour(Number(e.target.value), minute, ampm)
+                      );
                     }}
                   >
-                    {Array.from({ length: 12 }, (_, i) => i + 1).map(h => (
-                      <option key={h} value={h}>{h}</option>
+                    {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
                     ))}
                   </select>
                   <span className="text-slate-400 font-bold">:</span>
-                  {/* Minutos */}
                   <select
-                    className="w-16 border border-slate-300 dark:border-slate-600 rounded-xl p-2 text-sm dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-green-500 outline-none"
+                    className="w-16 border border-slate-300 dark:border-slate-700 rounded-xl p-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
                     value={parseTimeTo12Hour(createForm.start_time || '08:00:00').minute}
                     onChange={(e) => {
-                      const { hour12, ampm } = parseTimeTo12Hour(createForm.start_time || '08:00:00');
-                      const newTime = format12HourTo24Hour(hour12, Number(e.target.value), ampm);
-                      handleCreateChange('start_time', newTime);
+                      const { hour12, ampm } = parseTimeTo12Hour(
+                        createForm.start_time || '08:00:00'
+                      );
+                      handleCreateChange(
+                        'start_time',
+                        format12HourTo24Hour(hour12, Number(e.target.value), ampm)
+                      );
                     }}
                   >
-                    {Array.from({ length: 60 }, (_, i) => i).map(m => (
-                      <option key={m} value={m}>{String(m).padStart(2, '0')}</option>
+                    {Array.from({ length: 60 }, (_, i) => i).map((m) => (
+                      <option key={m} value={m}>
+                        {String(m).padStart(2, '0')}
+                      </option>
                     ))}
                   </select>
-                  {/* AM/PM */}
-                  <div className="flex bg-slate-100 dark:bg-slate-700/50 rounded-xl p-1 border border-slate-300/50 dark:border-slate-600/50">
-                    {(['AM', 'PM'] as const).map(ap => {
-                      const currentAmpm = parseTimeTo12Hour(createForm.start_time || '08:00:00').ampm;
-                      const active = currentAmpm === ap;
+                  <div className="flex bg-slate-100 dark:bg-slate-800 rounded-xl p-1 border border-slate-300 dark:border-slate-700">
+                    {(['AM', 'PM'] as const).map((ap) => {
+                      const active =
+                        parseTimeTo12Hour(createForm.start_time || '08:00:00').ampm === ap;
                       return (
                         <button
                           key={ap}
                           type="button"
                           onClick={() => {
-                            const { hour12, minute } = parseTimeTo12Hour(createForm.start_time || '08:00:00');
-                            const newTime = format12HourTo24Hour(hour12, minute, ap);
-                            handleCreateChange('start_time', newTime);
+                            const { hour12, minute } = parseTimeTo12Hour(
+                              createForm.start_time || '08:00:00'
+                            );
+                            handleCreateChange(
+                              'start_time',
+                              format12HourTo24Hour(hour12, minute, ap)
+                            );
                           }}
                           className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
                             active
-                              ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white shadow-sm'
-                              : 'text-slate-500 hover:bg-slate-200/50 dark:hover:bg-slate-600/30'
+                              ? 'bg-[#DA291C] text-white shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
                           }`}
                         >
                           {ap}
@@ -707,11 +1164,13 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
 
               {/* Duración */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">{t('procedures.form.duration')}</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t('procedures.form.duration')}
+                </label>
                 <input
                   type="number"
                   placeholder={t('procedures.form.duration_placeholder')}
-                  className="w-full border border-slate-300 dark:border-slate-600 rounded-xl p-2.5 text-sm dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-green-500 outline-none"
+                  className="w-full border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
                   value={createForm.duration_minutes || ''}
                   onChange={(e) => handleCreateChange('duration_minutes', e.target.value)}
                 />
@@ -719,9 +1178,11 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
 
               {/* Categoría */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">{t('procedures.form.category')}</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t('procedures.form.category')}
+                </label>
                 <select
-                  className="w-full border border-slate-300 dark:border-slate-600 rounded-xl p-2.5 text-sm dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-green-500 outline-none"
+                  className="w-full border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
                   value={createForm.shift_type || 'Apertura'}
                   onChange={(e) => handleCreateChange('shift_type', e.target.value)}
                 >
@@ -733,9 +1194,11 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
 
               {/* Frecuencia */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">{t('procedures.form.frequency')}</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t('procedures.form.frequency')}
+                </label>
                 <select
-                  className="w-full border border-slate-300 dark:border-slate-600 rounded-xl p-2.5 text-sm dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-green-500 outline-none"
+                  className="w-full border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
                   value={createForm.frequency || 'Diario'}
                   onChange={(e) => handleCreateChange('frequency', e.target.value)}
                 >
@@ -747,27 +1210,35 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                   <option value="Viernes">{t('procedures.frequency_options.friday')}</option>
                   <option value="Sábado">{t('procedures.frequency_options.saturday')}</option>
                   <option value="Domingo">{t('procedures.frequency_options.sunday')}</option>
-                  <option value="Jueves y Domingo">{t('procedures.frequency_options.thu_and_sun')}</option>
+                  <option value="Jueves y Domingo">
+                    {t('procedures.frequency_options.thu_and_sun')}
+                  </option>
                 </select>
               </div>
 
-              {/* Responsable */}
+              {/* Turno AM / PM / Ambos */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">{t('procedures.form.responsible')}</label>
-                <input
-                  type="text"
-                  placeholder={t('procedures.form.responsible_placeholder')}
-                  className="w-full border border-slate-300 dark:border-slate-600 rounded-xl p-2.5 text-sm dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-green-500 outline-none"
-                  value={createForm.role || ''}
-                  onChange={(e) => handleCreateChange('role', e.target.value)}
-                />
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t('procedures.shift.label')}
+                </label>
+                <select
+                  className="w-full border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
+                  value={createForm.shift || 'AMBOS'}
+                  onChange={(e) => handleCreateChange('shift', e.target.value)}
+                >
+                  <option value="AMBOS">{t('procedures.shift.both')}</option>
+                  <option value="AM">{t('procedures.shift.am')}</option>
+                  <option value="PM">{t('procedures.shift.pm')}</option>
+                </select>
               </div>
 
               {/* Modelo de Tienda */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">{t('procedures.store_model.label')}</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t('procedures.store_model.label')}
+                </label>
                 <select
-                  className="w-full border border-slate-300 dark:border-slate-600 rounded-xl p-2.5 text-sm dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-green-500 outline-none"
+                  className="w-full border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
                   value={createForm.store_model || 'AMBOS'}
                   onChange={(e) => handleCreateChange('store_model', e.target.value)}
                 >
@@ -777,31 +1248,53 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                 </select>
               </div>
 
+              {/* Responsable */}
+              <div className="sm:col-span-2 lg:col-span-3">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t('procedures.form.responsible')}
+                </label>
+                <input
+                  type="text"
+                  placeholder={t('procedures.form.responsible_placeholder')}
+                  className="w-full border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
+                  value={createForm.role || ''}
+                  onChange={(e) => handleCreateChange('role', e.target.value)}
+                />
+              </div>
+
               {/* Descripción */}
               <div className="sm:col-span-2 lg:col-span-3">
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">{t('procedures.form.description')}</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t('procedures.form.description')}
+                </label>
                 <textarea
                   placeholder={t('procedures.form.description_placeholder')}
-                  className="w-full border border-slate-300 dark:border-slate-600 rounded-xl p-2.5 text-sm dark:bg-slate-800 text-slate-800 dark:text-slate-100 min-h-[60px] focus:ring-2 focus:ring-green-500 outline-none"
+                  className="w-full border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-[72px] focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
                   value={createForm.description || ''}
                   onChange={(e) => handleCreateChange('description', e.target.value)}
                 />
               </div>
             </div>
 
-            <div className="flex justify-end gap-3">
+            <div className="flex justify-end gap-2.5">
               <button
-                onClick={() => { setIsCreating(false); setCreateForm(EMPTY_FORM); }}
+                type="button"
+                onClick={() => {
+                  setIsCreating(false);
+                  setCreateForm(EMPTY_FORM);
+                }}
                 disabled={saving}
-                className="px-5 py-2.5 text-sm font-semibold text-slate-600 dark:text-slate-300 bg-slate-200 dark:bg-slate-700 rounded-xl hover:bg-slate-300 dark:hover:bg-slate-600 transition-colors"
+                className="px-4 py-2 text-sm font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
               >
                 {t('procedures.form.cancel')}
               </button>
               <button
+                type="button"
                 onClick={handleCreate}
                 disabled={saving || !createForm.activity?.trim()}
-                className="px-5 py-2.5 text-sm font-semibold text-white bg-gradient-to-r from-green-500 to-emerald-600 rounded-xl shadow-md hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                className="inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white bg-[#DA291C] hover:bg-[#b82116] rounded-xl shadow-xs transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
+                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                 {saving ? t('procedures.form.saving') : t('procedures.form.create')}
               </button>
             </div>
@@ -810,489 +1303,172 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       </AnimatePresence>
 
       {/* ══════ Timeline Section ══════ */}
-      <div className="space-y-12">
+      <div className="space-y-10">
         {Object.keys(groupedProcedures).length === 0 ? (
-          <div className="text-center py-20 text-slate-500">
+          <div className="text-center py-16 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
             {t('procedures.empty')}
           </div>
         ) : (
           (() => {
-            // Compute global numbering offset per shift
-            const shiftOrder = ['Apertura', 'Regular', 'Cierre'];
-            const offsets: Record<string, number> = {};
-            let runningTotal = 0;
-            for (const sk of shiftOrder) {
-              offsets[sk] = runningTotal;
-              runningTotal += (groupedProcedures[sk]?.length || 0);
-            }
-            return shiftOrder.map(shiftKey => {
-            const shiftProcedures = groupedProcedures[shiftKey];
-            const globalOffset = offsets[shiftKey] || 0;
-            if (!shiftProcedures || shiftProcedures.length === 0) return null;
+            return CATALOG_SHIFT_ORDER.map((shiftKey) => {
+              const rawShiftProcedures = groupedProcedures[shiftKey];
+              if (!rawShiftProcedures || rawShiftProcedures.length === 0) return null;
 
-            return (
-              <motion.div 
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                key={shiftKey} 
-                className="relative"
-              >
-                {/* Shift Header */}
-                <div className="sticky top-0 z-20 pt-3 sm:pt-4 pb-3 sm:pb-4 bg-slate-50/90 dark:bg-[#0B1120]/90 backdrop-blur-xl mb-4 sm:mb-6">
-                  <div className="flex items-center gap-2 sm:gap-3">
-                    <div className={`w-8 h-8 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-gradient-to-br ${shiftColors[shiftKey]} flex items-center justify-center text-lg sm:text-xl shadow-lg`}>
-                      {shiftIcons[shiftKey]}
-                    </div>
-                    <h2 className="text-lg sm:text-2xl font-bold text-slate-800 dark:text-slate-100">{shiftLabels[shiftKey] || shiftKey}</h2>
-                    <span className="text-sm text-slate-400 font-medium">({shiftProcedures.length})</span>
-                    <div className="h-px flex-1 bg-gradient-to-r from-slate-200 dark:from-slate-700 to-transparent ml-4"></div>
-                  </div>
-                </div>
+              // Durante arrastre activo en esta categoría, proyectar el orden visual en vivo (60fps, cero snap-back)
+              let displayedShiftProcedures = rawShiftProcedures;
+              if (dragPreview && dragPreview.shiftKey === shiftKey) {
+                const byId = new Map(rawShiftProcedures.map((p) => [p.id, p]));
+                const ordered = dragPreview.ids
+                  .map((id) => byId.get(id))
+                  .filter((p): p is CatalogProcedure => Boolean(p));
+                const seen = new Set(ordered.map((p) => p.id));
+                for (const p of rawShiftProcedures) {
+                  if (!seen.has(p.id)) ordered.push(p);
+                }
+                displayedShiftProcedures = ordered;
+              }
 
-                <Reorder.Group 
-                  axis="y" 
-                  values={shiftProcedures} 
-                  onReorder={(newOrder) => !readOnly && handleReorder(shiftKey, newOrder)}
-                  className="relative pl-3 sm:pl-12 border-l-2 border-slate-200/60 dark:border-slate-700/60 space-y-4 sm:space-y-6 list-none"
-                >
-                  {shiftProcedures.map((proc, idx) => {
-                    const isEditing = editingId === proc.id;
-                    const isDeleting = deletingId === proc.id;
-                    const timeData = getTimeData(proc.start_time, proc.duration_minutes);
-                    const isSpecialDay = proc.frequency && proc.frequency !== 'Diario';
-
-                    return (
-                      <Reorder.Item
-                        value={proc}
-                        initial={{ opacity: 0, x: -20 }}
-                        animate={{ opacity: 1, x: 0 }}
-                        transition={{ delay: idx * 0.02 }}
-                        key={proc.id}
-                        className="relative"
-                      >
-                        <div className={`absolute -left-[17px] sm:-left-[53px] w-3 h-3 sm:w-4 sm:h-4 rounded-full border-3 sm:border-4 border-white dark:border-[#0B1120] bg-gradient-to-br ${isSpecialDay ? 'from-purple-500 to-fuchsia-500 ring-2 ring-purple-300/50 dark:ring-purple-500/30' : shiftColors[proc.shift_type]} shadow-sm z-10 top-5 sm:top-6`} />
-                        
-                        <div 
-                          className={`rounded-2xl border transition-all duration-300 overflow-hidden ${!isEditing ? 'cursor-pointer' : ''} ${
-                            isSpecialDay && !isEditing && !isDeleting && expandedId !== proc.id
-                              ? 'bg-gradient-to-r from-purple-50 via-white to-white dark:from-purple-900/20 dark:via-slate-800/80 dark:to-slate-800/80 border-l-4 border-l-purple-500 border-t-purple-200/50 border-r-purple-200/50 border-b-purple-200/50 dark:border-t-purple-700/30 dark:border-r-purple-700/30 dark:border-b-purple-700/30 shadow-sm hover:shadow-lg hover:shadow-purple-100/50 dark:hover:shadow-purple-900/20'
-                              : expandedId === proc.id || isEditing
-                                ? 'bg-white dark:bg-slate-800/80 border-orange-500/50 shadow-[0_8px_30px_rgb(249,115,22,0.12)] dark:shadow-[0_8px_30px_rgb(249,115,22,0.05)]' 
-                                : isDeleting
-                                  ? 'bg-white dark:bg-slate-800/80 border-red-400 shadow-[0_8px_30px_rgb(239,68,68,0.15)]'
-                                  : 'bg-white dark:bg-slate-800/80 border-slate-100 dark:border-slate-700/50 shadow-sm hover:shadow-md hover:border-slate-200 dark:hover:border-slate-600'
-                          }`}
-                          onClick={() => {
-                            if (!isEditing && !isDeleting) {
-                              setExpandedId(expandedId === proc.id ? null : proc.id);
-                            }
-                          }}
+              return (
+                <section key={shiftKey} className="relative">
+                  {/* Sticky Shift Header */}
+                  <div className="sticky top-0 z-20 pt-2.5 pb-3 bg-slate-50/95 dark:bg-[#0B1120]/95 backdrop-blur-md mb-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`w-9 h-9 rounded-xl bg-gradient-to-br ${shiftColors[shiftKey]} flex items-center justify-center text-base sm:text-lg shadow-xs flex-shrink-0`}
                         >
-                          {/* Delete confirmation bar */}
-                          <AnimatePresence>
-                            {isDeleting && (
-                              <motion.div
-                                initial={{ height: 0, opacity: 0 }}
-                                animate={{ height: 'auto', opacity: 1 }}
-                                exit={{ height: 0, opacity: 0 }}
-                                className="bg-red-50 dark:bg-red-900/30 border-b border-red-200 dark:border-red-800 px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 sm:gap-4"
-                              >
-                                <span className="text-sm font-medium text-red-700 dark:text-red-300">
-                                  {t('procedures.delete_confirm')}
-                                </span>
-                                <div className="flex gap-2">
-                                  <button
-                                    onClick={(e) => handleDelete(proc.id, e)}
-                                    disabled={saving}
-                                    className="px-3 py-1.5 text-xs font-bold text-white bg-red-500 rounded-lg hover:bg-red-600 transition-colors"
-                                  >
-                                    {saving ? '...' : t('procedures.delete_yes')}
-                                  </button>
-                                  <button
-                                    onClick={(e) => { e.stopPropagation(); setDeletingId(null); }}
-                                    className="px-3 py-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-200 dark:bg-slate-700 rounded-lg hover:bg-slate-300 transition-colors"
-                                  >
-                                    {t('procedures.delete_no')}
-                                  </button>
-                                </div>
-                              </motion.div>
-                            )}
-                          </AnimatePresence>
-
-                          <div className="p-3 sm:p-5 flex flex-col sm:flex-row gap-3 sm:gap-4">
-                            {/* Time Column */}
-                            <div className="flex-shrink-0 sm:w-32 flex flex-row sm:flex-col items-center sm:items-start gap-2 sm:gap-0.5">
-                              {isEditing ? (
-                                <>
-                                  <div className="flex flex-col gap-1 w-full">
-                                    <div className="flex gap-1 items-center justify-start">
-                                      {/* Horas */}
-                                      <select
-                                        className="w-11 border border-slate-300 dark:border-slate-600 rounded p-1 text-xs dark:bg-slate-700 text-slate-800 dark:text-slate-100 outline-none"
-                                        value={parseTimeTo12Hour(editForm.start_time || '08:00:00').hour12}
-                                        onChange={(e) => {
-                                          const { minute, ampm } = parseTimeTo12Hour(editForm.start_time || '08:00:00');
-                                          const newTime = format12HourTo24Hour(Number(e.target.value), minute, ampm);
-                                          handleChange('start_time', newTime);
-                                        }}
-                                      >
-                                        {Array.from({ length: 12 }, (_, i) => i + 1).map(h => (
-                                          <option key={h} value={h}>{h}</option>
-                                        ))}
-                                      </select>
-                                      <span className="text-slate-400 font-bold">:</span>
-                                      {/* Minutos */}
-                                      <select
-                                        className="w-11 border border-slate-300 dark:border-slate-600 rounded p-1 text-xs dark:bg-slate-700 text-slate-800 dark:text-slate-100 outline-none"
-                                        value={parseTimeTo12Hour(editForm.start_time || '08:00:00').minute}
-                                        onChange={(e) => {
-                                          const { hour12, ampm } = parseTimeTo12Hour(editForm.start_time || '08:00:00');
-                                          const newTime = format12HourTo24Hour(hour12, Number(e.target.value), ampm);
-                                          handleChange('start_time', newTime);
-                                        }}
-                                      >
-                                        {Array.from({ length: 60 }, (_, i) => i).map(m => (
-                                          <option key={m} value={m}>{String(m).padStart(2, '0')}</option>
-                                        ))}
-                                      </select>
-                                    </div>
-                                    
-                                    {/* AM/PM Selector */}
-                                    <div className="flex bg-slate-100 dark:bg-slate-700/50 rounded p-0.5 border border-slate-300/50 dark:border-slate-600/50 w-[78px]">
-                                      {(['AM', 'PM'] as const).map(ap => {
-                                        const currentAmpm = parseTimeTo12Hour(editForm.start_time || '08:00:00').ampm;
-                                        const active = currentAmpm === ap;
-                                        return (
-                                          <button
-                                            key={ap}
-                                            type="button"
-                                            onClick={() => {
-                                              const { hour12, minute } = parseTimeTo12Hour(editForm.start_time || '08:00:00');
-                                              const newTime = format12HourTo24Hour(hour12, minute, ap);
-                                              handleChange('start_time', newTime);
-                                            }}
-                                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition-all w-1/2 text-center ${
-                                              active
-                                                ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white shadow-sm'
-                                                : 'text-slate-500 hover:bg-slate-200/50 dark:hover:bg-slate-600/30'
-                                            }`}
-                                          >
-                                            {ap}
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center mt-1 gap-1">
-                                    <input 
-                                      type="number" 
-                                      placeholder="Min"
-                                      className="w-16 text-xs border border-slate-300 dark:border-slate-600 rounded p-1 dark:bg-slate-700 text-slate-800 dark:text-slate-100"
-                                      value={editForm.duration_minutes || ''}
-                                      onChange={(e) => handleChange('duration_minutes', e.target.value)}
-                                    />
-                                    <span className="text-xs text-slate-400">min</span>
-                                  </div>
-                                </>
-                              ) : (
-                                <>
-                                  <div className="flex items-center gap-1.5 text-orange-600 dark:text-orange-400 font-bold text-base">
-                                    <Clock className="w-4 h-4 flex-shrink-0" />
-                                    {timeData.start}
-                                  </div>
-                                  {timeData.end && (
-                                    <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
-                                      <ChevronRight className="w-3 h-3" />
-                                      {timeData.end}
-                                    </div>
-                                  )}
-                                  {proc.duration_minutes && (
-                                    <div className="text-[10px] font-medium text-slate-400 bg-slate-100 dark:bg-slate-700/50 px-2 py-0.5 rounded-full whitespace-nowrap mt-1">
-                                      {proc.duration_minutes} min
-                                    </div>
-                                  )}
-                                </>
-                              )}
-                            </div>
-                            
-                            {/* Content Column */}
-                            <div className="flex-1 min-w-0">
-                              <div className="flex justify-between items-start gap-2">
-                                {isEditing ? (
-                                  <input 
-                                    type="text"
-                                    className="w-full font-bold text-base border border-slate-300 dark:border-slate-600 rounded p-1.5 dark:bg-slate-700 text-slate-800 dark:text-slate-100"
-                                    value={editForm.activity || ''}
-                                    onChange={(e) => handleChange('activity', e.target.value)}
-                                    autoFocus
-                                  />
-                                ) : (
-                                  <h3 className="text-sm sm:text-lg font-bold text-slate-800 dark:text-slate-100 leading-tight">
-                                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-100 dark:bg-slate-700 text-xs font-bold text-slate-500 dark:text-slate-400 mr-2 flex-shrink-0">{globalOffset + idx + 1}</span>
-                                    {proc.activity}
-                                    {(() => {
-                                      const sr = evaluateProcedureSafetyReview(proc);
-                                      if (!sr.requiresSafetyReview && !sr.needsReview) return null;
-                                      return (
-                                        <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 align-middle">
-                                          {sr.requiresSafetyReview ? t('actividades.checklist.safety_review_badge') : t('actividades.checklist.pending_review_badge')}
-                                        </span>
-                                      );
-                                    })()}
-                                    {proc.description && expandedId !== proc.id && (
-                                      <span className="block text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-1 pl-8 font-normal">
-                                        {sanitizeUnsafeProcedureDescription(proc.description)}
-                                      </span>
-                                    )}
-                                  </h3>
-                                )}
-                                
-                                <div className="flex items-center gap-1 flex-shrink-0">
-                                  {!isEditing && !readOnly && (
-                                    <div className="cursor-grab active:cursor-grabbing text-slate-300 hover:text-slate-500 mr-2" title={t('procedures.actions.drag_reorder')}>
-                                      <GripVertical className="w-5 h-5" />
-                                    </div>
-                                  )}
-                                  {isAdmin && !isEditing && (
-                                    <button 
-                                      onClick={(e) => handleEditClick(proc, e)}
-                                      className="text-slate-400 hover:text-blue-500 transition-colors p-1"
-                                      title={t('procedures.actions.edit')}
-                                    >
-                                      <Edit2 className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                  {isAdminForDelete && !isEditing && (
-                                    <button 
-                                      onClick={(e) => { e.stopPropagation(); setDeletingId(isDeleting ? null : proc.id); }}
-                                      className="text-slate-400 hover:text-red-500 transition-colors p-1"
-                                      title={t('procedures.actions.delete')}
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                  {isEditing && (
-                                    <div className="flex gap-1">
-                                      <button 
-                                        onClick={handleSaveEdit}
-                                        disabled={saving}
-                                        className="text-green-500 hover:bg-green-50 dark:hover:bg-green-900/20 p-1.5 rounded transition-colors"
-                                        title={t('procedures.form.save')}
-                                      >
-                                        <Save className="w-4 h-4" />
-                                      </button>
-                                      <button 
-                                        onClick={handleCancelEdit}
-                                        disabled={saving}
-                                        className="text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 p-1.5 rounded transition-colors"
-                                        title={t('procedures.form.cancel')}
-                                      >
-                                        <X className="w-4 h-4" />
-                                      </button>
-                                    </div>
-                                  )}
-                                  {!isEditing && (
-                                    <ChevronDown className={`w-5 h-5 text-slate-400 transition-transform duration-300 flex-shrink-0 ${expandedId === proc.id ? 'rotate-180 text-orange-500' : ''}`} />
-                                  )}
-                                </div>
-                              </div>
-                              
-                              <div className="flex flex-wrap gap-2 sm:gap-3 mt-2 sm:mt-3 items-center">
-                                {isEditing && (
-                                  <select
-                                    className="text-xs border border-slate-300 dark:border-slate-600 rounded p-1 w-24 dark:bg-slate-700 text-slate-800 dark:text-slate-100"
-                                    value={editForm.shift_type || ''}
-                                    onChange={(e) => handleChange('shift_type', e.target.value)}
-                                  >
-                                    <option value="Apertura">{shiftLabels['Apertura']}</option>
-                                    <option value="Regular">{shiftLabels['Regular']}</option>
-                                    <option value="Cierre">{shiftLabels['Cierre']}</option>
-                                  </select>
-                                )}
-                                {isEditing ? (
-                                   <input 
-                                     type="text"
-                                     placeholder={t('procedures.edit_role_placeholder')}
-                                     className="text-xs border border-slate-300 dark:border-slate-600 rounded p-1 w-32 dark:bg-slate-700 text-slate-800 dark:text-slate-100"
-                                     value={editForm.role || ''}
-                                     onChange={(e) => handleChange('role', e.target.value)}
-                                   />
-                                 ) : (
-                                   (() => {
-                                     const hasPositionMappings = positionActivities.some((pa: any) => String(pa.activity_id) === String(proc.id));
-                                     return (
-                                       <>
-                                         {proc.role && !hasPositionMappings && (
-                                           <div className="flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/20 px-2.5 py-1 rounded-full border border-blue-100 dark:border-blue-800/30">
-                                             <Users className="w-3 h-3" />
-                                             {proc.role}
-                                           </div>
-                                         )}
-                                         {positionActivities.filter((pa: any) => String(pa.activity_id) === String(proc.id)).map((pa: any) => {
-                                           const keyMap: Record<string, string> = {
-                                             'MANAGER': t('roles_hub.manager'),
-                                             'ASSISTANT': t('roles_hub.assistant'),
-                                             'SHIFT_LEADER_MALE': t('roles_hub.shift_leader_male'),
-                                             'SHIFT_LEADER_FEMALE': t('roles_hub.shift_leader_female'),
-                                             'COOK_MALE': t('roles_hub.cook_male'),
-                                             'CASHIER': t('roles_hub.cashier')
-                                           };
-                                           const posName = keyMap[pa.position_key] || pa.position_key;
-                                           const shiftSuffix = pa.shift === 'AMBOS' ? '' : ` (${pa.shift})`;
-                                           const storeModelSuffix = pa.store_model === 'AMBOS' ? '' : ` [${pa.store_model === 'DRIVE_THRU' ? 'DT' : 'Reg'}]`;
-                                           return (
-                                             <div 
-                                               key={pa.id} 
-                                               className="flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/20 px-2.5 py-1 rounded-full border border-indigo-100 dark:border-indigo-800/30 shadow-sm"
-                                             >
-                                               <Building2 className="w-3 h-3 text-indigo-500" />
-                                               {posName}{shiftSuffix}{storeModelSuffix}
-                                             </div>
-                                           );
-                                         })}
-                                       </>
-                                     );
-                                   })()
-                                 )}
-
-                                {isEditing ? (
-                                  <input 
-                                    type="text"
-                                    placeholder={t('procedures.edit_frequency_placeholder')}
-                                    className="text-xs border border-slate-300 dark:border-slate-600 rounded p-1 w-32 dark:bg-slate-700 text-slate-800 dark:text-slate-100"
-                                    value={editForm.frequency || ''}
-                                    onChange={(e) => handleChange('frequency', e.target.value)}
-                                  />
-                                ) : (
-                                  proc.frequency !== 'Diario' && (
-                                    <div className="flex items-center gap-1 text-xs font-medium text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/20 px-2.5 py-1 rounded-full border border-purple-100 dark:border-purple-800/30">
-                                      <Calendar className="w-3 h-3" />
-                                      {proc.frequency}
-                                    </div>
-                                  )
-                                )}
-                                {isEditing ? (
-                                  <select
-                                    className="text-xs border border-slate-300 dark:border-slate-600 rounded p-1 w-28 dark:bg-slate-700 text-slate-800 dark:text-slate-100"
-                                    value={editForm.store_model || 'AMBOS'}
-                                    onChange={(e) => handleChange('store_model', e.target.value)}
-                                  >
-                                    <option value="AMBOS">{t('procedures.store_model.all')}</option>
-                                    <option value="REGULAR">{t('procedures.store_model.regular')}</option>
-                                    <option value="DRIVE_THRU">{t('procedures.store_model.drive_thru')}</option>
-                                  </select>
-                                ) : (
-                                  proc.store_model && proc.store_model !== 'AMBOS' && (
-                                    <div className="flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 px-2.5 py-1 rounded-full border border-emerald-100 dark:border-emerald-800/30">
-                                      {proc.store_model === 'DRIVE_THRU' ? <Car className="w-3 h-3" /> : <Building2 className="w-3 h-3" />}
-                                      {proc.store_model === 'DRIVE_THRU' ? 'Drive-Thru' : 'Regular'}
-                                    </div>
-                                  )
-                                )}
-                                {isEditing ? (
-                                  <select
-                                    className="text-xs border border-slate-300 dark:border-slate-600 rounded p-1 w-28 dark:bg-slate-700 text-slate-800 dark:text-slate-100"
-                                    value={editForm.shift || 'AMBOS'}
-                                    onChange={(e) => handleChange('shift', e.target.value)}
-                                  >
-                                    <option value="AMBOS">{t('procedures.shift.both')}</option>
-                                    <option value="AM">{t('procedures.shift.am')}</option>
-                                    <option value="PM">{t('procedures.shift.pm')}</option>
-                                  </select>
-                                ) : (
-                                  proc.shift && proc.shift !== 'AMBOS' ? (
-                                    <div className={`flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full border ${
-                                      proc.shift === 'AM'
-                                        ? 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border-amber-100 dark:border-amber-800/30'
-                                        : 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/20 border-indigo-100 dark:border-indigo-800/30'
-                                    }`}>
-                                      {proc.shift === 'AM' ? '🌅 AM' : '🌙 PM'}
-                                    </div>
-                                  ) : (
-                                    <div className="flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/20 px-2.5 py-1 rounded-full border border-slate-100 dark:border-slate-800/30">
-                                      🔄 {t('procedures.shift.both')}
-                                    </div>
-                                  )
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Audit Info */}
-                          {(proc.updated_by_name || proc.created_by_name) && !isEditing && (
-                            <div className="px-3 sm:px-5 pb-1.5 pt-0">
-                              <p className="text-[10px] text-slate-400 dark:text-slate-500 italic">
-                                {proc.updated_by_name && proc.updated_at && proc.updated_at !== proc.created_at
-                                  ? `✏️ ${t('procedures.audit.updated_by')} ${proc.updated_by_name} · ${new Date(proc.updated_at).toLocaleDateString()}`
-                                  : proc.created_by_name
-                                    ? `📝 ${t('procedures.audit.created_by')} ${proc.created_by_name} · ${proc.created_at ? new Date(proc.created_at).toLocaleDateString() : ''}`
-                                    : ''
-                                }
-                              </p>
-                            </div>
-                          )}
-
-                          {/* Expandable Details */}
-                          <AnimatePresence>
-                            {(expandedId === proc.id || isEditing) && (
-                              <motion.div
-                                initial={{ height: 0, opacity: 0 }}
-                                animate={{ height: 'auto', opacity: 1 }}
-                                exit={{ height: 0, opacity: 0 }}
-                                transition={{ duration: 0.2 }}
-                              >
-                                <div className="px-3 sm:px-5 pb-4 sm:pb-5 pt-0">
-                                  <div className="h-px w-full bg-slate-100 dark:bg-slate-700/50 mb-3 sm:mb-4"></div>
-                                  <div className="bg-orange-50/50 dark:bg-orange-900/10 rounded-xl p-3 sm:p-4 border border-orange-100/50 dark:border-orange-500/10">
-                                    <h4 className="text-xs font-bold uppercase tracking-wider text-orange-600/80 dark:text-orange-500/80 mb-2 flex items-center gap-1.5">
-                                      <PlayCircle className="w-3.5 h-3.5" />
-                                      {t('procedures.details_title')}
-                                    </h4>
-                                    
-                                    {isEditing ? (
-                                      <textarea 
-                                        className="w-full text-sm border border-slate-300 dark:border-slate-600 rounded p-2 dark:bg-slate-700 text-slate-800 dark:text-slate-100 min-h-[80px]"
-                                        placeholder={t('procedures.edit_description_placeholder')}
-                                        value={editForm.description || ''}
-                                        onChange={(e) => handleChange('description', e.target.value)}
-                                      />
-                                    ) : (
-                                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                                        {sanitizeUnsafeProcedureDescription(proc.description) || t('procedures.no_description')}
-                                      </p>
-                                    )}
-                                  </div>
-                                </div>
-                              </motion.div>
-                            )}
-                          </AnimatePresence>
+                          {shiftIcons[shiftKey]}
                         </div>
-                      </Reorder.Item>
-                    );
-                  })}
-                </Reorder.Group>
-              </motion.div>
-            );
-          })
+                        <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white truncate">
+                          {shiftLabels[shiftKey] || shiftKey}
+                        </h2>
+                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 rounded-full">
+                          {displayedShiftProcedures.length}
+                        </span>
+                      </div>
+
+                      <div className="h-px flex-1 bg-gradient-to-r from-slate-200 dark:from-slate-800 to-transparent mx-2 hidden sm:block" />
+
+                      {canEditCatalog && (
+                        <button
+                          type="button"
+                          onClick={() => openCreateForm(shiftKey)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#DA291C] hover:text-[#DA291C] transition-colors flex-shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{t('procedures.add_to_section')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <Reorder.Group
+                    axis="y"
+                    values={displayedShiftProcedures}
+                    onReorder={(newOrder) => handleDragPreview(shiftKey, newOrder)}
+                    className="relative pl-3 sm:pl-12 border-l-2 border-slate-200 dark:border-slate-800 space-y-3.5 sm:space-y-4 list-none"
+                  >
+                    {displayedShiftProcedures.map((proc, idx) => (
+                      <TimelineProcedureItem
+                        key={proc.id}
+                        proc={proc}
+                        shiftKey={shiftKey}
+                        visibleIndex={idx}
+                        visibleCount={displayedShiftProcedures.length}
+                        globalDisplayNumber={sectionPositionById.get(proc.id) ?? idx + 1}
+                        allProcedures={procedures}
+                        positionActivities={positionActivities}
+                        shiftLabels={shiftLabels}
+                        canEditCatalog={canEditCatalog}
+                        isAdminForDelete={isAdminForDelete}
+                        isExpanded={expandedId === proc.id}
+                        isEditing={editingId === proc.id}
+                        isDeleting={deletingId === proc.id}
+                        isMoveOpen={openMoveId === proc.id}
+                        isDragging={draggingId === proc.id}
+                        isRecentlyMoved={recentlyMovedId === proc.id}
+                        saving={saving}
+                        savingOrder={savingOrder}
+                        editForm={editForm}
+                        t={t}
+                        onToggleExpand={handleToggleExpand}
+                        onEditClick={handleEditClick}
+                        onSaveEdit={handleSaveEdit}
+                        onCancelEdit={handleCancelEdit}
+                        onEditFieldChange={handleEditFieldChange}
+                        onToggleDelete={handleToggleDelete}
+                        onConfirmDelete={handleDelete}
+                        onCancelDelete={handleCancelDelete}
+                        onNudge={handleNudge}
+                        onToggleMovePopover={setOpenMoveId}
+                        onCommitMovePlan={commitMovePlan}
+                        onDragStartItem={handleDragStartItem}
+                        onDragEndItem={handleDragEndItem}
+                      />
+                    ))}
+                  </Reorder.Group>
+                </section>
+              );
+            });
           })()
         )}
       </div>
 
-      {/* ══════ Floating Action Button ══════ */}
-      {isAdmin && !isCreating && (
-        <button
-          onClick={() => { 
-            setIsCreating(true); 
-            // Heredar el modelo de tienda del filtro activo
-            setCreateForm(prev => ({ ...EMPTY_FORM, store_model: filterModel !== 'Todos' ? filterModel : 'AMBOS' }));
-            window.scrollTo({ top: 0, behavior: 'smooth' }); 
-          }}
-          className="fixed bottom-36 sm:bottom-24 right-4 sm:right-6 z-50 flex items-center gap-2 px-4 sm:px-5 py-3 sm:py-3.5 bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-2xl text-xs sm:text-sm font-bold shadow-[0_8px_30px_rgb(34,197,94,0.35)] hover:shadow-[0_8px_40px_rgb(34,197,94,0.5)] transition-all hover:scale-105 active:scale-95"
-        >
-          <Plus className="w-5 h-5" />
-          {t('procedures.form.new_activity')}
-        </button>
-      )}
+      {/* ══════ Floating Non-Blocking Toast + 1-Click Undo ══════ */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            key={toast.id}
+            initial={{ opacity: 0, y: 24, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 16, scale: 0.96 }}
+            className={`fixed bottom-5 left-4 right-4 sm:right-auto sm:max-w-lg z-[90] rounded-2xl border px-4 py-3 shadow-xl backdrop-blur-md flex items-center justify-between gap-3 ${
+              toast.kind === 'error'
+                ? 'bg-red-50/95 dark:bg-red-950/95 border-red-300 dark:border-red-800 text-red-900 dark:text-red-100'
+                : 'bg-white/95 dark:bg-slate-900/95 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              {toast.kind === 'error' ? (
+                <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold leading-snug break-words">
+                  {toast.message}
+                </p>
+                {toast.subMessage && (
+                  <p className="text-[11px] sm:text-xs text-amber-700 dark:text-amber-300 font-medium mt-0.5">
+                    ⏰ {toast.subMessage}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              {toast.undoItems && toast.undoSnapshot && (
+                <button
+                  type="button"
+                  onClick={handleUndoMove}
+                  disabled={savingOrder}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#DA291C] hover:bg-[#b82116] text-white shadow-2xs transition-colors disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {t('procedures.actions.undo')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={dismissToast}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* ══════ Vista Previa de Impresión (Modal iframe) ══════ */}
       <AnimatePresence>
@@ -1307,23 +1483,27 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
               {/* Header del Modal */}
               <div className="flex justify-between items-center p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
                 <h2 className="text-sm sm:text-lg font-bold flex items-center gap-2 text-slate-800 dark:text-white">
-                  <Printer size={20} className="text-orange-500" />
+                  <Printer size={20} className="text-[#DA291C]" />
                   {t('procedures.print_modal.title')}
                 </h2>
                 <div className="flex gap-2">
                   <button
+                    type="button"
                     onClick={() => {
-                      const iframe = document.getElementById('procedures-print-frame') as HTMLIFrameElement;
+                      const iframe = document.getElementById(
+                        'procedures-print-frame'
+                      ) as HTMLIFrameElement;
                       if (iframe && iframe.contentWindow) {
                         iframe.contentWindow.focus();
                         iframe.contentWindow.print();
                       }
                     }}
-                    className="bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 text-white px-3 sm:px-4 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 shadow-md shadow-orange-500/20"
+                    className="bg-[#DA291C] hover:bg-[#b82116] text-white px-3 sm:px-4 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 shadow-xs"
                   >
                     <Printer size={15} /> {t('procedures.print_modal.print')}
                   </button>
                   <button
+                    type="button"
                     onClick={() => setIsPrintModalOpen(false)}
                     className="p-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-full transition-colors text-slate-500 dark:text-slate-400"
                   >
@@ -1346,7 +1526,9 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
         )}
       </AnimatePresence>
 
-      <style dangerouslySetInnerHTML={{ __html: `
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `
         @media print {
           body > * {
             display: none !important;
@@ -1382,7 +1564,9 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
             border: none !important;
           }
         }
-      `}} />
+      `,
+        }}
+      />
     </div>
   );
 }

@@ -12,7 +12,7 @@
  *   * `complete_checklist`: `admin`, `supervisor`, `manager`, `asistente`/`assistant`, `shift_leader` (restringido a su sucursal).
  *   * `edit_assignments`: `admin`, `supervisor`, `manager`, `asistente`/`assistant` (`shift_leader` NO puede editar asignaciones de estación).
  *   * `publish_schedule`: `admin`, `supervisor`, `manager`, `asistente`/`assistant` (`shift_leader` NO puede publicar horarios).
- *   * `manage_catalog`: `admin`, `supervisor` (y `DELETE` restringido a `admin`).
+ *   * `manage_catalog`: `admin`, `supervisor`, `manager`/`gerente`/`general_manager` (crear/editar/reordenar catálogo y mapear posiciones; `DELETE` restringido estrictamente a `admin`).
  * - **Alcance de Tienda (`authorizeStoreScope`)**:
  *   * `admin` y `supervisor` tienen alcance global multitienda.
  *   * `manager`, `asistente` y `shift_leader` están restringidos exclusivamente a su `store_id` asignada (resolviendo tanto ID numérico como `external_id` Toast GUID).
@@ -1140,7 +1140,7 @@ export const ACTION_ALLOWED_ROLES: Record<StoreScopeAction, readonly string[]> =
   ],
   edit_assignments: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager', 'asistente', 'assistant'],
   publish_schedule: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager', 'asistente', 'assistant', 'planificador'],
-  manage_catalog: ['admin', 'supervisor'],
+  manage_catalog: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager'],
 }
 
 export interface StoreScopeAuthResult {
@@ -1511,10 +1511,12 @@ export async function authorizeStoreScope(
     }
   }
 
-  const isStoreLeadership =
+  const isManagerLevel =
     role === 'manager' ||
     role === 'gerente' ||
-    role === 'general_manager' ||
+    role === 'general_manager'
+  const isStoreLeadership =
+    isManagerLevel ||
     role === 'asistente' ||
     role === 'assistant'
   const isPlanner = role === 'planificador'
@@ -1529,10 +1531,10 @@ export async function authorizeStoreScope(
       ? isStoreLeadership || isShiftLeader
       : effectiveAction === 'publish_schedule'
         ? isStoreLeadership || isPlanner
-        : options?.requireWrite || effectiveAction === 'edit_assignments'
-          ? isStoreLeadership
-          : effectiveAction === 'manage_catalog'
-            ? false
+        : effectiveAction === 'manage_catalog'
+          ? isManagerLevel
+          : options?.requireWrite || effectiveAction === 'edit_assignments'
+            ? isStoreLeadership
             : isStoreLeadership || isPlanner || isShiftLeader || (isEmployee && Boolean(options?.allowEmployeeRead))
 
   if (!canPerformAction) {

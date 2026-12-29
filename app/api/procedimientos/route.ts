@@ -16,7 +16,8 @@ import { parseTimeToMinutesStrict } from '@/lib/store-time-offset';
  * @description CRUD API para `operating_procedures` (catálogo corporativo de actividades).
  * @businessRules
  *   - GET requiere sesión autenticada válida (`A18`) y devuelve descripciones sanitizadas + banderas de revisión de seguridad (`requires_safety_review`, `needs_review`).
- *   - POST/PATCH requieren rol `admin` o `supervisor` (`action: 'manage_catalog'`; `manager` y `shift_leader` tienen acceso de solo lectura al catálogo global).
+ *   - POST/PATCH requieren rol `admin`, `supervisor` o `manager`/`gerente`/`general_manager` (`action: 'manage_catalog'`; `asistente` y `shift_leader` tienen acceso de solo lectura al catálogo global).
+ *   - PATCH `action: 'reorder_batch'` persiste atómicamente `overrides.order_index` y, opcionalmente, `start_time` (validado `HH:MM[:SS]`) y `shift_type` (`Apertura` | `Regular` | `Cierre`) en 1 sola petición HTTP (concurrencia `<= 3`, `ci_small` Law 2).
  *   - POST/PATCH rechazan cualquier instrucción que sugiera mezclar cloro con desengrasante, ácido, amoníaco o jabón (`hasUnsafeChemicalMixture`), y marcan los procedimientos nuevos o editados con `needs_manager_safety_review: true` hasta su validación.
  *   - DELETE requiere exclusivamente rol `admin` (`A19`).
  *   - Registra trazabilidad de auditoría (`created_by_*`, `updated_by_*`) desde el JWT verificado.
@@ -69,22 +70,25 @@ export async function GET(request: Request) {
     }
 }
 
+const CATALOG_WRITE_ROLES = ['admin', 'supervisor', 'manager', 'gerente', 'general_manager'];
+const VALID_SHIFT_TYPES = new Set(['Apertura', 'Regular', 'Cierre']);
+
 // ═══════════════════════════════════════
-// PATCH - Editar un procedimiento (SOLO ADMIN / SUPERVISOR)
+// PATCH - Editar o reordenar procedimientos (ADMIN / SUPERVISOR / MANAGER)
 // ═══════════════════════════════════════
 export async function PATCH(request: Request) {
     try {
         const user = await getServerUser(request);
         const authScope = await authorizeStoreScope(user, null, supabaseAdmin, {
             action: 'manage_catalog',
-            allowedRoles: ['admin', 'supervisor'],
+            allowedRoles: CATALOG_WRITE_ROLES,
         });
         if (!authScope.authorized || !user) {
             return NextResponse.json(
                 {
                     error:
                         authScope.error ||
-                        'Acceso denegado: Solo Admin o Supervisor pueden modificar el catálogo corporativo.',
+                        'Acceso denegado: Solo Admin, Supervisor o Manager pueden modificar el catálogo corporativo.',
                 },
                 { status: authScope.status || 403 }
             );
@@ -93,6 +97,7 @@ export async function PATCH(request: Request) {
         const body = await request.json();
 
         // Batch reorder: 1 single HTTP request instead of ~70 parallel PATCH calls (`ci_small` Law 2)
+        // Supports optional `start_time` (when crossing time boundaries or undoing) and `shift_type` (moving across categories)
         if (body?.action === 'reorder_batch') {
             const rawItems = body?.items;
             if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 300) {
@@ -102,7 +107,16 @@ export async function PATCH(request: Request) {
                 );
             }
 
-            const dedupMap = new Map<string, number>();
+            type ReorderBatchEntry = {
+                id: string;
+                order_index: number;
+                has_start_time: boolean;
+                start_time?: string | null;
+                has_shift_type: boolean;
+                shift_type?: string;
+            };
+
+            const dedupMap = new Map<string, ReorderBatchEntry>();
             for (const item of rawItems) {
                 const itemId = typeof item?.id === 'string' ? item.id.trim() : '';
                 const orderIdx = Number(item?.order_index);
@@ -118,11 +132,51 @@ export async function PATCH(request: Request) {
                         { status: 400 }
                     );
                 }
-                dedupMap.set(itemId, orderIdx);
+
+                const entry: ReorderBatchEntry = {
+                    id: itemId,
+                    order_index: orderIdx,
+                    has_start_time: Object.prototype.hasOwnProperty.call(item, 'start_time') && item.start_time !== undefined,
+                    has_shift_type: Object.prototype.hasOwnProperty.call(item, 'shift_type') && item.shift_type !== undefined,
+                };
+
+                if (entry.has_start_time) {
+                    if (item.start_time === null || String(item.start_time).trim() === '') {
+                        entry.start_time = null;
+                    } else {
+                        const trimmedTime = String(item.start_time).trim();
+                        if (parseTimeToMinutesStrict(trimmedTime) === null) {
+                            return NextResponse.json(
+                                {
+                                    success: false,
+                                    error: `Formato de start_time inválido en reorder_batch ("${trimmedTime}"). Use HH:MM o HH:MM:SS válido.`,
+                                    code: 'INVALID_START_TIME',
+                                },
+                                { status: 400 }
+                            );
+                        }
+                        entry.start_time = trimmedTime;
+                    }
+                }
+
+                if (entry.has_shift_type) {
+                    const trimmedShiftType = String(item.shift_type || '').trim();
+                    if (!VALID_SHIFT_TYPES.has(trimmedShiftType)) {
+                        return NextResponse.json(
+                            {
+                                success: false,
+                                error: `shift_type inválido en reorder_batch ("${trimmedShiftType}"). Valores permitidos: Apertura, Regular, Cierre.`,
+                                code: 'INVALID_SHIFT_TYPE',
+                            },
+                            { status: 400 }
+                        );
+                    }
+                    entry.shift_type = trimmedShiftType;
+                }
+
+                dedupMap.set(itemId, entry);
             }
-            const sanitizedItems: Array<{ id: string; order_index: number }> = Array.from(
-                dedupMap.entries()
-            ).map(([id, order_index]) => ({ id, order_index }));
+            const sanitizedItems = Array.from(dedupMap.values());
 
             const existingById = new Map<string, Record<string, any>>();
             const allIds = sanitizedItems.map((it) => it.id);
@@ -147,20 +201,22 @@ export async function PATCH(request: Request) {
             for (let i = 0; i < sanitizedItems.length; i += BATCH_CONCURRENCY) {
                 const slice = sanitizedItems.slice(i, i + BATCH_CONCURRENCY);
                 const results = await Promise.all(
-                    slice.map(async ({ id: itemId, order_index }) => {
-                        const prevOverrides = existingById.get(itemId);
+                    slice.map(async (entry) => {
+                        const prevOverrides = existingById.get(entry.id);
                         if (!prevOverrides) return false;
-                        const nextOverrides = { ...prevOverrides, order_index };
+                        const nextOverrides = { ...prevOverrides, order_index: entry.order_index };
                         const patchFields: Record<string, unknown> = {
                             overrides: nextOverrides,
                             updated_at: nowIso,
                         };
+                        if (entry.has_start_time) patchFields.start_time = entry.start_time ?? null;
+                        if (entry.has_shift_type && entry.shift_type) patchFields.shift_type = entry.shift_type;
                         if (user.id) patchFields.updated_by_id = String(user.id);
                         if (user.name) patchFields.updated_by_name = user.name;
                         const { error: updErr } = await supabaseAdmin
                             .from('operating_procedures')
                             .update(patchFields)
-                            .eq('id', itemId);
+                            .eq('id', entry.id);
                         if (updErr) throw updErr;
                         return true;
                     })
@@ -356,21 +412,21 @@ export async function PATCH(request: Request) {
 }
 
 // ═══════════════════════════════════════
-// POST - Crear un nuevo procedimiento (SOLO ADMIN / SUPERVISOR)
+// POST - Crear un nuevo procedimiento (ADMIN / SUPERVISOR / MANAGER)
 // ═══════════════════════════════════════
 export async function POST(request: Request) {
     try {
         const user = await getServerUser(request);
         const authScope = await authorizeStoreScope(user, null, supabaseAdmin, {
             action: 'manage_catalog',
-            allowedRoles: ['admin', 'supervisor'],
+            allowedRoles: CATALOG_WRITE_ROLES,
         });
         if (!authScope.authorized || !user) {
             return NextResponse.json(
                 {
                     error:
                         authScope.error ||
-                        'Acceso denegado: Solo Admin o Supervisor pueden crear actividades en el catálogo corporativo.',
+                        'Acceso denegado: Solo Admin, Supervisor o Manager pueden crear actividades en el catálogo corporativo.',
                 },
                 { status: authScope.status || 403 }
             );

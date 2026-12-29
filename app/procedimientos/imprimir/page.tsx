@@ -246,9 +246,10 @@ function PrintProceduresContent() {
     return resolved.sort((a, b) => {
       const timeDiff = getSortValue(a.start_time) - getSortValue(b.start_time);
       if (timeDiff !== 0) return timeDiff;
-      const aOrder = a.overrides?.order_index || 0;
-      const bOrder = b.overrides?.order_index || 0;
-      return aOrder - bOrder;
+      const aOrder = a.overrides?.order_index ?? 9999;
+      const bOrder = b.overrides?.order_index ?? 9999;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+      return String(a.id).localeCompare(String(b.id));
     });
   }, [procedures, selectedStore, storeOffsets, filterShift, filterDay, filterModel]);
 

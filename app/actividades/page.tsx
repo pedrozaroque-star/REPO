@@ -56,10 +56,10 @@ export default function ActividadesPage() {
     tabRefs.current[activeTab]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
   }, [activeTab])
 
-  // Permisos: Admin y Supervisor pueden editar catálogo y configurar posiciones, Manager solo puede ver
-  // Permissions: Admin & Supervisor can edit catalog and configure positions, Manager is read-only
+  // Permisos: Admin, Supervisor y Manager pueden editar catálogo y configurar posiciones; Asistente/Shift Leader solo lectura en Paso 1 y 2
+  // Permissions: Admin, Supervisor & Manager can edit catalog and configure positions; Assistant/Shift Leader are read-only on Steps 1 & 2
   const userRole = (user?.role || '').toLowerCase()
-  const isCatalogReadOnly = !['admin', 'supervisor'].includes(userRole)
+  const isCatalogReadOnly = !['admin', 'supervisor', 'manager', 'gerente', 'general_manager'].includes(userRole)
 
   const tabs: { key: TabKey; label: string; icon: React.ReactNode; description: string }[] = [
     {
