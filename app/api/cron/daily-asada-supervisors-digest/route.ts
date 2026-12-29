@@ -35,12 +35,17 @@
  *     `prevDayMeter`; skip limpio HTTP `200` en festivos cerrados oficiales (`getOfficialStoreHolidaySchedule(targetDate)?.is_closed`);
  *     candado `zero_measured_stores` ejecutado ANTES de `incomplete_pmix` con idempotencia diaria independiente
  *     (`daily_asada_zero_alert_state`) y HTTP `200` para jamás spamear alertas ni marcar `503` en cierres legítimos.
+ *   - [2026-12-28] Política de **1 Solo Correo Diario de Food Cost (~9:33 AM PST, `33 17 * * 1-6` UTC)**: integra en
+ *     1 línea opcional los incidentes de `public.missing_meat_modifier_alerts` (escaneados silenciosamente 8 min antes
+ *     por `check-missing-meat-modifiers` a las `25 17 * * *`), consolidando todo el seguimiento de Carne Asada en
+ *     un único correo diario sin saturar a Supervisores ni Managers.
  */
 
 import { NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
+import { formatStoreDisplayName } from '@/lib/store-display'
 import { ACTIVE_PROTEIN_IDS } from '@/lib/inventory/meat-allocation'
 import {
   addDaysIso,
@@ -54,6 +59,7 @@ import {
 import {
   dispatchDailyAsadaSupervisorsDigest,
   getMondayOfWeekIso,
+  type MissingMeatModifierSummaryItem,
   resolveModalMeasuredStartDate,
   sendDailyAsadaZeroMeasuredAdminAlert,
   validateDailyAsadaTestTo,
@@ -387,15 +393,52 @@ async function handleDailyAsadaSupervisorsDigest(req: Request) {
       )
     }
 
-    // Conteo ligero de cortes de cambio de turno 5:00 PM registrados el targetDate
+    // Conteo ligero de cortes de cambio de turno 5:00 PM + lectura escalar ligera de órdenes sin tipo de carne en caja
     const supabase = await getSupabaseAdminClient()
-    const { count: handoverCount, error: handoverErr } = await supabase
-      .from('meat_shift_handover_counts')
-      .select('id', { count: 'exact', head: true })
-      .eq('business_date', targetDate)
+    const [
+      { count: handoverCount, error: handoverErr },
+      { data: missingModRows, error: missingModErr },
+    ] = await Promise.all([
+      supabase
+        .from('meat_shift_handover_counts')
+        .select('id', { count: 'exact', head: true })
+        .eq('business_date', targetDate),
+      supabase
+        .from('missing_meat_modifier_alerts')
+        .select('store_id, shift, orders_count')
+        .gte('business_date', effectiveAuditStartDate)
+        .lte('business_date', targetDate)
+        .gt('orders_count', 0),
+    ])
     if (handoverErr) {
       throw new Error(`Error consultando cortes de cambio de turno (${targetDate}): ${handoverErr.message}`)
     }
+    if (missingModErr) {
+      console.warn('[CRON /api/cron/daily-asada-supervisors-digest] Lectura opcional missing_meat_modifier_alerts omitida:', missingModErr.message)
+    }
+
+    const storeNameById = new Map<number, string>(
+      dayMeter.storesSummaries.map((s) => [s.storeId, formatStoreDisplayName(s.storeName)])
+    )
+    const missingByStore = new Map<number, MissingMeatModifierSummaryItem>()
+    for (const r of missingModRows || []) {
+      const sid = Number((r as any).store_id)
+      const cnt = Number((r as any).orders_count || 0)
+      if (!Number.isFinite(sid) || cnt <= 0) continue
+      const cur = missingByStore.get(sid) || {
+        storeId: sid,
+        store: storeNameById.get(sid) || `Tienda ${sid}`,
+        ordersCount: 0,
+        shifts: [],
+      }
+      cur.ordersCount += cnt
+      const sh = String((r as any).shift || '').trim().toUpperCase()
+      if (sh && !cur.shifts.includes(sh)) cur.shifts.push(sh)
+      missingByStore.set(sid, cur)
+    }
+    const missingModifierStores = Array.from(missingByStore.values()).sort(
+      (a, b) => b.ordersCount - a.ordersCount || a.store.localeCompare(b.store, 'es')
+    )
 
     const dispatch = await dispatchDailyAsadaSupervisorsDigest({
       auditStartDate: effectiveAuditStartDate,
@@ -408,6 +451,7 @@ async function handleDailyAsadaSupervisorsDigest(req: Request) {
       prevDayMeter,
       weekMeter,
       handoverCountTargetDate: handoverCount ?? 0,
+      missingModifierStores,
       dryRun,
       testTo: testCheck.email,
     })
@@ -434,6 +478,7 @@ async function handleDailyAsadaSupervisorsDigest(req: Request) {
         prevDayDate: effectivePrevDayDate,
         weekStartDate,
         handoverCountTargetDate: handoverCount ?? 0,
+        missingModifierStores,
         incompletePmixStores,
         subject: dispatch.subject,
         to: dispatch.to,

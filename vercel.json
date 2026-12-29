@@ -32,12 +32,12 @@
             "schedule": "18 17 * * *"
         },
         {
-            "path": "/api/cron/daily-asada-supervisors-digest",
-            "schedule": "28 17 * * 1-6"
+            "path": "/api/cron/check-missing-meat-modifiers",
+            "schedule": "25 17 * * *"
         },
         {
-            "path": "/api/cron/check-missing-meat-modifiers",
-            "schedule": "33 17 * * *"
+            "path": "/api/cron/daily-asada-supervisors-digest",
+            "schedule": "33 17 * * 1-6"
         },
         {
             "path": "/api/cron/sync-food-cost",
@@ -46,14 +46,6 @@
         {
             "path": "/api/cron/check-portion-alerts",
             "schedule": "53 17 * * *"
-        },
-        {
-            "path": "/api/cron/weekly-sobrantes-digest",
-            "schedule": "23 17 * * 1"
-        },
-        {
-            "path": "/api/cron/weekly-sobrantes-digest",
-            "schedule": "3 18 * * 1"
         },
         {
             "path": "/api/cron/sync-food-cost-today",

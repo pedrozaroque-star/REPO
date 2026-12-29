@@ -49,6 +49,10 @@
  *   - [2026-12-28] Early-exit ligero antes de `loadToastMeatContext` si todos los scopes activos ya están en
  *     `alreadySentScopes`; guardia `zero_measured_stores` para nunca enviar correo semanal vacío en ceros; y
  *     propagación real de errores en `persistDigestState` (sin `.catch` silencioso).
+ *   - [2026-12-28] Política de **1 Solo Correo Diario de Food Cost (Fase Carne Asada)**: el envío automático de los
+ *     20 correos semanales de los lunes queda pausado por defecto (salvo invocación manual con `?dry_run=true`,
+ *     `?test_to=...` o `?send_emails=true`), ya que el cierre semanal de Carne Asada va consolidado en el único
+ *     correo de los lunes a las ~9:30 AM (`/api/cron/daily-asada-supervisors-digest`) sin copias repetidas por tienda.
  */
 
 import { NextResponse } from 'next/server'
@@ -217,9 +221,26 @@ async function handleWeeklySobrantesDigest(req: Request) {
       )
     }
 
+    const explicitSendEmails = url.searchParams.get('send_emails') === 'true'
     const isManualOverride = Boolean(
       dryRun || forceResend || rawStart || rawEnd || rawTestTo || rawLang || rawSupervisorFilter || rawStoreFilter
     )
+
+    // Política de 1 Solo Correo Diario (Fase Carne Asada): pausado el envío automático semanal de 20 correos
+    if (!isManualOverride && !explicitSendEmails) {
+      return NextResponse.json(
+        {
+          success: true,
+          skipped: true,
+          reason: 'paused_consolidated_into_daily_asada_digest',
+          message:
+            'Envío semanal automático pausado: el cierre semanal de Carne Asada va integrado en el único correo diario de las ~9:30 AM (Lun–Sáb).',
+          elapsedMs: Date.now() - startedAt,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      )
+    }
+
     const nowLA = getLANowParts(new Date())
     const laDow = new Date(`${nowLA.calendarDate}T12:00:00Z`).getUTCDay() // 1 = Lunes
 

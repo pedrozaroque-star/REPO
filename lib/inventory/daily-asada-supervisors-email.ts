@@ -55,6 +55,10 @@
  *     cuando `daySpanDays >= 3`), unificación `google_email_connected || email`, limpieza de ventana vencida de
  *     Javier, bloqueo defensivo `measuredCount === 0` antes de enviar a supervisores y alerta exclusiva a Carlos
  *     (`sendDailyAsadaZeroMeasuredAdminAlert`).
+ *   - [2026-12-28] Política de **1 Solo Correo Diario de Food Cost (Fase Carne Asada)**: integrado resumen compacto
+ *     opcional de 1 línea (`missingModifierStores`) desde `public.missing_meat_modifier_alerts` para reportar
+ *     únicamente cuando hubo órdenes en caja cobradas sin elegir tipo de carne (descontadas temporalmente de Asada),
+ *     eliminando todos los correos sueltos de Food Cost hacia Supervisores y Managers.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -461,12 +465,19 @@ export function assertDailyAsadaEmailGuards(params: {
   return { htmlBytes }
 }
 
-function formatGreetingList(names: string[], isEn: boolean): string {
+export function formatGreetingList(names: string[], isEn: boolean): string {
   if (names.length === 0) return isEn ? 'Supervisors' : 'Supervisores'
   if (names.length === 1) return names[0]
   const last = names[names.length - 1]
   const rest = names.slice(0, -1).join(', ')
   return isEn ? `${rest}, and ${last}` : `${rest} y ${last}`
+}
+
+export interface MissingMeatModifierSummaryItem {
+  storeId: number
+  store: string
+  ordersCount: number
+  shifts: string[]
 }
 
 export function buildDailyAsadaSupervisorsEmail(params: {
@@ -478,6 +489,7 @@ export function buildDailyAsadaSupervisorsEmail(params: {
   todayDateLA: string
   rows: DailyAsadaStoreRow[]
   handoverCountTargetDate: number
+  missingModifierStores?: MissingMeatModifierSummaryItem[]
   recipients: DailyAsadaRecipients
   isTest: boolean
 }): {
@@ -495,6 +507,8 @@ export function buildDailyAsadaSupervisorsEmail(params: {
     weekNetPct: number
     redFlagExcessUsd: number
     totalOverUsd: number
+    missingModifierStoresCount: number
+    missingModifierOrdersCount: number
   }
 } {
   const { targetDate, prevDayDate, weekStartDate, todayDateLA, rows, handoverCountTargetDate, recipients, isTest } =
@@ -735,6 +749,26 @@ export function buildDailyAsadaSupervisorsEmail(params: {
         ? `<div style="background:#fff7ed;border:1px solid #fed7aa;border-left:4px solid #ea580c;border-radius:7px;padding:9px 12px;font-size:12px;color:#9a3412;margin-bottom:14px"><strong>${isEn ? 'Pending closing count at 9:30 AM cutoff:' : 'Sin conteo válido al corte de 9:30 AM:'}</strong> ${uncounted.map((u) => esc(u.store)).join(', ')}. ${isEn ? 'Please verify closing count immediately.' : 'Favor de confirmar el conteo de cierre de inmediato.'}</div>`
         : ''
 
+    const cleanMissingMods = (params.missingModifierStores || []).filter((m) => m.ordersCount > 0)
+    const totMissingOrders = cleanMissingMods.reduce((s, m) => s + m.ordersCount, 0)
+    const missingModHtml =
+      cleanMissingMods.length > 0
+        ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #64748b;border-radius:7px;padding:8px 12px;font-size:11.8px;line-height:1.45;color:#334155;margin-bottom:14px"><strong>${
+            isEn
+              ? `Cashier orders without meat selection (${totMissingOrders} ${totMissingOrders === 1 ? 'order' : 'orders'} temporarily deducted from Carne Asada):`
+              : `Órdenes en caja sin elegir tipo de carne (${totMissingOrders} ${totMissingOrders === 1 ? 'orden descontada' : 'órdenes descontadas'} temporalmente de Carne Asada):`
+          }</strong> ${cleanMissingMods
+            .map((m) => {
+              const sh = m.shifts.length > 0 ? `, ${isEn ? `${m.shifts.join('/')} shift` : `turno ${m.shifts.join('/')}`}` : ''
+              return `<strong>${esc(m.store)}</strong> (${m.ordersCount}${esc(sh)})`
+            })
+            .join(' &middot; ')}. ${
+            isEn
+              ? 'Please remind cashiers to always select the exact meat ordered.'
+              : 'Recordar a cajeras seleccionar siempre qué carne pidió el cliente.'
+          }</div>`
+        : ''
+
     const redFlagStoresList = redFlags.map((r) => r.store).join(', ')
     const handoverRefEs = isMultiDayBlock ? `el ${formatShortUsDate(targetDate)}` : 'ayer'
     const handoverRefEn = isMultiDayBlock ? `on ${formatShortUsDate(targetDate)}` : 'yesterday'
@@ -813,6 +847,7 @@ export function buildDailyAsadaSupervisorsEmail(params: {
       </table>
 
       ${uncountedHtml}
+      ${missingModHtml}
 
       <!-- 1. IN CONTROL -->
       <div style="font-size:14px;font-weight:800;color:#166534;border-bottom:2px solid #bbf7d0;padding-bottom:4px;margin:0 0 8px 0">
@@ -988,10 +1023,23 @@ export function buildDailyAsadaSupervisorsEmail(params: {
 </body>
 </html>`
 
+  const activeMissingMods = (params.missingModifierStores || []).filter((m) => m.ordersCount > 0)
+  const totalMissingOrders = activeMissingMods.reduce((s, m) => s + m.ordersCount, 0)
+  const missingModTextLines =
+    activeMissingMods.length > 0
+      ? [
+          `ÓRDENES EN CAJA SIN ELEGIR TIPO DE CARNE (${totalMissingOrders}): ${activeMissingMods
+            .map((m) => `${m.store} (${m.ordersCount}${m.shifts.length ? `, turno ${m.shifts.join('/')}` : ''})`)
+            .join(', ')}.`,
+          '',
+        ]
+      : []
+
   const text = [
     `=== CARNE ASADA (${targetDayNameEs.toUpperCase()}) — EN BOLSAS ===`,
     `En control: ${inControlAll.length}/${rows.length} | Cadena ${periodPlainEs}: ${fmtSignedPct(dayNetPct)} (${totDayPos.toFixed(1)} vs ${totDayUsed.toFixed(1)} bolsas) | Acumulado semana (${weekDaysCount}d): ${fmtSignedPct(weekNetPct)}`,
     '',
+    ...missingModTextLines,
     '1. EN CONTROL:',
     ...inControlAll.map(
       (r) =>
@@ -1039,6 +1087,8 @@ export function buildDailyAsadaSupervisorsEmail(params: {
       weekNetPct: Number(weekNetPct.toFixed(1)),
       redFlagExcessUsd,
       totalOverUsd,
+      missingModifierStoresCount: activeMissingMods.length,
+      missingModifierOrdersCount: totalMissingOrders,
     },
   }
 }
@@ -1054,6 +1104,7 @@ export async function dispatchDailyAsadaSupervisorsDigest(params: {
   prevDayMeter: AsadaMeterResult
   weekMeter: AsadaMeterResult
   handoverCountTargetDate: number
+  missingModifierStores?: MissingMeatModifierSummaryItem[]
   dryRun?: boolean
   testTo?: string | null
 }): Promise<{
@@ -1087,6 +1138,7 @@ export async function dispatchDailyAsadaSupervisorsDigest(params: {
     todayDateLA,
     rows,
     handoverCountTargetDate: params.handoverCountTargetDate,
+    missingModifierStores: params.missingModifierStores,
     recipients,
     isTest,
   })

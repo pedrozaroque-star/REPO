@@ -30,6 +30,10 @@
  *     `/api/cron/weekly-sobrantes-digest` (lunes 10:00 AM hora California).
  *   - [2026-11-30] Activado despacho diario consolidado obligatorio a General Managers (máx. 1 correo/día/tienda)
  *     con protección anti-rebotes vía `lib/email-recipient-guard.ts` y precio tienda USD.
+ *   - [2026-12-28] Política de **1 Solo Correo Diario de Food Cost (Fase Carne Asada)**: en corrida automática de cron
+ *     los correos diarios por tienda de las 8 carnes quedan pausados por defecto (`send_emails=false` salvo que se pase
+ *     `?send_emails=true` o `?test_to=...`), manteniendo el 100% del cálculo y persistencia en `public.portion_control_alerts`
+ *     para la plataforma web sin saturar a Supervisores ni Managers.
  */
 
 import { NextResponse } from 'next/server'
@@ -56,7 +60,6 @@ async function handleCheckPortionAlerts(req: Request) {
   try {
     const url = new URL(req.url)
     const dryRun = url.searchParams.get('dry_run') === 'true'
-    const disableEmails = url.searchParams.get('send_emails') === 'false'
     const forceResend = url.searchParams.get('force_resend') === 'true'
     const storeId = url.searchParams.get('store_id')?.trim() || null
     const endDate = url.searchParams.get('date')?.trim() || url.searchParams.get('end_date')?.trim() || null
@@ -64,6 +67,8 @@ async function handleCheckPortionAlerts(req: Request) {
     const spanDays = Math.max(1, Math.min(35, Number(url.searchParams.get('span_days')) || 7))
     const meatKey = url.searchParams.get('meat_key')?.trim() || null
     const rawTestTo = url.searchParams.get('test_to')?.trim() || null
+    const enableEmails = url.searchParams.get('send_emails') === 'true' || Boolean(rawTestTo)
+    const disableEmails = !enableEmails
 
     const testCheck = validateTestToEmail(rawTestTo)
     if (!testCheck.valid) {

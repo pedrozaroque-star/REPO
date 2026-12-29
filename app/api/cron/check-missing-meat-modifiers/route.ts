@@ -8,13 +8,16 @@
  *   (con copia ejecutiva estrictamente en `BCC` oculto).
  *
  * @businessRules
- *   - En ejecución automática de Vercel Cron corre por defecto en `mode=live_escalera` (con idempotencia estricta en
- *     `public.missing_meat_modifier_alerts` para no duplicar correos).
- *   - Soporta `?mode=preview_carlos` para enviar vista previa consolidada únicamente a `carlos@tacosgavilan.com`,
- *     `?dry_run=true`, `?date=YYYY-MM-DD`, `?store_id=...` y `?force_resend=true`.
+ *   - **Política de 1 Solo Correo Diario de Food Cost (2026-12-28)**: En ejecución automática de Vercel Cron
+ *     (`25 17 * * *` UTC — 09:25 AM PST, antes del correo único de Carne Asada de las 09:33 AM) corre por defecto
+ *     en `mode=db_only` (guarda todos los incidentes en `public.missing_meat_modifier_alerts` con **0 correos sueltos**,
+ *     para que `/api/cron/daily-asada-supervisors-digest` incluya una sola línea resumen cuando existan órdenes sin carne).
+ *   - Soporta `?mode=live_escalera` (o `?send_emails=true`) para envío manual por tienda/turno, `?mode=preview_carlos`
+ *     para vista previa consolidada a `carlos@tacosgavilan.com`, `?dry_run=true`, `?date=YYYY-MM-DD`, `?store_id=...` y `?force_resend=true`.
  *
  * @dataFlow
- *   Vercel Cron (`33 17 * * *`) o invocación manual admin → `scanAndNotifyMissingMeatModifiers()` → `sendSystemEmail()` (`noreply@tacosgavilan.com`).
+ *   Vercel Cron (`25 17 * * *`) → `scanAndNotifyMissingMeatModifiers({ deliveryMode: 'db_only' })` → `public.missing_meat_modifier_alerts`
+ *   (leído 8 min después por `/api/cron/daily-asada-supervisors-digest`).
  *
  * @notes
  *   - Protegido con `verifyStaffAuth(..., { allowedRoles: ['admin', 'supervisor'], allowCron: true })`.
@@ -44,12 +47,15 @@ async function handleMissingMeatCron(req: Request) {
     const businessDate = url.searchParams.get('date')?.trim() || null
     const storeId = url.searchParams.get('store_id')?.trim() || null
     const rawMode = url.searchParams.get('mode')?.trim()
+    const explicitSendEmails = url.searchParams.get('send_emails') === 'true'
     const deliveryMode: MissingMeatDeliveryMode =
       rawMode === 'preview_carlos'
         ? 'preview_carlos'
         : rawMode === 'sample_single_to_carlos'
           ? 'sample_single_to_carlos'
-          : 'live_escalera'
+          : rawMode === 'live_escalera' || explicitSendEmails
+            ? 'live_escalera'
+            : 'db_only'
     const previewToParam = url.searchParams.get('preview_to')?.trim()
     const previewCcParam = url.searchParams.get('preview_cc')?.trim()
     const previewTo = previewToParam

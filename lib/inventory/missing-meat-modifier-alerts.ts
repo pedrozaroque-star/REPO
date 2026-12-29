@@ -28,6 +28,9 @@
  * @notes
  *   - Respeta el Protocolo Toast API: traduce siempre `diningOption.guid -> Nombre` vía `/config/v2/diningOptions`.
  *   - Nombre oficial de marca en asuntos y cuerpo: estrictamente **Tacos Gavilan**.
+ *   - [2026-12-28] Agregado modo `'db_only'` (default del cron `25 17 * * *`) para persistir incidentes en
+ *     `public.missing_meat_modifier_alerts` sin enviar correos sueltos, integrando el aviso en 1 sola línea
+ *     dentro del único correo diario de Carne Asada (~9:33 AM Lun–Sáb).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -71,7 +74,7 @@ const TOAST_API_HOST = process.env.TOAST_API_HOST || 'https://ws-api.toasttab.co
 const EXEC_COPY_EMAIL = 'carlos@tacosgavilan.com'
 
 export type ShiftCode = 'AM' | 'PM'
-export type MissingMeatDeliveryMode = 'preview_carlos' | 'sample_single_to_carlos' | 'live_escalera'
+export type MissingMeatDeliveryMode = 'preview_carlos' | 'sample_single_to_carlos' | 'live_escalera' | 'db_only'
 
 export interface MissingMeatOrderIncident {
   orderGuid: string
@@ -1085,11 +1088,15 @@ export async function scanAndNotifyMissingMeatModifiers(
         .from('missing_meat_modifier_alerts')
         .upsert(upsertRows, { onConflict: 'business_date,store_id,shift' })
       if (upsertErr) {
-        console.error('[MissingMeatMod] Error persistiendo missing_meat_modifier_alerts:', upsertErr.message)
+        throw new Error(`Error persistiendo missing_meat_modifier_alerts: ${upsertErr.message}`)
       }
     }
 
-    if (deliveryMode === 'preview_carlos') {
+    if (deliveryMode === 'db_only') {
+      // Modo silencioso (Política de 1 Solo Correo Diario de Food Cost):
+      // Los incidentes quedan guardados en `missing_meat_modifier_alerts` y se resumen en 1 línea
+      // dentro del correo diario único de Carne Asada (~9:33 AM Lun–Sáb), evitando correos separados.
+    } else if (deliveryMode === 'preview_carlos') {
       const validPreviewTo = sanitizeFoodCostRecipientList(
         (options.previewTo || [EXEC_COPY_EMAIL]).map((e) => normalizeCorporateEmail(e))
       )
