@@ -39,6 +39,7 @@ import { getTabletNoCacheHeaders, purgeTabletStaleCaches } from '@/lib/tablet-ca
 import { calculateStoreOffsetsForDate, type StoreOffsets } from '@/lib/store-time-offset'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import {
+  extractCatalogProceduresPayload,
   getBusinessDaySortMinutes,
   resolveStoreCatalogActivitiesForDay,
   resolveChecklistActivityResponsibility,
@@ -94,6 +95,7 @@ interface PositionActivityRow {
 }
 
 interface StationAssignmentRow {
+  main_station?: string | null
   sub_position: string
   employee_id: string
   assignment_date: string
@@ -148,28 +150,8 @@ function getDayName(): string {
   return days[la.getDay()]
 }
 
-function isFreqMatch(paFrequency: string, dayName: string): boolean {
-  if (!paFrequency) return false
-  const freqLower = paFrequency.toLowerCase()
-  if (freqLower === 'diario') return true
-  const dayNameLower = dayName.toLowerCase()
-  if (freqLower === dayNameLower) return true
-  // Handle multi-day frequencies like 'Jueves y Domingo'
-  const dayVariants: Record<string, string[]> = {
-    'lunes': ['lunes'],
-    'martes': ['martes'],
-    'miercoles': ['miercoles', 'miércoles'],
-    'jueves': ['jueves'],
-    'viernes': ['viernes'],
-    'sabado': ['sabado', 'sábado'],
-    'domingo': ['domingo'],
-  }
-  const variants = dayVariants[dayNameLower] || [dayNameLower]
-  return variants.some(v => freqLower.includes(v))
-}
-
-function formatTime12(timeStr: string): string {
-  if (!timeStr || timeStr === 'SIN_HORA' || !timeStr.includes(':')) return 'Sin hora'
+function formatTime12(timeStr: string, noTimeLabel: string = ''): string {
+  if (!timeStr || timeStr === 'SIN_HORA' || !timeStr.includes(':')) return noTimeLabel
   const [h, m] = timeStr.split(':').map(Number)
   const ampm = h >= 12 ? 'PM' : 'AM'
   let h12 = h % 12
@@ -246,6 +228,8 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
   const [storeEmployees, setStoreEmployees] = useState<EmployeeRow[]>([])
   const [shiftFilter, setShiftFilter] = useState<string>(getCurrentShift())
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [toggleError, setToggleError] = useState<string | null>(null)
   const [saving, setSaving] = useState<string | null>(null)
   const [clock, setClock] = useState(getLATime())
   const [showStoreDropdown, setShowStoreDropdown] = useState(false)
@@ -368,6 +352,11 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
           (s) => s.name
         )
         setStores(sorted)
+        if (sorted.length === 0) {
+          setLoading(false)
+        }
+      } else {
+        setLoading(false)
       }
     }
     void fetchStores()
@@ -394,8 +383,12 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
         : undefined)
 
     if (!canChangeStore) {
-      if (matchedUserStore && String(matchedUserStore.id) !== selectedStoreId) {
-        setSelectedStoreId(String(matchedUserStore.id))
+      if (matchedUserStore) {
+        if (String(matchedUserStore.id) !== selectedStoreId) {
+          setSelectedStoreId(String(matchedUserStore.id))
+        }
+      } else {
+        setLoading(false)
       }
       return
     }
@@ -436,7 +429,7 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
     return calculateStoreOffsetsForDate(selectedStore, businessDate)
   }, [selectedStore, businessDate])
 
-  // ─── Fetch completions for today ─────────────────────────────────────────
+  // ─── Fetch completions for today (estricto vía API autenticada, sin fallback inseguro) ──
   const fetchCompletions = useCallback(async (signal?: AbortSignal) => {
     if (!selectedStore) return
     try {
@@ -449,43 +442,90 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
           signal,
         }
       )
-      if (res.ok) {
-        const rows = await res.json()
-        setCompletions(Array.isArray(rows) ? rows : [])
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}))
+        const message = errPayload?.error || `HTTP ${res.status}`
+        console.warn('Error HTTP en /api/roles/checklist:', message)
+        setLoadError(message)
         return
       }
-      const { data, error } = await supabase
-        .from('checklist_completions')
-        .select('id, activity_id, shift_type, completed_at, completed_by_name')
-        .eq('store_id', selectedStore.external_id)
-        .eq('checklist_date', businessDate)
-      if (error) {
-        console.warn('checklist_completions query error (preserving existing state):', error.message)
-        return
-      }
-      if (data) setCompletions(data)
+      const rows = await res.json()
+      setCompletions(Array.isArray(rows) ? rows : [])
+      setLoadError(null)
     } catch (err: any) {
       if (err?.name === 'AbortError') return
-      console.warn('Error fetching completions (preserving existing state):', err)
+      console.warn('Error fetching completions:', err)
+      setLoadError(err?.message || 'Error')
     }
   }, [selectedStore, businessDate])
 
   const fetchProcedures = useCallback(async () => {
-    const [{ data: procData }, { data: posData }] = await Promise.all([
-      supabase
+    let loadedProcs: Procedure[] | null = null
+    let procErrorMsg: string | null = null
+
+    try {
+      const apiRes = await fetch('/api/procedimientos', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: getTabletNoCacheHeaders(),
+      })
+      if (apiRes.ok) {
+        const payload = await apiRes.json()
+        const extracted = extractCatalogProceduresPayload<Procedure>(payload)
+        if (extracted) {
+          loadedProcs = extracted.filter((p: Procedure) => p.role !== 'ROLES_MODULE')
+        }
+      }
+    } catch {
+      // Fallback controlado abajo si falla la ruta API
+    }
+
+    if (loadedProcs === null) {
+      const { data: procData, error: procError } = await supabase
         .from('operating_procedures')
         .select('id, start_time, duration_minutes, activity, shift_type, frequency, role, description, overrides, store_model, shift')
-        .order('start_time', { ascending: true }),
-      supabase
-        .from('position_activities')
-        .select('id, position_key, activity_id, shift, store_model'),
-    ])
-    if (procData) {
-      const filtered = procData.filter((p: Procedure) => p.role !== 'ROLES_MODULE')
-      setProcedures(filtered)
+        .order('start_time', { ascending: true })
+      if (procError) {
+        procErrorMsg = procError.message
+      } else if (procData) {
+        loadedProcs = procData.filter((p: Procedure) => p.role !== 'ROLES_MODULE')
+      }
     }
-    if (posData) {
-      setPositionActivities(filterApprovedPositionActivities(posData as PositionActivityRow[]))
+
+    let loadedPos: PositionActivityRow[] | null = null
+    try {
+      const paRes = await fetch('/api/roles/activities', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: getTabletNoCacheHeaders(),
+      })
+      if (paRes.ok) {
+        const paJson = await paRes.json()
+        if (Array.isArray(paJson)) {
+          loadedPos = filterApprovedPositionActivities(paJson as PositionActivityRow[])
+        }
+      }
+    } catch {
+      // Fallback controlado abajo
+    }
+
+    if (loadedPos === null) {
+      const { data: posData, error: posError } = await supabase
+        .from('position_activities')
+        .select('id, position_key, activity_id, shift, store_model')
+      if (!posError && posData) {
+        loadedPos = filterApprovedPositionActivities(posData as PositionActivityRow[])
+      }
+    }
+
+    if (loadedProcs !== null) {
+      setProcedures(loadedProcs)
+    } else if (procErrorMsg) {
+      console.warn('Error fetching operating_procedures:', procErrorMsg)
+      setLoadError(procErrorMsg)
+    }
+    if (loadedPos !== null) {
+      setPositionActivities(loadedPos)
     }
   }, [])
 
@@ -757,12 +797,17 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
 
       if (!res.ok) {
         const errPayload = await res.json().catch(() => ({}))
-        console.warn('No se pudo actualizar estado de checklist:', errPayload?.error || res.statusText)
+        const errMsg = errPayload?.error || res.statusText || `HTTP ${res.status}`
+        console.warn('No se pudo actualizar estado de checklist:', errMsg)
+        setToggleError(errMsg)
+        return
       }
 
+      setToggleError(null)
       await fetchCompletions()
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error toggling completion:', err)
+      setToggleError(err?.message || 'Error')
     } finally {
       setSaving(null)
     }
@@ -770,18 +815,23 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
 
   // ─── Group by time (Regla A25: Nunca inventar 00:00 para actividades sin hora) ──
   const groupedByTime = useMemo(() => {
+    const noTimeLabel = t('actividades.checklist.no_time')
     const groups: { time: string; label: string; items: Procedure[] }[] = []
     let currentTime = ''
     filteredProcedures.forEach(p => {
-      const t = p.start_time || 'SIN_HORA'
-      if (t !== currentTime) {
-        currentTime = t
-        groups.push({ time: t, label: t === 'SIN_HORA' ? 'Sin hora' : formatTime12(t), items: [] })
+      const timeKey = p.start_time || 'SIN_HORA'
+      if (timeKey !== currentTime) {
+        currentTime = timeKey
+        groups.push({
+          time: timeKey,
+          label: timeKey === 'SIN_HORA' ? noTimeLabel : formatTime12(timeKey, noTimeLabel),
+          items: [],
+        })
       }
       groups[groups.length - 1].items.push(p)
     })
     return groups
-  }, [filteredProcedures])
+  }, [filteredProcedures, t])
 
   // ─── Auto-scroll to current time group ───────────────────────────────────
   useEffect(() => {
@@ -1014,9 +1064,51 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
           background: '#f1f5f9',
         }}
       >
+        {(toggleError || loadError) && (
+          <div style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px',
+            marginBottom: '12px', padding: '10px 14px', borderRadius: '12px',
+            background: '#fef2f2', border: '1px solid #fecaca', color: '#dc2626',
+            fontSize: '13px', fontWeight: 600,
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+              <span>{toggleError || loadError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setToggleError(null)
+                if (loadError) {
+                  setLoadError(null)
+                  void fetchProcedures()
+                  void fetchCompletions()
+                }
+              }}
+              style={{
+                background: '#fff', border: '1px solid #fca5a5', borderRadius: '8px',
+                padding: '4px 10px', color: '#dc2626', fontSize: '12px', fontWeight: 700,
+                cursor: 'pointer', flexShrink: 0,
+              }}
+            >
+              {loadError ? t('common.retry') : t('common.close')}
+            </button>
+          </div>
+        )}
+        {tabletWakeSuccess && (
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: '8px',
+            marginBottom: '12px', padding: '10px 14px', borderRadius: '12px',
+            background: '#f0fdf4', border: '1px solid #86efac', color: '#166534',
+            fontSize: '13px', fontWeight: 600,
+          }}>
+            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+            <span>{t('prep.tabletAwakeSuccess')}</span>
+          </div>
+        )}
         {loading ? (
           <SurpriseLoader size="md" message={t('actividades.checklist.loading')} />
-        ) : filteredProcedures.length === 0 ? (
+        ) : !selectedStore || filteredProcedures.length === 0 ? (
           <div style={{ textAlign: 'center', color: '#94a3b8', paddingTop: '60px', fontSize: '16px' }}>
             {t('actividades.checklist.no_activities')}
           </div>
@@ -1039,42 +1131,42 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
         )}
       </div>
 
-      {/* ═══ MODAL AUTOMÁTICO: DESPERTAR TABLETA TRAS 3 HORAS DE INACTIVIDAD ═══ */}
+      {/* ═══ MODAL AUTOMÁTICO: DESPERTAR TABLETA TRAS 3 HORAS DE INACTIVIDAD (DISEÑO NATIVO SM TEG) ═══ */}
       {showWakeUpModal && (
         <div
           onClick={handleWakeUpTablet}
-          className="fixed inset-0 z-[100000] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-6 animate-in fade-in duration-300 cursor-pointer select-none"
+          className="fixed inset-0 z-[100000] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-6 animate-in fade-in duration-300 cursor-pointer select-none"
         >
           <div
             onClick={(e) => {
               e.stopPropagation()
               void handleWakeUpTablet()
             }}
-            className="relative w-full max-w-xl rounded-3xl bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 border-2 border-amber-500/60 shadow-[0_0_80px_rgba(245,158,11,0.35)] p-8 text-center overflow-hidden"
+            className="relative w-full max-w-xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-8 text-center overflow-hidden"
           >
-            <div className="mx-auto mb-5 w-20 h-20 rounded-full bg-amber-500/20 border-2 border-amber-400/60 flex items-center justify-center shadow-[0_0_35px_rgba(245,158,11,0.4)]">
-              <RefreshCw className={`w-10 h-10 text-amber-400 ${wakingUpTablet ? 'animate-spin' : ''}`} />
+            <div className="mx-auto mb-5 w-20 h-20 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 flex items-center justify-center">
+              <RefreshCw className={`w-10 h-10 text-red-600 dark:text-red-400 ${wakingUpTablet ? 'animate-spin' : ''}`} />
             </div>
 
-            <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight uppercase mb-2">
+            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight uppercase mb-2">
               {t('prep.wakeModalTitle')}
             </h2>
-            <p className="text-sm sm:text-base text-slate-300 font-medium max-w-md mx-auto mb-6">
+            <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 font-medium max-w-md mx-auto mb-6">
               {t('prep.wakeModalSubtitle')}
             </p>
 
-            <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 mb-6 text-left space-y-2.5">
-              <div className="flex items-center gap-3 text-xs sm:text-sm font-bold text-emerald-300">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-2xl p-4 mb-6 text-left space-y-2.5">
+              <div className="flex items-center gap-3 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>{t('prep.wakeModalCheck1')}</span>
               </div>
-              <div className="flex items-center gap-3 text-xs sm:text-sm font-bold text-amber-300">
-                <Clock className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>{t('prep.wakeModalCheck2')}</span>
+              <div className="flex items-center gap-3 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200">
+                <Clock className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
+                <span>{t('actividades.checklist.wake_check_2')}</span>
               </div>
-              <div className="flex items-center gap-3 text-xs sm:text-sm font-bold text-cyan-300">
-                <Zap className="w-4 h-4 text-cyan-400 shrink-0" />
-                <span>{t('prep.wakeModalCheck3')}</span>
+              <div className="flex items-center gap-3 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200">
+                <Zap className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                <span>{t('actividades.checklist.wake_check_3')}</span>
               </div>
             </div>
 
@@ -1085,13 +1177,13 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
                 e.stopPropagation()
                 void handleWakeUpTablet()
               }}
-              className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-lg sm:text-xl uppercase tracking-wider shadow-[0_10px_30px_rgba(245,158,11,0.45)] active:scale-[0.98] transition-all flex items-center justify-center gap-3"
+              className="w-full py-4 px-6 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-bold text-lg sm:text-xl uppercase tracking-wider shadow-md active:scale-[0.98] transition-all flex items-center justify-center gap-3"
             >
               <RefreshCw className={`w-6 h-6 ${wakingUpTablet ? 'animate-spin' : ''}`} />
               <span>{wakingUpTablet ? t('prep.wakingUpTablet') : t('prep.wakeUpTablet')}</span>
             </button>
 
-            <p className="mt-4 text-[11px] font-bold uppercase tracking-widest text-amber-400/80 animate-pulse">
+            <p className="mt-4 text-[11px] font-semibold uppercase tracking-widest text-slate-500 dark:text-slate-400">
               {t('prep.wakeModalTapHint')}
             </p>
           </div>

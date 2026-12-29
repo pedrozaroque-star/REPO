@@ -335,38 +335,60 @@ export function computeMoveProcedurePlan<T extends CatalogProcedureLike>(
  * Traduce un reordenamiento visual (incluso con filtros o búsqueda activos) al índice exacto
  * dentro de la sección completa `shiftType`, colocando `draggedId` inmediatamente antes/después
  * de su nuevo vecino visible sin alterar ni sobrescribir las actividades ocultas.
+ *
+ * Dirección con filtros activos:
+ * - Si el elemento se movió hacia ARRIBA (o quedó en posición 0 visible), se ancla justo ANTES
+ *   de `nextVisibleId` para evitar saltar por encima de elementos ocultos y alterar innecesariamente su hora.
+ * - Si se movió hacia ABAJO, se ancla justo DESPUÉS de `prevVisibleId`.
  */
 export function computeDragReorderPlan<T extends CatalogProcedureLike>(
   allProcedures: T[],
   shiftType: CatalogShiftType,
   newVisibleIds: string[],
-  draggedId: string
+  draggedId: string,
+  previousVisibleIds?: string[]
 ): CatalogMovePlan<T> {
   const sortedAll = sortCatalogProcedures(allProcedures);
-  const fullSectionWithoutDragged = sortedAll.filter(
-    (p) => p.shift_type === shiftType && p.id !== draggedId
-  );
+  const fullSection = sortedAll.filter((p) => p.shift_type === shiftType);
+  const fullSectionWithoutDragged = fullSection.filter((p) => p.id !== draggedId);
 
   const visibleIdx = newVisibleIds.indexOf(draggedId);
   if (visibleIdx === -1) {
     return computeMoveProcedurePlan(sortedAll, draggedId, shiftType, 0);
   }
 
-  let targetFullIndex: number;
-  if (visibleIdx === 0) {
-    // Movido al primer lugar visible: insertar justo antes del siguiente elemento visible
-    const nextVisibleId = newVisibleIds[1];
-    if (!nextVisibleId) {
-      targetFullIndex = 0;
+  const nextVisibleId = newVisibleIds[visibleIdx + 1];
+  const prevVisibleId = visibleIdx > 0 ? newVisibleIds[visibleIdx - 1] : undefined;
+
+  let movedUp = visibleIdx === 0;
+  if (!movedUp && nextVisibleId) {
+    if (Array.isArray(previousVisibleIds) && previousVisibleIds.length > 0) {
+      const prevVisibleIdx = previousVisibleIds.indexOf(draggedId);
+      if (prevVisibleIdx !== -1 && visibleIdx < prevVisibleIdx) {
+        movedUp = true;
+      }
     } else {
-      const nextIdx = fullSectionWithoutDragged.findIndex((p) => p.id === nextVisibleId);
-      targetFullIndex = nextIdx >= 0 ? nextIdx : 0;
+      const oldFullIdx = fullSection.findIndex((p) => p.id === draggedId);
+      const nextOldFullIdx = fullSection.findIndex((p) => p.id === nextVisibleId);
+      if (oldFullIdx !== -1 && nextOldFullIdx !== -1 && nextOldFullIdx < oldFullIdx) {
+        movedUp = true;
+      }
     }
-  } else {
-    // Movido después de un elemento visible: insertar justo después de ese vecino visible
-    const prevVisibleId = newVisibleIds[visibleIdx - 1];
+  }
+
+  let targetFullIndex: number;
+  if (movedUp && nextVisibleId) {
+    // Movido hacia arriba (o al tope visible): insertar justo ANTES del siguiente elemento visible
+    const nextIdx = fullSectionWithoutDragged.findIndex((p) => p.id === nextVisibleId);
+    targetFullIndex = nextIdx >= 0 ? nextIdx : 0;
+  } else if (visibleIdx === 0) {
+    targetFullIndex = 0;
+  } else if (prevVisibleId) {
+    // Movido hacia abajo: insertar justo DESPUÉS del elemento visible anterior
     const prevIdx = fullSectionWithoutDragged.findIndex((p) => p.id === prevVisibleId);
     targetFullIndex = prevIdx >= 0 ? prevIdx + 1 : fullSectionWithoutDragged.length;
+  } else {
+    targetFullIndex = 0;
   }
 
   return computeMoveProcedurePlan(sortedAll, draggedId, shiftType, targetFullIndex);

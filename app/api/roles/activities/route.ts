@@ -14,12 +14,31 @@ import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { authorizeStoreScope, getServerUser } from '@/lib/auth-server'
 import {
+    CANONICAL_STATIONS_CATALOG,
     filterApprovedPositionActivities,
+    getPositionMatchCandidates,
+    normalizeText,
+    sanitizeUnsafeProcedureDescription,
     UNAPPROVED_SYNTHETIC_MAPPING_IDS_20261020,
 } from '@/lib/actividades-resolution'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
+
+const VALID_SHIFTS = new Set(['AM', 'PM', 'AMBOS'])
+const VALID_STORE_MODELS = new Set(['REGULAR', 'DRIVE_THRU', 'AMBOS'])
+const MAX_REPLACE_ALL_MAPPINGS = 300
+
+const KNOWN_POSITION_KEY_NORMS: ReadonlySet<string> = new Set(
+    CANONICAL_STATIONS_CATALOG.flatMap((s) =>
+        getPositionMatchCandidates(s.station).map((cand) => normalizeText(cand))
+    )
+)
+
+function isKnownPositionKey(positionKey: string): boolean {
+    const norm = normalizeText(positionKey)
+    return Boolean(norm) && KNOWN_POSITION_KEY_NORMS.has(norm)
+}
 
 function computeSortOrderFromTime(startTime?: string | null): number {
     if (!startTime) return 9999
@@ -41,10 +60,24 @@ export async function GET(req: Request) {
             )
         }
 
+        const userRoleNorm = String(user.role || '').trim().toLowerCase()
+        if (userRoleNorm === 'basecamp' || userRoleNorm === 'planificador') {
+            return NextResponse.json(
+                { error: 'Acceso restringido exclusivamente a su módulo asignado.' },
+                { status: 403 }
+            )
+        }
+
         const { data, error } = await supabaseAdmin
             .from('position_activities')
             .select(`
-                *,
+                id,
+                position_key,
+                shift,
+                activity_id,
+                frequency,
+                store_model,
+                sort_order,
                 operating_procedures (
                     id,
                     activity,
@@ -63,7 +96,22 @@ export async function GET(req: Request) {
 
         if (error) throw error
 
-        return NextResponse.json(filterApprovedPositionActivities(data || []))
+        const approved = filterApprovedPositionActivities(data || []).map((row: any) => {
+            if (row?.operating_procedures && typeof row.operating_procedures === 'object') {
+                return {
+                    ...row,
+                    operating_procedures: {
+                        ...row.operating_procedures,
+                        description: sanitizeUnsafeProcedureDescription(
+                            row.operating_procedures.description
+                        ),
+                    },
+                }
+            }
+            return row
+        })
+
+        return NextResponse.json(approved)
     } catch (error: any) {
         console.error('FETCH POSITION ACTIVITIES ERROR:', error)
         return NextResponse.json({ error: error.message }, { status: 500 })
@@ -95,9 +143,26 @@ export async function POST(req: Request) {
 
         // Reemplazo atómico transaccional de todos los mapeos de una posición (Fase 1 item 1 y 2 + Hallazgo G)
         if (action === 'replace_all') {
+            if (!isKnownPositionKey(cleanPositionKey)) {
+                return NextResponse.json(
+                    { error: `position_key desconocido ("${cleanPositionKey}").`, code: 'INVALID_POSITION_KEY' },
+                    { status: 400 }
+                )
+            }
+
             if (!Array.isArray(mappings)) {
                 return NextResponse.json(
                     { error: 'mappings array is required for replace_all' },
+                    { status: 400 }
+                )
+            }
+
+            if (mappings.length > MAX_REPLACE_ALL_MAPPINGS) {
+                return NextResponse.json(
+                    {
+                        error: `mappings excede el máximo permitido (${MAX_REPLACE_ALL_MAPPINGS}).`,
+                        code: 'TOO_MANY_MAPPINGS',
+                    },
                     { status: 400 }
                 )
             }
@@ -145,31 +210,31 @@ export async function POST(req: Request) {
             }
 
             const uniqueActIds = Array.from(new Set(rawActIds))
-            const { data: procs, error: procsErr } =
-                uniqueActIds.length > 0
-                    ? await supabaseAdmin
-                          .from('operating_procedures')
-                          .select('id, start_time, role')
-                          .in('id', uniqueActIds)
-                    : { data: [], error: null }
-
-            if (procsErr) {
-                return NextResponse.json(
-                    {
-                        error: `No se pudo validar operating_procedures antes de replace_all: ${procsErr.message}`,
-                        code: 'CATALOG_VALIDATION_READ_FAILED',
-                    },
-                    { status: 500 }
-                )
-            }
-
             const validProcsById = new Map<string, { start_time: string | null; role: string | null }>()
-            for (const p of procs || []) {
-                if (p && p.role !== 'ROLES_MODULE') {
-                    validProcsById.set(String(p.id), {
-                        start_time: p.start_time ?? null,
-                        role: p.role ?? null,
-                    })
+            for (let i = 0; i < uniqueActIds.length; i += 150) {
+                const chunk = uniqueActIds.slice(i, i + 150)
+                const { data: procs, error: procsErr } = await supabaseAdmin
+                    .from('operating_procedures')
+                    .select('id, start_time, role')
+                    .in('id', chunk)
+
+                if (procsErr) {
+                    return NextResponse.json(
+                        {
+                            error: `No se pudo validar operating_procedures antes de replace_all: ${procsErr.message}`,
+                            code: 'CATALOG_VALIDATION_READ_FAILED',
+                        },
+                        { status: 500 }
+                    )
+                }
+
+                for (const p of procs || []) {
+                    if (p && p.role !== 'ROLES_MODULE') {
+                        validProcsById.set(String(p.id), {
+                            start_time: p.start_time ?? null,
+                            role: p.role ?? null,
+                        })
+                    }
                 }
             }
 
@@ -184,18 +249,54 @@ export async function POST(req: Request) {
                 )
             }
 
-            const preparedMappings = mappings.map((m: Record<string, unknown>) => ({
-                activity_id: String(m?.activity_id).trim(),
-                shift: (m?.shift || 'AMBOS').toString().trim(),
-                frequency: (m?.frequency || 'Diario').toString().trim(),
-                store_model: (m?.store_model || 'AMBOS').toString().trim(),
-                sort_order:
-                    m?.sort_order !== undefined
-                        ? Number(m.sort_order)
-                        : computeSortOrderFromTime(
-                              validProcsById.get(String(m?.activity_id).trim())?.start_time
-                          ),
-            }))
+            const preparedMappings: Array<{
+                activity_id: string
+                shift: string
+                frequency: string
+                store_model: string
+                sort_order: number
+            }> = []
+
+            for (const m of mappings as Array<Record<string, unknown>>) {
+                const actId = String(m?.activity_id).trim()
+                const shiftVal = (m?.shift || 'AMBOS').toString().trim().toUpperCase()
+                if (!VALID_SHIFTS.has(shiftVal)) {
+                    return NextResponse.json(
+                        { error: `shift inválido en replace_all ("${shiftVal}").`, code: 'INVALID_SHIFT' },
+                        { status: 400 }
+                    )
+                }
+                const modelVal = (m?.store_model || 'AMBOS').toString().trim().toUpperCase()
+                if (!VALID_STORE_MODELS.has(modelVal)) {
+                    return NextResponse.json(
+                        { error: `store_model inválido en replace_all ("${modelVal}").`, code: 'INVALID_STORE_MODEL' },
+                        { status: 400 }
+                    )
+                }
+                const rawSort = m?.sort_order
+                const hasExplicitSort =
+                    rawSort !== undefined && rawSort !== null && String(rawSort).trim() !== ''
+                const parsedSort = hasExplicitSort ? Number(rawSort) : NaN
+                if (
+                    hasExplicitSort &&
+                    (!Number.isFinite(parsedSort) || parsedSort < 0 || parsedSort > 100000)
+                ) {
+                    return NextResponse.json(
+                        { error: `sort_order inválido en replace_all.`, code: 'INVALID_SORT_ORDER' },
+                        { status: 400 }
+                    )
+                }
+
+                preparedMappings.push({
+                    activity_id: actId,
+                    shift: shiftVal,
+                    frequency: (m?.frequency || 'Diario').toString().trim() || 'Diario',
+                    store_model: modelVal,
+                    sort_order: hasExplicitSort
+                        ? Math.round(parsedSort)
+                        : computeSortOrderFromTime(validProcsById.get(actId)?.start_time),
+                })
+            }
 
             const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc(
                 'replace_position_activities_atomic',
@@ -222,9 +323,9 @@ export async function POST(req: Request) {
             )
         }
 
-        const resolvedShift = (shift || 'AMBOS').toString().trim()
-        const resolvedFreq = (frequency || 'Diario').toString().trim()
-        const resolvedModel = (store_model || 'AMBOS').toString().trim()
+        const resolvedShift = (shift || 'AMBOS').toString().trim().toUpperCase()
+        const resolvedFreq = (frequency || 'Diario').toString().trim() || 'Diario'
+        const resolvedModel = (store_model || 'AMBOS').toString().trim().toUpperCase()
 
         if (action === 'delete') {
             const { data: existing, error: checkError } = await supabaseAdmin
@@ -235,7 +336,7 @@ export async function POST(req: Request) {
                 .eq('activity_id', activity_id)
                 .eq('frequency', resolvedFreq)
                 .eq('store_model', resolvedModel)
-                .single()
+                .maybeSingle()
 
             if (checkError || !existing) {
                 return NextResponse.json({ error: 'Activity assignment not found' }, { status: 404 })
@@ -244,16 +345,30 @@ export async function POST(req: Request) {
             const { error } = await supabaseAdmin
                 .from('position_activities')
                 .delete()
-                .eq('position_key', cleanPositionKey)
-                .eq('shift', resolvedShift)
-                .eq('activity_id', activity_id)
-                .eq('frequency', resolvedFreq)
-                .eq('store_model', resolvedModel)
+                .eq('id', existing.id)
 
             if (error) throw error
 
             return NextResponse.json({ success: true })
         } else {
+            if (!isKnownPositionKey(cleanPositionKey)) {
+                return NextResponse.json(
+                    { error: `position_key desconocido ("${cleanPositionKey}").`, code: 'INVALID_POSITION_KEY' },
+                    { status: 400 }
+                )
+            }
+            if (!VALID_SHIFTS.has(resolvedShift)) {
+                return NextResponse.json(
+                    { error: `shift inválido ("${resolvedShift}"). Valores permitidos: AM, PM, AMBOS.`, code: 'INVALID_SHIFT' },
+                    { status: 400 }
+                )
+            }
+            if (!VALID_STORE_MODELS.has(resolvedModel)) {
+                return NextResponse.json(
+                    { error: `store_model inválido ("${resolvedModel}"). Valores permitidos: REGULAR, DRIVE_THRU, AMBOS.`, code: 'INVALID_STORE_MODEL' },
+                    { status: 400 }
+                )
+            }
             const { data: proc, error: procErr } = await supabaseAdmin
                 .from('operating_procedures')
                 .select('id, start_time, role')

@@ -508,8 +508,14 @@ const STATION_EQUIVALENCE_GROUPS: string[][] = [
     ['Ventana 2 (B)', 'VENTANA 2 (B)', 'Ventanilla 2 (B)', 'CAJERO DRIVE THRU|Ventana 2 (B)'],
     ['MANAGER', 'Manager', 'LIDERAZGO|Manager', 'Gerente'],
     ['ASSISTANT', 'Asistente', 'Asistente de Manager', 'LIDERAZGO|Asistente de Manager', 'LIDERAZGO|Asistente'],
-    ['SHIFT_LEADER_MALE', 'Shift Leader (M)', 'Shift Leader Male', 'LIDERAZGO|Shift Leader (M)', 'LIDERAZGO|Shift Leader Male'],
-    ['SHIFT_LEADER_FEMALE', 'Shift Leader (F)', 'Shift Leader Female', 'LIDERAZGO|Shift Leader (F)', 'LIDERAZGO|Shift Leader Female'],
+    ['SHIFT_LEADER_MALE', 'Shift Leader (M)', 'Shift Leader Male', 'SL Male', 'SL (M)', 'LIDERAZGO|Shift Leader (M)', 'LIDERAZGO|Shift Leader Male', 'LIDERAZGO|SL Male', 'LIDERAZGO|SL (M)'],
+    ['SHIFT_LEADER_FEMALE', 'Shift Leader (F)', 'Shift Leader Female', 'SL Female', 'SL (F)', 'LIDERAZGO|Shift Leader (F)', 'LIDERAZGO|Shift Leader Female', 'LIDERAZGO|SL Female', 'LIDERAZGO|SL (F)'],
+    ['ACTIVIDADES EXTRA 1', 'Extra 1', 'ACTIVIDAD EXTRA 1'],
+    ['ACTIVIDADES EXTRA 2', 'Extra 2', 'ACTIVIDAD EXTRA 2'],
+    ['ACTIVIDADES EXTRA 3', 'Extra 3', 'ACTIVIDAD EXTRA 3'],
+    ['ACTIVIDADES EXTRA 4', 'Extra 4', 'ACTIVIDAD EXTRA 4'],
+    ['ACTIVIDADES EXTRA 5', 'Extra 5', 'ACTIVIDAD EXTRA 5'],
+    ['ACTIVIDADES EXTRA 6', 'Extra 6', 'ACTIVIDAD EXTRA 6'],
 ];
 
 /**
@@ -1144,11 +1150,11 @@ export function compareActivitiesChronologically(
     const sortB = getBusinessDaySortMinutes(b.effective_start_time);
     if (sortA !== sortB) return sortA - sortB;
 
-    const idxA = a.order_index ?? 999;
-    const idxB = b.order_index ?? 999;
+    const idxA = a.order_index ?? 9999;
+    const idxB = b.order_index ?? 9999;
     if (idxA !== idxB) return idxA - idxB;
 
-    return (a.title || a.activity_id || '').localeCompare(b.title || b.activity_id || '');
+    return String(a.activity_id || a.title || '').localeCompare(String(b.activity_id || b.title || ''));
 }
 
 /**
@@ -1597,40 +1603,54 @@ export function resolveStationActivities(params: {
             : null;
 
         const baseSortMins = getBusinessDaySortMinutes(baseStartTime);
+        const effectiveSortMins = getBusinessDaySortMinutes(rawEffectiveStartTime);
         const isMorningCatalogClockTime =
             Boolean(baseStartTime) && baseSortMins >= 360 && baseSortMins < 1020;
 
-        // Hallazgo B (Etapa 2): Contrato de separación entre tareas de estación y tareas personales.
-        // 1) Las responsabilidades continuas de puesto (`CONTINUOUS_STATION_DUTY_IDS`) o cualquier
-        //    actividad que el manager haya asignado explícitamente al turno `PM` en `position_activities`
-        //    (`mapping?.shift === 'PM'`), aunque tengan hora semilla matutina en `operating_procedures`
-        //    (06:00–16:59), se preservan en el turno `PM` operando como tareas del turno sin hora matutina
-        //    falsa (`EVENT_NO_TIME`, `effective_start_time = null`).
+        // Hallazgo B (Etapa 2) + Remediación Auditoría 2026-12-29:
+        // 1) En el turno PM, NUNCA filtrar tareas de categoría 'Apertura' ni tareas cuyo título
+        //    marque explícitamente "(AM)" / "Turno AM" (ej. "Temperaturas y Daily Check (AM)").
+        const categoryLower = category.toLowerCase();
+        const hasExplicitAmMarker = /\(\s*am\s*\)|\bturno\s+am\b/i.test(normalizePhrase(title));
+        if (shift === 'PM' && (categoryLower === 'apertura' || hasExplicitAmMarker)) {
+            return null;
+        }
+
+        // 2) Las responsabilidades continuas de puesto (`CONTINUOUS_STATION_DUTY_IDS`) o los mapeos
+        //    de `position_activities` con `shift = 'PM'` o `'AMBOS'` que sean `Regular`/`Cierre`
+        //    (nunca `Apertura` ni `(AM)`), aunque tengan hora semilla matutina en catálogo (06:00–16:59),
+        //    se preservan en PM operando como tareas continuas sin hora matutina falsa (`EVENT_NO_TIME`).
         const mappingShiftUpper = (mapping?.shift || '').toString().trim().toUpperCase();
         const isExplicitPmCatalogMapping =
             origin === 'catalog_mapping' &&
-            (mappingShiftUpper === 'PM' || mappingShiftUpper === 'AMBOS');
+            (mappingShiftUpper === 'PM' || mappingShiftUpper === 'AMBOS') &&
+            (categoryLower === 'regular' || categoryLower === 'cierre') &&
+            !hasExplicitAmMarker;
         const isContinuousStationDutyInPm =
             shift === 'PM' &&
             isMorningCatalogClockTime &&
+            !hasExplicitAmMarker &&
             (isExplicitPmCatalogMapping ||
                 (CONTINUOUS_STATION_DUTY_IDS.has(String(proc.id)) &&
-                    category.toLowerCase() === 'regular'));
+                    categoryLower === 'regular'));
 
-        // 2) Cualquier otra actividad con hora base matutina en catálogo (06:00–16:59, ej. 09:20 AM, 10:00 AM,
-        //    11:00 AM, tareas de Apertura o "(AM)") pertenece exclusivamente a la mañana y NO debe
-        //    filtrarse al turno PM, ni siquiera si `position_activities` tenía `PM` o `AMBOS`.
         if (shift === 'PM' && isMorningCatalogClockTime && !isContinuousStationDutyInPm) {
             return null;
         }
 
-        // 3) Inversamente, una actividad con hora base vespertina/nocturna en catálogo (17:00–05:59, salvo hito 17:00
-        //    FIXED_HANDOFF asignado explícitamente a AM) pertenece a PM y no debe filtrarse a AM.
+        // 3) En el turno AM, evaluar la hora efectiva ajustada por sucursal (`rawEffectiveStartTime`),
+        //    no la hora base cruda `baseSortMins`: si una tarea de 17:00 se desplaza a 15:00/16:00 en
+        //    tiendas de apertura temprana (8 AM / 9 AM), pertenece a AM; y si `position_activities`
+        //    asignó explícitamente `shift = 'AM'` (ej. ASSISTANT "Solicitar Órdenes a Bodega y Viele"),
+        //    NO descartarla en AM aunque su hora base sea 17:00.
+        const isExplicitAmCatalogMapping =
+            origin === 'catalog_mapping' && mappingShiftUpper === 'AM';
         if (
             shift === 'AM' &&
-            Boolean(baseStartTime) &&
-            baseSortMins >= 1020 &&
-            temporalPolicyRaw !== 'FIXED_HANDOFF'
+            Boolean(rawEffectiveStartTime) &&
+            effectiveSortMins >= 1020 &&
+            temporalPolicyRaw !== 'FIXED_HANDOFF' &&
+            !isExplicitAmCatalogMapping
         ) {
             return null;
         }
@@ -1660,6 +1680,8 @@ export function resolveStationActivities(params: {
                     temporalPolicy,
                     category,
                     isClosingShift,
+                    isCambioDeTurno:
+                        shift === 'AM' && isExplicitAmCatalogMapping && effectiveSortMins === 1020,
                 })
             ) {
                 return null;
@@ -1673,7 +1695,7 @@ export function resolveStationActivities(params: {
         const orderIndex =
             rawOrderIdx !== null && rawOrderIdx !== undefined && Number.isFinite(Number(rawOrderIdx))
                 ? Number(rawOrderIdx)
-                : 999;
+                : 9999;
 
         const rawDescription = (storeOv?.description || proc.description || '').trim();
         const safeDescription = sanitizeUnsafeProcedureDescription(rawDescription);
@@ -1774,7 +1796,7 @@ export function resolveStationActivities(params: {
                         store_model: 'AMBOS',
                         time_anchor: 'OPENING',
                         temporal_policy: 'EVENT_NO_TIME',
-                        order_index: 999,
+                        order_index: 9999,
                         is_critical: false,
                         requires_photo: false,
                         origin: cleanMain.toUpperCase().includes('EXTRA') ? 'manual_task' : 'legacy_snapshot',
@@ -1937,6 +1959,19 @@ export function resolveStoreCatalogActivitiesForDay<T extends CatalogProcedureRe
     const hasDriveThru = Boolean(store?.has_drive_thru);
     const offsets = params.storeOffsets || calculateStoreOffsetsForDate(store, businessDateStr);
 
+    // Días festivos de cierre total (Navidad, Viernes Santo): 0 actividades esperadas (cero falsos 0% en Reportes)
+    if (offsets.isClosedHoliday) {
+        return [];
+    }
+
+    const effectiveClosingMins = offsets.effectiveClosingTime
+        ? parseTimeToMinutesStrict(offsets.effectiveClosingTime)
+        : null;
+    const isEarlyCloseDay =
+        effectiveClosingMins !== null &&
+        effectiveClosingMins > 360 &&
+        effectiveClosingMins <= 16 * 60;
+
     const results: Array<
         T & {
             effective_start_time: string;
@@ -1987,6 +2022,15 @@ export function resolveStoreCatalogActivitiesForDay<T extends CatalogProcedureRe
                   })
             : '';
 
+        // En días de cierre temprano (<= 4:00 PM, ej. Thanksgiving, Nochebuena, Fin de Año),
+        // omitir actividades Regular que queden después de la hora de cierre (sin afectar tareas de Cierre)
+        if (isEarlyCloseDay && rawCategory.toLowerCase() === 'regular' && adjustedTime) {
+            const actSortMins = getBusinessDaySortMinutes(adjustedTime);
+            if (actSortMins < 9999 && actSortMins > effectiveClosingMins!) {
+                continue;
+            }
+        }
+
         if (!doesActivityBelongToChecklistView(rawCategory, adjustedTime, categoryFilter)) {
             continue;
         }
@@ -2028,10 +2072,12 @@ export function resolveStoreCatalogActivitiesForDay<T extends CatalogProcedureRe
         const av = getBusinessDaySortMinutes(a.effective_start_time);
         const bv = getBusinessDaySortMinutes(b.effective_start_time);
         if (av !== bv) return av - bv;
-        const ai = a.order_index ?? a.overrides?.order_index ?? 999;
-        const bi = b.order_index ?? b.overrides?.order_index ?? 999;
-        if (ai !== bi) return Number(ai) - Number(bi);
-        return (a.activity || '').localeCompare(b.activity || '');
+        const aiRaw = a.order_index ?? a.overrides?.order_index;
+        const biRaw = b.order_index ?? b.overrides?.order_index;
+        const ai = aiRaw !== null && aiRaw !== undefined && Number.isFinite(Number(aiRaw)) ? Number(aiRaw) : 9999;
+        const bi = biRaw !== null && biRaw !== undefined && Number.isFinite(Number(biRaw)) ? Number(biRaw) : 9999;
+        if (ai !== bi) return ai - bi;
+        return String(a.id).localeCompare(String(b.id));
     });
 
     return results;
@@ -2244,7 +2290,7 @@ export function normalizeAssignmentSubPosition(
     const mainSuffix = extractLiteralShiftSuffix(rawMain);
     const effectiveSuffix = subSuffix || mainSuffix;
 
-    const cleanBase = stripLiteralShiftSuffix(rawMain || rawSub);
+    const cleanBase = stripLiteralShiftSuffix(rawSub) || stripLiteralShiftSuffix(rawMain);
     if (!cleanBase) return '';
 
     if (effectiveSuffix === 'PM') {

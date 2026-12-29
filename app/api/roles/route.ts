@@ -117,6 +117,30 @@ const VALID_CANONICAL_STATIONS_NORM = new Set(
     ])
 )
 
+const CANONICAL_STATION_BY_ALIAS_NORM = new Map(
+    CANONICAL_STATIONS_CATALOG.flatMap(s =>
+        Array.from(new Set([s.station, ...getPositionMatchCandidates(s.station)])).map(
+            alias => [normalizeText(alias), s] as const
+        )
+    )
+)
+
+function normalizePersonKey(raw: unknown): string {
+    return normalizeText(String(raw || ''))
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/z/g, 's')
+}
+
+function addDaysISO(dateStr: string, days: number): string {
+    const d = new Date(`${dateStr}T12:00:00Z`)
+    d.setUTCDate(d.getUTCDate() + days)
+    return d.toISOString().split('T')[0]
+}
+
+const DB_IN_CHUNK_SIZE = 150
+
 async function readAssignmentsRevision(
     storeId: string,
     startDate: string,
@@ -514,6 +538,7 @@ export async function POST(req: Request) {
             main_station: string
             sub_position: string
             station_group: string
+            is_closing: boolean
             tasks: string[]
         }> = []
 
@@ -617,9 +642,19 @@ export async function POST(req: Request) {
             }
 
             // Normalizar station_group en minúsculas ('front', 'kitchen', 'drivethru', 'leadership', 'extras')
-            const canonicalEntry = CANONICAL_STATIONS_CATALOG.find(
-                s => normalizeText(s.station) === normMain
-            )
+            // y canonicalizar main_station + sub_position para que alias (ej. "Caja 1 / Salon", "Ventanilla 1")
+            // nunca aparezcan vacantes ni sin actividades en el Tablero.
+            const canonicalEntry = CANONICAL_STATION_BY_ALIAS_NORM.get(normMain)
+            const canonicalMainStation = canonicalEntry ? canonicalEntry.station : cleanMainStation
+            const resolvedShiftSuffix: 'AM' | 'PM' =
+                active_shift === 'PM'
+                    ? 'PM'
+                    : active_shift === 'AM'
+                      ? 'AM'
+                      : extractLiteralShiftSuffix(normalizedSubPosition) === 'PM'
+                        ? 'PM'
+                        : 'AM'
+            const canonicalSubPosition = `${canonicalMainStation}_${resolvedShiftSuffix}`
             const rawGroup = String(
                 a.station_group || canonicalEntry?.group || 'front'
             )
@@ -642,9 +677,10 @@ export async function POST(req: Request) {
             processedAssignments.push({
                 employee_id: empId,
                 assignment_date: assignDate,
-                main_station: cleanMainStation,
-                sub_position: normalizedSubPosition,
+                main_station: canonicalMainStation,
+                sub_position: canonicalSubPosition,
                 station_group: normalizedGroup,
+                is_closing: Boolean(a.is_closing),
                 tasks: sanitizedTasks,
             })
         }
@@ -668,13 +704,14 @@ export async function POST(req: Request) {
                 main_station?: string | null
                 sub_position?: string | null
                 station_group?: string | null
+                is_closing?: boolean | null
                 tasks?: string[] | null
             }>({
                 fetchPage: async (offset, limit) => {
                     const res = await supabaseAdmin
                         .from('station_assignments')
                         .select(
-                            'id, store_id, employee_id, assignment_date, main_station, sub_position, station_group, tasks',
+                            'id, store_id, employee_id, assignment_date, main_station, sub_position, station_group, is_closing, tasks',
                             { count: 'exact' }
                         )
                         .eq('store_id', canonicalStoreGuid)
@@ -736,8 +773,8 @@ export async function POST(req: Request) {
             const empIdList = Array.from(distinctEmployeeIds)
             const empMap = new Map<string, any>()
 
-            for (let i = 0; i < empIdList.length; i += 200) {
-                const chunk = empIdList.slice(i, i + 200)
+            for (let i = 0; i < empIdList.length; i += DB_IN_CHUNK_SIZE) {
+                const chunk = empIdList.slice(i, i + DB_IN_CHUNK_SIZE)
                 const empRes = await supabaseAdmin
                     .from('toast_employees')
                     .select('id, toast_guid, first_name, last_name, chosen_name, email, store_ids')
@@ -805,22 +842,31 @@ export async function POST(req: Request) {
                 ): Promise<{ found: Set<string>; error: string | null }> => {
                     const found = new Set<string>()
                     const pageSize = 1000
-                    for (let page = 0; page < 25 && found.size < targetIds.length; page++) {
-                        const offset = page * pageSize
-                        const res = await supabaseAdmin
-                            .from(table)
-                            .select('id, employee_id')
-                            .eq('store_id', canonicalStoreGuid)
-                            .in('employee_id', targetIds)
-                            .order(dateColumn, { ascending: false })
-                            .order('id', { ascending: true })
-                            .range(offset, offset + pageSize - 1)
-                        if (res.error) return { found, error: res.error.message }
-                        const batch = res.data || []
-                        for (const r of batch) {
-                            if (r?.employee_id) found.add(String(r.employee_id))
+                    for (let c = 0; c < targetIds.length; c += DB_IN_CHUNK_SIZE) {
+                        const idChunk = targetIds.slice(c, c + DB_IN_CHUNK_SIZE).filter((id) => !found.has(id))
+                        if (idChunk.length === 0) continue
+                        const chunkFound = new Set<string>()
+                        for (let page = 0; page < 25 && chunkFound.size < idChunk.length; page++) {
+                            const offset = page * pageSize
+                            const res = await supabaseAdmin
+                                .from(table)
+                                .select('id, employee_id')
+                                .eq('store_id', canonicalStoreGuid)
+                                .in('employee_id', idChunk)
+                                .order(dateColumn, { ascending: false })
+                                .order('id', { ascending: true })
+                                .range(offset, offset + pageSize - 1)
+                            if (res.error) return { found, error: res.error.message }
+                            const batch = res.data || []
+                            for (const r of batch) {
+                                if (r?.employee_id) {
+                                    const empStr = String(r.employee_id)
+                                    found.add(empStr)
+                                    chunkFound.add(empStr)
+                                }
+                            }
+                            if (batch.length < pageSize) break
                         }
-                        if (batch.length < pageSize) break
                     }
                     return { found, error: null }
                 }
@@ -843,34 +889,50 @@ export async function POST(req: Request) {
             }
 
             if (unresolvedIds.size > 0 && canonicalStoreNum !== null) {
-                const [storeUsersRes, schedUsersRes] = await Promise.all([
+                const schedWindowStart = addDaysISO(String(start_date), -60)
+                const schedWindowEnd = addDaysISO(String(end_date), 14)
+
+                const fetchStoreScheduleUserIds = async (): Promise<number[]> => {
+                    const ids = new Set<number>()
+                    const pageSize = 1000
+                    for (let page = 0; page < 10; page++) {
+                        const offset = page * pageSize
+                        const { data: batch, error: batchErr } = await supabaseAdmin
+                            .from('schedules')
+                            .select('id, user_id')
+                            .eq('store_id', canonicalStoreNum)
+                            .gte('date', schedWindowStart)
+                            .lte('date', schedWindowEnd)
+                            .order('date', { ascending: false })
+                            .order('id', { ascending: true })
+                            .range(offset, offset + pageSize - 1)
+                        if (batchErr || !Array.isArray(batch)) break
+                        for (const s of batch) {
+                            const n = s?.user_id !== null && s?.user_id !== undefined ? Number(s.user_id) : NaN
+                            if (Number.isFinite(n)) ids.add(n)
+                        }
+                        if (batch.length < pageSize) break
+                    }
+                    return Array.from(ids)
+                }
+
+                const [storeUsersRes, schedUserIds] = await Promise.all([
                     supabaseAdmin
                         .from('users')
                         .select('id, full_name, email, toast_guid, store_id')
                         .eq('store_id', canonicalStoreNum),
-                    supabaseAdmin
-                        .from('schedules')
-                        .select('user_id')
-                        .eq('store_id', canonicalStoreNum)
-                        .order('date', { ascending: false })
-                        .limit(1000),
+                    fetchStoreScheduleUserIds(),
                 ])
 
-                const schedUserIds = Array.from(
-                    new Set(
-                        (schedUsersRes.data || [])
-                            .map((s: any) => (s?.user_id !== null && s?.user_id !== undefined ? Number(s.user_id) : NaN))
-                            .filter((n) => Number.isFinite(n))
-                    )
-                )
                 const candidateUsers: any[] = [...(storeUsersRes.data || [])]
                 const seenUserIds = new Set(candidateUsers.map((u) => Number(u.id)))
                 const extraUserIds = schedUserIds.filter((uid) => !seenUserIds.has(uid))
-                if (extraUserIds.length > 0) {
+                for (let c = 0; c < extraUserIds.length; c += DB_IN_CHUNK_SIZE) {
+                    const chunk = extraUserIds.slice(c, c + DB_IN_CHUNK_SIZE)
                     const { data: extraUsers } = await supabaseAdmin
                         .from('users')
                         .select('id, full_name, email, toast_guid, store_id')
-                        .in('id', extraUserIds)
+                        .in('id', chunk)
                     if (Array.isArray(extraUsers)) candidateUsers.push(...extraUsers)
                 }
 
@@ -879,13 +941,13 @@ export async function POST(req: Request) {
                     if (!empRow) continue
                     const eGuid = String(empRow.toast_guid || '').trim()
                     const eEmail = String(empRow.email || '').trim().toLowerCase()
-                    const eFullNorm = normalizeText(`${empRow.first_name || ''} ${empRow.last_name || ''}`)
-                    const eChosenNorm = normalizeText(`${empRow.chosen_name || ''} ${empRow.last_name || ''}`)
+                    const eFullNorm = normalizePersonKey(`${empRow.first_name || ''} ${empRow.last_name || ''}`)
+                    const eChosenNorm = normalizePersonKey(`${empRow.chosen_name || ''} ${empRow.last_name || ''}`)
 
                     const matchedUser = candidateUsers.find((u) => {
                         const uGuid = String(u?.toast_guid || '').trim()
                         const uEmail = String(u?.email || '').trim().toLowerCase()
-                        const uNameNorm = normalizeText(u?.full_name || '')
+                        const uNameNorm = normalizePersonKey(u?.full_name || '')
                         if (eGuid && uGuid && eGuid === uGuid) return true
                         if (eEmail && uEmail && eEmail === uEmail) return true
                         if (uNameNorm && (uNameNorm === eFullNorm || (Boolean(eChosenNorm) && uNameNorm === eChosenNorm))) {

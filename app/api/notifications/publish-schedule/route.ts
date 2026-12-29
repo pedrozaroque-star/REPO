@@ -231,6 +231,35 @@ export function classifyRecipientEmail(rawEmail: string | null | undefined): {
 // Reuse shared server-side singleton client (`server-db-protection.md` Law 6)
 const supabase = supabaseAdmin
 
+const PUBLISH_SHIFT_SELECT_COLS =
+    'id, employee_id, store_id, job_id, shift_date, start_time, end_time, status, is_open, is_callback, breaks_schedule, notes'
+const PUBLISH_EMP_SELECT_COLS =
+    'id, toast_guid, first_name, last_name, chosen_name, email, job_references, wage_data'
+const PUBLISH_STATION_ASSIGNMENT_SELECT_COLS =
+    'id, store_id, employee_id, assignment_date, station_group, main_station, sub_position, tasks, is_closing'
+const PUBLISH_JOB_SELECT_COLS = 'id, guid, title'
+const PUBLISH_BREAK_OVERRIDE_SELECT_COLS =
+    'id, store_id, role, day_of_week, break_type, break_index, offset_from_start_min, shift_duration_min, peak_hour, created_at'
+const PUBLISH_IN_CHUNK_SIZE = 150
+
+async function fetchEmployeesByIdsChunked(
+    ids: string[],
+    selectCols: string
+): Promise<{ data: any[]; error: { message: string } | null }> {
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)))
+    const rows: any[] = []
+    for (let i = 0; i < uniqueIds.length; i += PUBLISH_IN_CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + PUBLISH_IN_CHUNK_SIZE)
+        const { data, error } = await supabase
+            .from('toast_employees')
+            .select(selectCols)
+            .in('id', chunk)
+        if (error) return { data: rows, error: { message: error.message } }
+        if (Array.isArray(data)) rows.push(...data)
+    }
+    return { data: rows, error: null }
+}
+
 function hasGmailSendScope(rawScope: unknown): boolean {
     const scopes = String(rawScope || '')
         .split(/\s+/)
@@ -433,8 +462,8 @@ export async function POST(req: Request) {
             requireWrite: !previewOnly,
             action: previewOnly ? 'view' : 'publish_schedule',
             allowedRoles: previewOnly
-                ? ['admin', 'supervisor', 'regional_manager', 'manager', 'gerente', 'asistente', 'assistant', 'planificador', 'shift_leader', 'shift leader', 'shiftleader']
-                : ['admin', 'supervisor', 'regional_manager', 'manager', 'gerente', 'asistente', 'assistant', 'planificador'],
+                ? ['admin', 'supervisor', 'regional_manager', 'manager', 'gerente', 'general_manager', 'asistente', 'assistant', 'planificador', 'shift_leader', 'shift leader', 'shiftleader']
+                : ['admin', 'supervisor', 'regional_manager', 'manager', 'gerente', 'general_manager', 'asistente', 'assistant', 'planificador'],
         })
         if (!scopeAuth.authorized) {
             return NextResponse.json(
@@ -535,7 +564,7 @@ export async function POST(req: Request) {
         // de la semana para que al editar 1 día el empleado reciba su semana completa y no un día aislado)
         let query = supabase
             .from('shifts')
-            .select('*')
+            .select(PUBLISH_SHIFT_SELECT_COLS)
             .eq('store_id', resolvedStoreGuid)
             .gte('shift_date', start_date)
             .lte('shift_date', end_date)
@@ -601,15 +630,16 @@ export async function POST(req: Request) {
         }
 
         // 4. Fetch Employee Contact Info, Station Assignments (paginated fail-closed), Catalog & Position Mappings
-        const [empRes, assignRes, jobsRes, overridesRes, posActRes, procRes] = await Promise.all([
-            supabase.from('toast_employees').select('*').in('id', targetEmployeeIds),
+        // Concurrencia acotada en 2 olas de <= 3 consultas (`server-db-protection.md` Leyes 1 y 2)
+        const [empRes, assignRes, jobsRes] = await Promise.all([
+            fetchEmployeesByIdsChunked(targetEmployeeIds, PUBLISH_EMP_SELECT_COLS),
             fetchCompleteRangeAssignments<Record<string, unknown>>({
                 pageSize: 1000,
                 maxRows: 25000,
                 fetchPage: async (offset, limit) => {
                     const res = await supabase
                         .from('station_assignments')
-                        .select('*', { count: 'exact' })
+                        .select(PUBLISH_STATION_ASSIGNMENT_SELECT_COLS, { count: 'exact' })
                         .eq('store_id', resolvedStoreGuid)
                         .gte('assignment_date', start_date)
                         .lte('assignment_date', end_date)
@@ -622,10 +652,13 @@ export async function POST(req: Request) {
                     }
                 },
             }),
-            supabase.from('toast_jobs').select('*'),
+            supabase.from('toast_jobs').select(PUBLISH_JOB_SELECT_COLS),
+        ])
+
+        const [overridesRes, posActRes, procRes] = await Promise.all([
             supabase
                 .from('break_manual_overrides')
-                .select('*')
+                .select(PUBLISH_BREAK_OVERRIDE_SELECT_COLS)
                 .eq('store_id', resolvedStoreGuid)
                 .order('created_at', { ascending: false })
                 .limit(3000),
@@ -639,13 +672,15 @@ export async function POST(req: Request) {
                 ),
         ])
 
-        if (empRes.error) throw empRes.error
+        if (empRes.error) throw new Error(empRes.error.message)
         if (assignRes.error || !assignRes.isComplete) {
             throw new Error(
                 assignRes.error?.message ||
                     `Lectura paginada incompleta de station_assignments (${assignRes.incompletenessReason || 'UNKNOWN'}).`
             )
         }
+        if (jobsRes.error) throw jobsRes.error
+        if (overridesRes.error) throw overridesRes.error
         if (posActRes.error) throw posActRes.error
         if (procRes.error) throw procRes.error
 
@@ -685,16 +720,17 @@ export async function POST(req: Request) {
                 try {
                     const { data: dayShifts } = await supabase
                         .from('shifts')
-                        .select('*')
+                        .select(PUBLISH_SHIFT_SELECT_COLS)
                         .eq('store_id', resolvedStoreGuid)
                         .eq('shift_date', dateStr)
                     if (!dayShifts) continue
 
                     const { hours: hoursToDraw } = await generateSmartForecast(resolvedStoreGuid, dateStr)
-                    const dayEmpIds = [...new Set(dayShifts.map((s: any) => s.employee_id).filter(Boolean))]
-                    const { data: dayEmployees } = dayEmpIds.length > 0
-                        ? await supabase.from('toast_employees').select('*').in('id', dayEmpIds)
-                        : { data: [] }
+                    const dayEmpIds = [...new Set(dayShifts.map((s: any) => String(s.employee_id || '')).filter(Boolean))]
+                    const { data: dayEmployees } =
+                        dayEmpIds.length > 0
+                            ? await fetchEmployeesByIdsChunked(dayEmpIds, PUBLISH_EMP_SELECT_COLS)
+                            : { data: [] }
 
                     const dayStationRows = stationAssignments.filter((a: any) => a.assignment_date === dateStr)
 
@@ -896,7 +932,7 @@ export async function POST(req: Request) {
                                 isCallback: false,
                                 shiftStartTime: s.start_time,
                                 shiftEndTime: s.end_time,
-                                enforceShiftWindow: posPeriods.length > 1,
+                                enforceShiftWindow: Boolean(s.start_time && s.end_time),
                                 isClosingShift: Boolean(pos.is_closing),
                             })
                         )
@@ -1386,35 +1422,39 @@ export async function POST(req: Request) {
                     (ep.shifts || []).reduce((sAcc: number, sh: any) => sAcc + (sh.activities?.length || 0), 0),
                 0
             )
-            return NextResponse.json({
-                success: true,
-                preview_only: true,
-                store: {
-                    id: store.id,
-                    external_id: resolvedStoreGuid,
-                    name: storeName,
-                    has_drive_thru: hasDT,
-                    pilot_active: isPilotStoreActive,
-                },
-                summary: {
-                    employeesCount: employeePreviews.length,
-                    shiftsCount: totalShiftsCount,
-                    activitiesCount: totalActivitiesCount,
-                    withEmailCount: employeePreviews.filter((ep) => Boolean(ep.email)).length,
-                    withoutEmailCount: employeePreviews.filter((ep) => !ep.email).length,
-                    pilotActive: isPilotStoreActive,
-                },
-                previews: employeePreviews,
-            })
+                    const withDeliverableEmailCount = employeePreviews.filter(
+                        (ep) => classifyRecipientEmail(ep.email).deliverable
+                    ).length
+                    const withoutDeliverableEmailCount = employeePreviews.length - withDeliverableEmailCount
+                    return NextResponse.json({
+                        success: true,
+                        preview_only: true,
+                        store: {
+                            id: store.id,
+                            external_id: resolvedStoreGuid,
+                            name: storeName,
+                            has_drive_thru: hasDT,
+                            pilot_active: isPilotStoreActive,
+                        },
+                        summary: {
+                            employeesCount: employeePreviews.length,
+                            shiftsCount: totalShiftsCount,
+                            activitiesCount: totalActivitiesCount,
+                            withEmailCount: withDeliverableEmailCount,
+                            withoutEmailCount: withoutDeliverableEmailCount,
+                            pilotActive: isPilotStoreActive,
+                        },
+                        previews: employeePreviews,
+                    })
         }
 
         // 7. SEND CONSOLIDATED REPORT TO MANAGER
         if (results.email > 0 && !skipManagerReport) {
-            const allEmpIdInShifts = [...new Set(shifts.map((s: any) => s.employee_id).filter(Boolean))]
-            const { data: allShiftsEmployees } = await supabase
-                .from('toast_employees')
-                .select('id, first_name, last_name, chosen_name, job_references, wage_data')
-                .in('id', allEmpIdInShifts)
+            const allEmpIdInShifts = [...new Set(shifts.map((s: any) => String(s.employee_id || '')).filter(Boolean))]
+            const { data: allShiftsEmployees } = await fetchEmployeesByIdsChunked(
+                allEmpIdInShifts,
+                'id, first_name, last_name, chosen_name, job_references, wage_data'
+            )
 
             const empMap = (allShiftsEmployees || []).sort((a: any, b: any) => {
                 const aShifts = shifts.filter((s: any) => !s.is_open && String(s.employee_id || '') === String(a.id))

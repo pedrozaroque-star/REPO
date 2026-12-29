@@ -256,9 +256,11 @@ export async function POST(req: Request) {
         )
       }
 
+      const allowShiftLeader = body?.allowShiftLeader !== false
       const verification = await verifyPreparadorManagerPin({
         pin,
         storeId: safeStoreId,
+        allowShiftLeader,
       })
 
       if (!verification.ok) {

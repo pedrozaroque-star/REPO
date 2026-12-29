@@ -162,6 +162,7 @@ interface Assignment {
   main_station: string;
   sub_position: string;
   station_group: string;
+  is_closing?: boolean;
   tasks: string[];
 }
 
@@ -729,6 +730,8 @@ export default function AsignacionDiariaTab() {
           : undefined);
       if (userOwnMatch && String(userOwnMatch.id) !== selectedStoreId) {
         setSelectedStoreId(String(userOwnMatch.id));
+      } else if (!userOwnMatch) {
+        setLoading(false);
       }
       return;
     }
@@ -771,6 +774,27 @@ export default function AsignacionDiariaTab() {
   const [selectedSlotForCard, setSelectedSlotForCard] = useState<{ label: string; assignee: any; stationKey?: string } | null>(null);
   const [selectedEmployeeCard, setSelectedEmployeeCard] = useState<Employee | null>(null);
   const [isReassigning, setIsReassigning] = useState(false);
+  const [boardAutoSaveError, setBoardAutoSaveError] = useState<string | null>(null);
+  const boardAutoSaveErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showBoardAutoSaveError = useCallback((msg: string) => {
+    setBoardAutoSaveError(msg);
+    if (boardAutoSaveErrorTimerRef.current) {
+      clearTimeout(boardAutoSaveErrorTimerRef.current);
+    }
+    boardAutoSaveErrorTimerRef.current = setTimeout(() => {
+      setBoardAutoSaveError(null);
+      boardAutoSaveErrorTimerRef.current = null;
+    }, 6500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (boardAutoSaveErrorTimerRef.current) {
+        clearTimeout(boardAutoSaveErrorTimerRef.current);
+      }
+    };
+  }, []);
   const activitiesScrollRef = useRef<HTMLDivElement | null>(null);
   const [canScrollDownActivities, setCanScrollDownActivities] = useState(false);
   const [boardActivitiesZoom, setBoardActivitiesZoom] = useState<number>(1);
@@ -956,6 +980,9 @@ export default function AsignacionDiariaTab() {
   useEffect(() => {
     if (prevTabletFsRef.current && !tabletFullscreen.isFullscreen && showVisualBoard && !isKioskLocked) {
       setShowVisualBoard(false);
+      setSelectedSlotForCard(null);
+      setSelectedEmployeeCard(null);
+      setIsReassigning(false);
     }
     prevTabletFsRef.current = tabletFullscreen.isFullscreen;
   }, [tabletFullscreen.isFullscreen, showVisualBoard, isKioskLocked]);
@@ -1342,7 +1369,7 @@ export default function AsignacionDiariaTab() {
           activity_id: item.activity_id || item.occurrence_key,
           frequency: item.frequency,
           store_model: item.store_model,
-          sort_order: item.order_index ?? 999,
+          sort_order: item.order_index ?? 9999,
           operating_procedures: {
             id: item.activity_id || item.occurrence_key,
             activity: item.title,
@@ -1375,12 +1402,26 @@ export default function AsignacionDiariaTab() {
 
   // ── Data Fetching con protección contra condiciones de carrera (A15) ──
   const fetchStores = useCallback(async () => {
-    const { data } = await supabase
-      .from('stores')
-      .select('id, name, external_id, opening_time, closing_time, weekly_hours, has_drive_thru')
-      .eq('is_active', true)
-      .order('name');
-    if (data) setStores(sortStoresAlphabetically(data as Store[], (s) => s.name));
+    try {
+      const { data, error } = await supabase
+        .from('stores')
+        .select('id, name, external_id, opening_time, closing_time, weekly_hours, has_drive_thru')
+        .eq('is_active', true)
+        .order('name');
+      if (error) {
+        console.error('[fetchStores] Error loading active stores:', error);
+        setLoading(false);
+        return;
+      }
+      if (Array.isArray(data) && data.length > 0) {
+        setStores(sortStoresAlphabetically(data as Store[], (s) => s.name));
+      } else {
+        setLoading(false);
+      }
+    } catch (err) {
+      console.error('[fetchStores] Unexpected error loading stores:', err);
+      setLoading(false);
+    }
   }, []);
 
   const fetchWithTabletAuth = useCallback(
@@ -1570,6 +1611,16 @@ export default function AsignacionDiariaTab() {
     fetchPositionActivities();
   }, [fetchStores, fetchPositionActivities]);
 
+  // Stable refs so day navigation never tears down/recreates the store Realtime WebSocket channel
+  const fetchAssignmentsRef = useRef(fetchAssignments);
+  const fetchEmployeesRef = useRef(fetchEmployees);
+  const fetchPositionActivitiesRef = useRef(fetchPositionActivities);
+  useEffect(() => {
+    fetchAssignmentsRef.current = fetchAssignments;
+    fetchEmployeesRef.current = fetchEmployees;
+    fetchPositionActivitiesRef.current = fetchPositionActivities;
+  }, [fetchAssignments, fetchEmployees, fetchPositionActivities]);
+
   // ── Supabase Realtime Subscription (Store-Filtered, Decoupled per Table & ci_small-Safe Backoff) ──
   useEffect(() => {
     if (!selectedStoreGuid) return;
@@ -1589,7 +1640,7 @@ export default function AsignacionDiariaTab() {
       if (assignmentsTimer) clearTimeout(assignmentsTimer);
       assignmentsTimer = setTimeout(() => {
         if (!disposed) {
-          void fetchAssignments({ forceOverwrite: false, fromBackgroundSync: true });
+          void fetchAssignmentsRef.current({ forceOverwrite: false, fromBackgroundSync: true });
         }
       }, jitterMs(1000, 3500));
     };
@@ -1598,7 +1649,7 @@ export default function AsignacionDiariaTab() {
       if (shiftsTimer) clearTimeout(shiftsTimer);
       shiftsTimer = setTimeout(() => {
         if (!disposed) {
-          void fetchEmployees();
+          void fetchEmployeesRef.current();
         }
       }, jitterMs(1200, 4000));
     };
@@ -1607,7 +1658,7 @@ export default function AsignacionDiariaTab() {
       if (catalogTimer) clearTimeout(catalogTimer);
       catalogTimer = setTimeout(() => {
         if (!disposed) {
-          void fetchPositionActivities();
+          void fetchPositionActivitiesRef.current();
         }
       }, jitterMs(1800, 4500));
     };
@@ -1642,15 +1693,18 @@ export default function AsignacionDiariaTab() {
         if (!disposed) setRealtimeConnected(isSub);
       });
 
-    const runBackgroundPoll = async (includeEmployees: boolean) => {
+    const runBackgroundPoll = async (includeEmployeesAndCatalog: boolean) => {
       if (disposed) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       pollAbort?.abort();
       pollAbort = new AbortController();
       const { signal } = pollAbort;
-      await fetchAssignments({ forceOverwrite: false, fromBackgroundSync: true, signal });
-      if (includeEmployees && !disposed && !signal.aborted) {
-        await fetchEmployees(undefined, undefined, signal);
+      await fetchAssignmentsRef.current({ forceOverwrite: false, fromBackgroundSync: true, signal });
+      if (includeEmployeesAndCatalog && !disposed && !signal.aborted) {
+        await fetchEmployeesRef.current(undefined, undefined, signal);
+        if (!disposed && !signal.aborted) {
+          await fetchPositionActivitiesRef.current();
+        }
       }
     };
 
@@ -1666,9 +1720,9 @@ export default function AsignacionDiariaTab() {
       pollTimer = setTimeout(async () => {
         if (disposed) return;
         pollCycleCount += 1;
-        // Refresh employees alongside assignments on 5-min cycles or every 3rd fallback cycle
-        const shouldRefreshEmployees = realtimeSubscribedRef.current || pollCycleCount % 3 === 0;
-        await runBackgroundPoll(shouldRefreshEmployees);
+        // Refresh employees & catalog alongside assignments on 5-min cycles or every 3rd fallback cycle
+        const shouldRefreshExtras = realtimeSubscribedRef.current || pollCycleCount % 3 === 0;
+        await runBackgroundPoll(shouldRefreshExtras);
         scheduleNextPoll();
       }, delayMs);
     };
@@ -1696,7 +1750,7 @@ export default function AsignacionDiariaTab() {
       window.removeEventListener('online', handleVisibilityOrOnline);
       supabase.removeChannel(channel);
     };
-  }, [selectedStoreGuid, fetchPositionActivities, fetchAssignments, fetchEmployees]);
+  }, [selectedStoreGuid]);
 
   // ── When store or date changes ──
   useEffect(() => {
@@ -1722,10 +1776,17 @@ export default function AsignacionDiariaTab() {
     return assignments.find((a) => a.assignment_date === dateStr && a.sub_position === station);
   }, [assignments]);
 
-  const handleSave = async (forceWithoutRevision = false, overrideAssignments?: Assignment[]) => {
-    if (!canEditAssignments || !selectedStoreGuid) return;
+  const handleSave = async (
+    forceWithoutRevision = false,
+    overrideAssignments?: Assignment[],
+    options?: { silentAlert?: boolean }
+  ): Promise<boolean> => {
+    if (!canEditAssignments || !selectedStoreGuid) return false;
     const targetStoreGuid = selectedStoreGuid;
     const targetDateStr = selectedDateStr;
+    const silentAlert = Boolean(options?.silentAlert);
+
+    let saveSucceeded = false;
 
     const runSaveJob = async () => {
       setSaving(true);
@@ -1806,43 +1867,46 @@ export default function AsignacionDiariaTab() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           });
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
 
           if (res.status === 409) {
             allSucceeded = false;
-            if (data?.revisions && typeof data.revisions === 'object') {
-              assignmentsRevisionsByShiftRef.current = {
-                ALL:
-                  typeof data.revisions.ALL === 'string'
-                    ? data.revisions.ALL
-                    : assignmentsRevisionsByShiftRef.current.ALL,
-                AM:
-                  typeof data.revisions.AM === 'string'
-                    ? data.revisions.AM
-                    : assignmentsRevisionsByShiftRef.current.AM,
-                PM:
-                  typeof data.revisions.PM === 'string'
-                    ? data.revisions.PM
-                    : assignmentsRevisionsByShiftRef.current.PM,
-              };
-              if (typeof data.revisions.ALL === 'string') {
-                setAssignmentsRevision(data.revisions.ALL);
+            if (!silentAlert) {
+              // Preservar la revisión original mientras el gerente NO confirme recargar,
+              // evitando que un segundo click en Guardar pise cambios concurrentes.
+              const shouldReload = confirm(
+                `${t('actividades.daily.conflict_reload_error')}\n\n${t('actividades.daily.conflict_reload_prompt')}`
+              );
+              if (shouldReload) {
+                if (data?.revisions && typeof data.revisions === 'object') {
+                  assignmentsRevisionsByShiftRef.current = {
+                    ALL:
+                      typeof data.revisions.ALL === 'string'
+                        ? data.revisions.ALL
+                        : assignmentsRevisionsByShiftRef.current.ALL,
+                    AM:
+                      typeof data.revisions.AM === 'string'
+                        ? data.revisions.AM
+                        : assignmentsRevisionsByShiftRef.current.AM,
+                    PM:
+                      typeof data.revisions.PM === 'string'
+                        ? data.revisions.PM
+                        : assignmentsRevisionsByShiftRef.current.PM,
+                  };
+                  if (typeof data.revisions.ALL === 'string') {
+                    setAssignmentsRevision(data.revisions.ALL);
+                  }
+                }
+                if (typeof data?.current_revision === 'string' && data.current_revision) {
+                  assignmentsRevisionsByShiftRef.current[shiftToSave] = data.current_revision;
+                }
+                await fetchAssignments({ forceOverwrite: true });
               }
-            }
-            if (typeof data?.current_revision === 'string' && data.current_revision) {
-              assignmentsRevisionsByShiftRef.current[shiftToSave] = data.current_revision;
-            }
-
-            const shouldReload = confirm(
-              `${t('actividades.daily.conflict_reload_error')}\n\n${t('actividades.daily.conflict_reload_prompt')}`
-            );
-            if (shouldReload) {
-              await fetchAssignments({ forceOverwrite: true });
             }
             break;
           }
 
-          if (data.success) {
+          if (res.ok && data.success) {
             lastSelfSaveAtRef.current = Date.now();
             if (typeof data.revision === 'string' && data.revision) {
               assignmentsRevisionsByShiftRef.current[shiftToSave] = data.revision;
@@ -1875,18 +1939,25 @@ export default function AsignacionDiariaTab() {
             setPersistedAssignments(nextPersisted);
           } else {
             allSucceeded = false;
-            alert(data.error || t('actividades.daily.save_error'));
+            if (!silentAlert) {
+              alert(data.error || t('actividades.daily.save_error'));
+            }
             break;
           }
         }
 
         if (allSucceeded) {
+          saveSucceeded = true;
+          setBoardAutoSaveError(null);
           setRemoteUpdatePending(false);
           setSaveSuccess(true);
           setTimeout(() => setSaveSuccess(false), 3000);
         }
       } catch {
-        alert(t('actividades.daily.save_error'));
+        saveSucceeded = false;
+        if (!silentAlert) {
+          alert(t('actividades.daily.save_error'));
+        }
       } finally {
         setSaving(false);
       }
@@ -1894,8 +1965,28 @@ export default function AsignacionDiariaTab() {
 
     const nextLock = savingLockRef.current.then(runSaveJob, runSaveJob);
     savingLockRef.current = nextLock;
-    return nextLock;
+    await nextLock;
+    return saveSucceeded;
   };
+
+  const restoreSnapshotAfterBoardSaveFailure = useCallback(
+    (previousSnapshot: Assignment[], dateStr: string) => {
+      latestAssignmentsRef.current = previousSnapshot;
+      setAssignments(previousSnapshot);
+      const prevAmDirty =
+        serializeShiftSlice(previousSnapshot, dateStr, 'AM') !==
+        serializeShiftSlice(persistedAssignmentsRef.current, dateStr, 'AM');
+      const prevPmDirty =
+        serializeShiftSlice(previousSnapshot, dateStr, 'PM') !==
+        serializeShiftSlice(persistedAssignmentsRef.current, dateStr, 'PM');
+      isDirtyRef.current = prevAmDirty || prevPmDirty;
+      showBoardAutoSaveError(t('actividades.board.autosave_error'));
+      if (!prevAmDirty && !prevPmDirty) {
+        void fetchAssignmentsRef.current({ forceOverwrite: true });
+      }
+    },
+    [serializeShiftSlice, showBoardAutoSaveError, t]
+  );
 
   const updateAssignment = useCallback(
     (
@@ -1903,7 +1994,7 @@ export default function AsignacionDiariaTab() {
       station: string,
       employeeId: string,
       group: string,
-      options?: { autoSave?: boolean }
+      options?: { autoSave?: boolean; rollbackOnFail?: boolean }
     ) => {
       if (!canEditAssignments) return;
       const subPos = `${station}_${activeShift}`;
@@ -1914,6 +2005,7 @@ export default function AsignacionDiariaTab() {
         .filter(Boolean) as string[];
 
       const currentSource = latestAssignmentsRef.current;
+      const previousSnapshot = currentSource;
       const existingForStation = currentSource.find(
         (a) => a.assignment_date === dateStr && a.sub_position === subPos
       );
@@ -1940,6 +2032,7 @@ export default function AsignacionDiariaTab() {
               main_station: station,
               sub_position: subPos,
               station_group: canonicalGroup,
+              is_closing: Boolean(existingForStation?.is_closing),
               tasks: mergedTasks,
             },
           ];
@@ -1947,17 +2040,23 @@ export default function AsignacionDiariaTab() {
       latestAssignmentsRef.current = nextAssignments;
       setAssignments(nextAssignments);
       if (options?.autoSave) {
-        void handleSave(false, nextAssignments);
+        const shouldRollback = Boolean(options.rollbackOnFail);
+        void handleSave(false, nextAssignments, { silentAlert: shouldRollback }).then((ok) => {
+          if (!ok && shouldRollback) {
+            restoreSnapshotAfterBoardSaveFailure(previousSnapshot, dateStr);
+          }
+        });
       }
     },
-    [canEditAssignments, selectedStoreGuid, activeShift, activityMap, handleSave]
+    [canEditAssignments, selectedStoreGuid, activeShift, activityMap, handleSave, restoreSnapshotAfterBoardSaveFailure]
   );
 
   const clearEmployeeFromAllShiftStations = useCallback(
-    (dateStr: string, employeeId: string, options?: { autoSave?: boolean }) => {
+    (dateStr: string, employeeId: string, options?: { autoSave?: boolean; rollbackOnFail?: boolean }) => {
       if (!canEditAssignments || !employeeId) return;
       const shiftSuffix = `_${activeShift}`;
       const currentSource = latestAssignmentsRef.current;
+      const previousSnapshot = currentSource;
       const nextAssignments = currentSource.filter(
         (a) =>
           !(
@@ -1969,10 +2068,15 @@ export default function AsignacionDiariaTab() {
       latestAssignmentsRef.current = nextAssignments;
       setAssignments(nextAssignments);
       if (options?.autoSave) {
-        void handleSave(false, nextAssignments);
+        const shouldRollback = Boolean(options.rollbackOnFail);
+        void handleSave(false, nextAssignments, { silentAlert: shouldRollback }).then((ok) => {
+          if (!ok && shouldRollback) {
+            restoreSnapshotAfterBoardSaveFailure(previousSnapshot, dateStr);
+          }
+        });
       }
     },
-    [canEditAssignments, activeShift, handleSave]
+    [canEditAssignments, activeShift, handleSave, restoreSnapshotAfterBoardSaveFailure]
   );
 
   const executeProtectedBoardAction = useCallback(
@@ -2001,14 +2105,14 @@ export default function AsignacionDiariaTab() {
           action.targetKey,
           '',
           action.group,
-          { autoSave: true }
+          { autoSave: true, rollbackOnFail: true }
         );
         setSelectedSlotForCard(null);
       } else if (action.type === 'mark_absent_all') {
         clearEmployeeFromAllShiftStations(
           formatDateISO(selectedDay),
           action.employeeId,
-          { autoSave: true }
+          { autoSave: true, rollbackOnFail: true }
         );
         setSelectedSlotForCard(null);
       }
@@ -2288,13 +2392,14 @@ export default function AsignacionDiariaTab() {
         });
         await fetchEmployees(targetDateForRefresh, selectedStoreGuid);
       }
+      await fetchPositionActivities();
       setLastLiveSyncAt(new Date());
     } catch (err) {
       console.error('[Actividades SilentResync] Error resincronizando tableta:', err);
     } finally {
       silentResyncRunningRef.current = false;
     }
-  }, [wakeLock, selectedDateStr, selectedStoreGuid, fetchEmployees, fetchAssignments]);
+  }, [wakeLock, selectedDateStr, selectedStoreGuid, fetchEmployees, fetchAssignments, fetchPositionActivities]);
 
   useEffect(() => {
     silentResyncHandlerRef.current = performSilentBoardResync;
@@ -3034,14 +3139,17 @@ export default function AsignacionDiariaTab() {
           {showVisualBoard && (() => {
             const boardHasDriveThru = isConfirmedStoreDriveThru(selectedStore) && hasDriveThru;
             const activeExtraBoardItems = BOARD_LEADERSHIP_AND_EXTRA_SLOTS.map((slot) => {
-              const assignee = getAssignee(selectedDay, `${slot.stationKey}_${activeShift}`);
-              if (!assignee?.employee_id) return null;
-              const emp =
-                employees.find((e) => String(e.id) === String(assignee.employee_id)) ||
-                (assignee as any).toast_employees ||
-                null;
+              const assignee = getAssignee(selectedDay, `${slot.stationKey}_${activeShift}`) || null;
+              const hasAssignedEmp = Boolean(assignee?.employee_id);
+              const hasConfiguredActivities = (activityMap[slot.stationKey]?.length || 0) > 0;
+              if (!slot.isLeadership && !hasAssignedEmp && !hasConfiguredActivities) return null;
+              const emp = hasAssignedEmp
+                ? employees.find((e) => String(e.id) === String(assignee!.employee_id)) ||
+                  (assignee as any).toast_employees ||
+                  null
+                : null;
               const localizedLabel = t(slot.labelKey);
-              return { ...slot, label: localizedLabel, assignee, emp };
+              return { ...slot, label: localizedLabel, assignee, emp, isVacant: !hasAssignedEmp };
             }).filter((x): x is NonNullable<typeof x> => Boolean(x));
             const hasExtraStrip = activeExtraBoardItems.length > 0;
 
@@ -3252,7 +3360,29 @@ export default function AsignacionDiariaTab() {
                   </div>
                 )}
 
-                {/* Franja Compacta Interactiva: Liderazgo y Actividades Extra asignadas en el turno */}
+                {/* Non-blocking AutoSave Rollback Toast in Visual Board */}
+                {boardAutoSaveError && (
+                  <div
+                    role="alert"
+                    data-testid="visual-board-autosave-error"
+                    className="bg-[#DA291C] text-white px-[2vw] py-[0.85vh] flex items-center justify-between gap-3 flex-shrink-0 border-b border-[#FFC72C]/70 shadow-sm"
+                  >
+                    <div className="flex items-center gap-2 text-xs sm:text-sm font-black tracking-wide">
+                      <AlertCircle size={18} className="shrink-0 text-[#FFC72C]" />
+                      <span>{boardAutoSaveError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setBoardAutoSaveError(null)}
+                      aria-label={t('actividades.daily.close_board')}
+                      className="p-1 rounded-lg bg-white/15 hover:bg-white/25 text-white transition-colors shrink-0"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                )}
+
+                {/* Franja Compacta Interactiva: Liderazgo y Actividades Extra del turno (asignadas y vacantes con actividades) */}
                 {hasExtraStrip && (
                   <div
                     data-testid="visual-board-leadership-extras-strip"
@@ -3268,9 +3398,11 @@ export default function AsignacionDiariaTab() {
                           ? item.emp.chosen_name || item.emp.first_name || ''
                           : '';
                         const lastName = item.emp?.last_name || '';
-                        const shortName = item.emp
+                        const shortName = item.isVacant
+                          ? t('actividades.board.vacant_label')
+                          : item.emp
                           ? `${firstName} ${lastName ? lastName.charAt(0) + '.' : ''}`.trim()
-                          : `ID ${String(item.assignee.employee_id).slice(0, 6)}`;
+                          : `ID ${String(item.assignee?.employee_id || '').slice(0, 6)}`;
                         return (
                           <button
                             key={item.stationKey}
@@ -3278,6 +3410,7 @@ export default function AsignacionDiariaTab() {
                             data-touch-tap="true"
                             data-testid="visual-board-extra-slot"
                             data-station-key={item.stationKey}
+                            data-vacant={item.isVacant ? 'true' : 'false'}
                             onClick={() =>
                               handleSlotClick(
                                 item.stationKey,
@@ -3288,7 +3421,11 @@ export default function AsignacionDiariaTab() {
                               )
                             }
                             className={`px-[0.75vw] py-[0.35vh] rounded-lg border text-left flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-2xs ${
-                              item.isLeadership
+                              item.isVacant
+                                ? item.isLeadership
+                                  ? 'bg-white/80 dark:bg-[#1A1816]/80 border-dashed border-[#DA291C]/40 dark:border-[#DA291C]/50 text-[#78716C] dark:text-[#A89F96] hover:border-[#DA291C] hover:text-[#8F160E] dark:hover:text-[#FFD6D2]'
+                                  : 'bg-white/80 dark:bg-[#1A1816]/80 border-dashed border-[#D99B00]/45 dark:border-[#FFC72C]/45 text-[#78716C] dark:text-[#A89F96] hover:border-[#D99B00] hover:text-[#6B4400] dark:hover:text-[#FFE38A]'
+                                : item.isLeadership
                                 ? 'bg-[#FEF2F2] dark:bg-[#DA291C]/20 border-[#DA291C]/35 dark:border-[#DA291C]/60 text-[#8F160E] dark:text-[#FFD6D2] hover:border-[#DA291C] hover:bg-[#FEE2E2]/80'
                                 : 'bg-[#FFF7D6] dark:bg-[#FFC72C]/15 border-[#D99B00]/50 dark:border-[#FFC72C]/50 text-[#6B4400] dark:text-[#FFE38A] hover:border-[#D99B00] hover:bg-[#FEF0B3]'
                             }`}
@@ -3296,7 +3433,7 @@ export default function AsignacionDiariaTab() {
                             <span className="text-[1vh] sm:text-[1.15vh] font-extrabold uppercase opacity-75 whitespace-nowrap">
                               {item.label}:
                             </span>
-                            <span className="text-[1.15vh] sm:text-[1.35vh] font-black uppercase tracking-tight whitespace-nowrap">
+                            <span className={`text-[1.15vh] sm:text-[1.35vh] uppercase tracking-tight whitespace-nowrap ${item.isVacant ? 'font-bold italic opacity-75' : 'font-black'}`}>
                               {shortName}
                             </span>
                           </button>
@@ -3653,6 +3790,26 @@ export default function AsignacionDiariaTab() {
                 </div>
               </div>
 
+              {boardAutoSaveError && (
+                <div
+                  role="alert"
+                  className="bg-[#991B1B] text-white px-[2vw] py-[0.85vh] flex items-center justify-between gap-3 flex-shrink-0 border-b border-[#FFC72C]/70"
+                >
+                  <div className="flex items-center gap-2 text-xs sm:text-sm font-black tracking-wide">
+                    <AlertCircle size={18} className="shrink-0 text-[#FFC72C]" />
+                    <span>{boardAutoSaveError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBoardAutoSaveError(null)}
+                    aria-label={t('actividades.daily.close_board')}
+                    className="p-1 rounded-lg bg-white/15 hover:bg-white/25 text-white transition-colors shrink-0"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              )}
+
               {/* Content — 100% Viewport-Coupled (Adapts dynamically to screen height & width) */}
               <div className="flex-1 overflow-y-auto md:overflow-hidden custom-scrollbar px-[1.5vw] py-[1.5vh] flex flex-col min-h-0 w-full max-w-none">
                 <div className="w-full max-w-none flex-1 flex flex-col min-h-0">
@@ -3679,39 +3836,40 @@ export default function AsignacionDiariaTab() {
                       if (!empStationKeys.includes(clickedStation)) {
                         empStationKeys.push(clickedStation);
                       }
-                      // Merge activities from all assigned stations, deduplicated by activity_id / normalized title (A11).
-                      // En el Tablero Operativo se muestran todas las actividades configuradas para la estación
-                      // (y demás estaciones cubiertas por el empleado en este turno) usando `activityMap[sk]`
-                      // (`enforceShiftWindow: false`), garantizando paridad 100% con "2. Configurar Posiciones"
-                      // y "3. Asignación Diaria" sin ocultar tareas de estación por la hora de entrada del turno.
-                      const seenIds = new Set<string>();
-                      const stationActivitiesList: PositionActivity[] = [];
-                      empStationKeys.forEach(sk => {
+                      // Merge activities from all assigned stations, deduplicated by occurrence_key (a.id)
+                      // preserving all source stations so legitimate multi-time occurrences are never collapsed.
+                      const byOccurrence = new Map<string, PositionActivity & { sourceStations: string[] }>();
+                      empStationKeys.forEach((sk) => {
                         const acts: PositionActivity[] = activityMap[sk] || [];
-                        acts.forEach(a => {
+                        acts.forEach((a) => {
                           const key =
-                            a.activity_id ||
-                            normalizeText(a.operating_procedures?.activity || '') ||
-                            a.id;
-                          if (!seenIds.has(key)) {
-                            seenIds.add(key);
-                            stationActivitiesList.push(a);
+                            a.id ||
+                            `${a.activity_id || normalizeText(a.operating_procedures?.activity || '')}::${a.operating_procedures?.start_time || 'NO_TIME'}::${a.shift}`;
+                          const existing = byOccurrence.get(key);
+                          if (!existing) {
+                            byOccurrence.set(key, { ...a, sourceStations: [sk] });
+                          } else if (!existing.sourceStations.includes(sk)) {
+                            existing.sourceStations.push(sk);
                           }
                         });
                       });
-                      
-                      // Sort activities by category: Apertura (1) -> Regular (2) -> Cierre (3), then chronologically (A11)
+                      const stationActivitiesList = Array.from(byOccurrence.values());
+                      const hasMultipleStations = empStationKeys.length > 1;
+
+                      // Sort activities identically to Paso 1, Paso 3 & ChecklistMode:
+                      // (business-day effective time 6:00 AM–5:59 AM, order_index/sort_order, activity_id)
                       const sortedActivities = [...stationActivitiesList].sort((a, b) => {
                         const procA = a.operating_procedures;
                         const procB = b.operating_procedures;
-                        const typeA = (procA?.shift_type || 'REGULAR').toUpperCase();
-                        const typeB = (procB?.shift_type || 'REGULAR').toUpperCase();
-                        const orderA = typeA.includes('APE') || typeA.includes('OPEN') ? 1 : typeA.includes('CIE') || typeA.includes('CLOSE') ? 3 : 2;
-                        const orderB = typeB.includes('APE') || typeB.includes('OPEN') ? 1 : typeB.includes('CIE') || typeB.includes('CLOSE') ? 3 : 2;
-                        if (orderA !== orderB) return orderA - orderB;
                         const minA = getBusinessDaySortMinutes(getAdjustedProcTime(procA));
                         const minB = getBusinessDaySortMinutes(getAdjustedProcTime(procB));
                         if (minA !== minB) return minA - minB;
+                        const ordA = Number.isFinite(Number(a.sort_order)) ? Number(a.sort_order) : 9999;
+                        const ordB = Number.isFinite(Number(b.sort_order)) ? Number(b.sort_order) : 9999;
+                        if (ordA !== ordB) return ordA - ordB;
+                        const idA = String(procA?.id || a.activity_id || a.id || '');
+                        const idB = String(procB?.id || b.activity_id || b.id || '');
+                        if (idA !== idB) return idA.localeCompare(idB);
                         return (procA?.activity || '').localeCompare(procB?.activity || '');
                       });
 
@@ -3864,6 +4022,9 @@ export default function AsignacionDiariaTab() {
                                       type="button"
                                       data-no-touch-booster="true"
                                       onClick={() => {
+                                        if (!isKioskLocked && !confirm(t('actividades.board.confirm_absent'))) {
+                                          return;
+                                        }
                                         requestOrExecuteBoardAction({
                                           type: 'mark_absent_all',
                                           employeeId: String(currentEmp.id),
@@ -3973,7 +4134,7 @@ export default function AsignacionDiariaTab() {
                                 onTouchEnd={handleActivitiesTouchEnd}
                                 onTouchCancel={handleActivitiesTouchEnd}
                                 onWheel={handleActivitiesWheel}
-                                style={{ touchAction: 'pan-y pinch-zoom' }}
+                                style={{ touchAction: 'pan-y' }}
                                 className="flex-1 overflow-y-auto custom-scrollbar pr-0.5 min-h-0 pb-2"
                               >
                                 {sortedActivities.length > 0 ? (
@@ -4020,12 +4181,22 @@ export default function AsignacionDiariaTab() {
                                         >
                                           <div className="mb-[0.6vh]">
                                             <div className="flex items-center justify-between gap-2 mb-[0.5vh]">
-                                              <span
-                                                style={{ fontSize: badgeFontStyle }}
-                                                className={`inline-block px-[0.8vh] py-[0.2vh] font-extrabold rounded border uppercase tracking-wider ${badgeColor}`}
-                                              >
-                                                {proc.shift_type || 'REGULAR'}
-                                              </span>
+                                              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                                <span
+                                                  style={{ fontSize: badgeFontStyle }}
+                                                  className={`inline-block px-[0.8vh] py-[0.2vh] font-extrabold rounded border uppercase tracking-wider ${badgeColor}`}
+                                                >
+                                                  {proc.shift_type || 'REGULAR'}
+                                                </span>
+                                                {hasMultipleStations && pa.sourceStations.length > 0 && (
+                                                  <span
+                                                    style={{ fontSize: badgeFontStyle }}
+                                                    className="inline-block px-[0.7vh] py-[0.2vh] font-extrabold rounded border uppercase tracking-wider bg-slate-100 dark:bg-[#292420] text-[#57534E] dark:text-[#D6CEC5] border-[#D8D0C2] dark:border-[#3A342F] truncate max-w-[180px]"
+                                                  >
+                                                    {pa.sourceStations.join(' · ')}
+                                                  </span>
+                                                )}
+                                              </div>
                                               <Maximize2 className="w-3.5 h-3.5 text-[#A89F96] dark:text-[#6B635B] group-hover:text-[#DA291C] dark:group-hover:text-[#FFC72C] transition-colors flex-shrink-0" />
                                             </div>
                                             <span
@@ -4103,10 +4274,15 @@ export default function AsignacionDiariaTab() {
                                       >
                                         <div>
                                           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-[#E8DFD3] dark:border-[#332E2A]">
-                                            <div className="flex items-center gap-3">
+                                            <div className="flex items-center gap-3 flex-wrap">
                                               <span className={`px-3.5 py-1.5 text-sm sm:text-base font-black rounded-xl border uppercase tracking-wider ${expBadgeColor}`}>
                                                 {expProc.shift_type || 'REGULAR'}
                                               </span>
+                                              {hasMultipleStations && expPa.sourceStations.length > 0 && (
+                                                <span className="px-3 py-1.5 text-xs sm:text-sm font-black rounded-xl border uppercase tracking-wider bg-slate-100 dark:bg-[#292420] text-[#57534E] dark:text-[#D6CEC5] border-[#D8D0C2] dark:border-[#3A342F]">
+                                                  {expPa.sourceStations.join(' · ')}
+                                                </span>
+                                              )}
                                               <span className="text-sm sm:text-base font-black text-[#78716C] dark:text-[#A89F96] uppercase tracking-widest">
                                                 {expandedBoardActivityIndex + 1} / {sortedActivities.length}
                                               </span>
@@ -4248,7 +4424,7 @@ export default function AsignacionDiariaTab() {
                                 targetKey,
                                 '',
                                 currentAssignee?.station_group || getSectionForStation(targetKey),
-                                { autoSave: true }
+                                { autoSave: true, rollbackOnFail: true }
                               );
                               setSelectedEmployeeCard(null);
                               setIsReassigning(false);
@@ -4285,7 +4461,7 @@ export default function AsignacionDiariaTab() {
                                       targetStationKey,
                                       String(e.id),
                                       currentAssignee?.station_group || getSectionForStation(targetStationKey),
-                                      { autoSave: true }
+                                      { autoSave: true, rollbackOnFail: true }
                                     );
                                     setSelectedEmployeeCard(e);
                                     setIsReassigning(false);
@@ -4344,7 +4520,7 @@ export default function AsignacionDiariaTab() {
                                           targetStationKey,
                                           String(e.id),
                                           currentAssignee?.station_group || getSectionForStation(targetStationKey),
-                                          { autoSave: true }
+                                          { autoSave: true, rollbackOnFail: true }
                                         );
                                         setSelectedEmployeeCard(e);
                                         setIsReassigning(false);
@@ -4407,7 +4583,7 @@ export default function AsignacionDiariaTab() {
                                           targetStationKey,
                                           String(e.id),
                                           currentAssignee?.station_group || getSectionForStation(targetStationKey),
-                                          { autoSave: true }
+                                          { autoSave: true, rollbackOnFail: true }
                                         );
                                         setSelectedEmployeeCard(e);
                                         setIsReassigning(false);
@@ -4649,6 +4825,7 @@ export default function AsignacionDiariaTab() {
         <ManagerExitPinModal
           open={pinModalOpen}
           mode="unlock"
+          allowShiftLeader={false}
           isDark={document.documentElement.classList.contains('dark')}
           storeId={selectedStore?.id ?? null}
           storeName={selectedStore ? formatStoreName(selectedStore.name) : undefined}

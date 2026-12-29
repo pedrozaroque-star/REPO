@@ -142,17 +142,35 @@ export function doPersonNamesMatch(
 const MANAGERIAL_TITLE_REGEX =
   /(owner|admin|director|supervisor|super\s*user|general\s*manager|\bgm\b|gerente|manager|asst\.?\s*manager|assistant\s*manager|assistant|asistente|shift\s*lead(?:er)?|lider|encargad[oa]|\bpic\b)/i
 
+const SENIOR_MANAGERIAL_TITLE_REGEX =
+  /(owner|admin|director|supervisor|super\s*user|general\s*manager|\bgm\b|gerente|manager|asst\.?\s*manager|assistant\s*manager|assistant|asistente)/i
+
+const SHIFT_LEADER_TITLE_REGEX = /(shift\s*lead(?:er)?|shiftleader|lider|encargad[oa]|\bpic\b)/i
+
 const NON_MANAGERIAL_ONLY_REGEX =
   /^(colaborador(?:\s*\(.*\))?|cook|cociner[oa]|cashier|cajer[oa]|prep|preparador|taquer[oa]|bodega|kitchen|driver|delivery.*driver|accounting|kds.*)$/i
+
+/** Detecta si un puesto/rol corresponde exclusivamente a Shift Leader (sin rango de Manager/Asistente/Supervisor/Admin). */
+export function isShiftLeaderOnlyTitle(titleOrRole: string | null | undefined): boolean {
+  const norm = normalizePersonName(titleOrRole)
+  if (!norm) return false
+  if (SENIOR_MANAGERIAL_TITLE_REGEX.test(norm)) return false
+  return SHIFT_LEADER_TITLE_REGEX.test(norm)
+}
 
 /**
  * Determina si un puesto o rol corresponde a liderazgo autorizado para desbloquear la tableta.
  * Rechaza explícitamente puestos operativos (`Cook`, `Cashier`, `Prep`, `Taquero`, `Colaborador`).
+ * Cuando `allowShiftLeader === false`, también excluye puestos exclusivamente de `Shift Leader`.
  */
-export function isManagerialTitle(titleOrRole: string | null | undefined): boolean {
+export function isManagerialTitle(
+  titleOrRole: string | null | undefined,
+  allowShiftLeader = true
+): boolean {
   const norm = normalizePersonName(titleOrRole)
   if (!norm) return false
   if (NON_MANAGERIAL_ONLY_REGEX.test(norm)) return false
+  if (!allowShiftLeader && isShiftLeaderOnlyTitle(norm)) return false
   if (MANAGER_ROLES.includes(norm)) return true
   return MANAGERIAL_TITLE_REGEX.test(norm)
 }
@@ -306,13 +324,16 @@ export async function resolveRonosEmployeeManagerAuthority(params: {
   employeeUserId?: number
   fullName: string
   liveJobTitle?: string | null
+  allowShiftLeader?: boolean
 }): Promise<{
   isManager: boolean
   roleLabel: string
   source?: ManagerPinVerifySource
 }> {
+  const allowShiftLeader = params.allowShiftLeader !== false
+
   // 1. Puesto gerencial directo reportado en vivo por RONOS
-  if (isManagerialTitle(params.liveJobTitle)) {
+  if (isManagerialTitle(params.liveJobTitle, allowShiftLeader)) {
     return {
       isManager: true,
       roleLabel: formatManagerRoleLabel(params.liveJobTitle),
@@ -345,7 +366,7 @@ export async function resolveRonosEmployeeManagerAuthority(params: {
   // 2a. Mapeo explícito RONOS <-> Toast
   const mappings = mappingRes.data || []
   for (const m of mappings) {
-    if (isManagerialTitle(m.ronos_job_title)) {
+    if (isManagerialTitle(m.ronos_job_title, allowShiftLeader)) {
       return {
         isManager: true,
         roleLabel: formatManagerRoleLabel(m.ronos_job_title),
@@ -357,8 +378,9 @@ export async function resolveRonosEmployeeManagerAuthority(params: {
     if (mappedToastId || mappedToastGuid) {
       const matchedToastMgr = directory.toastManagers.find(
         (tm) =>
-          (mappedToastId && tm.id === mappedToastId) ||
-          (mappedToastGuid && (tm.toastGuid === mappedToastGuid || tm.v2ToastGuid === mappedToastGuid))
+          isManagerialTitle(tm.managerJobTitle, allowShiftLeader) &&
+          ((mappedToastId && tm.id === mappedToastId) ||
+            (mappedToastGuid && (tm.toastGuid === mappedToastGuid || tm.v2ToastGuid === mappedToastGuid)))
       )
       if (matchedToastMgr) {
         return {
@@ -372,7 +394,7 @@ export async function resolveRonosEmployeeManagerAuthority(params: {
 
   // 2b. Puesto histórico no genérico en RONOS (`Manager`, `Asst Manager`, `Shift Leader`, `Super User`)
   for (const h of histJobRes.data || []) {
-    if (isManagerialTitle(h.job_title)) {
+    if (isManagerialTitle(h.job_title, allowShiftLeader)) {
       return {
         isManager: true,
         roleLabel: formatManagerRoleLabel(h.job_title),
@@ -384,8 +406,9 @@ export async function resolveRonosEmployeeManagerAuthority(params: {
   // 2c. Cruce contra usuarios activos con rol gerencial en SM TEG (`public.users`)
   const matchedUser = directory.managerUsers.find(
     (u) =>
-      doPersonNamesMatch(params.fullName, u.fullName) ||
-      (u.toastFullName ? doPersonNamesMatch(params.fullName, u.toastFullName) : false)
+      isManagerialTitle(u.role, allowShiftLeader) &&
+      (doPersonNamesMatch(params.fullName, u.fullName) ||
+        (u.toastFullName ? doPersonNamesMatch(params.fullName, u.toastFullName) : false))
   )
   if (matchedUser) {
     return {
@@ -396,8 +419,10 @@ export async function resolveRonosEmployeeManagerAuthority(params: {
   }
 
   // 2d. Cruce contra `toast_employees` + `toast_jobs` con puesto gerencial activo
-  const matchedToast = directory.toastManagers.find((tm) =>
-    doPersonNamesMatch(params.fullName, tm.fullName)
+  const matchedToast = directory.toastManagers.find(
+    (tm) =>
+      isManagerialTitle(tm.managerJobTitle, allowShiftLeader) &&
+      doPersonNamesMatch(params.fullName, tm.fullName)
   )
   if (matchedToast) {
     return {
@@ -421,7 +446,9 @@ export async function resolveRonosEmployeeManagerAuthority(params: {
 export async function verifyPreparadorManagerPin(params: {
   pin: string
   storeId: number
+  allowShiftLeader?: boolean
 }): Promise<ManagerPinVerifyResult> {
+  const allowShiftLeader = params.allowShiftLeader !== false
   const cleanPin = String(params.pin || '').trim()
   if (!/^\d{4,8}$/.test(cleanPin)) {
     return {
@@ -446,6 +473,14 @@ export async function verifyPreparadorManagerPin(params: {
   for (const row of dedicatedPins || []) {
     if (!row.pin_salt || !row.pin_hash) continue
     if (!verifyPin(cleanPin, row.pin_salt, row.pin_hash)) continue
+
+    if (!allowShiftLeader && isShiftLeaderOnlyTitle(row.approver_role)) {
+      return {
+        ok: false,
+        code: 'NOT_MANAGER',
+        error: `El PIN corresponde a ${String(row.approver_name || 'Shift Leader').trim()} (Shift Leader). Solo un Manager, Asistente, Supervisor o Admin puede autorizar esta acción.`,
+      }
+    }
 
     if (row.locked_until && new Date(row.locked_until).getTime() > nowMs) {
       return {
@@ -483,6 +518,7 @@ export async function verifyPreparadorManagerPin(params: {
         employeeUserId: ronosRes.employeeUserId,
         fullName: ronosRes.fullName,
         liveJobTitle: ronosRes.jobTitle,
+        allowShiftLeader,
       })
 
       if (authority.isManager) {
@@ -497,7 +533,9 @@ export async function verifyPreparadorManagerPin(params: {
       return {
         ok: false,
         code: 'NOT_MANAGER',
-        error: `El PIN corresponde a ${ronosRes.fullName} (sin permiso gerencial). Solo un Manager, Asistente o Supervisor puede salir de Pantalla Completa.`,
+        error: allowShiftLeader
+          ? `El PIN corresponde a ${ronosRes.fullName} (sin permiso gerencial). Solo un Manager, Asistente o Supervisor puede salir de Pantalla Completa.`
+          : `El PIN corresponde a ${ronosRes.fullName} (sin permiso gerencial para esta acción). Solo un Manager, Asistente, Supervisor o Admin puede autorizarlo.`,
       }
     }
   }

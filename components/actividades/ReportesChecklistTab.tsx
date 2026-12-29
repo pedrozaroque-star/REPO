@@ -199,6 +199,8 @@ export default function ReportesChecklistTab() {
   const [completions, setCompletions] = useState<CompletionRecord[]>([])
   const [selectedDate, setSelectedDate] = useState(getBusinessDate())
   const [loading, setLoading] = useState(true)
+  const [catalogLoading, setCatalogLoading] = useState(true)
+  const [catalogError, setCatalogError] = useState<string | null>(null)
   const [reportError, setReportError] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'day' | 'week'>('day')
   const [expandedShiftView, setExpandedShiftView] = useState<Record<string, 'missing' | 'completed' | null>>({})
@@ -210,18 +212,26 @@ export default function ReportesChecklistTab() {
   useEffect(() => {
     let cancelled = false
     async function load() {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('stores')
         .select('id, name, external_id, opening_time, closing_time, weekly_hours, has_drive_thru')
         .eq('is_active', true)
         .order('name')
       if (cancelled) return
+      if (error) {
+        setCatalogError(error.message || 'No se pudieron cargar las sucursales activas.')
+        setLoading(false)
+        return
+      }
       if (data) {
         const sorted = sortStoresAlphabetically(
           (data as StoreInfo[]).map((s) => ({ ...s, name: formatStoreDisplayName(s.name) })),
           (s) => s.name
         )
         setStores(sorted)
+        if (sorted.length === 0) {
+          setLoading(false)
+        }
       }
     }
     void load()
@@ -249,18 +259,21 @@ export default function ReportesChecklistTab() {
 
     if (matchedOwn) {
       setOwnStoreId(String(matchedOwn.id))
-      if (isStoreBoundRole && !storeScopeHydrated) {
+      if (!isGlobalRole && !storeScopeHydrated) {
         setSelectedStoreId(String(matchedOwn.id))
       }
     }
     if (!storeScopeHydrated) {
       setStoreScopeHydrated(true)
     }
-  }, [authLoading, stores, user?.store_id, user?.store_ids, isStoreBoundRole, storeScopeHydrated])
+  }, [authLoading, stores, user?.store_id, user?.store_ids, isGlobalRole, storeScopeHydrated])
 
-  // ─── Fetch procedures (con soporte dual de envoltorio de API y fallback fail-closed) ──
+  // ─── Fetch procedures (con soporte dual de envoltorio de API y compuerta fail-closed) ──
   useEffect(() => {
+    let cancelled = false
     async function load() {
+      setCatalogLoading(true)
+      setCatalogError(null)
       try {
         const res = await fetch('/api/procedimientos', {
           credentials: 'include',
@@ -271,7 +284,10 @@ export default function ReportesChecklistTab() {
           const payload = await res.json()
           const extracted = extractCatalogProceduresPayload<Procedure>(payload)
           if (extracted && extracted.length > 0) {
-            setProcedures(extracted.filter((p: Procedure) => p.role !== 'ROLES_MODULE'))
+            if (!cancelled) {
+              setProcedures(extracted.filter((p: Procedure) => p.role !== 'ROLES_MODULE'))
+              setCatalogLoading(false)
+            }
             return
           }
         }
@@ -282,13 +298,22 @@ export default function ReportesChecklistTab() {
       const { data, error } = await supabase
         .from('operating_procedures')
         .select('id, activity, description, start_time, duration_minutes, shift_type, shift, frequency, role, store_model, overrides')
+      if (cancelled) return
       if (error) {
-        setReportError(error.message || 'No se pudo cargar el catálogo de procedimientos.')
+        setProcedures([])
+        setCatalogError(error.message || 'No se pudo cargar el catálogo de procedimientos.')
       } else if (data) {
         setProcedures(data.filter((p: Procedure) => p.role !== 'ROLES_MODULE'))
+      } else {
+        setProcedures([])
+        setCatalogError('No se pudo cargar el catálogo de procedimientos.')
       }
+      setCatalogLoading(false)
     }
-    load()
+    void load()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   // ─── Fetch completions for date range (compuerta fail-closed Hallazgo E) ──
@@ -316,6 +341,7 @@ export default function ReportesChecklistTab() {
       )
       if (!apiRes.ok) {
         const errBody = await apiRes.json().catch(() => ({}))
+        setCompletions([])
         setReportError(
           errBody.error || `Error HTTP ${apiRes.status} al cargar completados del checklist.`
         )
@@ -327,6 +353,7 @@ export default function ReportesChecklistTab() {
       setCompletions(Array.isArray(apiRows) ? apiRows : [])
     } catch (err: any) {
       if (err?.name === 'AbortError') return
+      setCompletions([])
       setReportError(err?.message || 'Error de red al consultar completados del checklist.')
     }
     setLoading(false)
@@ -411,22 +438,41 @@ export default function ReportesChecklistTab() {
     }
 
     // Modo ALL: agregar todos los reportes de todas las tiendas
-    const allReports = stores.map(store => computeDayReportForStore(date, store))
+    const allReports = stores.map(store => ({ store, report: computeDayReportForStore(date, store) }))
     
     const shifts = ['Apertura', 'Regular', 'Cierre']
     const aggregatedShifts = shifts.map(shift => {
       let total = 0
       let completed = 0
       const missingCountById = new Map<string, { item: MissingActivityItem; count: number }>()
+      const completedById = new Map<
+        string,
+        { item: CompletedActivityItem; count: number; storesList: string[]; latestCompletedAt: string }
+      >()
       const applicableStoresById = new Map<string, number>()
 
-      allReports.forEach(r => {
+      allReports.forEach(({ store, report: r }) => {
         const s = r.shifts.find(x => x.shift === shift)
         if (s) {
           total += s.total
           completed += s.completed
           s.completedItems.forEach(ci => {
             applicableStoresById.set(ci.id, (applicableStoresById.get(ci.id) || 0) + 1)
+            const prev = completedById.get(ci.id)
+            if (prev) {
+              prev.count += 1
+              if (!prev.storesList.includes(store.name)) prev.storesList.push(store.name)
+              if (ci.completed_at && (!prev.latestCompletedAt || ci.completed_at > prev.latestCompletedAt)) {
+                prev.latestCompletedAt = ci.completed_at
+              }
+            } else {
+              completedById.set(ci.id, {
+                item: ci,
+                count: 1,
+                storesList: [store.name],
+                latestCompletedAt: ci.completed_at,
+              })
+            }
           })
           s.missingItems.forEach(mi => {
             applicableStoresById.set(mi.id, (applicableStoresById.get(mi.id) || 0) + 1)
@@ -448,6 +494,21 @@ export default function ReportesChecklistTab() {
             activity: `${item.activity} (${count}/${denominator})`,
           }
         })
+      const aggregatedCompletedItems: CompletedActivityItem[] = Array.from(completedById.values())
+        .sort((a, b) => b.count - a.count)
+        .map(({ item, count, storesList, latestCompletedAt }) => {
+          const denominator = applicableStoresById.get(item.id) || stores.length
+          const previewStores =
+            storesList.length <= 3
+              ? storesList.join(', ')
+              : `${storesList.slice(0, 3).join(', ')} +${storesList.length - 3}`
+          return {
+            ...item,
+            activity: `${item.activity} (${count}/${denominator})`,
+            completed_by_name: previewStores || item.completed_by_name,
+            completed_at: latestCompletedAt || item.completed_at,
+          }
+        })
       return {
         shift,
         total,
@@ -455,7 +516,7 @@ export default function ReportesChecklistTab() {
         percent: total > 0 ? Math.round((completed / total) * 100) : 0,
         missing: aggregatedMissingItems.map(x => x.id),
         missingItems: aggregatedMissingItems,
-        completedItems: [],
+        completedItems: aggregatedCompletedItems,
       }
     })
 
@@ -631,7 +692,7 @@ export default function ReportesChecklistTab() {
           </button>
         </div>
 
-        {/* Store Selector (store-bound roles only see ALL comparative + their own store to prevent 403 cross-store fetches) */}
+        {/* Store Selector (store-bound roles see ALL comparative + own store; other non-global roles see only own store) */}
         <select
           value={selectedStoreId}
           disabled={!canChangeStore}
@@ -640,6 +701,7 @@ export default function ReportesChecklistTab() {
             if (!isGlobalRole && nextVal !== 'ALL' && ownStoreId && nextVal !== ownStoreId) {
               return
             }
+            if (!canChangeStore) return
             setSelectedStoreId(nextVal)
           }}
           style={{
@@ -649,7 +711,9 @@ export default function ReportesChecklistTab() {
             opacity: canChangeStore ? 1 : 0.7
           }}
         >
-          <option value="ALL">🏢 {t('actividades.reports.all_stores')}</option>
+          {(isGlobalRole || isStoreBoundRole || !ownStoreId) && (
+            <option value="ALL">🏢 {t('actividades.reports.all_stores')}</option>
+          )}
           {(isGlobalRole
             ? stores
             : ownStoreId
@@ -672,21 +736,36 @@ export default function ReportesChecklistTab() {
         <span>{t('actividades.reports.catalog_denominator_note')}</span>
       </div>
 
-      {reportError && (
+      {(catalogError || reportError) && (
         <div style={{
-          display: 'flex', alignItems: 'center', gap: '10px',
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px',
           marginBottom: '18px', padding: '12px 16px',
           background: '#fef2f2', borderRadius: '12px',
           border: '1px solid #fecaca', color: '#dc2626', fontSize: '13px', fontWeight: 600,
         }}>
-          <AlertCircle size={16} style={{ flexShrink: 0 }} />
-          <span>{t('actividades.daily.error_load')}: {reportError}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <AlertCircle size={16} style={{ flexShrink: 0 }} />
+            <span>{t('actividades.daily.error_load')}: {catalogError || reportError}</span>
+          </div>
+          {!catalogError && (
+            <button
+              type="button"
+              onClick={() => void fetchCompletions()}
+              style={{
+                padding: '6px 12px', borderRadius: '8px', border: '1px solid #fca5a5',
+                background: '#fff', color: '#dc2626', fontSize: '12px', fontWeight: 700,
+                cursor: 'pointer', flexShrink: 0,
+              }}
+            >
+              {t('common.retry')}
+            </button>
+          )}
         </div>
       )}
 
-      {loading ? (
+      {(loading || catalogLoading) ? (
         <SurpriseLoader size="md" message={t('actividades.reports.loading')} />
-      ) : viewMode === 'day' ? (
+      ) : (catalogError || reportError) ? null : viewMode === 'day' ? (
         /* ═══════════════ DAY VIEW ═══════════════ */
         <>
           {/* ─── Score Card ──────────────────────────── */}
@@ -1090,7 +1169,7 @@ export default function ReportesChecklistTab() {
       )}
 
       {/* ═══════════════ OMITTED ACTIVITY PATTERNS (PHASE 3) ═══════════════ */}
-      {!loading && (
+      {!loading && !catalogLoading && !catalogError && !reportError && (
         <div style={{
           marginTop: '24px', background: '#fff', borderRadius: '16px', padding: '24px',
           border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.04)',

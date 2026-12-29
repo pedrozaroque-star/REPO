@@ -323,7 +323,7 @@ export default function ClientLayout({
         <LanguageProvider>
             <RemoteDeviceBridge />
             <DeviceTelemetryTracker />
-            {pathname === '/order-ready-board' && !clientReady ? (
+            {(pathname === '/order-ready-board' || pathname === '/actividades') && !clientReady ? (
                 <SurpriseLoader />
             ) : isPublicPage ? (
                 children

@@ -30,12 +30,27 @@ import {
   parseTimeToMinutesStrict,
   type StoreDayHours,
 } from '@/lib/store-time-offset';
+import { getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner';
 import {
+  extractCatalogProceduresPayload,
+  filterApprovedPositionActivities,
   getBusinessDateLA,
   getStoreOverrideForProcedure,
+  isFreqMatch,
   isStoreModelMatch,
+  normalizeText,
   sanitizeUnsafeProcedureDescription,
 } from '@/lib/actividades-resolution';
+
+interface PositionActivityRow {
+  id: string;
+  position_key: string;
+  shift: string;
+  activity_id: string;
+  frequency: string;
+  store_model: string;
+  sort_order?: number;
+}
 
 interface Procedure {
   id: string;
@@ -101,6 +116,7 @@ function PrintProceduresContent() {
   const initialStoreParam = searchParams.get('store_id') || 'ALL';
 
   const [procedures, setProcedures] = useState<Procedure[]>([]);
+  const [positionActivities, setPositionActivities] = useState<PositionActivityRow[]>([]);
   const [stores, setStores] = useState<StoreRow[]>([]);
   const [selectedStoreId, setSelectedStoreId] = useState<string>(initialStoreParam);
   const [loading, setLoading] = useState(true);
@@ -117,10 +133,58 @@ function PrintProceduresContent() {
     async function load() {
       try {
         setLoading(true);
-        const [procRes, storesRes] = await Promise.all([
-          supabase
+        const reqInit: RequestInit = {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: getTabletNoCacheHeaders(),
+        };
+
+        const fetchCatalogProcs = async (): Promise<Procedure[]> => {
+          try {
+            const apiRes = await fetch('/api/procedimientos', reqInit);
+            if (apiRes.ok) {
+              const payload = await apiRes.json();
+              const extracted = extractCatalogProceduresPayload<Procedure>(payload);
+              if (extracted !== null) {
+                return extracted.filter((p) => p.role !== 'ROLES_MODULE');
+              }
+            }
+          } catch {
+            // Fallback controlado a lectura directa de Supabase
+          }
+          const { data, error } = await supabase
             .from('operating_procedures')
-            .select('id, start_time, duration_minutes, activity, shift_type, frequency, role, description, overrides, store_model, shift'),
+            .select('id, start_time, duration_minutes, activity, shift_type, frequency, role, description, overrides, store_model, shift');
+          if (error) throw error;
+          return ((data || []) as Procedure[])
+            .filter((p) => p.role !== 'ROLES_MODULE')
+            .map((p) => ({
+              ...p,
+              description: sanitizeUnsafeProcedureDescription(p.description),
+            }));
+        };
+
+        const fetchMappings = async (): Promise<PositionActivityRow[]> => {
+          try {
+            const apiRes = await fetch('/api/roles/activities', reqInit);
+            if (apiRes.ok) {
+              const rows = await apiRes.json();
+              if (Array.isArray(rows)) {
+                return filterApprovedPositionActivities(rows as PositionActivityRow[]);
+              }
+            }
+          } catch {
+            // Fallback controlado a lectura directa de Supabase
+          }
+          const { data } = await supabase
+            .from('position_activities')
+            .select('id, position_key, shift, activity_id, frequency, store_model, sort_order');
+          return filterApprovedPositionActivities((data || []) as PositionActivityRow[]);
+        };
+
+        const [loadedProcs, loadedMappings, storesRes] = await Promise.all([
+          fetchCatalogProcs(),
+          fetchMappings(),
           supabase
             .from('stores')
             .select('id, name, external_id, opening_time, closing_time, weekly_hours, has_drive_thru')
@@ -128,9 +192,8 @@ function PrintProceduresContent() {
             .order('name'),
         ]);
 
-        if (procRes.error) throw procRes.error;
-        const filteredData = (procRes.data || []).filter((p: any) => p.role !== 'ROLES_MODULE');
-        setProcedures(filteredData as Procedure[]);
+        setProcedures(loadedProcs);
+        setPositionActivities(loadedMappings);
 
         if (storesRes.data) {
           const sortedStores = sortStoresAlphabetically(
@@ -171,9 +234,6 @@ function PrintProceduresContent() {
 
   // Apply store overrides, live per-store time offsets, safety description sanitization, and filters
   const filteredProcedures = useMemo(() => {
-    const normalize = (str: string) =>
-      str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
-
     const resolved: Procedure[] = [];
 
     for (const p of procedures) {
@@ -190,18 +250,16 @@ function PrintProceduresContent() {
       // 1. Shift Category filter
       if (filterShift !== 'Todos' && effectiveCategory !== filterShift) continue;
 
-      // 2. Store Model filter (respects selectedStore.has_drive_thru when a specific store is chosen)
+      // 2. Store Model filter (when a specific store is selected, its real model takes precedence over URL model param)
       if (selectedStore) {
         if (!isStoreModelMatch(effectiveModel, Boolean(selectedStore.has_drive_thru))) continue;
-      }
-      if (filterModel !== 'Todos') {
+      } else if (filterModel !== 'Todos') {
         if (effectiveModel !== 'AMBOS' && effectiveModel !== filterModel) continue;
       }
 
-      // 3. Day filter
+      // 3. Day filter (usa isFreqMatch unificado para soportar rangos, Diario, Todos los días y acentos)
       if (filterDay !== 'Diario') {
-        const freqNorm = normalize(effectiveFreq);
-        if (freqNorm !== 'DIARIO' && !freqNorm.includes(normalize(filterDay))) continue;
+        if (!isFreqMatch(effectiveFreq, filterDay, referenceDateStr)) continue;
       }
 
       const effectiveTitle = (storeOv?.activity || p.activity || '').trim();
@@ -251,7 +309,37 @@ function PrintProceduresContent() {
       if (aOrder !== bOrder) return aOrder - bOrder;
       return String(a.id).localeCompare(String(b.id));
     });
-  }, [procedures, selectedStore, storeOffsets, filterShift, filterDay, filterModel]);
+  }, [procedures, selectedStore, storeOffsets, filterShift, filterDay, filterModel, referenceDateStr]);
+
+  // Mapa de puestos reales de Paso 2 (`position_activities`) por actividad para la columna Responsable
+  const responsiblePositionsByActivityId = useMemo(() => {
+    const keyMap: Record<string, string> = {
+      MANAGER: t('roles_hub.manager'),
+      ASSISTANT: t('roles_hub.assistant'),
+      SHIFT_LEADER_MALE: t('roles_hub.shift_leader_male'),
+      SHIFT_LEADER_FEMALE: t('roles_hub.shift_leader_female'),
+      COOK_MALE: t('roles_hub.cook_male'),
+      CASHIER: t('roles_hub.cashier'),
+    };
+    const map = new Map<string, string[]>();
+    for (const pa of positionActivities) {
+      if (selectedStore) {
+        if (!isStoreModelMatch(pa.store_model, Boolean(selectedStore.has_drive_thru))) continue;
+      } else if (filterModel !== 'Todos') {
+        const m = String(pa.store_model || 'AMBOS').toUpperCase();
+        if (m !== 'AMBOS' && m !== filterModel) continue;
+      }
+      const aid = String(pa.activity_id || '');
+      if (!aid) continue;
+      const label = keyMap[pa.position_key] || pa.position_key;
+      const list = map.get(aid) || [];
+      if (label && !list.includes(label)) {
+        list.push(label);
+        map.set(aid, list);
+      }
+    }
+    return map;
+  }, [positionActivities, selectedStore, filterModel, t]);
 
   const groupedProcedures = useMemo(() => {
     return filteredProcedures.reduce((acc, proc) => {
@@ -274,8 +362,9 @@ function PrintProceduresContent() {
     const [h, m] = timeStr.split(':').map(Number);
     if (Number.isNaN(h) || Number.isNaN(m)) return { start: '', end: '' };
     const start = formatSingleTime(h, m);
-    if (!durationMin) return { start, end: '' };
-    let endM = m + durationMin;
+    const roundedDur = Math.round(Number(durationMin));
+    if (!Number.isFinite(roundedDur) || roundedDur <= 0) return { start, end: '' };
+    let endM = m + roundedDur;
     const endH = h + Math.floor(endM / 60);
     endM = endM % 60;
     return { start, end: formatSingleTime(endH, endM) };
@@ -285,6 +374,47 @@ function PrintProceduresContent() {
     Apertura: `🌅 ${t('procedures.filters.opening')}`,
     Regular: `☀️ ${t('procedures.filters.regular')}`,
     Cierre: `🌙 ${t('procedures.filters.closing')}`,
+  };
+
+  const translateCategoryUpper = (cat: string) => {
+    if (cat === 'Todos') return t('procedures.print_page.all_upper');
+    const map: Record<string, string> = {
+      Apertura: t('procedures.filters.opening'),
+      Regular: t('procedures.filters.regular'),
+      Cierre: t('procedures.filters.closing'),
+    };
+    return (map[cat] || cat).toUpperCase();
+  };
+
+  const translateDayUpper = (day: string) => {
+    const norm = normalizeText(day);
+    if (!norm || norm === 'diario') return t('procedures.print_page.daily_upper');
+    const map: Record<string, string> = {
+      lunes: t('procedures.days.monday'),
+      martes: t('procedures.days.tuesday'),
+      miercoles: t('procedures.days.wednesday'),
+      jueves: t('procedures.days.thursday'),
+      viernes: t('procedures.days.friday'),
+      sabado: t('procedures.days.saturday'),
+      domingo: t('procedures.days.sunday'),
+    };
+    return (map[norm] || day).toUpperCase();
+  };
+
+  const translateFrequencyLabel = (freq: string) => {
+    const norm = normalizeText(freq);
+    const map: Record<string, string> = {
+      diario: t('procedures.frequency_options.daily'),
+      lunes: t('procedures.frequency_options.monday'),
+      martes: t('procedures.frequency_options.tuesday'),
+      miercoles: t('procedures.frequency_options.wednesday'),
+      jueves: t('procedures.frequency_options.thursday'),
+      viernes: t('procedures.frequency_options.friday'),
+      sabado: t('procedures.frequency_options.saturday'),
+      domingo: t('procedures.frequency_options.sunday'),
+      juevesydomingo: t('procedures.frequency_options.thu_and_sun'),
+    };
+    return map[norm] || freq;
   };
 
   const formattedDateLocale = language === 'en' ? 'en-US' : 'es-US';
@@ -371,11 +501,11 @@ function PrintProceduresContent() {
         <div className="mt-4 flex flex-wrap gap-2 text-xs font-bold uppercase text-slate-600 print:text-black">
           <span className="bg-slate-100 px-3 py-1 rounded border border-slate-200">
             {t('procedures.print_page.category_label')}:{' '}
-            {filterShift === 'Todos' ? t('procedures.print_page.all_upper') : filterShift.toUpperCase()}
+            {translateCategoryUpper(filterShift)}
           </span>
           <span className="bg-slate-100 px-3 py-1 rounded border border-slate-200">
             {t('procedures.print_page.day_label')}:{' '}
-            {filterDay === 'Diario' ? t('procedures.print_page.daily_upper') : filterDay.toUpperCase()}
+            {translateDayUpper(filterDay)}
           </span>
           <span className="bg-slate-100 px-3 py-1 rounded border border-slate-200">
             {t('procedures.print_page.model_label')}:{' '}
@@ -385,7 +515,9 @@ function PrintProceduresContent() {
                 : 'REGULAR'
               : filterModel === 'Todos'
                 ? t('procedures.print_page.all_models_upper')
-                : filterModel}
+                : filterModel === 'DRIVE_THRU'
+                  ? 'DRIVE-THRU'
+                  : filterModel}
           </span>
         </div>
       </div>
@@ -458,7 +590,11 @@ function PrintProceduresContent() {
                           </td>
 
                           <td className="py-2 px-2 border-r border-slate-300 font-bold text-slate-800">
-                            {proc.role || t('procedures.print_page.all_team')}
+                            {(() => {
+                              const mapped = responsiblePositionsByActivityId.get(String(proc.id));
+                              if (mapped && mapped.length > 0) return mapped.join(', ');
+                              return proc.role || t('procedures.print_page.all_team');
+                            })()}
                           </td>
 
                           <td className="py-2 px-2 text-center border-r border-slate-300 font-semibold text-slate-800">
@@ -470,7 +606,7 @@ function PrintProceduresContent() {
                           </td>
 
                           <td className="py-2 px-2 text-center font-semibold text-slate-800">
-                            {proc.frequency}
+                            {translateFrequencyLabel(proc.frequency)}
                           </td>
                         </tr>
                       );

@@ -93,33 +93,45 @@ export async function GET(req: Request) {
             canonicalStoreFilter = authScope.canonicalExternalId || store_id
         }
 
-        const paginatedRes = await fetchCompleteRangeAssignments<Record<string, unknown>>({
-            pageSize: 1000,
-            maxRows: 30000,
-            fetchPage: async (offset, limit) => {
-                let pageQuery = supabaseAdmin
-                    .from('checklist_completions')
-                    .select(
-                        'id, store_id, checklist_date, activity_id, completed_at, completed_by_name, shift_type',
-                        { count: 'exact' }
-                    )
-                    .gte('checklist_date', start_date)
-                    .lte('checklist_date', end_date)
-                    .order('id', { ascending: true })
-                    .range(offset, offset + limit - 1)
+        const runPaginatedRead = () =>
+            fetchCompleteRangeAssignments<Record<string, unknown>>({
+                pageSize: 1000,
+                maxRows: 30000,
+                fetchPage: async (offset, limit) => {
+                    let pageQuery = supabaseAdmin
+                        .from('checklist_completions')
+                        .select(
+                            'id, store_id, checklist_date, activity_id, completed_at, completed_by_name, shift_type',
+                            { count: 'exact' }
+                        )
+                        .gte('checklist_date', start_date)
+                        .lte('checklist_date', end_date)
+                        .order('id', { ascending: true })
+                        .range(offset, offset + limit - 1)
 
-                if (canonicalStoreFilter) {
-                    pageQuery = pageQuery.eq('store_id', canonicalStoreFilter)
-                }
+                    if (canonicalStoreFilter) {
+                        pageQuery = pageQuery.eq('store_id', canonicalStoreFilter)
+                    }
 
-                const res = await pageQuery
-                return {
-                    data: res.data || null,
-                    error: res.error ? { message: res.error.message } : null,
-                    count: res.count,
-                }
-            },
-        })
+                    const res = await pageQuery
+                    return {
+                        data: res.data || null,
+                        error: res.error ? { message: res.error.message } : null,
+                        count: res.count,
+                    }
+                },
+            })
+
+        let paginatedRes = await runPaginatedRead()
+        if (
+            !paginatedRes.error &&
+            !paginatedRes.isComplete &&
+            typeof paginatedRes.incompletenessReason === 'string' &&
+            paginatedRes.incompletenessReason.includes('conteo cambió')
+        ) {
+            // Un único reintento limpio si otro manager marcó una actividad durante la paginación multi-página
+            paginatedRes = await runPaginatedRead()
+        }
 
         if (paginatedRes.error || !paginatedRes.isComplete) {
             return NextResponse.json(
@@ -146,8 +158,23 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: 'No autenticado. Inicie sesión.' }, { status: 401 })
         }
 
-        const body = await req.json()
-        const { action = 'toggle', store_id, checklist_date, activity_id, shift_type } = body
+        let body: Record<string, unknown>
+        try {
+            const parsed = await req.json()
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                return NextResponse.json({ error: 'Cuerpo JSON inválido' }, { status: 400 })
+            }
+            body = parsed as Record<string, unknown>
+        } catch {
+            return NextResponse.json({ error: 'JSON malformado en el cuerpo de la solicitud' }, { status: 400 })
+        }
+        const { action = 'toggle', store_id, checklist_date, activity_id, shift_type } = body as {
+            action?: string
+            store_id?: string
+            checklist_date?: string
+            activity_id?: string
+            shift_type?: string
+        }
 
         if (
             !store_id ||
@@ -228,11 +255,30 @@ export async function POST(req: Request) {
                 .maybeSingle(),
         ])
 
+        if (storeRes.error) {
+            return NextResponse.json(
+                {
+                    error: `No se pudo verificar la configuración de la sucursal: ${storeRes.error.message}`,
+                    code: 'STORE_LOOKUP_FAILED',
+                },
+                { status: 500 }
+            )
+        }
+        if (!storeRes.data) {
+            return NextResponse.json(
+                {
+                    error: 'Sucursal no encontrada al validar la actividad del checklist.',
+                    code: 'STORE_NOT_FOUND',
+                },
+                { status: 404 }
+            )
+        }
+
         const safetyValidation = validateChecklistMutationSafety({
             action: action as 'toggle' | 'complete' | 'uncomplete',
             rawShiftType: shift_type,
             businessDateStr: String(checklist_date),
-            store: storeRes.data || { external_id: canonicalStoreGuid, has_drive_thru: false },
+            store: storeRes.data,
             existingQueryError: existingRes.error,
             existingRows: existingRes.data,
             procedureQueryError: procRes.error,

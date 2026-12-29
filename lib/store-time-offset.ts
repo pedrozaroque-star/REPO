@@ -385,7 +385,7 @@ export function resolveTimeAnchor(
         return 'FIXED';
     }
 
-    // ID canónico del hito "Cambio de turno" en operating_procedures o coincidencia semántica exacta
+    // ID canónico del hito "Cambio de turno" en operating_procedures o coincidencia exacta del título
     if (options?.activityId === 'a2b10878-d062-4686-965b-f4ef853ff584') {
         return 'FIXED';
     }
@@ -396,7 +396,7 @@ export function resolveTimeAnchor(
         .replace(/[\u0300-\u036f]/g, '')
         .trim()
         .toLowerCase();
-    if (rawTitle && /\bcambio\s+de\s+turno\b/.test(rawTitle)) {
+    if (rawTitle && /^cambio\s+de\s+turno$/.test(rawTitle)) {
         return 'FIXED';
     }
 

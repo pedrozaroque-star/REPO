@@ -48,7 +48,9 @@ import { getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner';
 import {
   extractCatalogProceduresPayload,
   filterApprovedPositionActivities,
+  isFreqMatch,
   normalizeText,
+  sanitizeUnsafeProcedureDescription,
 } from '@/lib/actividades-resolution';
 import {
   CATALOG_SHIFT_ORDER,
@@ -240,7 +242,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
         if (apiRes.ok) {
           const payload = await apiRes.json();
           const extracted = extractCatalogProceduresPayload<CatalogProcedure>(payload);
-          if (extracted && extracted.length > 0) {
+          if (extracted !== null) {
             const filteredApi = extracted.filter((p) => p.role !== 'ROLES_MODULE');
             setProcedures(sortCatalogProcedures(filteredApi));
             return;
@@ -250,12 +252,19 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
         // Fallback a lectura directa de Supabase
       }
 
-      const { data, error } = await supabase.from('operating_procedures').select('*');
+      const { data, error } = await supabase
+        .from('operating_procedures')
+        .select(
+          'id, start_time, duration_minutes, activity, shift_type, frequency, role, description, overrides, store_model, shift, created_by_id, created_by_name, updated_by_id, updated_by_name, created_at, updated_at'
+        );
       if (error) throw error;
 
-      const filteredData = ((data || []) as CatalogProcedure[]).filter(
-        (p) => p.role !== 'ROLES_MODULE'
-      );
+      const filteredData = ((data || []) as CatalogProcedure[])
+        .filter((p) => p.role !== 'ROLES_MODULE')
+        .map((p) => ({
+          ...p,
+          description: sanitizeUnsafeProcedureDescription(p.description),
+        }));
       setProcedures(sortCatalogProcedures(filteredData));
     } catch (error) {
       console.error('Error fetching procedures:', error);
@@ -274,6 +283,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
   // ═══════════════════════════════════════
   useEffect(() => {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let posDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     const channel = supabase
       .channel('procedures-realtime')
@@ -308,13 +318,17 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
           table: 'position_activities',
         },
         () => {
-          fetchPositionActivities();
+          if (posDebounceTimer) clearTimeout(posDebounceTimer);
+          posDebounceTimer = setTimeout(() => {
+            fetchPositionActivities();
+          }, 800);
         }
       )
       .subscribe();
 
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
+      if (posDebounceTimer) clearTimeout(posDebounceTimer);
       supabase.removeChannel(channel);
     };
   }, [fetchProcedures, fetchPositionActivities]);
@@ -375,8 +389,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       }
 
       if (filterDay !== 'Diario') {
-        const freqNorm = normalizeText(p.frequency || '');
-        if (freqNorm !== 'DIARIO' && !freqNorm.includes(normalizeText(filterDay))) {
+        if (!isFreqMatch(p.frequency, filterDay)) {
           return false;
         }
       }
@@ -601,7 +614,8 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
         proceduresRef.current,
         shiftKey,
         preview.ids,
-        draggedId
+        draggedId,
+        active.initialIds
       );
       void commitMovePlan(plan);
     },
@@ -617,7 +631,8 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       const targetIdx = currentIdx + direction;
       if (currentIdx < 0 || targetIdx < 0 || targetIdx >= visibleList.length) return;
 
-      const newVisibleIds = visibleList.map((p) => p.id);
+      const prevVisibleIds = visibleList.map((p) => p.id);
+      const newVisibleIds = [...prevVisibleIds];
       const [moved] = newVisibleIds.splice(currentIdx, 1);
       newVisibleIds.splice(targetIdx, 0, moved);
 
@@ -625,7 +640,8 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
         proceduresRef.current,
         shiftKey,
         newVisibleIds,
-        procId
+        procId,
+        prevVisibleIds
       );
       void commitMovePlan(plan);
     },
@@ -664,6 +680,10 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
     async (e: React.MouseEvent) => {
       e.stopPropagation();
       if (!editingId) return;
+      if (!editForm.activity?.trim()) {
+        showToast({ kind: 'error', message: t('procedures.errors.activity_required') }, 5000);
+        return;
+      }
 
       try {
         setSaving(true);

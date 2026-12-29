@@ -17,7 +17,7 @@
  * - Memoizado con `React.memo` y sin `transition={{ delay: idx * 0.02 }}` para 60fps constantes incluso en listas de 140 ítems.
  */
 
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, Reorder, useDragControls } from 'framer-motion';
 import {
   Clock,
@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import {
   evaluateProcedureSafetyReview,
+  normalizeText,
   sanitizeUnsafeProcedureDescription,
 } from '@/lib/actividades-resolution';
 import {
@@ -107,11 +108,19 @@ const getTimeData = (timeStr: string, durationMin?: number) => {
   const [h, m] = timeStr.split(':').map(Number);
   if (!Number.isFinite(h) || !Number.isFinite(m)) return { start: '', end: '' };
   const start = formatSingleTime12h(h, m);
-  if (!durationMin) return { start, end: '' };
-  let endM = m + durationMin;
+  const roundedDuration = Math.round(Number(durationMin));
+  if (!Number.isFinite(roundedDuration) || roundedDuration <= 0) return { start, end: '' };
+  let endM = m + roundedDuration;
   const endH = h + Math.floor(endM / 60);
   endM = endM % 60;
   return { start, end: formatSingleTime12h(endH, endM) };
+};
+
+const formatAuditDateLA = (iso?: string) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { timeZone: 'America/Los_Angeles' });
 };
 
 const SHIFT_COLORS: Record<string, string> = {
@@ -200,15 +209,18 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
   const dragControls = useDragControls();
   const canDrag = canEditCatalog && !isEditing && !isDeleting && !isMoveOpen && !savingOrder;
   const timeData = getTimeData(proc.start_time, proc.duration_minutes);
-  const isSpecialDay = Boolean(proc.frequency && proc.frequency !== 'Diario');
+  const isSpecialDay = Boolean(proc.frequency && normalizeText(proc.frequency) !== 'diario');
 
   // Estado local del popover "Mover actividad"
   const [targetCategory, setTargetCategory] = useState<CatalogShiftType>(shiftKey);
   const [targetIdx, setTargetIdx] = useState<number>(0);
+  const prevMoveOpenRef = useRef<boolean>(false);
 
-  // Sincronizar categoría/posición inicial cada vez que se abre el popover
+  // Sincronizar categoría/posición inicial solo al abrir el popover (evita reiniciar selección ante refresco Realtime)
   useEffect(() => {
-    if (!isMoveOpen) return;
+    const justOpened = isMoveOpen && !prevMoveOpenRef.current;
+    prevMoveOpenRef.current = isMoveOpen;
+    if (!justOpened) return;
     const cat = (CATALOG_SHIFT_ORDER.includes(proc.shift_type as CatalogShiftType)
       ? proc.shift_type
       : 'Regular') as CatalogShiftType;
@@ -601,7 +613,7 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
                     {timeData.end}
                   </div>
                 )}
-                {proc.duration_minutes && (
+                {Number(proc.duration_minutes) > 0 && (
                   <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-700/60 px-2 py-0.5 rounded-full whitespace-nowrap mt-0.5">
                     {proc.duration_minutes} min
                   </div>
@@ -881,7 +893,8 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
                     )}
                 </select>
               ) : (
-                proc.frequency !== 'Diario' && (
+                proc.frequency &&
+                normalizeText(proc.frequency) !== 'diario' && (
                   <div className="flex items-center gap-1 text-xs font-medium text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-900/20 px-2.5 py-0.5 rounded-full border border-purple-200/70 dark:border-purple-800/40">
                     <Calendar className="w-3 h-3" />
                     {proc.frequency}
@@ -947,9 +960,9 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
           <div className="px-3 sm:px-5 pb-2 pt-0">
             <p className="text-[10px] text-slate-400 dark:text-slate-500 italic">
               {proc.updated_by_name && proc.updated_at && proc.updated_at !== proc.created_at
-                ? `✏️ ${t('procedures.audit.updated_by')} ${proc.updated_by_name} · ${new Date(proc.updated_at).toLocaleDateString()}`
+                ? `✏️ ${t('procedures.audit.updated_by')} ${proc.updated_by_name} · ${formatAuditDateLA(proc.updated_at)}`
                 : proc.created_by_name
-                  ? `📝 ${t('procedures.audit.created_by')} ${proc.created_by_name} · ${proc.created_at ? new Date(proc.created_at).toLocaleDateString() : ''}`
+                  ? `📝 ${t('procedures.audit.created_by')} ${proc.created_by_name} · ${formatAuditDateLA(proc.created_at)}`
                   : ''}
             </p>
           </div>

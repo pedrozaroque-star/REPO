@@ -18,7 +18,7 @@
  * - After each add/remove, refetches position_activities.
  * - Realtime subscription on position_activities table for live sync across devices.
  * @notes
- * - Export default. Takes no props.
+ * - Export default. Accepts optional `{ readOnly?: boolean }` prop (`asistente` / `shift_leader` = read-only).
  * - Responsive: on mobile sidebar becomes horizontal scrollable chips.
  */
 
@@ -41,6 +41,8 @@ import {
   ShieldCheck,
   Coffee,
   Trash2,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
 import SurpriseLoader from '@/components/SurpriseLoader';
@@ -51,7 +53,9 @@ import {
   extractCatalogProceduresPayload,
   getPositionMatchCandidates,
   normalizeText,
+  sanitizeUnsafeProcedureDescription,
 } from '@/lib/actividades-resolution';
+import { sortCatalogProcedures } from '@/lib/catalog-reorder';
 
 const DRIVE_THRU_STATION_NORMS = new Set(
   CANONICAL_STATIONS_CATALOG
@@ -73,6 +77,7 @@ interface OperatingProcedure {
   description: string | null;
   shift?: string;
   store_model?: string;
+  overrides?: Record<string, any> | null;
 }
 
 interface PositionActivity {
@@ -234,7 +239,23 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
   const [positionActivities, setPositionActivities] = useState<PositionActivity[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [actionLoading, setActionLoading] = useState<string | null>(null); // activity_id being added/removed
+  const [actionError, setActionError] = useState<string | null>(null);
+  const actionErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [actionLoading, setActionLoading] = useState<string | null>(null); // pa.id or add:${proc.id}
+
+  const showActionError = useCallback((msg: string) => {
+    if (actionErrorTimerRef.current) clearTimeout(actionErrorTimerRef.current);
+    setActionError(msg);
+    actionErrorTimerRef.current = setTimeout(() => {
+      setActionError(null);
+    }, 6000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (actionErrorTimerRef.current) clearTimeout(actionErrorTimerRef.current);
+    };
+  }, []);
 
   const [selectedPosition, setSelectedPosition] = useState<string | null>(null);
   const [positionSearch, setPositionSearch] = useState('');
@@ -283,8 +304,10 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
       const procData = extracted;
 
       setPositionActivities(Array.isArray(paData) ? paData : []);
-      // Excluir las actividades internas del módulo Roles (solo visibles en ese módulo)
-      const catalogOnly = procData.filter(p => p.role !== 'ROLES_MODULE');
+      // Excluir las actividades internas del módulo Roles (solo visibles en ese módulo) y ordenar por jornada laboral
+      const catalogOnly = sortCatalogProcedures(
+        procData.filter(p => p.role !== 'ROLES_MODULE')
+      );
       setProcedures(catalogOnly);
     } catch (err: any) {
       console.error('Error loading config data:', err);
@@ -309,13 +332,34 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
     }
   }, []);
 
+  const refetchProcedures = useCallback(async () => {
+    try {
+      const res = await fetch('/api/procedimientos', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: getTabletNoCacheHeaders(),
+      });
+      if (!res.ok) return;
+      const procJson = await res.json();
+      const extracted = extractCatalogProceduresPayload<OperatingProcedure>(procJson);
+      if (extracted) {
+        setProcedures(
+          sortCatalogProcedures(extracted.filter(p => p.role !== 'ROLES_MODULE'))
+        );
+      }
+    } catch (err) {
+      console.error('Error refetching procedures:', err);
+    }
+  }, []);
+
   useEffect(() => {
     fetchData();
   }, [fetchData]);
 
   // ═══════════════ Realtime ═══════════════
   useEffect(() => {
-    let debounceTimer: NodeJS.Timeout | null = null;
+    let paDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let procDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     const channel = supabase
       .channel('config-positions-realtime')
@@ -324,18 +368,83 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
         schema: 'public',
         table: 'position_activities',
       }, () => {
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
+        if (paDebounceTimer) clearTimeout(paDebounceTimer);
+        paDebounceTimer = setTimeout(() => {
+          refetchPositionActivities();
+        }, 800);
+      })
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'operating_procedures',
+      }, () => {
+        if (procDebounceTimer) clearTimeout(procDebounceTimer);
+        procDebounceTimer = setTimeout(() => {
+          refetchProcedures();
           refetchPositionActivities();
         }, 800);
       })
       .subscribe();
 
     return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
+      if (paDebounceTimer) clearTimeout(paDebounceTimer);
+      if (procDebounceTimer) clearTimeout(procDebounceTimer);
       supabase.removeChannel(channel);
     };
-  }, [refetchPositionActivities]);
+  }, [refetchPositionActivities, refetchProcedures]);
+
+  // ═══════════════ Localized Display Helpers ═══════════════
+  const getPositionLabel = useCallback((posKey: string): string => {
+    const map: Record<string, string> = {
+      MANAGER: t('roles_hub.manager'),
+      ASSISTANT: t('roles_hub.assistant'),
+      SHIFT_LEADER_MALE: t('roles_hub.shift_leader_male'),
+      SHIFT_LEADER_FEMALE: t('roles_hub.shift_leader_female'),
+    };
+    return map[posKey] || posKey;
+  }, [t]);
+
+  const getCategoryLabel = useCallback((shiftType: string): string => {
+    switch (shiftType) {
+      case 'Apertura':
+        return t('procedures.filters.opening');
+      case 'Regular':
+        return t('procedures.filters.regular');
+      case 'Cierre':
+        return t('procedures.filters.closing');
+      default:
+        return shiftType;
+    }
+  }, [t]);
+
+  const getShiftLabel = useCallback((shiftVal: string): string => {
+    const upper = (shiftVal || 'AMBOS').toUpperCase();
+    if (upper === 'AMBOS' || upper === 'ALL') return t('procedures.shift.both');
+    return upper;
+  }, [t]);
+
+  const getStoreModelLabel = useCallback((modelVal: string): string => {
+    const upper = (modelVal || 'AMBOS').toUpperCase();
+    if (upper === 'DRIVE_THRU' || upper === 'DT') return t('procedures.store_model.drive_thru');
+    if (upper === 'REGULAR' || upper === 'NO_DT') return t('procedures.store_model.regular');
+    return t('procedures.store_model.all');
+  }, [t]);
+
+  const getFrequencyLabel = useCallback((freqVal: string): string => {
+    const norm = normalizeText(freqVal);
+    const map: Record<string, string> = {
+      diario: t('procedures.frequency_options.daily'),
+      lunes: t('procedures.frequency_options.monday'),
+      martes: t('procedures.frequency_options.tuesday'),
+      miercoles: t('procedures.frequency_options.wednesday'),
+      jueves: t('procedures.frequency_options.thursday'),
+      viernes: t('procedures.frequency_options.friday'),
+      sabado: t('procedures.frequency_options.saturday'),
+      domingo: t('procedures.frequency_options.sunday'),
+      juevesydomingo: t('procedures.frequency_options.thu_and_sun'),
+    };
+    return map[norm] || freqVal;
+  }, [t]);
 
   // ═══════════════ Derived Data ═══════════════
 
@@ -371,76 +480,123 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
     [assignedForSelected]
   );
 
-  // Available (unassigned) procedures filtered
+  // Available (unassigned) procedures filtered by shift, store model & accent-insensitive search, ordered by business day + order_index
   const availableProcedures = useMemo(() => {
-    return procedures.filter(proc => {
-      // Exclude those already assigned
+    const cleanQuery = normalizeText(activitySearch);
+    const filtered = procedures.filter(proc => {
+      // Exclude those already assigned under current filters
       if (assignedActivityIds.has(proc.id)) return false;
-      // Search filter
-      if (activitySearch) {
-        const q = activitySearch.toLowerCase();
-        if (
-          !proc.activity.toLowerCase().includes(q) &&
-          !(proc.description || '').toLowerCase().includes(q) &&
-          !(proc.role || '').toLowerCase().includes(q)
-        ) {
+
+      // Filter by store model
+      const procModel = (proc.store_model || 'AMBOS').toUpperCase();
+      if (filterStoreModel !== 'AMBOS' && procModel !== 'AMBOS' && procModel !== filterStoreModel) {
+        return false;
+      }
+
+      // Filter by shift (respects explicit proc.shift, then shift_type)
+      if (filterShift !== 'AMBOS') {
+        const procShiftUpper = (proc.shift || '').toUpperCase();
+        const effectiveProcShift =
+          procShiftUpper === 'AM' || procShiftUpper === 'PM'
+            ? procShiftUpper
+            : proc.shift_type === 'Apertura'
+              ? 'AM'
+              : proc.shift_type === 'Cierre'
+                ? 'PM'
+                : 'AMBOS';
+        if (effectiveProcShift !== 'AMBOS' && effectiveProcShift !== filterShift) {
+          return false;
+        }
+      }
+
+      // Accent-insensitive search filter
+      if (cleanQuery) {
+        const haystack = normalizeText(
+          `${proc.activity || ''} ${proc.description || ''} ${proc.role || ''}`
+        );
+        if (!haystack.includes(cleanQuery)) {
           return false;
         }
       }
       return true;
     });
-  }, [procedures, assignedActivityIds, activitySearch]);
+    return sortCatalogProcedures(filtered);
+  }, [procedures, assignedActivityIds, activitySearch, filterStoreModel, filterShift]);
 
-  // Assigned procedures with enriched data, also filtered by activity search
+  // Assigned procedures with enriched data, sorted by business day + order_index, accent-insensitive search
   const assignedProcedures = useMemo(() => {
-    return assignedForSelected
+    const cleanQuery = normalizeText(activitySearch);
+    const enriched = assignedForSelected
       .map(pa => ({
         positionActivity: pa,
-        procedure: pa.operating_procedures || procedures.find(p => p.id === pa.activity_id) || null,
+        procedure: procedures.find(p => p.id === pa.activity_id) || pa.operating_procedures || null,
       }))
-      .filter(item => {
+      .filter((item): item is { positionActivity: PositionActivity; procedure: OperatingProcedure } => {
         if (!item.procedure) return false;
-        if (activitySearch) {
-          const q = activitySearch.toLowerCase();
-          if (
-            !item.procedure.activity.toLowerCase().includes(q) &&
-            !(item.procedure.description || '').toLowerCase().includes(q)
-          ) {
+        if (cleanQuery) {
+          const haystack = normalizeText(
+            `${item.procedure.activity || ''} ${item.procedure.description || ''} ${item.procedure.role || ''}`
+          );
+          if (!haystack.includes(cleanQuery)) {
             return false;
           }
         }
         return true;
       });
+
+    const sortedProcs = sortCatalogProcedures(enriched.map(item => item.procedure));
+    const rankByProcId = new Map<string, number>();
+    sortedProcs.forEach((p, idx) => {
+      if (!rankByProcId.has(p.id)) rankByProcId.set(p.id, idx);
+    });
+
+    return [...enriched].sort((a, b) => {
+      const rankDiff = (rankByProcId.get(a.procedure.id) ?? 9999) - (rankByProcId.get(b.procedure.id) ?? 9999);
+      if (rankDiff !== 0) return rankDiff;
+      return String(a.positionActivity.shift).localeCompare(String(b.positionActivity.shift));
+    });
   }, [assignedForSelected, procedures, activitySearch]);
 
-  // Filter positions by search
+  // Filter positions by accent-insensitive search (matches both raw key and localized display label)
   const filteredGroups = useMemo(() => {
-    if (!positionSearch) return POSITION_GROUPS;
-    const q = positionSearch.toLowerCase();
+    const cleanQuery = normalizeText(positionSearch);
+    if (!cleanQuery) return POSITION_GROUPS;
     return POSITION_GROUPS.map(group => ({
       ...group,
-      positions: group.positions.filter(pos => pos.toLowerCase().includes(q)),
+      positions: group.positions.filter(pos =>
+        normalizeText(`${pos} ${getPositionLabel(pos)}`).includes(cleanQuery)
+      ),
     })).filter(group => group.positions.length > 0);
-  }, [positionSearch]);
+  }, [positionSearch, getPositionLabel]);
 
   // ═══════════════ Actions ═══════════════
   const handleAddActivity = useCallback(async (proc: OperatingProcedure) => {
-    if (!selectedPosition || actionLoading) return;
-    setActionLoading(proc.id);
+    if (readOnly || !selectedPosition || actionLoading) return;
+    setActionLoading(`add:${proc.id}`);
+    setActionError(null);
     try {
+      const procShiftUpper = (proc.shift || '').toUpperCase();
       const effectiveShift = filterShift !== 'AMBOS'
         ? filterShift
-        : proc.shift_type === 'Apertura'
-          ? 'AM'
-          : proc.shift_type === 'Cierre'
-            ? 'PM'
-            : 'AMBOS';
+        : procShiftUpper === 'AM' || procShiftUpper === 'PM'
+          ? procShiftUpper
+          : proc.shift_type === 'Apertura'
+            ? 'AM'
+            : proc.shift_type === 'Cierre'
+              ? 'PM'
+              : 'AMBOS';
+
       const isDriveThruStation = DRIVE_THRU_STATION_NORMS.has(normalizeText(selectedPosition));
-      const effectiveStoreModel = filterStoreModel !== 'AMBOS'
-        ? filterStoreModel
-        : isDriveThruStation || proc.store_model === 'DRIVE_THRU'
+      const procModelUpper = (proc.store_model || 'AMBOS').toUpperCase();
+      // Nunca degradar una actividad DRIVE_THRU (o estación Drive-Thru) a REGULAR
+      const effectiveStoreModel =
+        procModelUpper === 'DRIVE_THRU' || isDriveThruStation
           ? 'DRIVE_THRU'
-          : proc.store_model || 'AMBOS';
+          : filterStoreModel !== 'AMBOS'
+            ? filterStoreModel
+            : procModelUpper === 'REGULAR'
+              ? 'REGULAR'
+              : 'AMBOS';
 
       const res = await fetch('/api/roles/activities', {
         method: 'POST',
@@ -459,21 +615,22 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
         }),
       });
       if (!res.ok) {
-        const errJson = await res.json();
-        throw new Error(errJson.error || 'Unknown error');
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || t('actividades.config.error_add'));
       }
       await refetchPositionActivities();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error adding activity:', err);
-      alert(t('actividades.config.error_add'));
+      showActionError(`${t('actividades.config.error_save')}${err?.message || t('actividades.config.error_add')}`);
     } finally {
       setActionLoading(null);
     }
-  }, [selectedPosition, filterShift, filterStoreModel, actionLoading, refetchPositionActivities, t]);
+  }, [readOnly, selectedPosition, filterShift, filterStoreModel, actionLoading, refetchPositionActivities, showActionError, t]);
 
   const handleRemoveActivity = useCallback(async (pa: PositionActivity) => {
-    if (actionLoading) return;
-    setActionLoading(pa.activity_id);
+    if (readOnly || actionLoading) return;
+    setActionLoading(pa.id);
+    setActionError(null);
     try {
       const res = await fetch('/api/roles/activities', {
         method: 'POST',
@@ -493,17 +650,17 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
         }),
       });
       if (!res.ok) {
-        const errJson = await res.json();
-        throw new Error(errJson.error || 'Unknown error');
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || t('actividades.config.error_remove'));
       }
       await refetchPositionActivities();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error removing activity:', err);
-      alert(t('actividades.config.error_remove'));
+      showActionError(`${t('actividades.config.error_save')}${err?.message || t('actividades.config.error_remove')}`);
     } finally {
       setActionLoading(null);
     }
-  }, [actionLoading, refetchPositionActivities, t]);
+  }, [readOnly, actionLoading, refetchPositionActivities, showActionError, t]);
 
   const toggleGroup = useCallback((key: string) => {
     setExpandedGroups(prev => ({ ...prev, [key]: !prev[key] }));
@@ -547,6 +704,26 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
             className="px-3 py-1 rounded-lg bg-rose-500 text-white hover:bg-rose-600 transition-colors"
           >
             {t('common.retry') || 'Retry'}
+          </button>
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          role="alert"
+          className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-300 text-xs font-semibold flex items-center justify-between gap-3 shadow-xs"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <span className="break-words">{actionError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="p-1 rounded-lg text-red-500 hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors flex-shrink-0"
+            aria-label={t('common.close')}
+          >
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -624,7 +801,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                                   : 'border-l-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/30'
                               }`}
                             >
-                              <span className="flex-1 truncate text-xs">{pos}</span>
+                              <span className="flex-1 truncate text-xs">{getPositionLabel(pos)}</span>
                               <span
                                 className={`flex-shrink-0 min-w-[22px] h-5 flex items-center justify-center rounded-full text-[10px] font-bold px-1.5 ${
                                   count > 0
@@ -646,7 +823,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
               ))}
               {filteredGroups.length === 0 && (
                 <div className="p-4 text-center text-xs text-slate-400">
-                  {t('actividades.config.no_available')}
+                  {t('actividades.config.no_positions_match')}
                 </div>
               )}
             </div>
@@ -667,7 +844,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                           : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      {pos}
+                      {getPositionLabel(pos)}
                       <span
                         className={`min-w-[18px] h-4 flex items-center justify-center rounded-full text-[9px] font-bold px-1 ${
                           isSelected ? 'bg-white/30 text-white' : 'bg-slate-200 dark:bg-slate-600 text-slate-500 dark:text-slate-300'
@@ -703,7 +880,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                       </div>
                       <div className="min-w-0">
                         <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 truncate">
-                          {selectedPosition}
+                          {getPositionLabel(selectedPosition)}
                         </h2>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                           {assignedForSelected.length} {t('actividades.config.activities_count')}
@@ -741,8 +918,8 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                       </span>
                       {[
                         { value: 'AMBOS', label: t('actividades.config.all'), icon: null },
-                        { value: 'REGULAR', label: 'Regular', icon: <Building2 className="w-3 h-3" /> },
-                        { value: 'DRIVE_THRU', label: 'Drive-Thru', icon: <Car className="w-3 h-3" /> },
+                        { value: 'REGULAR', label: t('procedures.store_model.regular'), icon: <Building2 className="w-3 h-3" /> },
+                        { value: 'DRIVE_THRU', label: t('procedures.store_model.drive_thru'), icon: <Car className="w-3 h-3" /> },
                       ].map(m => (
                         <button
                           key={m.value}
@@ -795,7 +972,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                         {assignedProcedures.map(({ positionActivity: pa, procedure: proc }) => {
                           if (!proc) return null;
                           const badge = getShiftTypeBadge(proc.shift_type);
-                          const isRemoving = actionLoading === pa.activity_id;
+                          const isRemoving = actionLoading === pa.id;
                           return (
                             <motion.div
                               key={pa.id}
@@ -816,7 +993,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                                   </p>
                                   {proc.description && (
                                     <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
-                                      {proc.description}
+                                      {sanitizeUnsafeProcedureDescription(proc.description)}
                                     </p>
                                   )}
                                   <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
@@ -827,13 +1004,13 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                                       </span>
                                     )}
                                     <span className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold ${badge.bg} ${badge.text}`}>
-                                      {badge.emoji} {proc.shift_type}
+                                      {badge.emoji} {getCategoryLabel(proc.shift_type)}
                                     </span>
                                     <span className="px-2 py-0.5 rounded-lg bg-purple-50 dark:bg-purple-900/20 text-[10px] font-semibold text-purple-600 dark:text-purple-300">
-                                      {pa.frequency}
+                                      {getFrequencyLabel(pa.frequency)}
                                     </span>
                                     <span className="px-2 py-0.5 rounded-lg bg-slate-50 dark:bg-slate-700/50 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                                      {pa.shift} · {pa.store_model}
+                                      {getShiftLabel(pa.shift)} · {getStoreModelLabel(pa.store_model)}
                                     </span>
                                   </div>
                                 </div>
@@ -841,7 +1018,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                                   onClick={() => handleRemoveActivity(pa)}
                                   disabled={!!actionLoading}
                                   className="flex-shrink-0 w-8 h-8 rounded-xl bg-red-50 dark:bg-red-900/20 hover:bg-red-100 dark:hover:bg-red-900/40 flex items-center justify-center text-red-500 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-                                  title={t('actividades.config.removing')}
+                                  title={t('actividades.config.remove_btn')}
                                 >
                                   {isRemoving ? (
                                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -879,7 +1056,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                       <AnimatePresence initial={false}>
                         {availableProcedures.map(proc => {
                           const badge = getShiftTypeBadge(proc.shift_type);
-                          const isAdding = actionLoading === proc.id;
+                          const isAdding = actionLoading === `add:${proc.id}`;
                           return (
                             <motion.div
                               key={proc.id}
@@ -900,7 +1077,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                                   </p>
                                   {proc.description && (
                                     <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
-                                      {proc.description}
+                                      {sanitizeUnsafeProcedureDescription(proc.description)}
                                     </p>
                                   )}
                                   <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
@@ -911,10 +1088,10 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                                       </span>
                                     )}
                                     <span className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold ${badge.bg} ${badge.text}`}>
-                                      {badge.emoji} {proc.shift_type}
+                                      {badge.emoji} {getCategoryLabel(proc.shift_type)}
                                     </span>
                                     <span className="px-2 py-0.5 rounded-lg bg-purple-50 dark:bg-purple-900/20 text-[10px] font-semibold text-purple-600 dark:text-purple-300">
-                                      {proc.frequency}
+                                      {getFrequencyLabel(proc.frequency)}
                                     </span>
                                     {proc.role && (
                                       <span className="px-2 py-0.5 rounded-lg bg-slate-50 dark:bg-slate-700/50 text-[10px] font-medium text-slate-500 dark:text-slate-400">
@@ -927,7 +1104,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                                   onClick={() => handleAddActivity(proc)}
                                   disabled={!!actionLoading}
                                   className="flex-shrink-0 w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 flex items-center justify-center text-indigo-500 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-                                  title={t('actividades.config.adding')}
+                                  title={t('actividades.config.add_btn')}
                                 >
                                   {isAdding ? (
                                     <Loader2 className="w-4 h-4 animate-spin" />

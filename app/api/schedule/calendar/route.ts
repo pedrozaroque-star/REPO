@@ -26,12 +26,26 @@ import {
     verifyCalendarAccessToken,
 } from '@/lib/calendar-helper'
 import {
+    extractLiteralShiftSuffix,
+    getBusinessDateLA,
     getShiftOverlappingPeriods,
     isStorePilotActiveForActivitiesEmail,
     isValidCalendarDateISO,
     mergeAndDeduplicateActivities,
     resolveStationActivities,
+    sanitizeUnsafeProcedureDescription,
+    stripLiteralShiftSuffix,
 } from '@/lib/actividades-resolution'
+
+const MAX_CALENDAR_DAYS = 65
+const MAX_CALENDAR_SHIFTS = 500
+const IN_FILTER_CHUNK_SIZE = 150
+
+function addDaysISO(dateStr: string, offsetDays: number): string {
+    const dt = new Date(`${dateStr}T12:00:00Z`)
+    dt.setUTCDate(dt.getUTCDate() + offsetDays)
+    return dt.toISOString().slice(0, 10)
+}
 
 export async function GET(req: NextRequest) {
     try {
@@ -61,8 +75,37 @@ export async function GET(req: NextRequest) {
             )
         }
 
+        // Acotar siempre el rango de consulta a <= MAX_CALENDAR_DAYS cuando no se solicita un shift_id puntual (ci_small Ley 3)
+        let effectiveStartDate = startDate
+        let effectiveEndDate = endDate
+        if (!shiftId) {
+            if (!effectiveStartDate && !effectiveEndDate) {
+                const todayLa = getBusinessDateLA()
+                effectiveStartDate = addDaysISO(todayLa, -7)
+                effectiveEndDate = addDaysISO(todayLa, 45)
+            } else if (effectiveStartDate && !effectiveEndDate) {
+                effectiveEndDate = addDaysISO(effectiveStartDate, MAX_CALENDAR_DAYS)
+            } else if (!effectiveStartDate && effectiveEndDate) {
+                effectiveStartDate = addDaysISO(effectiveEndDate, -MAX_CALENDAR_DAYS)
+            }
+
+            const rangeDays = Math.round(
+                (new Date(`${effectiveEndDate}T00:00:00Z`).getTime() -
+                    new Date(`${effectiveStartDate}T00:00:00Z`).getTime()) /
+                    (1000 * 60 * 60 * 24)
+            )
+            if (!Number.isFinite(rangeDays) || rangeDays < 0 || rangeDays > MAX_CALENDAR_DAYS) {
+                return new NextResponse(
+                    `El rango de fechas excede el máximo permitido (${MAX_CALENDAR_DAYS} días).`,
+                    { status: 400 }
+                )
+            }
+        }
+
         // 1. Autenticación y Autorización: Token firmado HMAC o sesión válida autorizada
         let isAuthorized = false
+        let sessionUser: Awaited<ReturnType<typeof getServerUser>> = null
+        let sessionUserRole = ''
         if (token) {
             const tokenCheck = verifyCalendarAccessToken(token, {
                 employeeId,
@@ -79,20 +122,15 @@ export async function GET(req: NextRequest) {
             }
             isAuthorized = true
         } else {
-            const user = await getServerUser(req)
-            if (!user) {
+            sessionUser = await getServerUser(req)
+            if (!sessionUser) {
                 return new NextResponse(
                     'No autorizado: Se requiere enlace firmado o sesión activa para descargar el calendario.',
                     { status: 401 }
                 )
             }
-            if (user.role === 'employee' && String(user.id) !== String(employeeId)) {
-                return new NextResponse(
-                    'Acceso denegado: No puedes consultar el calendario de otro empleado.',
-                    { status: 403 }
-                )
-            }
-            const scopeAuth = await authorizeStoreScope(user, storeId, supabaseAdmin, {
+            sessionUserRole = String(sessionUser.role || '').trim().toLowerCase()
+            const scopeAuth = await authorizeStoreScope(sessionUser, storeId, supabaseAdmin, {
                 allowEmployeeRead: true,
             })
             if (!scopeAuth.authorized) {
@@ -145,7 +183,28 @@ export async function GET(req: NextRequest) {
             .maybeSingle()
 
         if (!empData) {
+            if (!token && sessionUser && sessionUserRole === 'employee' && String(sessionUser.id) !== String(employeeId)) {
+                return new NextResponse(
+                    'Acceso denegado: No puedes consultar el calendario de otro empleado.',
+                    { status: 403 }
+                )
+            }
             return new NextResponse('Empleado no encontrado.', { status: 404 })
+        }
+
+        // Para empleados con sesión (sin token HMAC), permitir coincidencia por empData.id o toast_guid
+        if (!token && sessionUser && sessionUserRole === 'employee') {
+            const callerId = String(sessionUser.id || '').trim()
+            const matchesSelf =
+                callerId === String(empData.id || '').trim() ||
+                (empData.toast_guid && callerId === String(empData.toast_guid).trim()) ||
+                callerId === String(employeeId).trim()
+            if (!matchesSelf) {
+                return new NextResponse(
+                    'Acceso denegado: No puedes consultar el calendario de otro empleado.',
+                    { status: 403 }
+                )
+            }
         }
 
         const resolvedEmployeeId = empData.id
@@ -153,7 +212,7 @@ export async function GET(req: NextRequest) {
             `${empData.chosen_name || empData.first_name || ''} ${empData.last_name || ''}`.trim() ||
             'Empleado'
 
-        // 4. Query Published Shifts Strictly Scoped to Store & Employee (explicit scalar projection)
+        // 4. Query Published Shifts Strictly Scoped to Store & Employee (explicit scalar projection + limit)
         let shiftsQuery = supabaseAdmin
             .from('shifts')
             .select('id, employee_id, store_id, job_id, shift_date, start_time, end_time, status, is_open, is_callback, breaks_schedule')
@@ -161,15 +220,16 @@ export async function GET(req: NextRequest) {
             .eq('employee_id', resolvedEmployeeId)
             .eq('status', 'published')
             .order('start_time', { ascending: true })
+            .limit(MAX_CALENDAR_SHIFTS)
 
         if (shiftId) {
             shiftsQuery = shiftsQuery.eq('id', shiftId)
         } else {
-            if (startDate) {
-                shiftsQuery = shiftsQuery.gte('shift_date', startDate)
+            if (effectiveStartDate) {
+                shiftsQuery = shiftsQuery.gte('shift_date', effectiveStartDate)
             }
-            if (endDate) {
-                shiftsQuery = shiftsQuery.lte('shift_date', endDate)
+            if (effectiveEndDate) {
+                shiftsQuery = shiftsQuery.lte('shift_date', effectiveEndDate)
             }
         }
 
@@ -187,17 +247,28 @@ export async function GET(req: NextRequest) {
             )
         }
 
-        // 5. Fetch Station Assignments & Catalog for Shared Resolution
-        const dates = [...new Set(dbShifts.map((s: any) => s.shift_date))]
+        // 5. Fetch Station Assignments (chunked .in <= 150) & Catalog for Shared Resolution
+        const dates = [...new Set(dbShifts.map((s: any) => s.shift_date).filter(Boolean))]
         const includeTasksForStore = isStorePilotActiveForActivitiesEmail(storeData)
 
-        const [assignmentsRes, proceduresRes, posActivitiesRes] = await Promise.all([
-            supabaseAdmin
-                .from('station_assignments')
-                .select('assignment_date, main_station, sub_position, tasks, employee_id, store_id, is_closing')
-                .eq('store_id', resolvedStoreGuid)
-                .eq('employee_id', resolvedEmployeeId)
-                .in('assignment_date', dates),
+        const fetchAssignmentsChunked = async () => {
+            const collected: any[] = []
+            for (let i = 0; i < dates.length; i += IN_FILTER_CHUNK_SIZE) {
+                const dateChunk = dates.slice(i, i + IN_FILTER_CHUNK_SIZE)
+                const { data, error } = await supabaseAdmin
+                    .from('station_assignments')
+                    .select('assignment_date, main_station, sub_position, tasks, employee_id, store_id, is_closing')
+                    .eq('store_id', resolvedStoreGuid)
+                    .eq('employee_id', resolvedEmployeeId)
+                    .in('assignment_date', dateChunk)
+                if (error) throw error
+                if (Array.isArray(data)) collected.push(...data)
+            }
+            return collected
+        }
+
+        const [assignments, proceduresRes, posActivitiesRes] = await Promise.all([
+            fetchAssignmentsChunked(),
             includeTasksForStore
                 ? supabaseAdmin
                       .from('operating_procedures')
@@ -212,7 +283,6 @@ export async function GET(req: NextRequest) {
                 : Promise.resolve({ data: [] }),
         ])
 
-        const assignments = assignmentsRes.data || []
         const procedures = proceduresRes.data || []
         const positionActivities = posActivitiesRes.data || []
 
@@ -237,25 +307,21 @@ export async function GET(req: NextRequest) {
             const dayAssignments = assignments.filter((a: any) => a.assignment_date === shiftDate)
 
             const matchedAssignments = dayAssignments.filter((a: any) => {
-                const sub = String(a.sub_position || '')
-                const main = String(a.main_station || '')
-                const isExplicitAM = sub.endsWith('_AM') || main.endsWith('_AM')
-                const isExplicitPM = sub.endsWith('_PM') || main.endsWith('_PM')
-                if (isExplicitAM) return overlappingPeriods.includes('AM')
-                if (isExplicitPM) return overlappingPeriods.includes('PM')
+                const explicitSuffix =
+                    extractLiteralShiftSuffix(a.sub_position) ||
+                    extractLiteralShiftSuffix(a.main_station)
+                if (explicitSuffix === 'AM') return overlappingPeriods.includes('AM')
+                if (explicitSuffix === 'PM') return overlappingPeriods.includes('PM')
                 return true
             })
 
             const stationLabels: string[] = []
             const stationActivityLists = []
+            const hasShiftWindow = Boolean(s.start_time && s.end_time)
 
             for (const a of matchedAssignments) {
-                const cleanMain = String(a.main_station || '')
-                    .replace(/\s*_(AM|PM)$/i, '')
-                    .trim()
-                const cleanSub = String(a.sub_position || '')
-                    .replace(/\s*_(AM|PM)$/i, '')
-                    .trim()
+                const cleanMain = stripLiteralShiftSuffix(a.main_station)
+                const cleanSub = stripLiteralShiftSuffix(a.sub_position)
                 if (!cleanMain) continue
                 const label =
                     cleanSub && cleanSub.toLowerCase() !== cleanMain.toLowerCase()
@@ -266,12 +332,13 @@ export async function GET(req: NextRequest) {
                 }
 
                 if (includeTasksForStore) {
-                    const subRaw = String(a.sub_position || '')
-                    const mainRaw = String(a.main_station || '')
+                    const explicitSuffix =
+                        extractLiteralShiftSuffix(a.sub_position) ||
+                        extractLiteralShiftSuffix(a.main_station)
                     const posPeriods: Array<'AM' | 'PM'> =
-                        subRaw.endsWith('_PM') || mainRaw.endsWith('_PM')
+                        explicitSuffix === 'PM'
                             ? ['PM']
-                            : subRaw.endsWith('_AM') || mainRaw.endsWith('_AM')
+                            : explicitSuffix === 'AM'
                               ? ['AM']
                               : overlappingPeriods.length > 0
                                 ? overlappingPeriods
@@ -291,7 +358,7 @@ export async function GET(req: NextRequest) {
                                 isCallback: false,
                                 shiftStartTime: s.start_time,
                                 shiftEndTime: s.end_time,
-                                enforceShiftWindow: posPeriods.length > 1,
+                                enforceShiftWindow: hasShiftWindow,
                                 isClosingShift: Boolean(a.is_closing),
                             })
                         )
@@ -309,10 +376,12 @@ export async function GET(req: NextRequest) {
                 : []
 
             const formattedTasks = mergedActivities.map((act) => {
+                const safeTitle = sanitizeUnsafeProcedureDescription(act.title || '')
+                const safeDesc = sanitizeUnsafeProcedureDescription(act.description || '')
                 const base = act.effective_start_time
-                    ? `[${act.formatted_time}] ${act.title}`
-                    : act.title
-                return act.description ? `${base}: ${act.description}` : base
+                    ? `[${act.formatted_time}] ${safeTitle}`
+                    : safeTitle
+                return safeDesc ? `${base}: ${safeDesc}` : base
             })
 
             return {

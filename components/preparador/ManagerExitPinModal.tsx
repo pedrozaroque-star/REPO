@@ -48,6 +48,7 @@ export interface ManagerExitPinModalProps {
   isDark: boolean
   storeId: number | null
   storeName?: string
+  allowShiftLeader?: boolean
   onClose: () => void
   onUnlocked?: (info: ManagerPinUnlockInfo) => void
   onPinSaved?: (approverName: string) => void
@@ -68,6 +69,7 @@ export default function ManagerExitPinModal({
   isDark,
   storeId,
   storeName,
+  allowShiftLeader = true,
   onClose,
   onUnlocked,
   onPinSaved,
@@ -168,7 +170,12 @@ export default function ManagerExitPinModal({
       const payload =
         mode === 'setup'
           ? { action: 'SET_PIN', pin }
-          : { action: 'VERIFY_EXIT', pin, storeId: storeId || undefined }
+          : {
+              action: 'VERIFY_EXIT',
+              pin,
+              storeId: storeId || undefined,
+              ...(allowShiftLeader === false ? { allowShiftLeader: false } : {}),
+            }
 
       const res = await fetchWithTabletAuth(payload)
       const data = (await res.json().catch(() => ({}))) as {
@@ -226,6 +233,7 @@ export default function ManagerExitPinModal({
       setSubmitting(false)
     }
   }, [
+    allowShiftLeader,
     fetchWithTabletAuth,
     mode,
     onClose,
