@@ -56,6 +56,18 @@ import {
   stripStoreNumberTokensInText
 } from '@/lib/store-display'
 import { supabaseAdmin } from '@/lib/supabase'
+import {
+  getCallbackStepLockState,
+  isLazyCallbackResolutionNote,
+  normalizeCallbackPhoneKey,
+  normalizeNoteForReuseCheck,
+  RAPID_CLOSE_DISTINCT_LIMIT,
+  RAPID_CLOSE_OVERRIDE_NOTE_MIN,
+  RAPID_CLOSE_WINDOW_MS,
+  requiresStrictCallbackFlow,
+  validateCallbackResolutionInput,
+  VOICEMAIL_RETRY_WAIT_MS
+} from '@/lib/phone-callback-validation'
 import { resolvePhoneFemaleVoice } from '@/lib/order-ready-tts'
 import { invalidateKoreKnowledgeCache } from '@/lib/drive-thru-kore'
 import {
@@ -102,7 +114,7 @@ const PHONE_CALL_DETAIL_SELECT =
   'id, call_sid, store_id, source, caller_number, caller_name, caller_name_source, to_number, forwarded_from, language, caller_category, primary_intent, status, resolved_by_ai, duration_seconds, turns_count, summary, unanswered_question, transcript, business_date, shift, started_at, ended_at, analyzed_at, kore_analyzed_at, stores(id, name)'
 
 const PHONE_CALLBACK_SELECT =
-  'id, call_id, store_id, origin_store_id, source, caller_name, caller_phone, caller_type, urgency, reason_category, reason_summary, ticket_or_order_number, status, resolved_by, resolved_by_user_id, resolution_outcome, resolution_notes, resolved_at, notified_at, supervisor_escalated_at, business_date, created_at, stores!phone_callback_requests_store_id_fkey(id, name)'
+  'id, call_id, store_id, origin_store_id, source, caller_name, caller_phone, caller_type, urgency, reason_category, reason_summary, ticket_or_order_number, status, resolved_by, resolved_by_user_id, resolution_outcome, resolution_notes, resolved_at, notified_at, supervisor_escalated_at, transcript_viewed_at, contact_started_at, contact_started_by, attempt_count, next_followup_at, business_date, created_at, stores!phone_callback_requests_store_id_fkey(id, name)'
 
 const PHONE_AGENT_CONFIG_SELECT =
   'store_id, is_enabled, routing_mode, carrier_type, twilio_phone_number, forwarding_status, forwarding_verified_at, ring_timeout_seconds, voice_id, default_language, custom_greeting_es, custom_greeting_en, manager_transfer_phone, allow_live_transfer, accepts_ebt, parking_notes_es, parking_notes_en, has_physical_delivery_armor_tablet, dining_room_early_close_minutes, updated_at, updated_by'
@@ -492,6 +504,217 @@ export async function GET(request: NextRequest) {
     }
 
     const todayBusinessDate = getBusinessDateYmdLA()
+    // v46 Opción A: Tabla Semáforo de Cumplimiento por Manager/Empleado (100% read-only, escalar, acotada <= 31 días)
+    if (searchParams.get('entity') === 'compliance') {
+      const storeCheckComp = parseOptionalStoreIdParam(searchParams.get('storeId'))
+      if (!storeCheckComp.valid) {
+        return NextResponse.json({ error: 'storeId inválido' }, { status: 400 })
+      }
+      const auth = await authorizePhoneModuleRequest(request, {
+        permission: 'read_callbacks',
+        targetStoreId: storeCheckComp.value,
+        allowLongLivedStoreTerminal: true
+      })
+      if (!auth.authorized || !auth.user) {
+        return auth.response || NextResponse.json({ error: auth.error || 'No autorizado' }, { status: auth.status || 401 })
+      }
+
+      const rawDays = Number(searchParams.get('days') || 14)
+      const days = rawDays === 7 || rawDays === 30 ? rawDays : 14
+      const cutoffDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+      const cutoffIso = new Date(Date.now() - (days + 1) * 24 * 60 * 60 * 1000).toISOString()
+
+      let compQuery = supabaseAdmin
+        .from('phone_callback_requests')
+        .select('id, store_id, caller_phone, status, urgency, reason_category, resolved_by, resolution_outcome, resolution_notes, created_at, resolved_at, contact_started_at, stores!phone_callback_requests_store_id_fkey(id, name)')
+        .gte('business_date', cutoffDate)
+        .or('source.is.null,source.neq.simulator')
+        .order('resolved_at', { ascending: true, nullsFirst: false })
+        .limit(1000)
+
+      if (storeCheckComp.value) {
+        compQuery = compQuery.eq('store_id', storeCheckComp.value)
+      } else if (!auth.user.isGlobalAdmin) {
+        compQuery = compQuery.in('store_id', auth.user.allowedStoreIds)
+      }
+
+      const { data: compRows, error: compErr } = await compQuery
+      if (compErr) throw compErr
+
+      const allComp = (compRows || []) as Array<any>
+      const closedComp = allComp.filter((r) => r.status === 'resolved' || r.status === 'dismissed')
+      const pendingByStore = new Map<number, number>()
+      for (const r of allComp) {
+        if (r.status === 'pending') {
+          const sid = Number(r.store_id)
+          pendingByStore.set(sid, (pendingByStore.get(sid) || 0) + 1)
+        }
+      }
+
+      // Buscar llamadas repetidas en < 24h tras el cierre (fragmentado en lotes <= 150)
+      const phonesSet = new Set<string>()
+      for (const r of closedComp) {
+        const p = String(r.caller_phone || '').trim()
+        if (/^\+1[0-9]{10}$/.test(p)) phonesSet.add(p)
+      }
+      const uniquePhones = Array.from(phonesSet)
+      const callsByStorePhone = new Map<string, number[]>()
+      for (let i = 0; i < uniquePhones.length; i += 150) {
+        const chunk = uniquePhones.slice(i, i + 150)
+        const { data: callHits } = await supabaseAdmin
+          .from('phone_calls')
+          .select('store_id, caller_number, started_at')
+          .in('caller_number', chunk)
+          .gte('started_at', cutoffIso)
+          .or('source.is.null,source.neq.simulator')
+          .limit(2000)
+        for (const c of callHits || []) {
+          const key = `${Number(c.store_id)}|${String(c.caller_number || '')}`
+          const ms = new Date(String(c.started_at || '')).getTime()
+          if (Number.isFinite(ms)) {
+            const arr = callsByStorePhone.get(key) || []
+            arr.push(ms)
+            callsByStorePhone.set(key, arr)
+          }
+        }
+      }
+
+      const byMgr = new Map<string, {
+        storeId: number
+        storeName: string
+        resolver: string
+        items: any[]
+      }>()
+      for (const r of closedComp) {
+        const sid = Number(r.store_id)
+        const resolver = String(r.resolved_by || '').trim() || '(sin nombre)'
+        if (/\(Delivery Armor\)$/i.test(resolver) || /^Kore IA/i.test(resolver) || /^Auditoría/i.test(resolver)) {
+          continue
+        }
+        const key = `${sid}|${resolver}`
+        const bucket = byMgr.get(key) || {
+          storeId: sid,
+          storeName: String(r.stores?.name || `Tienda ${sid}`),
+          resolver,
+          items: []
+        }
+        bucket.items.push(r)
+        byMgr.set(key, bucket)
+      }
+
+      const rows = Array.from(byMgr.values()).map((bucket) => {
+        const sorted = bucket.items
+          .filter((it) => it.resolved_at)
+          .sort((a, b) => new Date(a.resolved_at).getTime() - new Date(b.resolved_at).getTime())
+        const closed = bucket.items.length
+        let calledCnt = 0
+        let dupCnt = 0
+        let lazyOrEmptyCnt = 0
+        let burst60s = 0
+        let repeat24h = 0
+        const waitMins: number[] = []
+        const handleSecs: number[] = []
+
+        for (let i = 0; i < sorted.length; i++) {
+          const it = sorted[i]
+          const resMs = new Date(it.resolved_at).getTime()
+          const crMs = new Date(it.created_at).getTime()
+          if (Number.isFinite(resMs) && Number.isFinite(crMs) && resMs > crMs && resMs - crMs < 7 * 86_400_000) {
+            waitMins.push((resMs - crMs) / 60_000)
+          }
+          if (it.contact_started_at) {
+            const csMs = new Date(it.contact_started_at).getTime()
+            if (Number.isFinite(csMs) && resMs >= csMs && resMs - csMs < 3_600_000) {
+              handleSecs.push((resMs - csMs) / 1000)
+            }
+          }
+          if (i > 0 && String(it.reason_category || '').toLowerCase() !== 'condiments_note') {
+            const prev = sorted[i - 1]
+            const prevResMs = new Date(prev.resolved_at).getTime()
+            const pKey = normalizeCallbackPhoneKey(it.caller_phone)
+            const prevKey = normalizeCallbackPhoneKey(prev.caller_phone)
+            const sameCaller = Boolean(pKey && prevKey && pKey === prevKey)
+            if (
+              !sameCaller &&
+              String(prev.reason_category || '').toLowerCase() !== 'condiments_note' &&
+              Number.isFinite(resMs) &&
+              Number.isFinite(prevResMs) &&
+              resMs - prevResMs >= 0 &&
+              resMs - prevResMs <= RAPID_CLOSE_WINDOW_MS
+            ) {
+              burst60s++
+            }
+          }
+        }
+
+        for (const it of bucket.items) {
+          const outcome = String(it.resolution_outcome || '').toLowerCase()
+          const rawNote = String(it.resolution_notes || '').trim()
+          if (outcome === 'called_resolved') calledCnt++
+          if (outcome === 'duplicate_or_na') dupCnt++
+          const isExactChipOnly = Boolean(outcome && OUTCOME_NOTE_LABELS_ES[outcome] === rawNote)
+          if ((!rawNote && !outcome) || (!isExactChipOnly && rawNote && isLazyCallbackResolutionNote(rawNote))) {
+            lazyOrEmptyCnt++
+          }
+          const phone = String(it.caller_phone || '').trim()
+          const resMs = it.resolved_at ? new Date(it.resolved_at).getTime() : NaN
+          if (/^\+1[0-9]{10}$/.test(phone) && Number.isFinite(resMs)) {
+            const arr = callsByStorePhone.get(`${bucket.storeId}|${phone}`) || []
+            if (arr.some((ts) => ts > resMs && ts <= resMs + 24 * 3_600_000)) {
+              repeat24h++
+            }
+          }
+        }
+
+        waitMins.sort((a, b) => a - b)
+        const medMinutes =
+          waitMins.length === 0
+            ? null
+            : Math.round(
+                (waitMins.length % 2 === 1
+                  ? waitMins[(waitMins.length - 1) / 2]
+                  : (waitMins[waitMins.length / 2 - 1] + waitMins[waitMins.length / 2]) / 2) * 10
+              ) / 10
+        const avgHandleSeconds =
+          handleSecs.length > 0
+            ? Math.round(handleSecs.reduce((s, v) => s + v, 0) / handleSecs.length)
+            : null
+        const calledResolvedPct = closed > 0 ? Math.round((calledCnt * 100) / closed) : 0
+        const duplicatePct = closed > 0 ? Math.round((dupCnt * 100) / closed) : 0
+        const lazyOrEmptyPct = closed > 0 ? Math.round((lazyOrEmptyCnt * 100) / closed) : 0
+        const repeat24hPct = closed > 0 ? Math.round((repeat24h * 100) / closed) : 0
+
+        const level: 'green' | 'amber' | 'red' =
+          burst60s >= 3 || duplicatePct >= 25 || lazyOrEmptyPct >= 40 || ((medMinutes ?? 0) >= 240 && closed >= 3)
+            ? 'red'
+            : burst60s >= 1 || duplicatePct >= 15 || lazyOrEmptyPct >= 20 || (medMinutes ?? 0) >= 120 || repeat24hPct >= 20
+              ? 'amber'
+              : 'green'
+
+        return {
+          storeId: bucket.storeId,
+          storeName: bucket.storeName,
+          resolver: bucket.resolver,
+          closed,
+          pendingNowStore: pendingByStore.get(bucket.storeId) || 0,
+          calledResolvedPct,
+          duplicatePct,
+          lazyOrEmptyPct,
+          burst60s,
+          repeat24h,
+          repeat24hPct,
+          medMinutes,
+          avgHandleSeconds,
+          level
+        }
+      })
+
+      const rank: Record<string, number> = { red: 0, amber: 1, green: 2 }
+      rows.sort((a, b) => rank[a.level] - rank[b.level] || b.closed - a.closed)
+
+      return NextResponse.json({ ok: true, days, rows })
+    }
+
     const callbacksOnly = searchParams.get('callbacksOnly') === 'true'
     const storeIdCheck = parseOptionalStoreIdParam(searchParams.get('storeId'))
     if (!storeIdCheck.valid) {
@@ -1355,7 +1578,7 @@ export async function PATCH(request: NextRequest) {
 
       const { data: existingCb, error: fetchErr } = await supabaseAdmin
         .from('phone_callback_requests')
-        .select('id, store_id, status, urgency, reason_category, resolution_notes, resolution_outcome')
+        .select('id, call_id, store_id, status, urgency, reason_category, caller_phone, resolution_notes, resolution_outcome, transcript_viewed_at, contact_started_at, contact_started_by, attempt_count, next_followup_at')
         .eq('id', id)
         .maybeSingle()
 
@@ -1373,6 +1596,36 @@ export async function PATCH(request: NextRequest) {
         )
       }
 
+      // v46 Opción A: Acciones ligeras sin PIN para registrar lectura de transcripción e inicio de seguimiento
+      const action = String(body?.action || '').trim().toLowerCase()
+      if (action === 'mark_transcript_viewed' || action === 'start_contact') {
+        const tsIso = new Date().toISOString()
+        const actor = String(auth.user.name || auth.user.email || 'Manager').trim().slice(0, 120)
+        const actionPatch: Record<string, any> = {}
+        if (action === 'mark_transcript_viewed' && !existingCb.transcript_viewed_at) {
+          actionPatch.transcript_viewed_at = tsIso
+        } else if (action === 'start_contact' && !existingCb.contact_started_at) {
+          actionPatch.contact_started_at = tsIso
+          actionPatch.contact_started_by = actor
+        }
+        if (Object.keys(actionPatch).length > 0) {
+          const { data: actUpd, error: actErr } = await supabaseAdmin
+            .from('phone_callback_requests')
+            .update(actionPatch)
+            .eq('id', id)
+            .select(PHONE_CALLBACK_SELECT)
+            .single()
+          if (actErr) throw actErr
+          return NextResponse.json({ ok: true, callback: sanitizeNestedStore(actUpd) })
+        }
+        const { data: curCb } = await supabaseAdmin
+          .from('phone_callback_requests')
+          .select(PHONE_CALLBACK_SELECT)
+          .eq('id', id)
+          .maybeSingle()
+        return NextResponse.json({ ok: true, callback: curCb ? sanitizeNestedStore(curCb) : existingCb })
+      }
+
       const allowedStatuses = new Set(['pending', 'resolved', 'dismissed'])
       const rawStatus = String(body?.status || 'resolved').trim().toLowerCase()
       const status = allowedStatuses.has(rawStatus) ? rawStatus : 'resolved'
@@ -1386,33 +1639,62 @@ export async function PATCH(request: NextRequest) {
 
       const categoryNorm = String(existingCb.reason_category || '').toLowerCase()
       const isCondimentNote = categoryNorm === 'condiments_note'
-      const urgencyNorm = String(existingCb.urgency || '').toLowerCase()
+      const isStrictFlow = requiresStrictCallbackFlow({
+        urgency: existingCb.urgency,
+        reasonCategory: existingCb.reason_category
+      })
 
-      // v44: Descartar un recado crítico o de emergencia de seguridad SIEMPRE exige nota escrita (>= 6 caracteres), aunque elija chip
-      const requiresWrittenDismissNote =
-        status === 'dismissed' && (urgencyNorm === 'critical' || categoryNorm === 'safety_emergency')
-      if (requiresWrittenDismissNote && rawNote.length < 6) {
-        return NextResponse.json(
-          {
-            error:
-              'Para descartar un recado crítico o de emergencia de seguridad debes escribir una nota de al menos 6 caracteres explicando el motivo.',
-            code: 'DISMISS_NOTE_REQUIRED_CRITICAL'
-          },
-          { status: 400 }
-        )
+      // v46 Opción A: Verificar lectura de transcripción + inicio de seguimiento y espera de 25 s en high/urgent/critical
+      if ((status === 'resolved' || status === 'dismissed') && isStrictFlow) {
+        const lockState = getCallbackStepLockState({
+          callId: existingCb.call_id,
+          urgency: existingCb.urgency,
+          reasonCategory: existingCb.reason_category,
+          transcriptViewedAt: existingCb.transcript_viewed_at,
+          contactStartedAt: existingCb.contact_started_at,
+          attemptCount: existingCb.attempt_count,
+          nextFollowupAt: existingCb.next_followup_at
+        })
+        if (lockState.needsTranscriptView) {
+          return NextResponse.json(
+            {
+              error: 'Primero abre «Ver llamada» para leer la transcripción antes de cerrar este recado prioritario.',
+              code: 'TRANSCRIPT_VIEW_REQUIRED'
+            },
+            { status: 400 }
+          )
+        }
+        if (lockState.needsStartContact || lockState.waitSecondsRemaining > 0) {
+          const waitSec = lockState.needsStartContact ? 25 : lockState.waitSecondsRemaining
+          return NextResponse.json(
+            {
+              error: lockState.needsStartContact
+                ? 'Primero pulsa «Iniciar seguimiento / Copiar» y espera 25 segundos antes de cerrar este recado.'
+                : `Espera ${waitSec} s antes de cerrar este recado para confirmar que se atendió.`,
+              code: 'CONTACT_WAIT_REQUIRED',
+              waitSeconds: waitSec
+            },
+            { status: 400 }
+          )
+        }
       }
 
-      const requiresOutcomeOrNote =
-        (status === 'resolved' || status === 'dismissed') &&
-        !isCondimentNote &&
-        (urgencyNorm === 'critical' || urgencyNorm === 'urgent' || urgencyNorm === 'high')
-
-      if (requiresOutcomeOrNote && !validOutcome && rawNote.length < 6) {
+      // v45 + v46: Validación unificada (anti-notas flojas, Duplicado solo al descartar, campos estructurados por chip y buzón 2.º intento)
+      const inputCheck = validateCallbackResolutionInput({
+        status,
+        urgency: existingCb.urgency,
+        reasonCategory: existingCb.reason_category,
+        outcome: validOutcome,
+        note: rawNote,
+        attemptCount: existingCb.attempt_count,
+        nextFollowupAt: existingCb.next_followup_at
+      })
+      if (!inputCheck.ok) {
         return NextResponse.json(
           {
-            error:
-              'Selecciona un chip de resultado o escribe una nota de al menos 6 caracteres para recados de urgencia alta o crítica.',
-            code: 'OUTCOME_OR_NOTE_REQUIRED'
+            error: inputCheck.errorEs || 'Nota o resultado inválido.',
+            code: inputCheck.code,
+            ...(inputCheck.retryMinutes ? { retryMinutes: inputCheck.retryMinutes } : {})
           },
           { status: 400 }
         )
@@ -1460,7 +1742,129 @@ export async function PATCH(request: NextRequest) {
         resolvedByUserId = pinCheck.userId
       }
 
+      // v45: Protección anti-ráfaga por persona (tras validar PIN en PC compartida):
+      // bloquea el 3.er cierre de clientes distintos en < 60 s salvo que escriba una nota detallada (>= 15 car., no floja).
+      if ((status === 'resolved' || status === 'dismissed') && !isCondimentNote) {
+        const currentPhoneKey = normalizeCallbackPhoneKey(existingCb.caller_phone)
+        const hasDetailedOverride =
+          rawNote.length >= RAPID_CLOSE_OVERRIDE_NOTE_MIN && !isLazyCallbackResolutionNote(rawNote)
+        if (!hasDetailedOverride) {
+          const windowStartIso = new Date(Date.now() - RAPID_CLOSE_WINDOW_MS).toISOString()
+          const { data: recentClosedRows, error: recentErr } = await supabaseAdmin
+            .from('phone_callback_requests')
+            .select('id, caller_phone, resolved_at')
+            .eq('store_id', targetStoreId)
+            .eq('resolved_by', resolverIdentity)
+            .in('status', ['resolved', 'dismissed'])
+            .neq('reason_category', 'condiments_note')
+            .gte('resolved_at', windowStartIso)
+            .neq('id', id)
+            .order('resolved_at', { ascending: false })
+            .limit(10)
+
+          if (recentErr) {
+            console.warn('[phone/dashboard] anti-burst check warning:', recentErr.message)
+          } else {
+            const distinctOtherRows = (recentClosedRows || []).filter((r: any) => {
+              const otherKey = normalizeCallbackPhoneKey(r?.caller_phone)
+              if (currentPhoneKey && otherKey && currentPhoneKey === otherKey) return false
+              return true
+            })
+            if (distinctOtherRows.length >= RAPID_CLOSE_DISTINCT_LIMIT) {
+              const oldestTriggerMs = new Date(
+                String(distinctOtherRows[RAPID_CLOSE_DISTINCT_LIMIT - 1]?.resolved_at || '')
+              ).getTime()
+              const retryAfterSec = Number.isFinite(oldestTriggerMs)
+                ? Math.max(1, Math.ceil((oldestTriggerMs + RAPID_CLOSE_WINDOW_MS - Date.now()) / 1000))
+                : 30
+              return NextResponse.json(
+                {
+                  error: `Vas demasiado rápido: ya cerraste ${RAPID_CLOSE_DISTINCT_LIMIT} recados de clientes distintos en menos de 1 minuto. Espera ${retryAfterSec} s o escribe una nota detallada (mín. ${RAPID_CLOSE_OVERRIDE_NOTE_MIN} caracteres) explicando cómo se atendió.`,
+                  code: 'RAPID_CLOSE_BLOCKED',
+                  retryAfterSec
+                },
+                { status: 429 }
+              )
+            }
+          }
+        }
+      }
+
+      // v46 Opción A: Anti-copiar y pegar (bloquea reusar exactamente la misma nota escrita en los últimos 5 cierres de otros clientes)
+      if ((status === 'resolved' || status === 'dismissed') && !isCondimentNote && rawNote.length >= 6) {
+        const currentNoteNorm = normalizeNoteForReuseCheck(rawNote)
+        const currentPhoneKey = normalizeCallbackPhoneKey(existingCb.caller_phone)
+        if (currentNoteNorm.length >= 6) {
+          const { data: prevNotesRows } = await supabaseAdmin
+            .from('phone_callback_requests')
+            .select('id, caller_phone, resolution_notes')
+            .eq('store_id', targetStoreId)
+            .eq('resolved_by', resolverIdentity)
+            .in('status', ['resolved', 'dismissed'])
+            .neq('reason_category', 'condiments_note')
+            .neq('id', id)
+            .order('resolved_at', { ascending: false })
+            .limit(5)
+
+          const reusedMatch = (prevNotesRows || []).some((r: any) => {
+            const otherPhoneKey = normalizeCallbackPhoneKey(r?.caller_phone)
+            if (currentPhoneKey && otherPhoneKey && currentPhoneKey === otherPhoneKey) return false
+            return normalizeNoteForReuseCheck(r?.resolution_notes) === currentNoteNorm
+          })
+          if (reusedMatch) {
+            return NextResponse.json(
+              {
+                error: 'Esa misma nota ya se usó en otro cliente reciente. Escribe un detalle específico de este caso.',
+                code: 'DUPLICATE_NOTE_REUSED'
+              },
+              { status: 400 }
+            )
+          }
+        }
+      }
+
       const nowIso = new Date().toISOString()
+
+      // v46 Opción A: En buzón (voicemail_left) sobre recados high/urgent/critical, el 1.er intento NO cierra el recado;
+      // lo mantiene pending y agenda el 2.º intento en 30 minutos.
+      const prevAttemptCount = Math.max(0, Math.floor(Number(existingCb.attempt_count || 0) || 0))
+      if (status === 'resolved' && validOutcome === 'voicemail_left' && isStrictFlow && prevAttemptCount < 1) {
+        const nextFollowupIso = new Date(Date.now() + VOICEMAIL_RETRY_WAIT_MS).toISOString()
+        const timePt = new Intl.DateTimeFormat('es-MX', {
+          timeZone: 'America/Los_Angeles',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true
+        }).format(new Date())
+        const attemptLine = rawNote
+          ? `[Intento #1 — Buzón ${timePt} por ${resolverIdentity}] ${rawNote}`
+          : `[Intento #1 — Buzón ${timePt} por ${resolverIdentity}] No contestó — se dejó buzón.`
+        const prevNotesTxt = String(existingCb.resolution_notes || '').trim()
+        const combinedAttemptNote = (prevNotesTxt ? `${prevNotesTxt} | ${attemptLine}` : attemptLine).slice(0, 1000)
+
+        const { data: followupRow, error: followupErr } = await supabaseAdmin
+          .from('phone_callback_requests')
+          .update({
+            status: 'pending',
+            attempt_count: 1,
+            next_followup_at: nextFollowupIso,
+            contact_started_at: null,
+            resolution_outcome: 'voicemail_left',
+            resolution_notes: combinedAttemptNote
+          })
+          .eq('id', id)
+          .select(PHONE_CALLBACK_SELECT)
+          .single()
+        if (followupErr) throw followupErr
+        return NextResponse.json({
+          ok: true,
+          followupScheduled: true,
+          attemptCount: 1,
+          nextFollowupAt: nextFollowupIso,
+          callback: sanitizeNestedStore(followupRow)
+        })
+      }
+
       const updates: Record<string, any> = {
         status,
         resolved_by: status === 'pending' ? null : resolverIdentity,
@@ -1470,10 +1874,17 @@ export async function PATCH(request: NextRequest) {
       }
 
       if (status === 'pending') {
+        updates.contact_started_at = null
+        updates.attempt_count = 0
+        updates.next_followup_at = null
         if (body?.resolution_notes !== undefined) {
           updates.resolution_notes = rawNote || null
         }
       } else {
+        if (validOutcome === 'voicemail_left' && isStrictFlow) {
+          updates.attempt_count = prevAttemptCount + 1
+          updates.next_followup_at = null
+        }
         const outcomeLabel = validOutcome ? OUTCOME_NOTE_LABELS_ES[validOutcome] : ''
         const composedNote =
           rawNote && outcomeLabel

@@ -68,6 +68,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
+import { getCallbackStepLockState, validateCallbackResolutionInput } from '@/lib/phone-callback-validation'
+import PhoneManagerComplianceCard from '@/components/phone/PhoneManagerComplianceCard'
 import { normalizeTextForPhoneSpeech, pickStrictFemaleBrowserVoice } from '@/lib/phone-speech-format'
 import {
   CANONICAL_CUSTOMER_STORES_BY_ID,
@@ -277,6 +279,11 @@ interface CallbackRow {
   resolution_notes: string | null
   notified_at?: string | null
   supervisor_escalated_at?: string | null
+  transcript_viewed_at?: string | null
+  contact_started_at?: string | null
+  contact_started_by?: string | null
+  attempt_count?: number | null
+  next_followup_at?: string | null
   created_at: string
   stores?: { id: number; name: string } | null
 }
@@ -1315,6 +1322,8 @@ export default function ContestadoraIaPage() {
 
   const [callbackNotes, setCallbackNotes] = useState<Record<string, string>>({})
   const [callbackOutcomes, setCallbackOutcomes] = useState<Record<string, string>>({})
+  const [cbLockNowMs, setCbLockNowMs] = useState<number>(() => Date.now())
+  const [complianceRefreshSeq, setComplianceRefreshSeq] = useState<number>(0)
   const [highlightedCallbackId, setHighlightedCallbackId] = useState<string | null>(null)
   const pendingScrollCallbackIdRef = useRef<string | null>(null)
   const explicitUrlTabRef = useRef(false)
@@ -4106,6 +4115,61 @@ export default function ContestadoraIaPage() {
     )
   }
 
+  const hasActiveCbCountdown =
+    activeTab === 'calls' &&
+    callbacks.some((c) => {
+      if (c.status !== 'pending') return false
+      const ls = getCallbackStepLockState({
+        callId: c.call_id,
+        urgency: c.urgency,
+        reasonCategory: c.reason_category,
+        transcriptViewedAt: c.transcript_viewed_at,
+        contactStartedAt: c.contact_started_at,
+        attemptCount: c.attempt_count,
+        nextFollowupAt: c.next_followup_at,
+        nowMs: cbLockNowMs
+      })
+      return ls.waitSecondsRemaining > 0 || ls.voicemailRetryWaitMin > 0
+    })
+
+  useEffect(() => {
+    if (!hasActiveCbCountdown || typeof window === 'undefined') return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      setCbLockNowMs(Date.now())
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveCbCountdown])
+
+  const persistCallbackAction = (cbId: string, action: 'mark_transcript_viewed' | 'start_contact') => {
+    const nowIso = new Date().toISOString()
+    setCbLockNowMs(Date.now())
+    setCallbacks((prev) =>
+      prev.map((c) => {
+        if (c.id !== cbId) return c
+        if (action === 'mark_transcript_viewed' && !c.transcript_viewed_at) {
+          return { ...c, transcript_viewed_at: nowIso }
+        }
+        if (action === 'start_contact' && !c.contact_started_at) {
+          return { ...c, contact_started_at: nowIso }
+        }
+        return c
+      })
+    )
+    void fetch('/api/phone/dashboard', {
+      method: 'PATCH',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ entity: 'callback_request', id: cbId, action })
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.callback?.id) {
+          setCallbacks((prev) => prev.map((c) => (c.id === cbId ? { ...c, ...data.callback } : c)))
+        }
+      })
+      .catch(() => {})
+  }
+
   const handleUpdateCallbackStatus = async (
     cb: CallbackRow,
     nextStatus: 'resolved' | 'dismissed' | 'pending'
@@ -4113,23 +4177,52 @@ export default function ContestadoraIaPage() {
     if (resolvingCallbackIdsRef.current.has(cb.id)) return
     const note = (callbackNotes[cb.id] || '').trim()
     const selectedOutcome = (callbackOutcomes[cb.id] || '').trim()
-    const categoryNorm = String(cb.reason_category || '').toLowerCase()
-    const isCondiment = categoryNorm === 'condiments_note'
-    const urgencyNorm = String(cb.urgency || '').toLowerCase()
-    const needsWrittenDismissNote =
-      nextStatus === 'dismissed' && (urgencyNorm === 'critical' || categoryNorm === 'safety_emergency')
-    if (needsWrittenDismissNote && note.length < 6) {
-      showFeedback('err', t('phone_agent.dismiss_note_required_critical_err'))
-      return
-    }
-    const needsOutcomeOrNote =
-      nextStatus !== 'pending' &&
-      !isCondiment &&
-      (urgencyNorm === 'critical' || urgencyNorm === 'urgent' || urgencyNorm === 'high')
-
-    if (needsOutcomeOrNote && !selectedOutcome && note.length < 6) {
-      showFeedback('err', t('phone_agent.outcome_required_high_err'))
-      return
+    if (nextStatus !== 'pending') {
+      const ls = getCallbackStepLockState({
+        callId: cb.call_id,
+        urgency: cb.urgency,
+        reasonCategory: cb.reason_category,
+        transcriptViewedAt: cb.transcript_viewed_at,
+        contactStartedAt: cb.contact_started_at,
+        attemptCount: cb.attempt_count,
+        nextFollowupAt: cb.next_followup_at,
+        nowMs: Date.now()
+      })
+      if (ls.needsTranscriptView) {
+        showFeedback('err', t('phone_agent.lock_view_call_first_err'))
+        return
+      }
+      if (ls.needsStartContact || ls.waitSecondsRemaining > 0) {
+        const secs = String(ls.needsStartContact ? 25 : ls.waitSecondsRemaining)
+        showFeedback('err', t('phone_agent.lock_wait_seconds_err').replace('{s}', secs))
+        return
+      }
+      const check = validateCallbackResolutionInput({
+        status: nextStatus,
+        urgency: cb.urgency,
+        reasonCategory: cb.reason_category,
+        outcome: selectedOutcome,
+        note,
+        attemptCount: cb.attempt_count,
+        nextFollowupAt: cb.next_followup_at,
+        nowMs: Date.now()
+      })
+      if (!check.ok) {
+        const keyMap: Record<string, string> = {
+          LAZY_NOTE_NOT_ALLOWED: 'phone_agent.lazy_note_not_allowed_err',
+          DUPLICATE_REQUIRES_DISMISS: 'phone_agent.duplicate_requires_dismiss_err',
+          DUPLICATE_NOTE_REQUIRED: 'phone_agent.duplicate_note_required_err',
+          DISMISS_NOTE_REQUIRED_CRITICAL: 'phone_agent.dismiss_note_required_critical_err',
+          OUTCOME_OR_NOTE_REQUIRED: 'phone_agent.outcome_required_high_err',
+          CALLED_NOTE_REQUIRED: 'phone_agent.called_note_required_err',
+          IN_STORE_NOTE_REQUIRED: 'phone_agent.in_store_note_required_err',
+          REPLACEMENT_DETAIL_REQUIRED: 'phone_agent.replacement_detail_required_err',
+          VOICEMAIL_RETRY_WAIT: 'phone_agent.voicemail_retry_wait_err'
+        }
+        const msg = t(keyMap[check.code || ''] || 'phone_agent.outcome_required_high_err')
+        showFeedback('err', check.retryMinutes ? msg.replace('{m}', String(check.retryMinutes)) : msg)
+        return
+      }
     }
 
     resolvingCallbackIdsRef.current.add(cb.id)
@@ -4148,15 +4241,54 @@ export default function ContestadoraIaPage() {
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
+        if (err?.code === 'RAPID_CLOSE_BLOCKED') {
+          const secs = Number(err?.retryAfterSec) > 0 ? String(err.retryAfterSec) : '30'
+          throw new Error(t('phone_agent.rapid_close_blocked_err').replace('{s}', secs))
+        }
+        if (err?.code === 'LAZY_NOTE_NOT_ALLOWED') {
+          throw new Error(t('phone_agent.lazy_note_not_allowed_err'))
+        }
+        if (err?.code === 'DUPLICATE_REQUIRES_DISMISS') {
+          throw new Error(t('phone_agent.duplicate_requires_dismiss_err'))
+        }
+        if (err?.code === 'DUPLICATE_NOTE_REQUIRED') {
+          throw new Error(t('phone_agent.duplicate_note_required_err'))
+        }
         if (err?.code === 'DISMISS_NOTE_REQUIRED_CRITICAL') {
           throw new Error(t('phone_agent.dismiss_note_required_critical_err'))
+        }
+        if (err?.code === 'TRANSCRIPT_VIEW_REQUIRED') {
+          throw new Error(t('phone_agent.lock_view_call_first_err'))
+        }
+        if (err?.code === 'CONTACT_WAIT_REQUIRED') {
+          throw new Error(t('phone_agent.lock_wait_seconds_err').replace('{s}', String(err?.waitSeconds || 25)))
+        }
+        if (err?.code === 'CALLED_NOTE_REQUIRED') {
+          throw new Error(t('phone_agent.called_note_required_err'))
+        }
+        if (err?.code === 'IN_STORE_NOTE_REQUIRED') {
+          throw new Error(t('phone_agent.in_store_note_required_err'))
+        }
+        if (err?.code === 'REPLACEMENT_DETAIL_REQUIRED') {
+          throw new Error(t('phone_agent.replacement_detail_required_err'))
+        }
+        if (err?.code === 'VOICEMAIL_RETRY_WAIT') {
+          throw new Error(t('phone_agent.voicemail_retry_wait_err').replace('{m}', String(err?.retryMinutes || 30)))
+        }
+        if (err?.code === 'DUPLICATE_NOTE_REUSED') {
+          throw new Error(t('phone_agent.duplicate_note_reused_err'))
         }
         if (err?.code === 'OUTCOME_OR_NOTE_REQUIRED') {
           throw new Error(t('phone_agent.outcome_required_high_err'))
         }
         throw new Error(err.error || t('phone_agent.banner_resolve_error'))
       }
-      if (nextStatus !== 'pending') {
+      const okData = await res.json().catch(() => null)
+      if (okData?.followupScheduled) {
+        showFeedback('ok', t('phone_agent.voicemail_attempt1_saved'))
+      }
+      setComplianceRefreshSeq((s) => s + 1)
+      if (nextStatus !== 'pending' && !okData?.followupScheduled) {
         setCallbackNotes((prev) => {
           const next = { ...prev }
           delete next[cb.id]
@@ -4224,6 +4356,7 @@ export default function ContestadoraIaPage() {
   }
 
   const copyCallbackPhone = (cbId: string, phoneText: string) => {
+    persistCallbackAction(cbId, 'start_contact')
     copyTextWithFallback(phoneText, () => {
       setCopiedCbPhoneId(cbId)
       if (copiedCbPhoneTimerRef.current !== null && typeof window !== 'undefined') {
@@ -7426,6 +7559,12 @@ export default function ContestadoraIaPage() {
 
             {/* Priority Callbacks Section */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
+              <PhoneManagerComplianceCard
+                storeFilter={callsFilterStoreId}
+                getAuthHeaders={getAuthHeaders}
+                refreshSignal={complianceRefreshSeq}
+              />
+
               <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
                 <Bell size={18} className="text-rose-600" />
                 {t('phone_agent.callbacks_title')} (
@@ -7482,6 +7621,26 @@ export default function ContestadoraIaPage() {
                     )
                     const isHighlightedCb = highlightedCallbackId === cb.id
                     const selectedOutcome = callbackOutcomes[cb.id] || ''
+                    const lockState = getCallbackStepLockState({
+                      callId: cb.call_id,
+                      urgency: cb.urgency,
+                      reasonCategory: cb.reason_category,
+                      transcriptViewedAt: cb.transcript_viewed_at,
+                      contactStartedAt: cb.contact_started_at,
+                      attemptCount: cb.attempt_count,
+                      nextFollowupAt: cb.next_followup_at,
+                      nowMs: cbLockNowMs
+                    })
+                    const notePlaceholderKey =
+                      selectedOutcome === 'called_resolved'
+                        ? 'phone_agent.note_ph_called'
+                        : selectedOutcome === 'already_resolved_in_store'
+                          ? 'phone_agent.note_ph_in_store'
+                          : selectedOutcome === 'replacement_authorized'
+                            ? 'phone_agent.note_ph_replacement'
+                            : selectedOutcome === 'duplicate_or_na'
+                              ? 'phone_agent.note_ph_duplicate'
+                              : 'phone_agent.callbacks_resolution_note_placeholder'
                     return (
                       <div
                         id={`phone-callback-card-${cb.id}`}
@@ -7608,6 +7767,7 @@ export default function ContestadoraIaPage() {
                             <button
                               type="button"
                               onClick={() => {
+                                persistCallbackAction(cb.id, 'mark_transcript_viewed')
                                 setSelectedCallId(String(cb.call_id))
                                 const existing = calls.find((c) => c.id === cb.call_id) || null
                                 setSelectedCallFallback(existing)
@@ -7623,6 +7783,62 @@ export default function ContestadoraIaPage() {
 
                         {cb.status === 'pending' ? (
                           <div className="space-y-2 pt-1">
+                            {!isCondimentNote && lockState.strict && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                                {cb.call_id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      persistCallbackAction(cb.id, 'mark_transcript_viewed')
+                                      setSelectedCallId(String(cb.call_id))
+                                      const existing = calls.find((c) => c.id === cb.call_id) || null
+                                      setSelectedCallFallback(existing)
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer ${
+                                      cb.transcript_viewed_at
+                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-200'
+                                        : 'bg-amber-50 border-amber-300 text-amber-900 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-200'
+                                    }`}
+                                  >
+                                    {cb.transcript_viewed_at ? <Check size={11} /> : <MessageSquare size={11} />}
+                                    <span>
+                                      {cb.transcript_viewed_at
+                                        ? t('phone_agent.lock_step_read_done')
+                                        : t('phone_agent.lock_step_read_todo')}
+                                    </span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => copyCallbackPhone(cb.id, cb.caller_phone)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer ${
+                                    !lockState.needsStartContact && lockState.waitSecondsRemaining === 0
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-200'
+                                      : 'bg-sky-50 border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
+                                  }`}
+                                >
+                                  {!lockState.needsStartContact && lockState.waitSecondsRemaining === 0 ? (
+                                    <Check size={11} />
+                                  ) : (
+                                    <Clock size={11} />
+                                  )}
+                                  <span>
+                                    {lockState.needsStartContact
+                                      ? t('phone_agent.lock_step_start_btn')
+                                      : lockState.waitSecondsRemaining > 0
+                                        ? t('phone_agent.lock_step_wait_btn').replace('{s}', String(lockState.waitSecondsRemaining))
+                                        : t('phone_agent.lock_step_ready_done')}
+                                  </span>
+                                </button>
+                                {lockState.voicemailAttemptCount >= 1 && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200">
+                                    {lockState.voicemailRetryWaitMin > 0
+                                      ? t('phone_agent.voicemail_attempt1_badge').replace('{m}', String(lockState.voicemailRetryWaitMin))
+                                      : t('phone_agent.voicemail_attempt2_ready_badge')}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             {!isCondimentNote && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mr-0.5">
@@ -7662,12 +7878,12 @@ export default function ContestadoraIaPage() {
                                     [cb.id]: e.target.value.slice(0, 250)
                                   }))
                                 }
-                                placeholder={t('phone_agent.callbacks_resolution_note_placeholder')}
+                                placeholder={t(notePlaceholderKey)}
                                 className="flex-1 min-w-[140px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
                               />
                               <button
                                 type="button"
-                                disabled={isRowBusy}
+                                disabled={isRowBusy || (lockState.strict && !lockState.isUnlockedToClose)}
                                 onClick={() => void handleUpdateCallbackStatus(cb, 'resolved')}
                                 className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg disabled:opacity-50 text-white text-xs font-black shrink-0 ${
                                   isCondimentNote
@@ -7682,7 +7898,7 @@ export default function ContestadoraIaPage() {
                               </button>
                               <button
                                 type="button"
-                                disabled={isRowBusy}
+                                disabled={isRowBusy || (lockState.strict && !lockState.isUnlockedToClose)}
                                 onClick={() => void handleUpdateCallbackStatus(cb, 'dismissed')}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold shrink-0"
                               >

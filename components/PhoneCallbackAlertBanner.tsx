@@ -44,6 +44,7 @@ import { createClient } from '@/lib/supabase-client'
 import { formatCustomerStoreName, resolveCustomerStoreMeta } from '@/lib/customer-store-names'
 import { formatStoreDisplayName, stripStoreNumberTokensInText } from '@/lib/store-display'
 import { getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner'
+import { getCallbackStepLockState, validateCallbackResolutionInput } from '@/lib/phone-callback-validation'
 import PhoneCallTranscriptModal, {
   type TranscriptCallbackContextMeta,
 } from '@/components/PhoneCallTranscriptModal'
@@ -96,6 +97,11 @@ export interface CallbackAlert {
   ticket_or_order_number: string | null
   business_date?: string | null
   supervisor_escalated_at?: string | null
+  transcript_viewed_at?: string | null
+  contact_started_at?: string | null
+  contact_started_by?: string | null
+  attempt_count?: number | null
+  next_followup_at?: string | null
   created_at: string
 }
 
@@ -332,6 +338,7 @@ export default function PhoneCallbackAlertBanner({
   const [todayBusinessDate, setTodayBusinessDate] = useState<string>(() => getLocalBusinessDateYmdLA())
   const [pollErrorMsg, setPollErrorMsg] = useState<string | null>(null)
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null)
+  const [lockNowMs, setLockNowMs] = useState<number>(() => Date.now())
   const [activeTranscript, setActiveTranscript] = useState<{
     callId: string
     meta: TranscriptCallbackContextMeta
@@ -751,7 +758,63 @@ export default function PhoneCallbackAlertBanner({
     })
   }
 
+  const hasActiveCountdown = pendingCallbacks.some((cb) => {
+    const ls = getCallbackStepLockState({
+      callId: cb.call_id,
+      urgency: cb.urgency,
+      reasonCategory: isCondimentPackingAlert(cb) ? 'condiments_note' : cb.reason_category,
+      transcriptViewedAt: cb.transcript_viewed_at,
+      contactStartedAt: cb.contact_started_at,
+      attemptCount: cb.attempt_count,
+      nextFollowupAt: cb.next_followup_at,
+      nowMs: lockNowMs,
+    })
+    return ls.waitSecondsRemaining > 0 || ls.voicemailRetryWaitMin > 0
+  })
+
+  useEffect(() => {
+    if (!hasActiveCountdown || typeof window === 'undefined') return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      setLockNowMs(Date.now())
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveCountdown])
+
+  const persistCallbackAction = (id: string, action: 'mark_transcript_viewed' | 'start_contact') => {
+    const nowIso = new Date().toISOString()
+    setLockNowMs(Date.now())
+    setPendingCallbacks((prev) =>
+      prev.map((c) => {
+        if (c.id !== id) return c
+        if (action === 'mark_transcript_viewed' && !c.transcript_viewed_at) {
+          return { ...c, transcript_viewed_at: nowIso }
+        }
+        if (action === 'start_contact' && !c.contact_started_at) {
+          return { ...c, contact_started_at: nowIso }
+        }
+        return c
+      })
+    )
+    void fetch('/api/phone/dashboard', {
+      method: 'PATCH',
+      headers: getAuthHeaders(),
+      credentials: 'same-origin',
+      body: JSON.stringify({ entity: 'callback_request', id, action }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.callback?.id) {
+          setPendingCallbacks((prev) =>
+            prev.map((c) => (c.id === id ? { ...c, ...data.callback } : c))
+          )
+        }
+      })
+      .catch(() => {})
+  }
+
   const copyPhoneText = (id: string, phoneText: string) => {
+    persistCallbackAction(id, 'start_contact')
     const markCopied = () => {
       setCopiedPhoneId(id)
       if (copiedPhoneTimerRef.current !== null && typeof window !== 'undefined') {
@@ -808,20 +871,50 @@ export default function PhoneCallbackAlertBanner({
     const pin = (pinById[id] || '').trim()
     const selectedOutcome = (outcomeById[id] || '').trim()
     const note = (notesById[id] || '').trim()
-    const isPacking = isCondimentPackingAlert(cb)
-    const urgencyNorm = String(cb.urgency || '').toLowerCase()
-    const categoryNorm = String(cb.reason_category || '').toLowerCase()
-    const needsWrittenDismissNote =
-      targetStatus === 'dismissed' && (urgencyNorm === 'critical' || categoryNorm === 'safety_emergency')
-    if (needsWrittenDismissNote && note.length < 6) {
-      setCardError(id, t('phone_agent.dismiss_note_required_critical_err'))
+    const lockState = getCallbackStepLockState({
+      callId: cb.call_id,
+      urgency: cb.urgency,
+      reasonCategory: isCondimentPackingAlert(cb) ? 'condiments_note' : cb.reason_category,
+      transcriptViewedAt: cb.transcript_viewed_at,
+      contactStartedAt: cb.contact_started_at,
+      attemptCount: cb.attempt_count,
+      nextFollowupAt: cb.next_followup_at,
+      nowMs: Date.now(),
+    })
+    if (lockState.needsTranscriptView) {
+      setCardError(id, t('phone_agent.lock_view_call_first_err'))
       return
     }
-    const needsOutcomeOrNote =
-      !isPacking && (urgencyNorm === 'critical' || urgencyNorm === 'urgent' || urgencyNorm === 'high')
+    if (lockState.needsStartContact || lockState.waitSecondsRemaining > 0) {
+      const secs = String(lockState.needsStartContact ? 25 : lockState.waitSecondsRemaining)
+      setCardError(id, t('phone_agent.lock_wait_seconds_err').replace('{s}', secs))
+      return
+    }
 
-    if (needsOutcomeOrNote && !selectedOutcome && note.length < 6) {
-      setCardError(id, t('phone_agent.outcome_required_high_err'))
+    const check = validateCallbackResolutionInput({
+      status: targetStatus,
+      urgency: cb.urgency,
+      reasonCategory: isCondimentPackingAlert(cb) ? 'condiments_note' : cb.reason_category,
+      outcome: selectedOutcome,
+      note,
+      attemptCount: cb.attempt_count,
+      nextFollowupAt: cb.next_followup_at,
+      nowMs: Date.now(),
+    })
+    if (!check.ok) {
+      const keyMap: Record<string, string> = {
+        LAZY_NOTE_NOT_ALLOWED: 'phone_agent.lazy_note_not_allowed_err',
+        DUPLICATE_REQUIRES_DISMISS: 'phone_agent.duplicate_requires_dismiss_err',
+        DUPLICATE_NOTE_REQUIRED: 'phone_agent.duplicate_note_required_err',
+        DISMISS_NOTE_REQUIRED_CRITICAL: 'phone_agent.dismiss_note_required_critical_err',
+        OUTCOME_OR_NOTE_REQUIRED: 'phone_agent.outcome_required_high_err',
+        CALLED_NOTE_REQUIRED: 'phone_agent.called_note_required_err',
+        IN_STORE_NOTE_REQUIRED: 'phone_agent.in_store_note_required_err',
+        REPLACEMENT_DETAIL_REQUIRED: 'phone_agent.replacement_detail_required_err',
+        VOICEMAIL_RETRY_WAIT: 'phone_agent.voicemail_retry_wait_err',
+      }
+      const msg = t(keyMap[check.code || ''] || 'phone_agent.outcome_required_high_err')
+      setCardError(id, check.retryMinutes ? msg.replace('{m}', String(check.retryMinutes)) : msg)
       return
     }
 
@@ -860,8 +953,31 @@ export default function PhoneCallbackAlertBanner({
             setCardError(id, t('phone_agent.pin_invalid_err'))
           } else if (errData?.code === 'PIN_REQUIRED') {
             setCardError(id, t('phone_agent.pin_required_err'))
+          } else if (errData?.code === 'RAPID_CLOSE_BLOCKED') {
+            const secs = Number(errData?.retryAfterSec) > 0 ? String(errData.retryAfterSec) : '30'
+            setCardError(id, t('phone_agent.rapid_close_blocked_err').replace('{s}', secs))
+          } else if (errData?.code === 'LAZY_NOTE_NOT_ALLOWED') {
+            setCardError(id, t('phone_agent.lazy_note_not_allowed_err'))
+          } else if (errData?.code === 'DUPLICATE_REQUIRES_DISMISS') {
+            setCardError(id, t('phone_agent.duplicate_requires_dismiss_err'))
+          } else if (errData?.code === 'DUPLICATE_NOTE_REQUIRED') {
+            setCardError(id, t('phone_agent.duplicate_note_required_err'))
           } else if (errData?.code === 'DISMISS_NOTE_REQUIRED_CRITICAL') {
             setCardError(id, t('phone_agent.dismiss_note_required_critical_err'))
+          } else if (errData?.code === 'TRANSCRIPT_VIEW_REQUIRED') {
+            setCardError(id, t('phone_agent.lock_view_call_first_err'))
+          } else if (errData?.code === 'CONTACT_WAIT_REQUIRED') {
+            setCardError(id, t('phone_agent.lock_wait_seconds_err').replace('{s}', String(errData?.waitSeconds || 25)))
+          } else if (errData?.code === 'CALLED_NOTE_REQUIRED') {
+            setCardError(id, t('phone_agent.called_note_required_err'))
+          } else if (errData?.code === 'IN_STORE_NOTE_REQUIRED') {
+            setCardError(id, t('phone_agent.in_store_note_required_err'))
+          } else if (errData?.code === 'REPLACEMENT_DETAIL_REQUIRED') {
+            setCardError(id, t('phone_agent.replacement_detail_required_err'))
+          } else if (errData?.code === 'VOICEMAIL_RETRY_WAIT') {
+            setCardError(id, t('phone_agent.voicemail_retry_wait_err').replace('{m}', String(errData?.retryMinutes || 30)))
+          } else if (errData?.code === 'DUPLICATE_NOTE_REUSED') {
+            setCardError(id, t('phone_agent.duplicate_note_reused_err'))
           } else if (errData?.code === 'OUTCOME_OR_NOTE_REQUIRED') {
             setCardError(id, t('phone_agent.outcome_required_high_err'))
           } else {
@@ -885,6 +1001,20 @@ export default function PhoneCallbackAlertBanner({
         delete next[id]
         return next
       })
+      const okData = await res.json().catch(() => null)
+      if (okData?.followupScheduled) {
+        setCardError(id, t('phone_agent.voicemail_attempt1_saved'))
+        if (
+          activeStoreIdRef.current === targetStoreAtClick &&
+          activeIncludeSimRef.current === targetIncludeSimAtClick &&
+          okData?.callback
+        ) {
+          setPendingCallbacks((prev) =>
+            prev.map((c) => (c.id === id ? { ...c, ...okData.callback } : c))
+          )
+        }
+        return
+      }
       setCardError(id, null)
       setExpandedId((cur) => (cur === id ? null : cur))
       if (
@@ -913,6 +1043,16 @@ export default function PhoneCallbackAlertBanner({
     const isPacking = variant === 'packing'
     const isExpanded = expandedId === cb.id
     const reasonLabel = getReasonCategoryLabel(cb.reason_category)
+    const lockState = getCallbackStepLockState({
+      callId: cb.call_id,
+      urgency: cb.urgency,
+      reasonCategory: isPacking ? 'condiments_note' : cb.reason_category,
+      transcriptViewedAt: cb.transcript_viewed_at,
+      contactStartedAt: cb.contact_started_at,
+      attemptCount: cb.attempt_count,
+      nextFollowupAt: cb.next_followup_at,
+      nowMs: lockNowMs,
+    })
     const isCrossStore = Boolean(cb.origin_store_id && Number(cb.origin_store_id) !== Number(cb.store_id))
     const originLabel = isCrossStore
       ? formatCustomerStoreName(Number(cb.origin_store_id), lang)
@@ -941,6 +1081,16 @@ export default function PhoneCallbackAlertBanner({
     const elapsedText = formatElapsedText(cb.created_at)
     const cleanSummary = formatCleanCallbackSummary(cb.reason_summary)
     const selectedOutcome = outcomeById[cb.id] || ''
+    const notePlaceholderKey =
+      selectedOutcome === 'called_resolved'
+        ? 'phone_agent.note_ph_called'
+        : selectedOutcome === 'already_resolved_in_store'
+          ? 'phone_agent.note_ph_in_store'
+          : selectedOutcome === 'replacement_authorized'
+            ? 'phone_agent.note_ph_replacement'
+            : selectedOutcome === 'duplicate_or_na'
+              ? 'phone_agent.note_ph_duplicate'
+              : 'phone_agent.banner_note_placeholder'
     const cardErr = cardErrorById[cb.id] || null
 
     const leftStripe = isPacking
@@ -1165,6 +1315,7 @@ export default function PhoneCallbackAlertBanner({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation()
+                  persistCallbackAction(cb.id, 'mark_transcript_viewed')
                   setActiveTranscript({
                     callId: String(cb.call_id),
                     meta: {
@@ -1240,6 +1391,78 @@ export default function PhoneCallbackAlertBanner({
               isDark ? 'border-slate-700' : 'border-slate-200'
             }`}
           >
+            {!isPacking && lockState.strict && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                {cb.call_id && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      persistCallbackAction(cb.id, 'mark_transcript_viewed')
+                      setActiveTranscript({
+                        callId: String(cb.call_id),
+                        meta: {
+                          callerName: cb.caller_name,
+                          callerPhone: cb.caller_phone,
+                          reasonSummary: cleanSummary || cb.reason_summary,
+                          ticketOrOrderNumber: cb.ticket_or_order_number,
+                          badgeLabel: `${getCallerTypeLabel(cb.caller_type)} • ${getUrgencyLabel(cb.urgency)}`,
+                          targetStoreId: cb.store_id,
+                          originStoreId: cb.origin_store_id ?? null,
+                        },
+                      })
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer ${
+                      cb.transcript_viewed_at
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-200'
+                        : 'bg-amber-50 border-amber-300 text-amber-900 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-200'
+                    }`}
+                  >
+                    {cb.transcript_viewed_at ? <Check size={12} /> : <MessageSquareText size={12} />}
+                    <span>
+                      {cb.transcript_viewed_at
+                        ? t('phone_agent.lock_step_read_done')
+                        : t('phone_agent.lock_step_read_todo')}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    copyPhoneText(cb.id, cb.caller_phone)
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer ${
+                    !lockState.needsStartContact && lockState.waitSecondsRemaining === 0
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-200'
+                      : 'bg-sky-50 border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200'
+                  }`}
+                >
+                  {!lockState.needsStartContact && lockState.waitSecondsRemaining === 0 ? (
+                    <Check size={12} />
+                  ) : (
+                    <Clock size={12} />
+                  )}
+                  <span>
+                    {lockState.needsStartContact
+                      ? t('phone_agent.lock_step_start_btn')
+                      : lockState.waitSecondsRemaining > 0
+                        ? t('phone_agent.lock_step_wait_btn').replace('{s}', String(lockState.waitSecondsRemaining))
+                        : t('phone_agent.lock_step_ready_done')}
+                  </span>
+                </button>
+
+                {lockState.voicemailAttemptCount >= 1 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 dark:bg-sky-950/60 dark:border-sky-800 dark:text-sky-200">
+                    {lockState.voicemailRetryWaitMin > 0
+                      ? t('phone_agent.voicemail_attempt1_badge').replace('{m}', String(lockState.voicemailRetryWaitMin))
+                      : t('phone_agent.voicemail_attempt2_ready_badge')}
+                  </span>
+                )}
+              </div>
+            )}
+
             {!isPacking && (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
@@ -1331,7 +1554,7 @@ export default function PhoneCallbackAlertBanner({
                     setCardError(cb.id, null)
                     setNotesById((prev) => ({ ...prev, [cb.id]: e.target.value.slice(0, 200) }))
                   }}
-                  placeholder={t('phone_agent.banner_note_placeholder')}
+                  placeholder={t(notePlaceholderKey)}
                   className={`flex-1 min-w-[190px] max-w-md px-3 py-1.5 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-red-500/25 ${
                     isDark
                       ? 'bg-slate-950 border-slate-700 text-white placeholder-slate-500 focus:border-red-500'
@@ -1341,7 +1564,7 @@ export default function PhoneCallbackAlertBanner({
 
                 <button
                   type="button"
-                  disabled={resolvingId !== null}
+                  disabled={resolvingId !== null || (lockState.strict && !lockState.isUnlockedToClose)}
                   onClick={(e) => void handleUpdateCallbackStatus(cb, 'resolved', e)}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg disabled:opacity-60 text-white text-xs font-extrabold shadow-2xs transition-colors shrink-0 cursor-pointer ${
                     isPacking
@@ -1359,7 +1582,7 @@ export default function PhoneCallbackAlertBanner({
 
                 <button
                   type="button"
-                  disabled={resolvingId !== null}
+                  disabled={resolvingId !== null || (lockState.strict && !lockState.isUnlockedToClose)}
                   onClick={(e) => void handleUpdateCallbackStatus(cb, 'dismissed', e)}
                   title={t('phone_agent.banner_dismiss_btn')}
                   className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border disabled:opacity-60 text-xs font-bold transition-colors shrink-0 cursor-pointer ${
@@ -1372,6 +1595,11 @@ export default function PhoneCallbackAlertBanner({
                   <span>{t('phone_agent.banner_dismiss_btn')}</span>
                 </button>
               </div>
+              {!isPacking && (
+                <p className={`text-[10px] font-semibold ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {t('phone_agent.lock_audit_notice')}
+                </p>
+              )}
             </div>
 
             {cardErr && (

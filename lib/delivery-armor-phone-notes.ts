@@ -57,6 +57,7 @@
 
 import { supabaseAdmin } from '@/lib/supabase'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
+import { canAutoCloseCallbackFromDeliveryArmor } from '@/lib/phone-callback-validation'
 import {
   areCustomerNamesConfusable,
   fetchOffPremiseOrders,
@@ -2074,7 +2075,8 @@ export async function listDeliveryArmorPhoneNotes(
 
 /**
  * Actualiza el estado de una nota telefónica desde la tableta Delivery Armor (`acknowledge` | `apply` | `dismiss`).
- * Al marcarla como `applied`, resuelve automáticamente el recado ligado en `phone_callback_requests` si existe.
+ * Al marcarla como `applied`/`dismissed`, solo resuelve automáticamente el recado ligado en `phone_callback_requests`
+ * si es puramente de empaque (`condiments_note` y no `critical`/`urgent`).
  */
 export async function updateDeliveryArmorPhoneNoteStatus(params: {
   noteId: string
@@ -2142,22 +2144,34 @@ export async function updateDeliveryArmorPhoneNoteStatus(params: {
     throw new Error(`No se pudo actualizar la nota telefónica: ${updErr?.message || 'error desconocido'}`)
   }
 
-  // Si la nota venía ligada a un recado de condimentos/delivery en phone_callback_requests, marcarlo resuelto al aplicarse
+  // v45: Solo auto-cerrar desde Delivery Armor cuando el recado ligado es puramente de condimentos/empaque
+  // (reason_category === 'condiments_note' y NO critical/urgent). Quejas críticas como food_safety (ej. cabello),
+  // safety_emergency, billing_refund, missing_or_wrong_item o delivery_issue permanecen pending para llamada del gerente.
   if ((params.action === 'apply' || params.action === 'dismiss') && existing.callback_id) {
-    const sourceLabel = (params.actorSourceLabel || 'Delivery Armor').trim()
-    await supabaseAdmin
+    const { data: linkedCb } = await supabaseAdmin
       .from('phone_callback_requests')
-      .update({
-        status: 'resolved',
-        resolved_by: `${params.actorName} (${sourceLabel})`,
-        resolved_at: nowIso,
-        resolution_notes:
-          params.action === 'apply'
-            ? `Condimentos / modificación aplicados desde ${sourceLabel}.`
-            : `Nota telefónica descartada desde ${sourceLabel}.`
-      })
+      .select('id, status, reason_category, urgency')
       .eq('id', existing.callback_id)
-      .eq('status', 'pending')
+      .maybeSingle()
+
+    if (canAutoCloseCallbackFromDeliveryArmor(linkedCb)) {
+      const sourceLabel = (params.actorSourceLabel || 'Delivery Armor').trim()
+      await supabaseAdmin
+        .from('phone_callback_requests')
+        .update({
+          status: 'resolved',
+          resolved_by: `${params.actorName} (${sourceLabel})`,
+          resolved_at: nowIso,
+          resolution_notes:
+            params.action === 'apply'
+              ? `Condimentos / modificación aplicados desde ${sourceLabel}.`
+              : `Nota telefónica descartada desde ${sourceLabel}.`
+        })
+        .eq('id', existing.callback_id)
+        .eq('status', 'pending')
+        .eq('reason_category', 'condiments_note')
+        .not('urgency', 'in', '(critical,urgent)')
+    }
   }
 
   const mapped = mapDbRowToPhoneNote(updated)
