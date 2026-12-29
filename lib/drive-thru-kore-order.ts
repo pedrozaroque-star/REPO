@@ -1049,7 +1049,7 @@ const BOTH_SALSAS_TOKEN = 'zzbothsalsapair'
 const NO_SALSA_TOKEN = 'zznosalsa'
 const NEEDS_SALSA_CHOICE_TOKEN = 'zzneedssalsachoice'
 const COURTESY_CONTAINER_TOKENS = new Set([
-  'side', 'vasito', 'vasitos', 'vaso', 'vasos', 'porcion', 'porciones', 'porcione', 'bolsita', 'bolsitas',
+  'side', 'vasito', 'vasitos', 'frasquito', 'frasquitos', 'vaso', 'vasos', 'porcion', 'porciones', 'porcione', 'bolsita', 'bolsitas',
   'cortesia', 'cortesias', 'gratis', 'grati', 'free', 'cup', 'cups', 'copa', 'copas', 'copita', 'copitas',
   'paquete', 'paquetes', 'paquetito', 'paquetitos', 'packet', 'packets', 'package', 'packages', 'mix',
   'container', 'containers', 'orden', 'ordenes', 'ordene',

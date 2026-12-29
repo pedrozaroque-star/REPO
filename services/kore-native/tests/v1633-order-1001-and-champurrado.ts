@@ -78,13 +78,16 @@ async function main(): Promise<void> {
   assert.equal(brain.order.lines[1]?.name, 'Taco Chorizo')
   console.log('PASS 3a #1001 "milanesa torta" y "might get a chorizo taco" resueltos en 0 ms fast-path')
 
-  // 3b. #1001 "no veces" en sesión EN -> dispara close_condiments en 0 ms!
+  // 3b. #1001 "no veces" en sesión EN -> v1.6.43 cierra directo en 0 ms (sin ofrecer condimentos)!
   const r3 = await brain.processCustomerTurn('no veces')
   assert.equal(r3.usedFastPath, true)
-  assert.match(r3.replyText, /condiments/i, `#1001 "no veces" EN must trigger close_condiments: ${r3.replyText}`)
-  console.log('PASS 3b #1001 "no veces" en inglés rescatado a cierre (close_condiments) en 0 ms')
+  assert.equal(r3.shouldCloseSession, true, `v1.6.43 #1001 "no veces" EN must close directly: ${r3.replyText}`)
+  assert.doesNotMatch(r3.replyText, /condiments/i)
+  console.log('PASS 3b #1001 "no veces" en inglés rescatado a cierre directo en 0 ms (sin condimentos)')
 
-  // 3c. #1001 "pizza" tras close_condiments -> JAMÁS dice "We don't serve pizza here"!
+  // 3c. Compatibilidad legacy: "pizza" tras close_condiments histórico -> JAMÁS dice "We don't serve pizza here"!
+  brain.order = { ...brain.order, status: 'building' }
+  brain.history.push({ id: 'k-legacy-1001', role: 'kore', text: 'It already comes with condiments — need anything extra?', final: true, at: new Date().toISOString(), lang: 'en' })
   const r4 = await brain.processCustomerTurn('pizza')
   assert.equal(r4.usedFastPath, true)
   assert.ok(!/serve\s+pizza|don'?t\s+have\s+pizza/i.test(r4.replyText), `Must NEVER say "We don't serve pizza here": ${r4.replyText}`)

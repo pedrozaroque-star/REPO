@@ -75,16 +75,22 @@ export class BargeInDetector {
   private speakingStartedAtMs = 0
   private lastTriggeredAtMs = Number.NEGATIVE_INFINITY
   private isSpeaking = false
+  private hasReceivedRefAudioInUtterance = false
+  private pendingRefOnsetReset = false
   private lastShadowLogAtMs = 0
 
   public markSpeakingStarted(nowMs = Date.now()): void {
     this.isSpeaking = true
+    this.hasReceivedRefAudioInUtterance = false
+    this.pendingRefOnsetReset = true
     this.speakingStartedAtMs = nowMs
     this.sustainedBlocks = 0
   }
 
   public markSpeakingEnded(): void {
     this.isSpeaking = false
+    this.hasReceivedRefAudioInUtterance = false
+    this.pendingRefOnsetReset = false
     this.sustainedBlocks = 0
     this.preRoll = []
     this.refPlayQueue = []
@@ -108,6 +114,8 @@ export class BargeInDetector {
     this.speakingStartedAtMs = 0
     this.lastTriggeredAtMs = Number.NEGATIVE_INFINITY
     this.isSpeaking = false
+    this.hasReceivedRefAudioInUtterance = false
+    this.pendingRefOnsetReset = false
     this.lastShadowLogAtMs = 0
   }
 
@@ -119,9 +127,19 @@ export class BargeInDetector {
    * Registra audio de referencia (`24 kHz` PCM16 mono enviado a bocina) remuestreándolo
    * en línea `3:2` hacia `16 kHz` en la cola de reproducción tiempo-real `1:1`.
    */
-  public pushRefPcm24k(pcm24k: Buffer): void {
+  public pushRefPcm24k(pcm24k: Buffer, nowMs?: number): void {
     const inSamples = pcm24k.length >> 1
     if (inSamples <= 0) return
+    if (this.isSpeaking && !this.hasReceivedRefAudioInUtterance) {
+      this.hasReceivedRefAudioInUtterance = true
+      if (nowMs !== undefined && Number.isFinite(nowMs)) {
+        this.speakingStartedAtMs = nowMs
+        this.pendingRefOnsetReset = false
+      } else {
+        this.pendingRefOnsetReset = true
+      }
+      this.sustainedBlocks = 0
+    }
 
     const step = REF_SAMPLE_RATE_IN / WORK_SAMPLE_RATE // 1.5
     let pos = this.refResampleCarry
@@ -209,7 +227,7 @@ export class BargeInDetector {
     // Cuando Kore no habla, calibrar piso ambiental suave y salir rápido
     if (!this.isSpeaking) {
       this.lastPlayoutRefRms = 0
-      if (micRms > 0.0005 && micRms < 0.015) {
+      if (micRms > 0.0005 && micRms < 0.025) {
         this.ambientFloorRms = this.ambientFloorRms * 0.92 + micRms * 0.08
       }
       this.sustainedBlocks = 0
@@ -220,13 +238,30 @@ export class BargeInDetector {
       }
     }
 
-    const playoutRefRms = this.advanceRefPlayoutForMicBlock(n)
-
     // Guardar pre-roll de audio crudo mientras Kore habla para no perder la primera sílaba
     this.preRoll.push(Buffer.from(pcm16))
     if (this.preRoll.length > PREROLL_MAX_CHUNKS) {
       this.preRoll.shift()
     }
+
+    // Si el TTS aún no entrega el primer byte (TTFA 350-1500ms), NO inyectar ceros a refBuf ni descalibrar lagMs/ERLE
+    if (!this.hasReceivedRefAudioInUtterance) {
+      this.sustainedBlocks = 0
+      this.lastPlayoutRefRms = 0
+      return {
+        triggered: false,
+        preRollChunks: [],
+        metrics: { ...zeroMetrics, micRms, refRms: 0, playoutRefRms: 0 },
+      }
+    }
+
+    if (this.pendingRefOnsetReset) {
+      this.speakingStartedAtMs = nowMs
+      this.pendingRefOnsetReset = false
+      this.sustainedBlocks = 0
+    }
+
+    const playoutRefRms = this.advanceRefPlayoutForMicBlock(n)
 
     if (nowMs - this.speakingStartedAtMs < ONSET_GRACE_MS) {
       this.sustainedBlocks = 0

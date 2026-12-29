@@ -146,12 +146,25 @@ async function main(): Promise<void> {
     { name: 'Taco Chorizo', qty: 2 },
     { name: 'Medium Coke', qty: 1 },
   ])
-  const rClosePrompt = await brain.processCustomerTurn('Es todo.')
-  assert.match(rClosePrompt.replyText, /condimentos/i)
+  // v1.6.43: "Es todo." cierra directo (sin preguntar condimentos); también validamos compatibilidad legacy de "Ah, no."
+  const rCloseDirect = await brain.processCustomerTurn('Es todo.')
+  assert.equal(rCloseDirect.shouldCloseSession, true, 'v1.6.43: "Es todo." debe cerrar directamente')
+  assert.doesNotMatch(rCloseDirect.replyText, /condimentos/i)
+  assert.equal(rCloseDirect.replyText, '¡Perfecto, muchas gracias, pase a la ventanilla por favor!')
+
+  brain.resetForNewCar(new Date('2026-12-26T16:42:00-08:00'))
+  brain.lang = 'es'
+  brain.langLocked = true
+  brain.order = buildOrder([
+    { name: 'Taco Asada', qty: 2 },
+    { name: 'Taco Chorizo', qty: 2 },
+    { name: 'Medium Coke', qty: 1 },
+  ])
+  brain.history.push({ id: 'k-legacy', role: 'kore', text: 'Ya lleva sus condimentos, ¿gusta algo extra?', final: true, at: new Date().toISOString(), lang: 'es' })
   const rAhNo = await brain.processCustomerTurn('Ah, no.')
-  assert.equal(rAhNo.shouldCloseSession, true, '"Ah, no." debe cerrar directamente')
+  assert.equal(rAhNo.shouldCloseSession, true, '"Ah, no." debe cerrar directamente tras prompt legacy')
   assert.equal(rAhNo.replyText, '¡Perfecto, muchas gracias, pase a la ventanilla por favor!')
-  console.log('PASS 5 "Ah, no." cierra sin bucle y aplica fast sendoff en 4 tacos + 1 bebida (#02dc0240)')
+  console.log('PASS 5 cierre directo en "Es todo." + compatibilidad legacy "Ah, no." sin bucle (#02dc0240)')
 
   // 6. Fast-path AI_IDENTITY_QUESTION_RE (#f6ead452)
   assert.equal(AI_IDENTITY_QUESTION_RE.test('No, ¿usted es una máquina?'), true)

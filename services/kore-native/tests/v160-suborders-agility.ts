@@ -410,10 +410,10 @@ async function main() {
     const bareEs = '¡Perfecto, muchas gracias, pase a la ventanilla por favor!'
     assert.equal(build([['Champurrado', 1], ['Taco Asada', 1], ['Medium Horchata', 1]]), bareEs)
     assert.equal(build([['Taco Asada', 2], ['Taco Pastor', 2], ['Champurrado', 2]]), bareEs)
-    // 7 pieces -> full readback
-    assert.notEqual(build([['Taco Asada', 3], ['Taco Pastor', 2], ['Champurrado', 2]]), bareEs)
-    // 4 lines -> full readback
-    assert.notEqual(build([['Taco Asada', 1], ['Taco Pastor', 1], ['Champurrado', 1], ['Medium Horchata', 1]]), bareEs)
+    // v1.6.25 fast-sendoff allows tacos (<=15) + <=2 drinks; 3 drinks triggers full readback
+    assert.notEqual(build([['Taco Asada', 3], ['Taco Pastor', 2], ['Champurrado', 3]]), bareEs)
+    // 4 non-taco-fast lines (includes a Burrito so matchesTacosFastRule is false) -> full readback
+    assert.notEqual(build([['Burrito Asada', 1], ['Taco Pastor', 1], ['Champurrado', 1], ['Medium Horchata', 1]]), bareEs)
     // Multi-sub-order -> full readback
     assert.notEqual(build([['Taco Asada', 1], ['Champurrado', 1]], { expectedSubOrders: 2 }), bareEs)
   })

@@ -188,14 +188,13 @@ async function main(): Promise<void> {
   assert.equal(r977_1.usedFastPath, true)
   const r977_2 = await brain.processCustomerTurn('Un champurrado.')
   assert.equal(r977_2.usedFastPath, true)
+  // v1.6.43: "Solamente." cierra directo en 0 ms (sin oferta proactiva de condimentos) y sin readback innecesario.
   const r977_3 = await brain.processCustomerTurn('Solamente.')
   assert.equal(r977_3.usedFastPath, true)
-  assert.match(r977_3.replyText, /condimentos/i)
-  const r977_4 = await brain.processCustomerTurn('No, está bien.')
-  assert.equal(r977_4.usedFastPath, true, `#977 "No, está bien." must close via fast-path: ${JSON.stringify(r977_4)}`)
-  assert.equal(r977_4.shouldCloseSession, true)
-  assert.ok(!/Tengo:/i.test(r977_4.replyText), `#977 must NOT repeat whole order: ${r977_4.replyText}`)
-  console.log(`PASS 6b #977 cierre ágil 0 ms sin readback -> "${r977_4.replyText}"`)
+  assert.equal(r977_3.shouldCloseSession, true)
+  assert.doesNotMatch(r977_3.replyText, /condimentos/i)
+  assert.ok(!/Tengo:/i.test(r977_3.replyText), `#977 must NOT repeat whole order: ${r977_3.replyText}`)
+  console.log(`PASS 6b #977 cierre ágil 0 ms directo sin condimentos ni readback -> "${r977_3.replyText}"`)
 
   // 6c. #941 Replay: limes homophones "limits" y "more lines" tras close_condiments -> Limes (Cortesía) en 0 ms!
   brain.resetForNewCar()
@@ -205,21 +204,29 @@ async function main(): Promise<void> {
   assert.equal(brain.lang, 'es', '#941 must switch to Spanish after 2 consecutive Spanish turns')
   brain.resetForNewCar()
   await brain.processCustomerTurn('Can I get two asada tacos?')
-  await brain.processCustomerTurn("That'll be it.")
+  const r941Close = await brain.processCustomerTurn("That'll be it.")
+  assert.equal(r941Close.shouldCloseSession, true, 'v1.6.43: "That\'ll be it." closes directly')
+  // Compatibilidad legacy: simular prompt histórico para probar rescate de homófonos limits/lines -> Limes
+  brain.order = { ...brain.order, status: 'building' }
+  brain.history.push({ id: 'k-legacy-941', role: 'kore', text: 'It already comes with condiments — need anything extra?', final: true, at: new Date().toISOString(), lang: 'en' })
   const r941Lim = await brain.processCustomerTurn('limits')
   assert.equal(r941Lim.usedFastPath, true, `#941 "limits" in close_condiments must rescue via fast-path`)
   assert.ok(
     brain.order.lines.some((l) => /limes/i.test(l.name)),
     `#941 expected Limes in cart: ${JSON.stringify(brain.order.lines.map((l) => l.name))}`
   )
+  brain.history.push({ id: 'k-legacy-941b', role: 'kore', text: 'It already comes with condiments — need anything extra?', final: true, at: new Date().toISOString(), lang: 'en' })
   const r941Lines = await brain.processCustomerTurn('more lines')
   assert.equal(r941Lines.usedFastPath, true, `#941 "more lines" must rescue to Limes via fast-path`)
   console.log('PASS 6c #941 rescate 0 ms limits/more lines -> Limes + cambio automático a español tras 2 turnos ES')
 
-  // 6d. 4ee3e416 "No, me habrían space." tras close_condiments -> cierra directo en 0 ms!
+  // 6d. 4ee3e416: "That's it." cierra directo (v1.6.43); compatibilidad legacy "No, me habrían space." tras close_condiments también cierra en 0 ms.
   brain.resetForNewCar()
   await brain.processCustomerTurn('Can I get two chorizo tacos?')
-  await brain.processCustomerTurn("That's it.")
+  const r4eeDirect = await brain.processCustomerTurn("That's it.")
+  assert.equal(r4eeDirect.shouldCloseSession, true)
+  brain.order = { ...brain.order, status: 'building' }
+  brain.history.push({ id: 'k-legacy-4ee', role: 'kore', text: 'It already comes with condiments — need anything extra?', final: true, at: new Date().toISOString(), lang: 'en' })
   const r4ee = await brain.processCustomerTurn('No, me habrían space.')
   assert.equal(r4ee.usedFastPath, true)
   assert.equal(r4ee.shouldCloseSession, true)

@@ -125,9 +125,11 @@ async function main(): Promise<void> {
     { lang: 'es', taxRatePct: brain.taxRatePct, sessionCustomerTurns: ['cinco tacos de asada'], applyTacoTuesday: true, now: brain.getSessionNow() }
   ).state
   const rBig = await brain.processCustomerTurn('Es todo.')
-  assert.equal(rBig.shouldCloseSession, false, '5 tacos deben disparar Opción A')
-  assert.match(rBig.replyText, /condimentos/i)
-  console.log('PASS 5 Opción A inteligente (omite 1 burrito $9.19, sí pregunta en 5 tacos)')
+  // v1.6.43: regla del dueño elimina la oferta proactiva de condimentos extras también en 5+ tacos.
+  assert.equal(rBig.shouldCloseSession, true, 'v1.6.43: 5 tacos + "Es todo." debe cerrar en 1 paso sin ofrecer condimentos')
+  assert.equal(rBig.order.status, 'confirmed')
+  assert.doesNotMatch(rBig.replyText, /condimentos/i)
+  console.log('PASS 5 v1.6.43 cierre directo en 1 paso sin oferta proactiva de condimentos (1 burrito y 5 tacos)')
 
   // 6. 24.2 canUseFastSendoff estricto (actualizado por regla v1.6.25): 6 tacos + 3 bebidas (excede <=2 bebidas) SIEMPRE leen readback
   let sixTacoThreeDrinkOrder = applyKoreTool(
@@ -178,11 +180,11 @@ async function main(): Promise<void> {
   assert.match(rPrompt.replyText, /listening/i, '2ª pausa seguida (<4s) sí contesta gentilmente')
   console.log('PASS 8 S07 espera silenciosa respirable en "Let me get a"')
 
-  // 9. Source sanity: eco acumulado y Opción A en LLM confirm_order
+  // 9. Source sanity: eco acumulado presente y upsell:close_condiments_1x retirado (v1.6.43)
   const brainSrc = fs.readFileSync(path.resolve(process.cwd(), 'services/kore-native/engine/order-brain.ts'), 'utf8')
   assert.match(brainSrc, /ya van \$\{totalForSku\} en total/)
-  assert.match(brainSrc, /upsell:close_condiments_1x\(llm_confirm\)/)
-  console.log('PASS 9 eco acumulado y Opción A LLM presentes en order-brain.ts')
+  assert.doesNotMatch(brainSrc, /upsell:close_condiments_1x/)
+  console.log('PASS 9 eco acumulado presente y oferta proactiva de condimentos retirada en order-brain.ts')
 
   console.log('ALL_V1624_TESTS_PASSED=9/9')
 }

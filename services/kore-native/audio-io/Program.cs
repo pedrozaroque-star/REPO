@@ -1115,6 +1115,7 @@ internal static class Program
             public string? PendingEndUtteranceId;
             public int TailSamplesRemaining;
             public long PlayedSamples;
+            public long FlushGeneration;
             public bool Playing;
             public bool FadingOut;
 
@@ -1162,6 +1163,13 @@ internal static class Program
             if (pcm16Bytes.Length < 2) return;
             var q = lane == 2 ? _lane2 : _lane1;
 
+            // Capturar generación antes de remuestrear para descartar chunks obsoletos si COM3/Flush corre en paralelo
+            long genBefore;
+            lock (q.Lock)
+            {
+                genBefore = q.FlushGeneration;
+            }
+
             // Remuestreo FUERA de `q.Lock` (no bloquea jamás el hilo real-time WASAPI Read)
             float[] resampled;
             lock (q.ResampleLock)
@@ -1172,6 +1180,7 @@ internal static class Program
 
             lock (q.Lock)
             {
+                if (q.FlushGeneration != genBefore) return;
                 while (q.QueuedSamples + resampled.Length > _maxQueuedSamples && q.Blocks.Count > 0)
                 {
                     var dropped = q.Blocks.Dequeue();
@@ -1206,6 +1215,12 @@ internal static class Program
             string? abortedUtt = null;
             int abortedMs = 0;
             bool shouldNotifyAbort = false;
+
+            // Invalidar de inmediato cualquier chunk TTS en vuelo antes de reiniciar el resampler
+            lock (q.Lock)
+            {
+                q.FlushGeneration++;
+            }
 
             lock (q.ResampleLock)
             {

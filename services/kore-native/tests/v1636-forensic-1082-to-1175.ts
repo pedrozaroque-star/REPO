@@ -194,7 +194,8 @@ async function main(): Promise<void> {
   console.log(`PASS 5c #1157 "una burrita de carne asada" -> Super Mulita Asada ($5.99), reply="${r1157.replyText}"`)
 
   // 5d. #1161 "Three asada tacos" -> "Only two of them with cheese" -> recap "Three asada tacos, two with jack cheese" = exact $8.25 (3 tacos, NO 6!)
-  brain.resetForNewCar()
+  // Pin non-Tuesday date so Taco Tuesday ($1.99) does not alter the regular-day Toast #1161 $8.25 assertion on Tuesdays!
+  brain.resetForNewCar(new Date('2026-12-23T20:00:00Z'))
   const r1161_1 = await brain.processCustomerTurn('Can I have three asada tacos?', 'en')
   assert.equal(r1161_1.usedFastPath, true)
   assert.equal(r1161_1.order.lines[0]?.quantity, 3)

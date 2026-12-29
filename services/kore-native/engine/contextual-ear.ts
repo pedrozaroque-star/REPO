@@ -113,11 +113,17 @@ export function isClosingTurnExpectation(
   return false
 }
 
+// v1.6.42 (#824): preguntas sí/no de oferta puntual ("Would you like to add one to your order?") admiten respuestas cortas/suaves ("Yes", "Make that two")
+const OFFER_YESNO_PROMPT_RE =
+  /(?:would\s+you\s+like\s+(?:to\s+add\b|one\b|those\b|that\b)[^?]*|want\s+(?:me\s+)?to\s+add\b[^?]*|¿\s*(?:le\s+gustar[ií]a|quiere|desea)\s+(?:(?:que\s+(?:le\s+)?)?agreg\w*|un[ao]?\b|es[oa]s?\b)[^?]*|¿\s*(?:lo|la|los|las)\s+agregamos[^?]*|¿\s*se\s+(?:lo|la|los|las)\s+agrego[^?]*)\?\s*$/i
+
 export function isShortAnswerOrClosingExpectation(
   exp: ActiveEarExpectation | null | undefined,
   fallbackPrompt?: string
 ): boolean {
   if (exp && SHORT_ANSWER_EXPECTATION_KINDS.has(exp.kind)) return true
+  const promptText = (exp?.lastKoreText || fallbackPrompt || '').trim()
+  if (promptText && OFFER_YESNO_PROMPT_RE.test(promptText)) return true
   return isClosingTurnExpectation(exp, fallbackPrompt)
 }
 
@@ -218,7 +224,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'close_condiments':
       return {
         stateLabel: 'close_condiments',
-        promptHint: `Context: The customer was just asked "It already comes with condiments — need anything extra?". Expected short answers if acoustically matching: "no", "no, thank you", "nope", "nothing else", "that's it", "all set", "no, I'm all set", "order is all set", "es todo", "no, está bien", "está bien", "gracias", "no gracias", "yes", "sí", "beans", "side of beans", "free beans", "frijoles", "limes", "lemons", "more limes", "limones", "salsa verde", "salsa roja", "green salsa", "red salsa", "grilled onions", "cebolla asada", "jalapeños", "pickled jalapeños", "onions and cilantro", "cebolla y cilantro", "sour cream", "guacamole", "cheese" (do NOT confuse "beans" with "pizza" or "peas", "limes"/"lemons" with "limits"/"lines", or "no"/"all set" with "banana" or "quarters"). ${STRICT_VERBATIM_EAR_RULE}`,
+        promptHint: `Context: The customer was just asked whether that completes their order (they may close, decline condiments, or request an explicit condiment/extra). Expected short answers if acoustically matching: "no", "no, thank you", "nope", "nothing else", "that's it", "all set", "no, I'm all set", "order is all set", "es todo", "no, está bien", "está bien", "gracias", "no gracias", "yes", "sí", "beans", "side of beans", "free beans", "frijoles", "limes", "lemons", "more limes", "limones", "salsa verde", "salsa roja", "green salsa", "red salsa", "grilled onions", "cebolla asada", "jalapeños", "pickled jalapeños", "onions and cilantro", "cebolla y cilantro", "sour cream", "guacamole", "cheese" (do NOT confuse "beans" with "pizza" or "peas", "limes"/"lemons" with "limits"/"lines", or "no"/"all set" with "banana" or "quarters"). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => CLOSE_EXTRA_OK_RE.test(n),
       }
     default:

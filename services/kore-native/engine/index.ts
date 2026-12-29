@@ -674,6 +674,10 @@ const POST_CONFIRM_DIRECT_QUESTION_RE =
 const POST_CONFIRM_OFF_MENU_OVERHEAR_RE =
   /\b(?:coconut\s+water|agua\s+de\s+coco|french\s+fries|papas\s+fritas|hamburger|cheeseburger)\b/i
 
+/** v1.6.42 (#966): Ingrediente/modificador real suelto dentro de <= 10 s tras confirmar (ej. "guacamole" truncado por TTS sin barge-in). */
+const POST_CONFIRM_EARLY_INGREDIENT_RE =
+  /^(?:(?:ah|oh|uh|um|y|and|con|with|sin|no|light|poc[oa]|extra)\s+)?(?:guac(?:amole)?|aguacate|avocado|crema|sour\s+cream|cheese|queso|salsa(?:\s+(?:verde|roja))?|green\s+salsa|red\s+salsa|cebolla(?:\s+asada)?|onions?|grilled\s+onions?|cilantro|jalape[ñn]os?|limon(?:es)?|limes?|lemons?|lechuga|lettuce|tomate|tomato|frijol(?:es)?|beans|arroz|rice)[.!?]*$/i
+
 export interface PostConfirmReopenEvalInput {
   text: string
   elapsedMs: number
@@ -744,6 +748,12 @@ export function shouldReopenConfirmedOrder(input: PostConfirmReopenEvalInput): P
     POST_CONFIRM_REAL_TG_TARGET_RE.test(cleanText) &&
     !isLikelyPostConfirmCartReadback(cleanText, input.existingLineNames)
   ) {
+    return 'reopen_edit'
+  }
+
+  // v1.6.42 (#966): si el cliente menciona un ingrediente real suelto dentro de <= 10 s post-confirmación
+  // (ej. "Can I get it with light guacamole?" amputado a "guacamole" durante lectura final), reabrir para aclarar.
+  if (elapsedMs <= 10_000 && POST_CONFIRM_EARLY_INGREDIENT_RE.test(cleanText)) {
     return 'reopen_edit'
   }
 
@@ -1367,7 +1377,7 @@ export class KoreLaneRunner {
       ) {
         return
       }
-      if (this.transcriber.isSpeechActiveRecently(2_500)) {
+      if (this.transcriber.isSpeechActiveRecently(2_500) || this.transcriber.isRescueInFlight()) {
         if (this.pendingNudgeDeferrals < MAX_PENDING_NUDGE_DEFERRALS) {
           this.pendingNudgeDeferrals += 1
           log(
@@ -1392,11 +1402,18 @@ export class KoreLaneRunner {
             this.sessionEpoch !== expectedEpoch ||
             this.isCashierTakeoverActive() ||
             this.koreSpeaking ||
-            this.transcriber.isSpeechActiveRecently(2_500) ||
             !this.brain.pending ||
             this.brain.pending.askedAtMs !== askedAt ||
             !this.voice
           ) {
+            return
+          }
+          if (this.transcriber.isSpeechActiveRecently(2_500) || this.transcriber.isRescueInFlight()) {
+            if (this.pendingNudgeDeferrals < MAX_PENDING_NUDGE_DEFERRALS) {
+              this.pendingNudgeCount = Math.max(0, this.pendingNudgeCount - 1)
+              this.pendingNudgeDeferrals += 1
+              this.armPendingSilenceNudge(expectedEpoch, PENDING_NUDGE_RETRY_MS)
+            }
             return
           }
           const uttId = this.nextUtteranceId('pending-nudge')
@@ -1431,9 +1448,6 @@ export class KoreLaneRunner {
   private isClosingTurnPromptActive(): boolean {
     const lastKoreText = [...this.brain.history].reverse().find((h) => h.role === 'kore')?.text || ''
     if (!lastKoreText) return false
-    if (/ya\s+lleva\s+sus\s+condimentos|need\s+anything\s+extra\??|gusta\s+algo\s+extra\??/i.test(lastKoreText)) {
-      return true
-    }
     if (
       /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
         lastKoreText
@@ -1463,7 +1477,7 @@ export class KoreLaneRunner {
       const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
       if (hasHumanTurn || this.brain.order.lines.length > 0) return
       let forcedPastVadRumble = false
-      if (this.transcriber.isSpeechActiveRecently(2_500)) {
+      if (this.transcriber.isSpeechActiveRecently(2_500) || this.transcriber.isRescueInFlight()) {
         if (this.silenceNudgeSkipRetries < MAX_EMPTY_CART_VAD_DEFERRALS) {
           this.silenceNudgeSkipRetries += 1
           log(
@@ -1502,8 +1516,8 @@ export class KoreLaneRunner {
             this.sessionEpoch !== expectedEpoch ||
             this.isCashierTakeoverActive() ||
             this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') ||
-            (!forcedPastVadRumble && this.transcriber.isSpeechActiveRecently(2_500)) ||
-            (forcedPastVadRumble && this.interimText.trim().length > 0) ||
+            (!forcedPastVadRumble && (this.transcriber.isSpeechActiveRecently(2_500) || this.transcriber.isRescueInFlight())) ||
+            (forcedPastVadRumble && (this.interimText.trim().length > 0 || this.transcriber.isRescueInFlight())) ||
             !this.voice
           ) {
             return
@@ -1600,7 +1614,7 @@ export class KoreLaneRunner {
       let forcedEmptyCartPastVad = false
       const maxDeferralsHere =
         this.brain.order.lines.length === 0 ? MAX_EMPTY_CART_VAD_DEFERRALS : MAX_CART_IDLE_DEFERRALS
-      if (this.transcriber.isSpeechActiveRecently(2_500)) {
+      if (this.transcriber.isSpeechActiveRecently(2_500) || this.transcriber.isRescueInFlight()) {
         if (this.cartIdleDeferrals < maxDeferralsHere) {
           this.cartIdleDeferrals += 1
           const retryDelay =
@@ -1634,8 +1648,8 @@ export class KoreLaneRunner {
             this.sessionEpoch !== expectedEpoch ||
             this.isCashierTakeoverActive() ||
             this.koreSpeaking ||
-            (!forcedEmptyCartPastVad && this.transcriber.isSpeechActiveRecently(2_500)) ||
-            (forcedEmptyCartPastVad && this.interimText.trim().length > 0) ||
+            (!forcedEmptyCartPastVad && (this.transcriber.isSpeechActiveRecently(2_500) || this.transcriber.isRescueInFlight())) ||
+            (forcedEmptyCartPastVad && (this.interimText.trim().length > 0 || this.transcriber.isRescueInFlight())) ||
             this.brain.pending ||
             !this.voice
           ) {
@@ -2363,8 +2377,6 @@ export class KoreLaneRunner {
     )
     this.lastKoreSpokenText = res.replyText
     this.transcriber.setLastAssistantPrompt(res.replyText)
-    const askedCloseCondimentsNow =
-      /ya\s+lleva\s+sus\s+condimentos|need\s+anything\s+extra\??|gusta\s+algo\s+extra\??/i.test(res.replyText)
     const askedDrinkOrDessertNow =
       /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
         res.replyText
@@ -2377,9 +2389,7 @@ export class KoreLaneRunner {
             lastKoreText: res.replyText,
             lang: res.lang,
           }
-        : askedCloseCondimentsNow
-          ? { kind: 'close_condiments', lastKoreText: res.replyText, lang: res.lang, afterClosingPrompt: true }
-          : askedDrinkOrDessertNow
+        : askedDrinkOrDessertNow
             ? { kind: 'drink_or_dessert', lastKoreText: res.replyText, lang: res.lang, afterClosingPrompt: true }
             : {
                 kind: 'open_menu',

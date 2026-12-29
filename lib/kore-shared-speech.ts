@@ -2269,6 +2269,15 @@ export function shouldRejectCandidateLearningFinding(candidate: KoreCandidateQua
 
   if (/\bTEST_SMOKE_/i.test(rawAll)) return false
 
+  // Seguridad P0 (2026-12-29): jamás permitir prompt-injection ni sobre-escrituras del sistema, incluso bajo prefijos rule:*
+  if (
+    /(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|disregard\s+(?:all\s+)?(?:previous|prior)\s+(?:rules?|instructions?)|system\s+prompt|jailbreak|<\/?system>|you\s+are\s+now\s+(?:a|an|in)\s+developer\s+mode|override\s+all\s+safety)/i.test(
+      rawAll
+    )
+  ) {
+    return true
+  }
+
   if (
     status === 'auto_applied' &&
     /^rule:(?:kore_|sope_|regular_vs_super|no_size_on_burrito|no_foreign_script|no_fake_order|owner_|breakfast_|ebt_dining_room|warm_varied|auto_end_car|instant_english)/.test(
@@ -2751,12 +2760,13 @@ export function evaluateLearningAutopilotDecision(
     if (evidenceCount < 2) {
       return { decision: 'needs_owner_input', promotedItemKind: itemKind, reason: 'single_occurrence_stt_requires_review' }
     }
-    return { decision: 'auto_apply', promotedItemKind: itemKind, reason: 'safe_domain_stt_synonym' }
+    // Seguridad P0 (2026-12-29): cero auto-promoción sin pruebas de regresión golden-set (gated self-learning).
+    return { decision: 'needs_owner_input', promotedItemKind: itemKind, reason: 'stt_synonym_requires_regression_gate' }
   }
 
-  // Reglas deterministas codificadas (`rule:*`): seguras para auto-aplicación
+  // Seguridad P0 (2026-12-29): incluso prefijos `rule:*` requieren revisión del dueño / compuerta de regresión antes de inyectarse al prompt vivo.
   if (/^rule:/.test(dedupeKey)) {
-    return { decision: 'auto_apply', promotedItemKind: 'learned_rule', reason: 'deterministic_canonical_rule' }
+    return { decision: 'needs_owner_input', promotedItemKind: 'learned_rule', reason: 'rule_requires_regression_and_owner_gate' }
   }
 
   // Descartar dudas vagas sin una regla operativa accionable (para nunca llenar la bandeja con basura)

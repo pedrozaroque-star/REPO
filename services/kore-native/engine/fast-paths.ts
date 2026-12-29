@@ -415,7 +415,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
     const iceNote = extractIceNote(customerText)
     const strippedForSingle = norm
       .replace(/^[¿¡.,!?\s]+/, '')
-      .replace(/^(?:(?:hola|hi|hello|buenos\s+dias|buenas\s+tardes|buenas\s+noches|si|yes|yeah|ok|okay|y|and|eh|uh|um|ah|bueno|asi|este|pues|mira|mire|oiga|oye|entonces|well|so|a\s+ver)\s*[,!?¿¡]*\s*)+/i, '')
+      .replace(/^(?:(?:hola|hi|hello|buenos\s+dias|buenas\s+tardes|buenas\s+noches|si|yes|yeah|ok|okay|y|and|eh|uh|um|ah|bueno|asi|este|pues|mira|mire|oiga|oye|entonces|well|so|a\s+ver)(?:\s+[,!?¿¡]*|[,!?¿¡]+\s*|$))+/i, '')
       .replace(/\b(?:tambien|also)\b/gi, ' ')
       .replace(/\s{2,}/g, ' ')
       .trim()
@@ -643,9 +643,102 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         .replace(/\b(?:agua|aguas|de|of|soda|drink|bebida|mediana?s?|medium|med|grandes?|large|lg|regular|normal|con|with)\b/gi, ' ')
         .replace(/\s+/g, ' ')
         .trim()
-      if (!residue) {
-        const normalizedDrink = normalizeDrinkItemName(body, { allowColaRegular: false })
-        if (/^(?:Medium|Large)\s+/i.test(normalizedDrink)) {
+      // Fix #863: detectar repetición consecutiva de la misma bebida (ej. "una horchata" 5 s después de "2x Large Horchata"
+      // cuando se recortó "No, no," al inicio) y también frases con "solo una" / "just one" en la misma línea.
+      const SINGLE_CAP_DRINK_RE =
+        /\b(?:(?:pero\s+)?un[ao]?\s+sol[ao]|sol[ao]\s+un[ao]?|solamente\s+un[ao]?|nom[aá]s\s+un[ao]?|no\s+m[aá]s\s+un[ao]?|en\s+total\s+un[ao]?|just\s+(?:one|1)|only\s+(?:one|1)|one\s+only|1\s+only|make\s+it\s+(?:one|1))\b/i
+      const EXPLICIT_ANOTHER_DRINK_RE =
+        /\b(?:otr[ao]s?|m[aá]s|extra|tambi[eé]n|adem[aá]s|agrega(?:r|me)?|a[ñn]ade|segund[ao]|tercer[ao]|2nd|3rd|another|more|also|plus|add|second|third)\b/i
+      const residueNoSingle = residue
+        .replace(SINGLE_CAP_DRINK_RE, ' ')
+        .replace(/\b(?:pero|but|no)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const hasSingleCapInTurn = SINGLE_CAP_DRINK_RE.test(body)
+      if (!residue || (hasSingleCapInTurn && !residueNoSingle)) {
+        const normalizedDrink = normalizeDrinkItemName(body.replace(SINGLE_CAP_DRINK_RE, ' '), { allowColaRegular: false })
+        const hasExplicitSize = /^(?:Medium|Large)\s+/i.test(normalizedDrink)
+        const drinkBaseNorm = normalizeKoreText(drink.canonical)
+        const lastLine = ctx.lastAddedLineId ? ctx.order.lines.find((l) => l.lineId === ctx.lastAddedLineId) : undefined
+        const isRecentSameDrink = Boolean(
+          lastLine &&
+            Date.now() - ctx.lastAddedAtMs <= 30_000 &&
+            normalizeKoreText(stripDrinkSizeWords(lastLine.name)) === drinkBaseNorm
+        )
+        const sameSizeOrUnspecified =
+          !lastLine || !hasExplicitSize || /^Large\s+/i.test(normalizedDrink) === /^Large\s+/i.test(lastLine.name)
+        if (hasSingleCapInTurn && isRecentSameDrink && lastLine && qty === 1 && !EXPLICIT_ANOTHER_DRINK_RE.test(strippedForSingle)) {
+          const targetSizeEn = hasExplicitSize
+            ? /^Large\s+/i.test(normalizedDrink)
+              ? 'Large'
+              : 'Medium'
+            : /^Large\s+/i.test(lastLine.name)
+              ? 'Large'
+              : 'Medium'
+          const targetName = normalizeDrinkItemName(`${targetSizeEn} ${drink.canonical}`, { allowColaRegular: true })
+          const updOut = applyKoreTool(
+            ctx.order,
+            ctx.menu,
+            'update_item',
+            { line_id: lastLine.lineId, item_name: targetName, quantity: 1, notes: iceNote || lastLine.notes || '' },
+            ctx.buildToolOpts(`${targetName} ${targetSizeEn === 'Large' ? 'grande' : 'mediana'}`)
+          )
+          if (updOut.result.ok) {
+            ctx.order = updOut.state
+            ctx.pending = null
+            ctx.hadCorrectionOrEditInSession = true
+            toolsExecuted.push(`update_item(${lastLine.lineId}->1x ${targetName})`)
+            toolsExecuted.push('guard:fast_path_drink_single_total_replace')
+            const updatedLine = ctx.order.lines.find((l) => l.lineId === lastLine.lineId)
+            const spoken = formatKoreSpokenOrderReadback(
+              { ...ctx.order, lines: updatedLine ? [updatedLine] : [] },
+              { lang: ctx.lang, includeTotal: false }
+            ).itemsReadback
+            const ack = ctx.nextAck(ctx.lang)
+            return {
+              reply:
+                ctx.lang === 'en'
+                  ? `${ack}, I updated that to ${spoken} total. ${ctx.nextTailPrompt()}`
+                  : `${ack}, lo dejamos en ${spoken} en total. ${ctx.nextTailPrompt()}`,
+            }
+          }
+        }
+        if (
+          isRecentSameDrink &&
+          lastLine &&
+          qty === 1 &&
+          sameSizeOrUnspecified &&
+          !EXPLICIT_ANOTHER_DRINK_RE.test(strippedForSingle) &&
+          !hasSingleCapInTurn
+        ) {
+          ctx.pending = {
+            kind: 'drink_size',
+            rawDishName: drink.canonical,
+            quantity: 1,
+            lineId: lastLine.lineId,
+            notes: iceNote || '',
+            askedAtMs: Date.now(),
+          }
+          toolsExecuted.push(`clarify:repeat_recent_drink(${lastLine.lineId})`)
+          const existingSpoken = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: [lastLine] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const isFemDrink = isSpanishFeminineDrink(drink.canonical)
+          const anotherEs = isFemDrink ? 'otra' : 'otro'
+          const singleEs = isFemDrink ? 'una sola' : 'uno solo'
+          return {
+            reply:
+              ctx.lang === 'en'
+                ? lastLine.quantity >= 2
+                  ? `You already have ${existingSpoken}. Would you like to add another one, or change it to just one?`
+                  : `You already have ${existingSpoken}. Would you like to add another one, or keep it as just one?`
+                : lastLine.quantity >= 2
+                  ? `Ya lleva ${existingSpoken}. ¿Quiere agregar ${anotherEs} aparte o dejarlo en ${singleEs}?`
+                  : `Ya lleva ${existingSpoken}. ¿Quiere agregar ${anotherEs} aparte o dejarlo así?`,
+          }
+        }
+        if (hasExplicitSize) {
           const isLg = /^Large\s+/i.test(normalizedDrink)
           return tryCommitFastItem(
             normalizedDrink,

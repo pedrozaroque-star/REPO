@@ -119,7 +119,7 @@ async function main(): Promise<void> {
   const transSrc = fs.readFileSync(path.resolve(process.cwd(), 'services/kore-native/engine/transcriber.ts'), 'utf8')
   assert.match(indexSrc, /const PENDING_NUDGE_RETRY_MS = 4_000/)
   assert.match(indexSrc, /const MAX_PENDING_NUDGE_DEFERRALS = 1/)
-  assert.match(indexSrc, /tierPron = \/\\b\(\?:quesadillas\?\|mulitas\?\|tortas\?\)/)
+  assert.match(indexSrc, /const tierPron = isPluralTier \? \(isFemTier \? 'las' : 'los'\) : isFemTier \? 'la' : 'lo'/)
   assert.match(transSrc, /"Yes", "Regular", "Super", "Es todo"/)
   console.log('PASS 6 "No quiero condimentos." (#647f8ce8), género "la prefiere", nudge 14s y Dual-ear Regular/Super (#395f1e56)')
 

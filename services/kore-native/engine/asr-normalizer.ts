@@ -216,9 +216,17 @@ export function extractDriverOrderFromText(
 export const PLURAL_MENU_NOUNS_PATTERN =
   '(?:tacos|burritos|quesadillas|mulitas|sopes|tortas|vampiros|nachos|plates|orders|drinks|horchatas|jamaicas|tamarindos|cokes|sprites|fantas|lemonades|champurrados|flans|cheesecakes|sodas|waters|coffees)'
 
-export const FOR_FOUR_HOMOPHONE_RE = new RegExp(`\\bfor\\s+(?=(?:[a-z]+\\s+){0,2}${PLURAL_MENU_NOUNS_PATTERN}\\b)`, 'gi')
+const SAFE_PRE_QTY_MODIFIER_WORD = '(?:carne|asada|steak|al|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|milanesa|cubana|jamon|salchicha|regular|super|supreme|small|medium|large|med|lg|plain|veggie|vegetarian|cheese|bean|beans|rice|breakfast|egg|eggs|corn|flour|green|red|soft|crispy|spicy|mild|extra|more|other|cold|hot|iced|sweet)'
 
-export const TO_TWO_HOMOPHONE_RE = new RegExp(`\\b(?:to|too)\\s+(?=(?:[a-z]+\\s+){0,2}${PLURAL_MENU_NOUNS_PATTERN}\\b)`, 'gi')
+export const FOR_FOUR_HOMOPHONE_RE = new RegExp(
+  `(?<!\\b(?:salsa|sauce|chile|limes?|limones?|crema|cream|guac|guacamole|cheese|queso|napkins?|servilletas?|forks?|spoons?|bags?|bolsas?|wait|waiting|ready|pay|paying|paid|charge|asking|ask|looking|look|time|good|fine|here|there|enough|extra|more|side|sides|onions?|cilantro|beans?|rice|tortillas?|chips?|water|ice|it|that|this|all|my|the|our|his|her|their)\\s+)\\bfor\\s+(?=(?:${SAFE_PRE_QTY_MODIFIER_WORD}\\s+){0,2}${PLURAL_MENU_NOUNS_PATTERN}\\b)`,
+  'gi'
+)
+
+export const TO_TWO_HOMOPHONE_RE = new RegExp(
+  `(?<!\\b(?:want|need|like|love|going|gonna|try|trying|ready|able|have|had|used|next|up|close|back|switch|change|add|go)\\s+)\\b(?:to|too)\\s+(?=(?:${SAFE_PRE_QTY_MODIFIER_WORD}\\s+){0,2}${PLURAL_MENU_NOUNS_PATTERN}\\b)`,
+  'gi'
+)
 
 export const BURRITO_MISHEAR_WITH_FILLING_RE =
   /\b(?:tubito|turito|purito|borrito|burito|churrito)(s)?(?=\s+(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|arroz|frijol(?:es)?|beans?|rice|queso|cheese|vegetariano|veggie|pura\s+carne|meat\s+only|regular|super)\b)/gi
@@ -365,7 +373,7 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     // v1.6.36 (#1142, #1157, #1161, #1166): rescates fonéticos de producción en #6 LA Central
     // #1142: beep HME + "una horchata grande" transcrito como "solo 8 te grande" / "ocho te grande"
     .replace(
-      /\b(?:solo\s+|un\s+|una\s+)?(?:8|ocho)\s+t[eé]s?\s+(grandes?|median[ao]?s?|medium|large)\b/gi,
+      /\b(?:(?:solo|un|una)\s+)?(?:8|ocho)\s+t[eé]\s+(grande|median[ao]|medium|large)\b/gi,
       (_m, sz: string) => `una horchata ${/med/i.test(sz) ? 'mediana' : 'grande'}`
     )
     // #1142: autocorrección inmediata de carne en la misma frase ("de asada, oh de pastor" -> "de pastor")
@@ -407,7 +415,7 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     )
     // v1.6.38 (P1-5 #1494): rescatar "an huarache" / "get a huarache" -> "horchata" (Tacos Gavilan NO vende huaraches)
     .replace(
-      /\b(get|have|want|like|do|take|need|and|give\s+me|dame|deme|quiero|quisiera|me\s+das?|me\s+da|me\s+puede\s+dar)\s+(an?|una|un)\s+huarache(s)?\b(?!\s+(?:de|with|con)\s+(?:carne\s+asada|asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))/gi,
+      /(?<!\b(?:do|does|did|don'?t)\s+you\s+)\b(get|have|want|like|do|take|need|and|give\s+me|dame|deme|quiero|quisiera|me\s+das?|me\s+da|me\s+puede\s+dar)\s+(an?|una|un)\s+huarache(s)?\b(?!\s+(?:de|with|con)\s+(?:carne\s+asada|asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas))/gi,
       (_m, verb: string, art: string, pl: string | undefined) => `${verb} ${art} horchata${pl ? 's' : ''}`
     )
     .replace(

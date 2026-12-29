@@ -278,7 +278,7 @@ export async function PATCH(request: NextRequest) {
     const channelOnlyToggle =
       !rawStatus &&
       rawChannels !== undefined &&
-      (existing.status === 'approved' || existing.status === 'auto_applied')
+      (existing.status === 'approved' || existing.status === 'auto_applied' || existing.status === 'needs_owner_input')
 
     if (!channelOnlyToggle && rawStatus !== 'approved' && rawStatus !== 'dismissed') {
       return jsonError("status inválido (usa 'approved' o 'dismissed').", 400)

@@ -57,10 +57,14 @@ const OPEN_STARTER_ONLY_RE =
   /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and|then|and\s+then)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:also\s+)?(?:get|have|do)(?:\s+(?:a|an|some))?|let\s+me\s+(?:get|do)(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:also\s+)?(?:have|like|take|get|do)(?:\s+(?:a|an|some))?|i\s+(?:want|need)(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|(?:me\s+)?(?:puede|puedes|podr[ií]a|podr[ií]as|da|das|regala)\s*(?:dar|darme)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))?\s*[,….]*$/i
 
 /** Detecta un `FINAL` prematuro cortado a media frase en preposición/arranque ("I'll get a torta de", "And then I'll do", "Can I also do a taco the", "I need", "No, no, no. I want", "¿Puede dar"). */
+const COMPLETE_SIZE_OR_QTY_REPLY_RE =
+  /(?:\b(?:horchata|jamaica|tamarindo|pi[ñn]a|coca|coke|diet\s+coke|pepsi|sprite|fanta|lemonade|limonada|iced\s+tea|tea|agua(?:\s+fresca)?|bebida|drink|soda|refresco|una|un|a|yes|s[ií]|si|yeah|ok|okay)(?:\s*,\s*|\s+)(?:mediana?s?|medianos?|grandes?|medium|large)|\b(?:make\s+that|hazl[ao]s?|dej[ae]l[ao]s?\s+en|quiero|just|only|solo|solamente|mejor)(?:\s*,\s*|\s+)(?:one|two|three|four|five|six|uno|una|dos|tres|cuatro|cinco|seis))\s*[.!?]*$/i
+
 export function isDanglingFinalFragment(text: string): boolean {
   const clean = String(text || '').trim()
   if (!clean || clean.length > 95) return false
   if (SHORT_TERMINAL_INTERIM_RE.test(clean)) return false
+  if (COMPLETE_SIZE_OR_QTY_REPLY_RE.test(clean)) return false
   return DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)
 }
 
@@ -385,6 +389,9 @@ export interface WidebandFilterFrameResult {
  */
 export class WidebandCleanPreFilter16k {
   private readonly hp85: BiquadDf2T
+  private readonly notch60: BiquadDf2T
+  private readonly notch180: BiquadDf2T
+  private readonly notch445: BiquadDf2T
   private readonly notch667: BiquadDf2T
   private readonly notch2000: BiquadDf2T
   private readonly notch3333: BiquadDf2T
@@ -392,6 +399,12 @@ export class WidebandCleanPreFilter16k {
 
   constructor(fsRate = 16_000) {
     this.hp85 = BiquadDf2T.highPassButterworth(fsRate, 85, Math.SQRT1_2)
+    // v1.6.43 (P1 DSP Forensics): notches quirúrgicos ultra-angostos contra hum eléctrico (60/180 Hz) y pitido HME (445 Hz)
+    // con Q más alto en 445 Hz (Q=40 -> ancho -3dB de solo 11 Hz) para no comer formantes vocálicos (/u/, /o/ en "champurrado"),
+    // y usando energía post-hum/445 como referencia de beep 666.7 Hz en isPureBeep para evitar falsos blanking -18 dB.
+    this.notch60 = BiquadDf2T.notch(fsRate, 60.0, 18)
+    this.notch180 = BiquadDf2T.notch(fsRate, 180.0, 32)
+    this.notch445 = BiquadDf2T.notch(fsRate, 445.0, 42)
     this.notch667 = BiquadDf2T.notch(fsRate, 666.67, 16)
     this.notch2000 = BiquadDf2T.notch(fsRate, 2000.0, 22)
     this.notch3333 = BiquadDf2T.notch(fsRate, 3333.33, 26)
@@ -399,6 +412,9 @@ export class WidebandCleanPreFilter16k {
 
   public reset(): void {
     this.hp85.reset()
+    this.notch60.reset()
+    this.notch180.reset()
+    this.notch445.reset()
     this.notch667.reset()
     this.notch2000.reset()
     this.notch3333.reset()
@@ -423,8 +439,11 @@ export class WidebandCleanPreFilter16k {
     for (let i = 0; i < n; i++) {
       const x = pcm16.readInt16LE(i * 2) / 32768
       const yHp = this.hp85.processSample(x)
-      hpFloats[i] = yHp
-      const yN1 = this.notch667.processSample(yHp)
+      const yH60 = this.notch60.processSample(yHp)
+      const yH180 = this.notch180.processSample(yH60)
+      hpFloats[i] = yH180
+      const yN445 = this.notch445.processSample(yH180)
+      const yN1 = this.notch667.processSample(yN445)
       const yN2 = this.notch2000.processSample(yN1)
       outFloats[i] = this.notch3333.processSample(yN2)
     }
@@ -576,7 +595,7 @@ export function normalizeRescueSpanPcm16(pcm16: Buffer): { pcm: Buffer; appliedG
 
   const rawDesiredGain = Math.max(1.0, Math.min(RESCUE_MAX_GAIN, RESCUE_TARGET_RMS / Math.max(1e-4, activeRms)))
   const linearPeakCap = 0.90 / slicePeak
-  const appliedGain = Math.max(1.0, Math.min(rawDesiredGain, Math.max(1.5, linearPeakCap * 1.15)))
+  const appliedGain = Math.max(1.0, Math.min(rawDesiredGain, Math.max(1.0, linearPeakCap * 1.15)))
   if (appliedGain <= 1.05) {
     return { pcm: pcm16, appliedGain: 1.0 }
   }
@@ -843,6 +862,11 @@ export class KoreNativeTranscriber extends EventEmitter {
 
   public get isMuted(): boolean {
     return this.muted
+  }
+
+  /** v1.6.42 (#8342707d): indica si Dual-Ear está en espera/en vuelo para evitar que el nudge de silencio interrumpa una respuesta recién dicha. */
+  public isRescueInFlight(): boolean {
+    return this.rescueInFlight || this.reverifyInFlight || this.unheardTurnTimer !== null
   }
 
   public getTurnSeq(): number {
@@ -1671,15 +1695,15 @@ export class KoreNativeTranscriber extends EventEmitter {
           rescuedPcm.length >= 2_560) ||
           (voiceBlocks >= 4 && peakVoiceRms >= 0.022 && rescuedPcm.length >= 6_400) ||
           (voiceBlocks >= 5 && peakVoiceRms >= 0.040 && rescuedPcm.length >= 8_000) ||
-          (voiceBlocks >= 6 && peakVoiceRms >= 0.016 && rescuedPcm.length >= 9_600) ||
-          (voiceBlocks >= 10 && peakVoiceRms >= 0.010 && rescuedPcm.length >= 12_800) ||
-          (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
+          (voiceBlocks >= 6 && peakVoiceRms >= 0.014 && rescuedPcm.length >= 9_600) ||
+          (voiceBlocks >= 10 && peakVoiceRms >= 0.012 && rescuedPcm.length >= 12_800) ||
+          (Date.now() - this.lastUnmutedAtMs <= 5_500 &&
             voiceBlocks >= 4 &&
-            peakVoiceRms >= 0.010 &&
+            peakVoiceRms >= 0.014 &&
             rescuedPcm.length >= 6_400) ||
-          (Date.now() - this.lastUnmutedAtMs <= 4_500 &&
+          (Date.now() - this.lastUnmutedAtMs <= 5_500 &&
             voiceBlocks >= 3 &&
-            peakVoiceRms >= 0.016 &&
+            peakVoiceRms >= 0.018 &&
             rescuedPcm.length >= 4_800))
     )
 
@@ -1787,16 +1811,19 @@ export class KoreNativeTranscriber extends EventEmitter {
       const wavB64 = wrapPcm16MonoToWav(normalizedPcm, 16_000).toString('base64')
       const activeSpec = buildContextualEarSpec(this.activeExpectation)
       const cleanStateHint = activeSpec
-        ? activeSpec.promptHint.replace(/\s*(?:otherwise|or)\s+(?:return\s+)?\[OTHER\]\.?/gi, '').trim()
+        ? activeSpec.promptHint
+            .replace(/[^.]*\[OTHER\][^.]*\.?/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim()
         : ''
       const stateContextLine = cleanStateHint
-        ? ` Current conversation context: ${cleanStateHint} NEVER output [OTHER] — if the customer spoke any real Spanish or English words (including "A la mexicana", "rancheros", "Sí, un champurrado", "No meat", or another menu item/question), transcribe their exact spoken words verbatim.`
+        ? ` Current conversation context: ${cleanStateHint} NEVER output [OTHER] — if the customer spoke any real Spanish or English words (including "A la mexicana", "rancheros", "Sí, un champurrado", "Make that two", "No meat", or another menu item/question), transcribe their exact spoken words verbatim.`
         : ''
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} NEVER invent words that were not spoken. No timestamps, quotes, or commentary. Reply EXACTLY [NO_SPEECH] ONLY if there is purely engine, exhaust, traffic, wind, horn, music, siren, static, or silence with NO human voice. Reply EXACTLY [UNINTELLIGIBLE] if a human voice is too distant or muffled to clearly hear what they ordered.`,
+          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} Pay careful attention to short replies ("Mediana", "Grande", "Medium", "Large", "No", "Sí", "Yes", "Regular", "Super", "Sería todo", "Es todo", "Gracias", "Make that two") as well as numbers before dishes ("cuatro tacos", "dos mulitas", "tres burritos"). NEVER invent words that were not spoken. No timestamps, quotes, or commentary. Return [NO_SPEECH] ONLY if the entire clip is pure silence/engine/traffic with zero human words. Return [UNINTELLIGIBLE] only if a human voice is genuinely unintelligible.`,
         ],
         config: {
           temperature: 0,
@@ -1815,7 +1842,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       const elapsed = Date.now() - t0
       const isClosingExp = isClosingTurnExpectation(this.activeExpectation, this.lastAssistantPrompt)
       const emitClosingUnheardOnce = (tag: string): boolean => {
-        if (!isClosingExp || durationMs < 160 || peakVoiceRms < 0.020 || this.closingUnheardCountInCar >= 1) {
+        if (!isClosingExp || durationMs < 160 || peakVoiceRms < 0.012 || this.closingUnheardCountInCar >= 1) {
           return false
         }
         this.closingUnheardCountInCar += 1
@@ -1845,7 +1872,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         )
         return
       }
-      if (/\[UNINTELLIGIBLE\]/i.test(raw)) {
+      if (/\[UNINTELLIGIBLE\]|\[OTHER\]/i.test(raw)) {
         if (this.flushWaitingDanglingFinalOnNoiseBlip('[UNINTELLIGIBLE]')) return
         if (emitClosingUnheardOnce('[UNINTELLIGIBLE]')) return
         if (durationMs < 240) {
@@ -2117,7 +2144,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         ],
         config: { temperature: 0, maxOutputTokens: 120, abortSignal: ac.signal },
       })
-      if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio()) return
+      if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
       const candidate = cleanTranscriptFragment(
         String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
       )
@@ -2141,7 +2168,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       clearTimeout(timer)
       this.reverifyInFlight = false
     }
-    if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio()) return
+    if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
     this.emitFinalTranscript(originalText, lang, receivedAtMs)
   }
 
@@ -2178,7 +2205,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         ],
         config: { temperature: 0, maxOutputTokens: 28, abortSignal: ac.signal },
       })
-      if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio()) return
+      if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
       const candidate = cleanTranscriptFragment(
         String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
       )
@@ -2200,7 +2227,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       clearTimeout(timer)
       this.reverifyInFlight = false
     }
-    if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio()) return
+    if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
     this.emitFinalTranscript(originalText, lang, receivedAtMs)
   }
 }

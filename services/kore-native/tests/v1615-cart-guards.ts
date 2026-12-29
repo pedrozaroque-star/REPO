@@ -80,10 +80,12 @@ async function main(): Promise<void> {
   assert.equal(noCreamQty2.order.lines.length, 1)
   console.log('PASS 3 sin crema qty=2 pide alcance')
 
-  // 4. "salsa" -> pide color -> "extra salsa verde" -> SKU cortesía + habla natural
+  // 4. v1.6.43: "Es todo" cierra directo (sin oferta proactiva de condimentos); petición explícita "salsa" -> pide color -> "extra salsa verde" -> SKU cortesía
   seed([{ name: 'Taco Asada', qty: 2 }], 'es')
   const closing = await brain.processCustomerTurn('Es todo')
-  assert.match(closing.replyText, /condimentos.*extra/i)
+  assert.equal(closing.shouldCloseSession, true)
+  assert.doesNotMatch(closing.replyText, /condimentos.*extra/i)
+  seed([{ name: 'Taco Asada', qty: 2 }], 'es')
   const salsa = await brain.processCustomerTurn('salsa')
   assert.match(salsa.replyText, /salsa verde o roja/i)
   assert.equal(salsa.order.lines.length, 1)
@@ -94,11 +96,13 @@ async function main(): Promise<void> {
   assert.equal(green.shouldCloseSession, false)
   console.log('PASS 4 extra salsa verde aparte con nombre natural')
 
-  // 5. Jalapeño asado -> Cebolla Asada (Cortesía) + habla natural
+  // 5. v1.6.43: "That's all" cierra directo; petición explícita de jalapeño asado extra -> Cebolla Asada (Cortesía) + habla natural
   seed([{ name: 'Super Burrito Asada', qty: 2 }], 'en')
   const closingEn = await brain.processCustomerTurn("That's all")
-  assert.match(closingEn.replyText, /condiments.*extra/i)
-  const jalapeno = await brain.processCustomerTurn('grilled jalapeño on the side')
+  assert.equal(closingEn.shouldCloseSession, true)
+  assert.doesNotMatch(closingEn.replyText, /condiments.*extra/i)
+  seed([{ name: 'Super Burrito Asada', qty: 2 }], 'en')
+  const jalapeno = await brain.processCustomerTurn('extra grilled jalapeño on the side')
   assert.ok(jalapeno.order.lines.some((l) => l.name === 'Cebolla Asada (Cortesía)' && /EXTRA/.test(l.notes || '')))
   assert.doesNotMatch(jalapeno.replyText, /cortes[ií]a/i)
   assert.match(jalapeno.replyText, /grilled jalape/i)
@@ -106,7 +110,6 @@ async function main(): Promise<void> {
 
   // 6. "Frijoles extra y cebolla asada" -> Frijol de la Olla (Cortesía) $0.00 (NO Beans $2.49)
   seed([{ name: 'Taco Asada', qty: 2 }], 'es')
-  await brain.processCustomerTurn('Es todo')
   const beans = await brain.processCustomerTurn('Frijoles extra y cebolla asada')
   const beanLine = beans.order.lines.find((l) => l.name === 'Frijol de la Olla (Cortesía)')
   assert.ok(beanLine, 'Debe agregar Frijol de la Olla (Cortesía)')
@@ -119,14 +122,12 @@ async function main(): Promise<void> {
 
   // 7. Pedido pagado explícito ("side of beans") -> Beans ($2.49)
   seed([{ name: 'Taco Asada', qty: 2 }], 'en')
-  await brain.processCustomerTurn("That's it")
   const paidBeans = await brain.processCustomerTurn('side of beans')
   assert.ok(paidBeans.order.lines.some((l) => l.name === 'Beans' && l.unitPrice > 0))
   console.log('PASS 7 side of beans explícito cobra Beans')
 
   // 8. Extras compuestos (limones + cebolla y cilantro)
   seed([{ name: 'Taco Asada', qty: 2 }], 'es')
-  await brain.processCustomerTurn('Es todo')
   const comboExtras = await brain.processCustomerTurn('limones y cebolla y cilantro')
   assert.ok(comboExtras.order.lines.some((l) => l.name === 'Limes (Cortesía)'))
   assert.ok(comboExtras.order.lines.some((l) => l.name === 'Onions & Cilantro (Cortesía)'))

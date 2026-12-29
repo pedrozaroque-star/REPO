@@ -461,17 +461,12 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
         setError(null)
         setBanner(null)
         try {
-            const fallbackInstruction =
-                rule.ownerInstruction || rule.proposedRuleEs || rule.proposedRuleEn || rule.questionOrTrigger
+            // Seguridad P0 (2026-12-29): cambiar de canal JAMÁS auto-aprueba una regla pendiente; omitir `status` usa `channelOnlyToggle` preservando el estado real.
             const res = await fetch('/api/drive-thru/kore/learning', {
                 method: 'PATCH',
                 headers: getAuthHeaders(),
                 body: JSON.stringify({
                     id: rule.id,
-                    status: 'approved',
-                    ownerInstruction: fallbackInstruction,
-                    proposedRuleEs: rule.proposedRuleEs,
-                    proposedRuleEn: rule.proposedRuleEn,
                     appliesToChannels: nextChannel,
                 }),
                 signal: AbortSignal.timeout(KORE_LEARNING_FETCH_TIMEOUT_MS),

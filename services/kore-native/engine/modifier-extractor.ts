@@ -341,7 +341,9 @@ export const EXPLICIT_MODIFIER_RULES: ReadonlyArray<{ re: RegExp; mod: string }>
   { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:lechuga|lettuce)\b/gi, mod: 'No Lettuce' },
   { re: /\b(?:(?:con|with)\s+)?(?:salsa\s+verde|green\s+(?:salsa|sauce))\b/gi, mod: 'Salsa Verde' },
   { re: /\b(?:(?:con|with)\s+)?(?:salsa\s+roja|red\s+(?:salsa|sauce))\b/gi, mod: 'Salsa Roja' },
-  { re: /\b(?:(?:con|with)\s+)?(?:onions?\s*(?:and|&|y|,)\s*cilantro|cebollas?\s*(?:y|e|&|,)\s*cilantro)\b/gi, mod: 'Onions & Cilantro' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:chiles|jalape[ñn]os?)\b/gi, mod: 'No Jalapeños' },
+  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:salsa|chile)\b/gi, mod: 'Sin Salsa' },
+  { re: /\b(?:(?:con|with)\s+)?(?:onions?\s*(?:and|&|y|,)\s*cilantro|cebollas?\s*(?:y|e|&|,)\s*cilantro|cilantro\s*(?:y|e|&|,|and)\s*(?:cebollas?|onions?))\b/gi, mod: 'Onions & Cilantro' },
 ]
 
 /**
@@ -454,6 +456,17 @@ export function extractExplicitQuantityNearDish(customerText: string, targetDish
       const raw = mt[1].toLowerCase()
       const parsed = NUMBER_WORD_MAP[raw] ?? Number.parseInt(raw, 10)
       return Number.isFinite(parsed) && parsed >= 2 && parsed <= 999 ? parsed : 1
+    }
+    // v1.6.42 (#2d9c59b8): capturar cantidad al final de la frase ("mulitas al pastor two", "mulitas de asada dos")
+    const trailingRe = new RegExp(
+      `\\b(?:${targetNounPat})(?:\\s+(?:de|al|con|of|in))?(?:\\s+(?:carne\\s+asada|al\\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|regular|super)){0,3}\\s*,?\\s+(${qtyNumPat})\\s*[.!?]*$`,
+      'i'
+    )
+    const mTrail = trailingRe.exec(norm)
+    if (mTrail) {
+      const rawTrail = mTrail[1].toLowerCase()
+      const parsedTrail = NUMBER_WORD_MAP[rawTrail] ?? Number.parseInt(rawTrail, 10)
+      if (Number.isFinite(parsedTrail) && parsedTrail >= 2 && parsedTrail <= 999) return parsedTrail
     }
     // Si el platillo específico fue pedido en singular ("una mulita de asada y dos tacos de asada") o no tiene número >=2 propio, JAMÁS robar el número de otro platillo!
     return 1
@@ -700,6 +713,22 @@ export function extractTurnExplicitModifiersForItem(
     const halfMeat = CANONICAL_MEAT_LABEL[normalizeKoreText(hm[1])]
     if (halfMeat && !itemPrimaryMeats.includes(halfMeat)) {
       pushMod(`Half ${halfMeat}`)
+    }
+  }
+  // v1.6.42 (#eb1bccf0 / #1b5065b5): "una torta de asada con chorizo" / "burrito asada y pollo" -> Half <SegundaCarne>
+  if (
+    /\b(?:torta|burrito|quesadilla|mulita|sope)\b/i.test(normItem) &&
+    !/\bcubana\b/i.test(normItem) &&
+    itemPrimaryMeats.length === 1
+  ) {
+    const comboMeatRe =
+      /\b(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|jamon|ham|salchicha|sausage|wiener)\s+(?:con|with|y|and)\s+(?!sin\b|no\b|solo\b)(carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|jamon|ham|salchicha|sausage|wiener)\b/gi
+    let cm: RegExpExecArray | null
+    while ((cm = comboMeatRe.exec(work)) !== null) {
+      const secondMeat = CANONICAL_MEAT_LABEL[normalizeKoreText(cm[1])]
+      if (secondMeat && !itemPrimaryMeats.includes(secondMeat)) {
+        pushMod(`Half ${secondMeat}`)
+      }
     }
   }
   // 7b) Personalizaciones de huevo en Burrito Huevos / Desayunos (aparte encima, no revuelto, término medio / well done)

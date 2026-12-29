@@ -115,11 +115,19 @@ async function main(): Promise<void> {
     ).state
   }
   brain.order = state
-  const rAsk = await brain.processCustomerTurn('Es todo, gracias.')
-  assert.match(rAsk.replyText, /condimentos/i)
+  // v1.6.43: "Es todo, gracias." cierra directo sin ofrecer condimentos; compatibilidad legacy "No, no, ya no. Gracias." preservada.
+  const rDirect = await brain.processCustomerTurn('Es todo, gracias.')
+  assert.equal(rDirect.shouldCloseSession, true, 'v1.6.43: "Es todo, gracias." debe cerrar directamente')
+  assert.doesNotMatch(rDirect.replyText, /condimentos/i)
+
+  brain.resetForNewCar(new Date('2026-12-26T17:45:00-08:00'))
+  brain.lang = 'es'
+  brain.langLocked = true
+  brain.order = state
+  brain.history.push({ id: 'k-legacy', role: 'kore', text: 'Ya lleva sus condimentos, ¿gusta algo extra?', final: true, at: new Date().toISOString(), lang: 'es' })
   const rNoNo = await brain.processCustomerTurn('No, no, ya no. Gracias.')
-  assert.equal(rNoNo.shouldCloseSession, true, '"No, no, ya no. Gracias." debe cerrar directamente')
-  console.log('PASS 4 "No, no, ya no. Gracias." cierra sin bucle tras Opción A (#a51fd138)')
+  assert.equal(rNoNo.shouldCloseSession, true, '"No, no, ya no. Gracias." debe cerrar directamente tras prompt legacy')
+  console.log('PASS 4 cierre directo en "Es todo, gracias." + compatibilidad legacy "No, no, ya no. Gracias." (#a51fd138)')
 
   // 5. MICRO_ACK_DELAY_MS = 1_600
   const indexSrc = fs.readFileSync(path.resolve(process.cwd(), 'services/kore-native/engine/index.ts'), 'utf8')

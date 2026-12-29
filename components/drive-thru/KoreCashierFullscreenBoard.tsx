@@ -1040,7 +1040,11 @@ export default function KoreCashierFullscreenBoard({
             noteText,
             typeof lineSubOrder === 'number' ? lineSubOrder : undefined
         )
-        const isExtraCondimentNote = /\bextra\b/i.test(noteText)
+        const isExtraCondimentNote =
+            /\bEXTRA\b/.test(noteText) &&
+            !/\bextra\s+(?:hielo|ice|queso|cheese|crispy|dorad[oa]|bien\s+dorad[oa]|tortillas?|carne|meat|guac|guacamole|crema|sour\s+cream|arroz|rice|frijol(?:es)?|beans?)\b/i.test(
+                noteText
+            )
         if (!noteText && !line.needsSalsaChoice) return null
 
         return (

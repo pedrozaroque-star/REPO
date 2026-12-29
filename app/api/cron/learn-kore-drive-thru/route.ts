@@ -1,7 +1,7 @@
 /**
  * @module api/cron/learn-kore-drive-thru
- * @description Cron de Aprendizaje Continuo para "Kore Drive-Thru" (`29 5,8,11 * * *` UTC = 9:29 PM, 12:29 AM y
- * 3:29 AM PST — 3×/día en horario valle fuera de `12:00–21:00 PT` y con `>= 3 min` de separación de todos los
+ * @description Cron de Aprendizaje Continuo para "Kore Drive-Thru" (`24 5,8,11 * * *` UTC = 9:24 PM, 12:24 AM y
+ * 3:24 AM PST — 3×/día en horario valle fuera de `12:00–21:00 PT` y con `>= 3 min` de separación de todos los
  * demás crons). Ejecuta secuencialmente con presupuesto interno de tiempo (`46_000 ms` dentro de `maxDuration = 60`):
  *   1) Análisis de simulaciones pendientes (`dt_kore_sim_sessions` con `analyzed_at IS NULL`) y llamadas telefónicas
  *      (`phone_calls` con `kore_analyzed_at IS NULL`).
@@ -19,7 +19,7 @@
  * - **Idempotencia**: seguro de ejecutar múltiples veces al día; nunca borra sesiones reales ni duplica hallazgos.
  *
  * @dataFlow
- * - Vercel Cron (`29 5,8,11 * * *`) o Admin -> `GET / POST /api/cron/learn-kore-drive-thru`
+ * - Vercel Cron (`24 5,8,11 * * *`) o Admin -> `GET / POST /api/cron/learn-kore-drive-thru`
  *   -> `analyzeUnprocessedKoreSessions` -> `distillShadowCorpusInsights` -> `prewarmAllKoreFastClips` -> JSON resumen.
  *
  * @notes

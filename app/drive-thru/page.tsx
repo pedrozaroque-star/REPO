@@ -54,7 +54,7 @@ import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
 import {
     Timer, Trophy, Zap, Car, AlertTriangle, TrendingUp, Clock,
     ChevronLeft, ChevronRight, Search, Download, BarChart3, Calendar,
-    ArrowUp, ArrowDown, Minus, Maximize, Minimize, ArrowLeft, Bot, Headphones
+    ArrowUp, ArrowDown, Minus, Maximize, Minimize, ArrowLeft, Bot, Headphones, GitCompare
 } from 'lucide-react'
 
 // ─────────────────────────────────────────────────────────
@@ -164,7 +164,7 @@ const DT_STORES = sortStoresAlphabetically(
     (s) => s.name
 )
 
-type TabId = 'leaderboard' | 'timeline' | 'lookup' | 'reports' | 'kore' | 'audios'
+type TabId = 'leaderboard' | 'timeline' | 'lookup' | 'reports' | 'kore' | 'audios' | 'reconciliation'
 
 /** Simulador de voz Kore (Gemini Live): solo navegador (mic/WebSocket/AudioWorklet) → ssr:false */
 function KoreLoadingFallback() {
@@ -180,6 +180,11 @@ const KoreDriveThruSimulator = dynamic(() => import('@/components/drive-thru/Kor
 })
 
 const KorePrivateAudioVault = dynamic(() => import('@/components/drive-thru/KorePrivateAudioVault'), {
+    ssr: false,
+    loading: () => <KoreLoadingFallback />,
+})
+
+const KoreReconciliationPanel = dynamic(() => import('@/components/drive-thru/KoreReconciliationPanel'), {
     ssr: false,
     loading: () => <KoreLoadingFallback />,
 })
@@ -338,6 +343,9 @@ function resolveInitialDriveThruTab(
     if ((tabParam === 'audios' || audiosParam === '1') && isAdminAudioVaultUser()) {
         return 'audios'
     }
+    if (tabParam === 'reconciliation' && isAdminAudioVaultUser()) {
+        return 'reconciliation'
+    }
     if (
         tabParam === 'kore' ||
         cashierParam === '1' ||
@@ -371,8 +379,10 @@ function DriveThruContent() {
         const audP = searchParams.get('audios')
         if (allowed && (tabP === 'audios' || audP === '1')) {
             setActiveTab('audios')
+        } else if (allowed && tabP === 'reconciliation') {
+            setActiveTab('reconciliation')
         } else if (!allowed) {
-            setActiveTab(prev => (prev === 'audios' ? 'leaderboard' : prev))
+            setActiveTab(prev => (prev === 'audios' || prev === 'reconciliation' ? 'leaderboard' : prev))
         }
     }, [searchParams])
     const hasKioskOrCashierParam = (() => {
@@ -818,7 +828,12 @@ function DriveThruContent() {
         { id: 'lookup', icon: <Search size={16} />, label: t('drive_thru.lookup') },
         { id: 'reports', icon: <BarChart3 size={16} />, label: t('drive_thru.reports') },
         { id: 'kore', icon: <Bot size={16} />, label: t('drive_thru.kore_tab') },
-        ...(isAdminAudioViewer ? [{ id: 'audios' as TabId, icon: <Headphones size={16} />, label: t('drive_thru.audios_tab') }] : []),
+        ...(isAdminAudioViewer
+            ? [
+                  { id: 'audios' as TabId, icon: <Headphones size={16} />, label: t('drive_thru.audios_tab') },
+                  { id: 'reconciliation' as TabId, icon: <GitCompare size={16} />, label: t('drive_thru.reconciliation_tab') },
+              ]
+            : []),
     ]
 
     // Click en tienda del leaderboard → Consultar Orden (Lookup)
@@ -2022,6 +2037,24 @@ function DriveThruContent() {
                             </div>
                         )}
                         <KorePrivateAudioVault />
+                    </div>
+                )}
+
+                {/* TAB 7: CONCILIACIÓN FORENSE KORE <-> TOAST + AUTO-APRENDIZAJE CON COMPUERTAS (EXCLUSIVO ADMIN) */}
+                {activeTab === 'reconciliation' && isAdminAudioViewer && (
+                    <div className="space-y-4">
+                        {!isFullscreen && (
+                            <div className="flex items-center justify-between">
+                                <button
+                                    onClick={() => setActiveTab('kore')}
+                                    className="inline-flex items-center gap-2 text-sm sm:text-base font-bold text-orange-600 dark:text-orange-400 hover:text-orange-700 dark:hover:text-orange-300 transition-colors cursor-pointer group"
+                                >
+                                    <ArrowLeft size={18} className="transition-transform group-hover:-translate-x-1" />
+                                    <span>{t('drive_thru.kore_tab')}</span>
+                                </button>
+                            </div>
+                        )}
+                        <KoreReconciliationPanel storeId={6} isAdmin={isAdminAudioViewer} />
                     </div>
                 )}
 
