@@ -270,8 +270,8 @@ async function main(): Promise<void> {
     hadConfusionOrRepeatInSession: false,
     activeSplitOrderIndex: null,
     recentKoreReplies: [
-      'Muy bien, 1 torta de milanesa. ¿Alguna bebida o postre?',
-      'Claro, 1 torta de milanesa sin tomate. ¿Algo más?',
+      'Muy bien, una torta de milanesa. ¿Alguna bebida o postre?',
+      'Claro, una torta de milanesa sin tomate. ¿Algo más?',
       'Ya lleva sus condimentos, ¿gusta algo extra?',
     ],
   })

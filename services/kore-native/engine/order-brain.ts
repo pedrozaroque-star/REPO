@@ -186,6 +186,7 @@ import {
   formatRegularOrSuperQuestion,
   getPacificBusinessDate,
   getPacificTimeContext,
+  isSpanishFeminineDish,
   matchPrewarmedClipKey,
   sanitizeKoreSpokenReply,
   SPANISH_ACKS,
@@ -1072,7 +1073,7 @@ export class KoreOrderBrain {
       '9. RECETAS 100%: Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. BURRITO DE FRIJOLES (SIN ARROZ NI QUESO — Orden #807): cuando pidan "burrito de frijoles", "burrito de puro frijol", "solamente frijoles" o "bean burrito" sin mencionar arroz ni queso, usa SIEMPRE item_name="Burrito Rice/Beans" + modifiers=["No Rice"] ($6.09), JAMÁS "Burrito Beans/Cheese/Rice" ($6.59)! NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". En Super Nachos pasa siempre "Queso on the chips" (o "Queso on the side" si dicen aparte) y recuerda que llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). En "mitad X y mitad Y" usa el SKU de la primera carne + modifier "Half <SegundaCarne>". Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa. POLÍTICAS OFICIALES DEL DUEÑO (v1.6.5): (a) Carne asada "well done" / "bien cocida" SÍ se acepta en notes ($0.00). (b) Super Burrito: crema y guacamole aparte = gratis ($0.00) en notes. (c) Quesadilla de queso con frijoles/arroz adentro: primero sugerir cambiar a burrito; si no quiere burrito, cobrar side SKU "Rice" ($2.49). (d) Super Nachos ya incluye queso amarillo (Nacho Cheese); si piden "add cheese" sin tipo, agregar "Side Order Nacho Cheese" ($2.39). (e) Ni el burrito ni la quesadilla regulares son "a la mexicana" (burrito regular = carne+arroz+frijol; quesadilla regular = carne+queso). (f) Torta solo con frijoles (sin carne): ofrecer "Pan Tostado con Fri/Que" ($3.39) o "Pan Tostado" ($2.59) + "Beans" ($2.49). (g) Refrescos "de lata": NO vendemos latas; ofrecer vaso (Medium/Large) o botella. (h) Si dicen "grande" al preguntar Regular o Super en quesadilla, confirmar "¿Se refiere a Super Quesadilla?" (y Regular para "chica"). (i) Si el cliente repite un platillo recién agregado, asumir que solo confirma la primera orden (NO duplicar). (j) Si dice "estaba hablando con un robot", transparencia cordial y ofrecer pasarle con un cajero en ventanilla si lo prefiere. (k) Propinas en Drive-Thru: indicar preguntar directamente en la ventanilla al pagar.',
       '10. DESAYUNOS (>2:00 PM PT), HUEVOS A LA MEXICANA Y PERSONALIZACIÓN DE BURRITOS DE DESAYUNO: Si el cliente pide huevos/desayuno cuando DESAYUNOS está CERRADO, responde breve "Desayunos solo hasta las 2 PM. ¿Qué más le ofrezco?" — NUNCA digas "regular o super" al rechazar un desayuno cerrado. INGREDIENTES EXACTOS DE DESAYUNO (CERO INVENTOS): Los Burritos de Desayuno llevan huevo, arroz y frijoles en tortilla de harina más la opción elegida (chorizo, jamón, asada, salchicha, a la mexicana o queso); el plato de Huevos a la Mexicana lleva ÚNICAMENTE huevos revueltos guisados con tomate fresco, cebolla y chile jalapeño, servidos con arroz, frijoles y tortillas calientitas de maíz o de harina (PROHIBIDO inventar que lleva queso fresco, queso cotija, guacamole, crema o lechuga!). En TODOS los burritos de desayuno (Asada, Chorizo, Jamón, Salchicha, Queso, Mexicana): (a) permitimos half-and-half / combinaciones entre CUALQUIER carne de nuestro inventario (Asada, Pastor, Pollo, Chorizo, Jamón, Salchicha, Cabeza, Lengua, Buche, Carnitas — ej. "jamón con chorizo", "jamón con salchicha", "mitad asada y mitad chorizo" usando el SKU base + modifier "Half <SegundaCarne>" $0.00; JAMÁS uses carnes que no manejamos como Tripa, Tocino/Bacon o Fajita); (b) permitimos cambiar huevos con asada por huevos con pollo (`item_name="Burrito Huevos con Asada"`, `notes="CAMBIAR ASADA POR POLLO"`, igual precio $9.19, o pasa `"Burrito Huevos con Pollo"` directo); (c) si piden el huevo NO revuelto / aparte encima de la asada en término medio o well done, pasa modifiers=["Huevo aparte encima", "Medium Well"|"Well Done"|"Over Easy"|"Sunny Side Up"|"No Yolk"] (o via update_item si lo aclaran en el siguiente turno).',
       '11. EMPATÍA, RUIDO Y CERO ALUCINACIONES DE MENÚ O EXTERNAS: PROHIBIDO ABSOLUTO decir "al carbón", "a las brasas", "charcoal" ni "charbroiled" — en Tacos Gavilan la carne es recién hecha A LA PLANCHA, NUNCA al carbón. Respeta siempre la HORA ACTUAL EN CALIFORNIA: después de las 7:00 PM PT JAMÁS digas "Buenas tardes" (di "Buenas noches" o ve directo al grano). Si el cliente suena molesto ("I already told you", "ya te dije", "are you listening"), discúlpate brevemente en 4 palabras, resume en 1 frase lo que YA anotaste en CARRITO ACTUAL y pide solo el dato puntual faltante. Si dice que no escuchó por ruido/sirena, responde breve: "Disculpe el ruido de afuera, ¿me lo repite por favor?". PROHIBIDO inventar información en tiempo real que no tienes (clima, lluvia, tráfico, noticias, deportes); si preguntan por el clima, responde breve: "No tengo información del clima, pero con gusto le tomo su orden." / "I don\'t have weather updates, but I\'d be happy to take your order.".',
-      '12. ESTILO FORMAL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" ni frases robóticas como "añadido el queso" o "agente humano" — usa español cálido de Drive-Thru ("Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?"). Cuando pregunten qué bebida desean, sé breve: "¿Qué bebida le gustaría?" (jamás "¿tomar para beber?"). En inglés: "Got it, ... Anything else?". IDIOMA FIJO: responde 100% en el idioma del turno (jamás mezcles Spanglish como "a mediana y un small"). CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
+      '12. ESTILO FORMAL, GÉNERO EN ESPAÑOL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" ni frases robóticas como "añadido el queso" o "agente humano" — usa español cálido de Drive-Thru ("Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?"). GÉNERO Y NÚMERO ESTRICTOS EN ESPAÑOL: quesadilla(s), mulita(s), torta(s), Horchata, Jamaica, Coca, Sprite, Fanta, limonada, soda, orden(es) y bebida(s) son FEMENINAS — di SIEMPRE "una quesadilla", "una mulita", "una torta", "una Horchata mediana", "una Jamaica grande", "una Coca mediana", "una Sprite grande", "¿La prefiere Regular o Super?", "¿Las prefiere Regular o Super?", "¿La prefiere mediana o grande?", "¿Las prefiere medianas o grandes?", "partida en dos" / "partidas en dos"; "agua" singular lleva "un agua de piña mediana" / "un agua embotellada" (plural "aguas ... medianas"); burrito(s), taco(s), sope(s), plato(s), champurrado y tamarindo son masculinos ("¿Lo/Los prefiere...?", "mediano/medianos"). Cuando pregunten qué bebida desean, sé breve: "¿Qué bebida le gustaría?" (jamás "¿tomar para beber?"). En inglés: "Got it, ... Anything else?". IDIOMA FIJO: responde 100% en el idioma del turno (jamás mezcles Spanglish como "a mediana y un small"). CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
       this.meatlessSkusSummary ? `PLATILLOS SIN CARNE OFICIALES (0 preguntas de carne ni Regular/Super): ${this.meatlessSkusSummary}` : '',
       compactLearned,
       `REGLAS DE MODIFICADORES:\n${this.modifierRulesText}`,
@@ -3995,8 +3996,10 @@ export class KoreOrderBrain {
         toolsExecuted.push(`guard:tier_mishear_reask(${norm})`)
         const reply =
           this.lang === 'en'
-            ? "Sorry, I didn't catch that — would you like that Regular or Super?"
-            : 'Disculpe, no le escuché bien — ¿lo prefiere Regular o Super?'
+            ? (this.pending.quantity || 1) > 1
+              ? "Sorry, I didn't catch that — would you like those Regular or Super?"
+              : "Sorry, I didn't catch that — would you like that Regular or Super?"
+            : `Disculpe, no le escuché bien — ${formatRegularOrSuperQuestion(this.pending.rawDishName, this.pending.quantity || 1, 'es')}`
         return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
       const mentionsTierChoice = /\b(?:super|supreme|suprem[ao]|regular|normal|sencill[ao]|chico|chica|small|grande|large)\b/i.test(norm)
@@ -7815,10 +7818,11 @@ export class KoreOrderBrain {
         toolsExecuted.push(`guard:contradictory_polarity(${contradictoryPolarity.en})`)
         this.sessionErrorOrCorrectionCount += 1
         this.lastFailedTurnAtMs = Date.now()
+        const polPron = /\b(?:crema|cebolla|lechuga|mayonesa|salsa)\b/i.test(contradictoryPolarity.es) ? 'la' : 'lo'
         reply =
           this.lang === 'en'
             ? `Just to confirm — do you want no ${contradictoryPolarity.en}, or ${contradictoryPolarity.en} on the side?`
-            : `Para confirmar, ¿lo prefiere sin ${contradictoryPolarity.es} o con ${contradictoryPolarity.es} aparte?`
+            : `Para confirmar, ¿${polPron} prefiere sin ${contradictoryPolarity.es} o con ${contradictoryPolarity.es} aparte?`
       } else if (
         claimsCheeseMissingInCart ||
         claimsSideCarneMissingMeatInCart ||
@@ -8176,17 +8180,15 @@ export class KoreOrderBrain {
           quantity: qd.quantity,
           askedAtMs: Date.now(),
         }
-        const isMascDrink = /\b(?:tamarindo|iced\s+tea|tea)\b/i.test(qd.rawName)
         const drinkAsk =
           this.lang === 'en'
             ? `And would you like your ${qd.rawName} Medium or Large?`
-            : isMascDrink
-              ? `¿Y su ${qd.rawName} lo prefiere mediano o grande?`
-              : `¿Y su ${qd.rawName} la prefiere mediana o grande?`
+            : `¿Y ${qd.quantity > 1 ? 'sus' : 'su'} ${qd.rawName} ${formatDrinkSizeQuestion(qd.rawName, qd.quantity, 'es').replace(/^¿/, '')}`
         rawReply = rawReply
           .replace(/(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?\s*\?|¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?\s*\?|¿\s*qu[eé]\s+m[aá]s\s+le\s+pongo\s*\?|any\s+drink(?:\s+or\s+dessert)?\s*\?|anything\s+else(?:\s+for\s+(?:you|your\s+order))?\s*\?|what\s+else\s*\?)\s*$/i, '')
           .trim()
         rawReply = rawReply ? `${rawReply} ${drinkAsk}` : drinkAsk
+        clipKey = undefined
         toolsExecuted.push(`pending:chained_queued_drink(${qd.rawName})`)
       }
     }
@@ -8226,6 +8228,7 @@ export class KoreOrderBrain {
             .replace(/(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?\s*\?|¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?\s*\?|¿\s*qu[eé]\s+m[aá]s\s+le\s+pongo\s*\?|any\s+drink(?:\s+or\s+dessert)?\s*\?|anything\s+else(?:\s+for\s+(?:you|your\s+order))?\s*\?|what\s+else\s*\?)\s*$/i, '')
             .trim()
           rawReply = rawReply ? `${rawReply} ${askNp}` : askNp
+          clipKey = undefined
           toolsExecuted.push(
             this.sessionNachosPlacement ? 'pending:nachos_placement_followup' : 'pending:nachos_placement_1st'
           )
@@ -8246,22 +8249,27 @@ export class KoreOrderBrain {
           rawReply
         )
       ) {
+        const isPluralTier = (this.pending.quantity || 1) > 1
         const pretty = this.pending.rawDishName
-          .replace(/^burrito\s+/i, 'burrito de ')
-          .replace(/^quesadilla\s+/i, 'quesadilla de ')
-          .replace(/^mulita\s+/i, 'mulita de ')
+          .replace(/^burritos?\s+/i, isPluralTier ? 'burritos de ' : 'burrito de ')
+          .replace(/^quesadillas?\s+/i, isPluralTier ? 'quesadillas de ' : 'quesadilla de ')
+          .replace(/^mulitas?\s+/i, isPluralTier ? 'mulitas de ' : 'mulita de ')
+          .replace(/^tortas?\s+/i, isPluralTier ? 'tortas de ' : 'torta de ')
+          .replace(/^(burrito|quesadilla|mulita|torta)$/i, (w) =>
+            isPluralTier ? `${w.toLowerCase()}s` : w.toLowerCase()
+          )
           .toLowerCase()
-        const isFem = /\b(?:quesadilla|mulita|torta)\b/i.test(this.pending.rawDishName)
+        const isFem = isSpanishFeminineDish(this.pending.rawDishName)
+        const tierPron = isPluralTier ? (isFem ? 'las' : 'los') : isFem ? 'la' : 'lo'
         const namedAsk =
           this.lang === 'en'
             ? `Would you like your ${this.pending.rawDishName.toLowerCase()} Regular or Super?`
-            : isFem
-              ? `¿Su ${pretty} la prefiere Regular o Super?`
-              : `¿Su ${pretty} lo prefiere Regular o Super?`
+            : `¿${isPluralTier ? 'Sus' : 'Su'} ${pretty} ${tierPron} prefiere Regular o Super?`
         rawReply = rawReply.replace(
           /(?:¿\s*(?:la|lo|las|los)\s+prefiere\s+regular\s+o\s+super\s*\?|would\s+you\s+like\s+(?:that|it|those)\s+regular\s+or\s+super\s*\?)/i,
           namedAsk
         )
+        clipKey = undefined
         toolsExecuted.push('guard:named_pending_tier_dish')
       }
     }

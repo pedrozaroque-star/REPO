@@ -136,7 +136,7 @@ async function main(): Promise<void> {
   assert.equal(normalizeAsrOrderPhrases('Y me da otra quesadilla no más de asada.'), 'Y me da otra quesadilla normal de asada.')
   assert.equal(
     sanitizeKoreSpokenReply('Claro, 1 burrita de asada con le partido a la mitad.', 'es'),
-    'Claro, 1 mulita de asada partido a la mitad.'
+    'Claro, una mulita de asada partido a la mitad.'
   )
   console.log('PASS 3 rescates fonéticos #1142/#1157/#1161/#1166 + sanitizador anti-"burrita" y anti-"le partido"')
 

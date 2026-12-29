@@ -4347,6 +4347,18 @@ function extractSpokenHalfPairFromLine(line: KoreOrderLine): [string, string] | 
   return null
 }
 
+const SPANISH_FEM_DISH_LINE_RE = /\b(?:quesadillas?|mulitas?|tortas?|cajas?|orden(?:es)?|botell(?:a|ita)s?|charolas?|porci[oó]n(?:es)?)\b/i
+const SPANISH_MASC_DRINK_LINE_RE = /\b(?:tamarindos?|refrescos?|caf[eé]s?|iced\s*teas?|tes?|jugos?|champurrados?)\b/i
+const SPANISH_FEM_DRINK_LINE_RE =
+  /horchata|jamaica|pina|piña|limonada|lemonade|coca|coke|sprite|fanta|sangr[ií]a|soda|agua|bebida|botella/i
+
+function qtyEs(qty: number, kind: 'f' | 'm' | 'agua'): string {
+  if (qty > 1) return String(qty)
+  if (kind === 'f') return 'una'
+  if (kind === 'agua') return 'un'
+  return String(qty)
+}
+
 function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string {
   const qty = Math.max(1, Math.trunc(Number(line.quantity) || 1))
   const plural = qty > 1
@@ -4404,7 +4416,8 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
           : plural
             ? `${fam}s`
             : fam
-      return `${qty} ${famEs} mitad ${m1} y mitad ${m2}`
+      const isFemFam = fam === 'quesadilla' || fam === 'mulita' || fam === 'torta'
+      return `${lang === 'es' ? qtyEs(qty, isFemFam ? 'f' : 'm') : qty} ${famEs} mitad ${m1} y mitad ${m2}`
     }
   }
 
@@ -4421,7 +4434,7 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
   if (normName === 'olla cafe de olla') {
     return lang === 'en'
       ? `${qty} 96 oz café de olla ${plural ? 'boxes' : 'to-go box'}`
-      : `${qty} ${plural ? 'cajas' : 'caja'} de café de olla de 96 onzas`
+      : `${qtyEs(qty, 'f')} ${plural ? 'cajas' : 'caja'} de café de olla de 96 onzas`
   }
   if (normName === 'coffee') {
     const isOlla = /\bcaf[eé]\s+de\s+(?:la\s+)?olla\b/i.test(noteStr)
@@ -4441,7 +4454,7 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
   if (/champurrado/i.test(rawName) && /box|96/i.test(rawName)) {
     return lang === 'en'
       ? `${qty} 96 oz champurrado ${plural ? 'boxes' : 'to-go box'}`
-      : `${qty} ${plural ? 'cajas' : 'caja'} de champurrado de 96 onzas`
+      : `${qtyEs(qty, 'f')} ${plural ? 'cajas' : 'caja'} de champurrado de 96 onzas`
   }
 
   if (line.itemGuid === 'courtesy:item:cebolla_asada' || /^cebolla\s+asada\s*\(cortes[ií]a\)$/i.test(rawName)) {
@@ -4508,7 +4521,7 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
   if (line.itemGuid === 'courtesy:item:water_bottle' || /^courtesy\s+water\s+bottle\s*\(cortes[ií]a\)$/i.test(rawName)) {
     return lang === 'en'
       ? `${qty} complimentary ${plural ? 'water bottles' : 'water bottle'}`
-      : `${qty} ${plural ? 'botellitas de agua de cortesía' : 'botellita de agua de cortesía'}`
+      : `${qtyEs(qty, 'f')} ${plural ? 'botellitas de agua de cortesía' : 'botellita de agua de cortesía'}`
   }
   if (line.itemGuid === 'courtesy:item:lechuga' || /^lechuga(?:\s+aparte)?\s*\(cortes[ií]a\)$/i.test(rawName)) {
     return lang === 'en'
@@ -4575,7 +4588,8 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
       return `${qty} super ${localizeMeatWordEn(meat)} ${plural ? `${fam}s` : fam}`
     }
     const famEs = plural ? `super ${fam}s` : `super ${fam}`
-    return `${qty} ${famEs} ${localizeMeatPhraseEs(meat)}`
+    const isFemSuper = fam === 'quesadilla' || fam === 'mulita'
+    return `${qtyEs(qty, isFemSuper ? 'f' : 'm')} ${famEs} ${localizeMeatPhraseEs(meat)}`
   }
 
   const regFamilyMatch = /^(burrito|quesadilla|mulita)\s+(.+)$/i.exec(rawName)
@@ -4610,11 +4624,12 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
         ? `${qty} cheese ${plural ? `${fam}s` : fam}`
         : `${qty} regular ${localizeMeatWordEn(meat)} ${plural ? `${fam}s` : fam}`
     }
+    const isFemReg = fam === 'quesadilla' || fam === 'mulita'
     if (isCheeseOnly) {
-      return `${qty} ${plural ? `${fam}s` : fam} de queso`
+      return `${qtyEs(qty, isFemReg ? 'f' : 'm')} ${plural ? `${fam}s` : fam} de queso`
     }
     const regAdj = fam === 'burrito' ? (plural ? 'regulares' : 'regular') : plural ? 'regulares' : 'regular'
-    return `${qty} ${plural ? `${fam}s` : fam} ${regAdj} ${localizeMeatPhraseEs(meat)}`
+    return `${qtyEs(qty, isFemReg ? 'f' : 'm')} ${plural ? `${fam}s` : fam} ${regAdj} ${localizeMeatPhraseEs(meat)}`
   }
 
   const tortaSopePlatoMatch = /^(torta|sope|plato)\s+(.+)$/i.exec(rawName)
@@ -4627,7 +4642,7 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
       return `${qty} ${localizeMeatWordEn(meat)} ${famEn}`
     }
     const meatEs = fam === 'torta' && /^vegetarian/i.test(meat) ? 'vegetariana' : localizeMeatPhraseEs(meat)
-    return `${qty} ${plural ? `${fam}s` : fam} ${meatEs}`
+    return `${qtyEs(qty, fam === 'torta' ? 'f' : 'm')} ${plural ? `${fam}s` : fam} ${meatEs}`
   }
 
   const superNachosMatch = /^super\s+nachos\s+(.+)$/i.exec(rawName)
@@ -4667,9 +4682,11 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
                 ? 'Cocas Zero'
                 : 'Coca Zero'
               : drink
-    const isFem = /horchata|jamaica|pina|piña|limonada|lemonade|coca|coke|fanta|sangria|soda/i.test(drinkEs)
+    const isFem = !SPANISH_MASC_DRINK_LINE_RE.test(drinkEs) && SPANISH_FEM_DRINK_LINE_RE.test(drinkEs)
+    const isAguaSingular = !plural && /^aguas?(?:\s|$)/i.test(drinkEs)
     const szEs = sz === 'medium' ? (isFem ? (plural ? 'medianas' : 'mediana') : plural ? 'medianos' : 'mediano') : plural ? 'grandes' : 'grande'
-    return `${qty} ${drinkEs} ${szEs}`
+    const qtyLabel = isAguaSingular ? qtyEs(qty, 'agua') : isFem ? qtyEs(qty, 'f') : qtyEs(qty, 'm')
+    return `${qtyLabel} ${drinkEs} ${szEs}`
   }
 
   const cleanedFallbackName = rawName
@@ -4688,16 +4705,24 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
   }
   if (lang === 'es') {
     const cleanNorm = normalizeKoreText(cleanedFallbackName)
-    if (cleanNorm === 'rice') return `${qty} ${plural ? 'órdenes de arroz' : 'orden de arroz'}`
-    if (cleanNorm === 'beans') return `${qty} ${plural ? 'órdenes de frijoles' : 'orden de frijoles'}`
-    if (cleanNorm === 'side order beans rice') return `${qty} ${plural ? 'órdenes de arroz y frijoles' : 'orden de arroz y frijoles'}`
-    if (cleanNorm === 'side order carne') return `${qty} ${plural ? 'órdenes de carne' : 'orden de carne'}`
-    if (cleanNorm === 'chips') return `${qty} ${plural ? 'órdenes de chips' : 'orden de chips'}`
-    if (cleanNorm === 'guacamole') return `${qty} ${plural ? 'órdenes de guacamole' : 'orden de guacamole'}`
-    if (cleanNorm === 'sour cream') return `${qty} ${plural ? 'órdenes de crema' : 'orden de crema'}`
-    if (cleanNorm === 'jack cheese') return `${qty} ${plural ? 'órdenes de queso Jack' : 'orden de queso Jack'}`
-    if (cleanNorm === 'bottled water') return `${qty} ${plural ? 'aguas embotelladas' : 'agua embotellada'}`
+    if (cleanNorm === 'rice') return `${qtyEs(qty, 'f')} ${plural ? 'órdenes de arroz' : 'orden de arroz'}`
+    if (cleanNorm === 'beans') return `${qtyEs(qty, 'f')} ${plural ? 'órdenes de frijoles' : 'orden de frijoles'}`
+    if (cleanNorm === 'side order beans rice') return `${qtyEs(qty, 'f')} ${plural ? 'órdenes de arroz y frijoles' : 'orden de arroz y frijoles'}`
+    if (cleanNorm === 'side order carne') return `${qtyEs(qty, 'f')} ${plural ? 'órdenes de carne' : 'orden de carne'}`
+    if (cleanNorm === 'chips') return `${qtyEs(qty, 'f')} ${plural ? 'órdenes de chips' : 'orden de chips'}`
+    if (cleanNorm === 'guacamole') return `${qtyEs(qty, 'f')} ${plural ? 'órdenes de guacamole' : 'orden de guacamole'}`
+    if (cleanNorm === 'sour cream') return `${qtyEs(qty, 'f')} ${plural ? 'órdenes de crema' : 'orden de crema'}`
+    if (cleanNorm === 'jack cheese') return `${qtyEs(qty, 'f')} ${plural ? 'órdenes de queso Jack' : 'orden de queso Jack'}`
+    if (cleanNorm === 'bottled water') return `${qtyEs(qty, 'agua')} ${plural ? 'aguas embotelladas' : 'agua embotellada'}`
     if (cleanNorm === 'coffee') return `${qty} ${plural ? 'cafés regulares' : 'café regular'}`
+    if (!plural && /^agua(?:\s|$)/i.test(cleanedFallbackName)) return `un ${cleanedFallbackName}`
+    if (
+      !plural &&
+      !SPANISH_MASC_DRINK_LINE_RE.test(cleanedFallbackName) &&
+      (SPANISH_FEM_DISH_LINE_RE.test(cleanedFallbackName) || SPANISH_FEM_DRINK_LINE_RE.test(cleanedFallbackName))
+    ) {
+      return `una ${cleanedFallbackName}`
+    }
   }
   return `${qty} ${cleanedFallbackName}`
 }
@@ -4816,17 +4841,51 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
       continue
     }
 
-    // Opciones de corte / dorado al final de la frase
+    // Opciones de corte / dorado al final de la frase (concordancia femenina en quesadilla/mulita/torta)
+    const isFemLine = SPANISH_FEM_DISH_LINE_RE.test(line.name)
     if (mNorm === 'partido en dos') {
-      pushUnique(prepTrailingParts, lang === 'en' ? 'cut in half' : plural ? 'partidos en dos' : 'partido en dos')
+      pushUnique(
+        prepTrailingParts,
+        lang === 'en'
+          ? 'cut in half'
+          : isFemLine
+            ? plural
+              ? 'partidas en dos'
+              : 'partida en dos'
+            : plural
+              ? 'partidos en dos'
+              : 'partido en dos'
+      )
       continue
     }
     if (mNorm === 'partido 4') {
-      pushUnique(prepTrailingParts, lang === 'en' ? 'cut in four' : plural ? 'partidos en cuatro' : 'partido en cuatro')
+      pushUnique(
+        prepTrailingParts,
+        lang === 'en'
+          ? 'cut in four'
+          : isFemLine
+            ? plural
+              ? 'partidas en cuatro'
+              : 'partida en cuatro'
+            : plural
+              ? 'partidos en cuatro'
+              : 'partido en cuatro'
+      )
       continue
     }
     if (mNorm === 'sope dorado') {
-      pushUnique(prepTrailingParts, lang === 'en' ? 'crispy' : plural ? 'bien dorados' : 'bien dorado')
+      pushUnique(
+        prepTrailingParts,
+        lang === 'en'
+          ? 'crispy'
+          : isFemLine
+            ? plural
+              ? 'bien doradas'
+              : 'bien dorada'
+            : plural
+              ? 'bien dorados'
+              : 'bien dorado'
+      )
       continue
     }
     if (mNorm === 'tortilla no grasa') {

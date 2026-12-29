@@ -59,6 +59,7 @@ import { NEXT_SUBORDER_RE } from './sub-order-state'
 import { createTimeoutSupabaseClient, KoreTabletSync } from './tablet-sync'
 import { resolveDefaultMenuCachePath } from './menu-disk-cache'
 import { CLOSING_FOLLOWUP_PROMPT_RE, detectCustomerTurnLang, isClosingTurnExpectation } from './contextual-ear'
+import { isSpanishFeminineDish, isSpanishFeminineDrink } from './spoken-formatter'
 import { KoreNativeTranscriber } from './transcriber'
 import {
   KORE_NATIVE_ENGINE_VERSION,
@@ -321,14 +322,18 @@ export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext
     let text: string
     switch (ctx.pending.kind) {
       case 'tier': {
-        const tierPron = /\b(?:quesadillas?|mulitas?|tortas?)\b/i.test(hint) ? 'la' : 'lo'
+        const isPluralTier = (ctx.pending.quantity || 1) > 1
+        const isFemTier = isSpanishFeminineDish(hint)
+        const tierPron = isPluralTier ? (isFemTier ? 'las' : 'los') : isFemTier ? 'la' : 'lo'
         text = isEn
           ? hasSpecificHint
             ? `Sorry, would you like your ${hint} Regular or Super?`
-            : 'Sorry, would you like that Regular or Super?'
+            : isPluralTier
+              ? 'Sorry, would you like those Regular or Super?'
+              : 'Sorry, would you like that Regular or Super?'
           : hasSpecificHint
-            ? `Disculpe, ¿entonces su ${hint} ${tierPron} prefiere Regular o Super?`
-            : 'Disculpe, ¿entonces lo prefiere Regular o Super?'
+            ? `Disculpe, ¿entonces ${isPluralTier ? 'sus' : 'su'} ${hint} ${tierPron} prefiere Regular o Super?`
+            : `Disculpe, ¿entonces ${tierPron} prefiere Regular o Super?`
         break
       }
       case 'meat':
@@ -348,13 +353,19 @@ export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext
       case 'drink_size': {
         const cleanHint = stripDrinkSizeWords(ctx.pending.rawDishName).toLowerCase()
         const usableHint = cleanHint && cleanHint.length <= 36 ? cleanHint : ''
+        const isPluralDrink = (ctx.pending.quantity || 1) > 1
+        const isFemDrink = usableHint ? isSpanishFeminineDrink(usableHint) : true
+        const drinkPron = isPluralDrink ? (isFemDrink ? 'las' : 'los') : isFemDrink ? 'la' : 'lo'
+        const medAdj = isPluralDrink ? (isFemDrink ? 'medianas' : 'medianos') : isFemDrink ? 'mediana' : 'mediano'
         text = isEn
           ? usableHint
             ? `Sorry, would you like your ${usableHint} medium or large?`
-            : 'Sorry, would you like that drink medium or large?'
+            : isPluralDrink
+              ? 'Sorry, would you like those drinks medium or large?'
+              : 'Sorry, would you like that drink medium or large?'
           : usableHint
-            ? `Disculpe, ¿su ${usableHint} la prefiere mediana o grande?`
-            : 'Disculpe, ¿la bebida la prefiere mediana o grande?'
+            ? `Disculpe, ¿${isPluralDrink ? 'sus' : 'su'} ${usableHint} ${drinkPron} prefiere ${medAdj} o ${isPluralDrink ? 'grandes' : 'grande'}?`
+            : `Disculpe, ¿${isPluralDrink ? 'las bebidas las' : 'la bebida la'} prefiere ${isPluralDrink ? 'medianas o grandes' : 'mediana o grande'}?`
         break
       }
       case 'drink_flavor':

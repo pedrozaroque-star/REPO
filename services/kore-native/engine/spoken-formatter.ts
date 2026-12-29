@@ -35,13 +35,21 @@ import type { KoreLang } from './types'
 export function matchPrewarmedClipKey(reply: string): string | undefined {
   const r = String(reply || '').trim()
   if (!r) return undefined
-  if (/^¿(?:lo\s+prefiere|la\s+prefiere)\s+regular\s+o\s+super\??$/i.test(r)) return 'ask_tier_es'
+  if (/^¿lo\s+prefiere\s+regular\s+o\s+super\??$/i.test(r)) return 'ask_tier_es'
+  if (/^¿la\s+prefiere\s+regular\s+o\s+super\??$/i.test(r)) return 'ask_tier_f_es'
+  if (/^¿los\s+prefiere\s+regular\s+o\s+super\??$/i.test(r)) return 'ask_tier_plural_es'
+  if (/^¿las\s+prefiere\s+regular\s+o\s+super\??$/i.test(r)) return 'ask_tier_plural_f_es'
   if (/^would\s+you\s+like\s+(?:that|it)\s+regular\s+or\s+super\??$/i.test(r)) return 'ask_tier_en'
+  if (/^would\s+you\s+like\s+those\s+regular\s+or\s+super\??$/i.test(r)) return 'ask_tier_plural_en'
   if (/^(?:claro\s*,?\s*|con\s+gusto\s*,?\s*)?¿de\s+qu[eé]\s+carne(?:\s+le\s+gustar[ií]a)?(?:\s*,?\s*por\s+favor)?\??$/i.test(r))
     return 'ask_meat_es'
   if (/^(?:sure\s*,?\s*|of\s+course\s*,?\s*)?which\s+meat(?:\s+would\s+you\s+like)?\??$/i.test(r)) return 'ask_meat_en'
-  if (/^¿(?:la|lo)\s+prefiere\s+mediana?\s+o\s+grande\??$/i.test(r)) return 'ask_size_es'
+  if (/^¿la\s+prefiere\s+mediana\s+o\s+grande\??$/i.test(r)) return 'ask_size_es'
+  if (/^¿lo\s+prefiere\s+mediano\s+o\s+grande\??$/i.test(r)) return 'ask_size_m_es'
+  if (/^¿las\s+prefiere\s+medianas\s+o\s+grandes\??$/i.test(r)) return 'ask_size_plural_f_es'
+  if (/^¿los\s+prefiere\s+medianos\s+o\s+grandes\??$/i.test(r)) return 'ask_size_plural_m_es'
   if (/^medium\s+or\s+large\??$/i.test(r)) return 'ask_size_en'
+  if (/^medium\s+or\s+large\s+for\s+those\??$/i.test(r)) return 'ask_size_plural_en'
   if (/^¿(?:con\s+)?tortillas?\s+de\s+ma[ií]z\s+o\s+de\s+harina\??$/i.test(r)) return 'ask_tortilla_es'
   if (/^(?:would\s+you\s+like\s+)?corn\s+or\s+flour\s+tortillas\??$/i.test(r)) return 'ask_tortilla_en'
   if (/^¿en\s+su\s+platillo\s+o\s+aparte\??$/i.test(r)) return 'ask_placement_es'
@@ -76,13 +84,53 @@ export const SPANISH_ACKS = ['Muy bien', 'Perfecto', 'Claro', 'Con gusto', 'Anot
 
 export const ENGLISH_ACKS = ['Got it', 'Perfect', 'Sounds good', 'Sure thing'] as const
 
+export const SPANISH_FEM_DISH_RE = /\b(?:quesadillas?|mulitas?|tortas?|cajas?|orden(?:es)?|botell(?:a|ita)s?|charolas?|porci[oó]n(?:es)?)\b/i
+export const SPANISH_MASC_DRINK_RE = /\b(?:tamarindos?|refrescos?|caf[eé]s?|iced\s*teas?|tes?|jugos?|champurrados?)\b/i
+
+export function isSpanishFeminineDish(dishName: string): boolean {
+  return SPANISH_FEM_DISH_RE.test(String(dishName || ''))
+}
+
+export function isSpanishFeminineDrink(drinkName: string): boolean {
+  return !SPANISH_MASC_DRINK_RE.test(String(drinkName || ''))
+}
+
+export function pickTierClipKey(dishName: string, qty: number, lang: KoreLang): string {
+  const plural = qty > 1
+  if (lang === 'en') return plural ? 'ask_tier_plural_en' : 'ask_tier_en'
+  const isFem = isSpanishFeminineDish(dishName)
+  if (plural) return isFem ? 'ask_tier_plural_f_es' : 'ask_tier_plural_es'
+  return isFem ? 'ask_tier_f_es' : 'ask_tier_es'
+}
+
+export function pickDrinkSizeClipKey(drinkName: string, qty: number, lang: KoreLang): string {
+  const plural = qty > 1
+  if (lang === 'en') return plural ? 'ask_size_plural_en' : 'ask_size_en'
+  const isFem = isSpanishFeminineDrink(drinkName)
+  if (plural) return isFem ? 'ask_size_plural_f_es' : 'ask_size_plural_m_es'
+  return isFem ? 'ask_size_es' : 'ask_size_m_es'
+}
+
+/**
+ * Normaliza artículos y números singulares en español antes de TTS para evitar que Gemini pronuncie
+ * `"1 quesadilla"` / `"1 mulita"` / `"1 Horchata"` / `"1 Jamaica"` / `"1 torta"` / `"1 orden"` como masculino `"un ..."`.
+ */
+export function normalizeSpanishFeminineArticles(text: string): string {
+  return text
+    .replace(
+      /\b(?:1|un|uno)\s+((?:super\s+)?(?:quesadilla|mulita|torta|horchata|jamaica|limonada|lemonade|coca|sprite|fanta|sangr[ií]a|soda|bebida|botella|orden|caja|charola|ensalada))\b/gi,
+      'una $1'
+    )
+    .replace(/\b1\s+(agua(?:\s+(?:de\s+pi[ñn]a|fresca|embotellada))?)\b/gi, 'un $1')
+}
+
 /** v1.6.24 (B19 / 36 sesiones + #397a07a4): concordancia estricta de género y número para Regular/Super. */
 export function formatRegularOrSuperQuestion(dishName: string, qty: number, lang: KoreLang): string {
   const plural = qty > 1
   if (lang === 'en') {
     return plural ? 'Would you like those Regular or Super?' : 'Would you like that Regular or Super?'
   }
-  const isFem = /\b(?:quesadillas?|mulitas?|tortas?)\b/i.test(dishName)
+  const isFem = isSpanishFeminineDish(dishName)
   if (plural) return isFem ? '¿Las prefiere Regular o Super?' : '¿Los prefiere Regular o Super?'
   return isFem ? '¿La prefiere Regular o Super?' : '¿Lo prefiere Regular o Super?'
 }
@@ -98,7 +146,7 @@ export function formatDrinkSizeQuestion(drinkName: string, qty: number, lang: Ko
     }
     return plural ? 'Medium or large for those?' : 'Medium or Large?'
   }
-  const isMasc = /\b(?:tamarindos?|refrescos?|caf[eé]s?|iced\s*teas?|tes?|jugos?)\b/i.test(drinkName)
+  const isMasc = !isSpanishFeminineDrink(drinkName)
   const core = plural
     ? isMasc
       ? '¿Los prefiere medianos o grandes?'
@@ -273,7 +321,9 @@ export function sanitizeKoreSpokenReply(
   text = sanitizeSpokenReadbackLeaks(text, lang)
 
   // En español, prohibido decir Ok/Okay/Okey/Oc/Listo/Listos/Sale/Entendido al inicio de frase (trato formal estricto)
+  // y asegurar concordancia femenina en singular ("una quesadilla", "una mulita", "una Horchata", "una torta", etc.)
   if (lang === 'es') {
+    text = normalizeSpanishFeminineArticles(text)
     const ack = SPANISH_ACKS[(opts.ackIndex ?? 0) % SPANISH_ACKS.length]
     text = text.replace(/^\s*(?:ok|okay|okey|oc|listos?|sale|entendido)[,!.\s]+/i, `${ack}, `)
     if (/^\s*(?:ok|okay|okey|oc|listos?|sale|entendido)[.!?]*$/i.test(text)) {

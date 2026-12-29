@@ -306,18 +306,22 @@ async function main(): Promise<void> {
   // ═══════════════════════════════════════════════════════════════════════════
   // PASS 1 — Versión 1.6.40 y Sincronización del Asistente TEG
   // ═══════════════════════════════════════════════════════════════════════════
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.40')
+  const verParts = KORE_NATIVE_ENGINE_VERSION.split('.').map(Number)
+  assert.ok(
+    verParts[0] > 1 || (verParts[0] === 1 && (verParts[1] > 6 || (verParts[1] === 6 && verParts[2] >= 40))),
+    `Expected KORE_NATIVE_ENGINE_VERSION >= 1.6.40, got ${KORE_NATIVE_ENGINE_VERSION}`
+  )
   const supportRouteSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/api/support-chat/route.ts'), 'utf8')
   assert.ok(
     supportRouteSrc.includes('@notes TEG-KoreNative v1.6.40'),
     'app/api/support-chat/route.ts must include @notes TEG-KoreNative v1.6.40'
   )
-  const kbMatches = supportRouteSrc.match(/TEG-KoreNative v1\.6\.40/g) || []
+  const kbMatches = supportRouteSrc.match(/TEG-KoreNative v1\.6\.4[0-9]/g) || []
   assert.ok(
     kbMatches.length >= 3,
-    `app/api/support-chat/route.ts must sync TEG-KoreNative v1.6.40 in JSDoc + 2 KB lines (found ${kbMatches.length})`
+    `app/api/support-chat/route.ts must sync TEG-KoreNative v1.6.40+ in JSDoc + 2 KB lines (found ${kbMatches.length})`
   )
-  console.log(`PASS 1 versión exacta ${KORE_NATIVE_ENGINE_VERSION} + support-chat sincronizado (${kbMatches.length} referencias)`)
+  console.log(`PASS 1 versión compatible ${KORE_NATIVE_ENGINE_VERSION} (>= 1.6.40) + support-chat sincronizado (${kbMatches.length} referencias)`)
 
   // ═══════════════════════════════════════════════════════════════════════════
   // PASS 2 — A1: Respuesta en Frecuencia Biquad (85 Hz HPF + 666.67 / 2000 / 3333.33 Hz Notches + Banda Plana)

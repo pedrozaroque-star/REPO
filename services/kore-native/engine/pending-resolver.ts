@@ -60,7 +60,14 @@ import {
   NUMBER_WORD_MAP,
   stripDrinkSizeWords,
 } from './modifier-extractor'
-import { formatDrinkSizeQuestion, formatRegularOrSuperQuestion } from './spoken-formatter'
+import {
+  formatDrinkSizeQuestion,
+  formatRegularOrSuperQuestion,
+  isSpanishFeminineDish,
+  isSpanishFeminineDrink,
+  pickDrinkSizeClipKey,
+  pickTierClipKey,
+} from './spoken-formatter'
 import type { KoreLang, PendingClarification } from './types'
 
 export interface PendingResolverCtx {
@@ -119,10 +126,13 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       ctx.pending = { ...p, askedAtMs: Date.now() }
       toolsExecuted.push('clarify:tier_bare_no')
       const dishLabel = p.rawDishName.trim()
+      const isFemDish = isSpanishFeminineDish(dishLabel)
+      const isPluralDish = (p.quantity || 1) > 1
+      const removePron = isPluralDish ? (isFemDish ? 'las' : 'los') : isFemDish ? 'la' : 'lo'
       const reply =
         ctx.lang === 'en'
-          ? `Sorry, would you like the regular ${dishLabel}, or should we leave it off your order?`
-          : `Disculpe, ¿prefiere ${dishLabel} regular o mejor lo quitamos de su orden?`
+          ? `Sorry, would you like the regular ${dishLabel}, or should we leave ${isPluralDish ? 'them' : 'it'} off your order?`
+          : `Disculpe, ¿prefiere ${dishLabel} regular o mejor ${removePron} quitamos de su orden?`
       return { reply }
     }
 
@@ -157,11 +167,12 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const cleanDrinkBase = stripDrinkSizeWords(p.rawDishName || '') || (ctx.lang === 'en' ? 'drink' : 'bebida')
         ctx.pending = { ...p, quantity: 2, askedAtMs: Date.now() }
         toolsExecuted.push('clarify:drink_med_and_small_no_small')
+        const medAdjPlural = isSpanishFeminineDrink(cleanDrinkBase) ? 'medianas' : 'medianos'
         return {
           reply:
             ctx.lang === 'en'
               ? `Our smallest size is medium — would you like two medium ${cleanDrinkBase}?`
-              : `La más chica que manejamos es mediana — ¿le gustaría dos ${cleanDrinkBase} medianas?`,
+              : `La más chica que manejamos es mediana — ¿le gustaría dos ${cleanDrinkBase} ${medAdjPlural}?`,
         }
       }
       const hasPureMeatNoSize =
@@ -301,9 +312,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           }
           return {
             reply: formatDrinkSizeQuestion(flavorHit, p.quantity || 1, ctx.lang),
-            clipKey: (p.quantity || 1) === 1 && (ctx.lang === 'en' || !/\b(?:tamarindos?|refrescos?|caf[eé]s?|iced\s*teas?|tes?|jugos?)\b/i.test(flavorHit))
-              ? (ctx.lang === 'en' ? 'ask_size_en' : 'ask_size_es')
-              : undefined,
+            clipKey: pickDrinkSizeClipKey(flavorHit, p.quantity || 1, ctx.lang),
           }
         }
       }
@@ -594,8 +603,8 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
                   askedAtMs: Date.now(),
                 }
                 return {
-                  reply: ctx.lang === 'en' ? 'Would you like those Regular or Super?' : '¿Las prefiere Regular o Super?',
-                  clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+                  reply: formatRegularOrSuperQuestion(cleanBase, sumSplitQty, ctx.lang),
+                  clipKey: pickTierClipKey(cleanBase, sumSplitQty, ctx.lang),
                 }
               }
               const orderBeforeSplit = ctx.order
@@ -672,8 +681,8 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
                 askedAtMs: Date.now(),
               }
               return {
-                reply: ctx.lang === 'en' ? 'Would you like those Regular or Super?' : '¿Las prefiere Regular o Super?',
-                clipKey: ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es',
+                reply: formatRegularOrSuperQuestion(cleanBase, p.quantity || 2, ctx.lang),
+                clipKey: pickTierClipKey(cleanBase, p.quantity || 2, ctx.lang),
               }
             }
             const addedLines = []
@@ -815,16 +824,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               }
               return {
                 reply: formatRegularOrSuperQuestion(baseWithMeat, effectiveQty, ctx.lang),
-                clipKey:
-                  ctx.lang === 'en'
-                    ? effectiveQty > 1
-                      ? 'ask_tier_plural_en'
-                      : 'ask_tier_en'
-                    : effectiveQty > 1
-                      ? /quesadilla|mulita/i.test(baseWithMeat)
-                        ? 'ask_tier_plural_f_es'
-                        : 'ask_tier_plural_es'
-                      : 'ask_tier_es',
+                clipKey: pickTierClipKey(baseWithMeat, effectiveQty, ctx.lang),
               }
             }
             const targetName = chosenTier === 'super' ? `Super ${baseWithMeat}` : baseWithMeat
@@ -963,8 +963,8 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               askedAtMs: Date.now(),
             }
             return {
-              reply: ctx.lang === 'en' ? 'Would you like those Regular or Super?' : '¿Los prefiere Regular o Super?',
-              clipKey: ctx.lang === 'en' ? 'ask_tier_plural_en' : 'ask_tier_plural_es',
+              reply: formatRegularOrSuperQuestion(d.canonical, totalMultiQty, ctx.lang),
+              clipKey: pickTierClipKey(d.canonical, totalMultiQty, ctx.lang),
             }
           }
           const chosenMultiTier = d.family ? (hasSuper ? 'super' : inheritedTier || 'regular') : null
@@ -1028,9 +1028,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
             }
             return {
               reply: formatRegularOrSuperQuestion(baseName, q, ctx.lang),
-              clipKey: q === 1 && (ctx.lang === 'en' || !/\b(?:quesadillas?|mulitas?|tortas?)\b/i.test(baseName))
-                ? (ctx.lang === 'en' ? 'ask_tier_en' : 'ask_tier_es')
-                : undefined,
+              clipKey: pickTierClipKey(baseName, q, ctx.lang),
             }
           }
         }
@@ -1564,8 +1562,10 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         return {
           reply:
             ctx.lang === 'en'
-              ? 'Sorry, did you want that Regular or Super?'
-              : 'Disculpe, ¿entonces lo prefiere Regular o Super?',
+              ? (p.quantity || 1) > 1
+                ? 'Sorry, did you want those Regular or Super?'
+                : 'Sorry, did you want that Regular or Super?'
+              : `Disculpe, ¿entonces ${formatRegularOrSuperQuestion(p.rawDishName, p.quantity || 1, 'es').replace(/^¿/, '')}`,
         }
       }
 

@@ -51,7 +51,14 @@ import {
   stripDrinkSizeWords,
   stripRedundantCheeseModifier,
 } from './modifier-extractor'
-import { formatDrinkSizeQuestion, formatRegularOrSuperQuestion } from './spoken-formatter'
+import {
+  formatDrinkSizeQuestion,
+  formatRegularOrSuperQuestion,
+  isSpanishFeminineDish,
+  isSpanishFeminineDrink,
+  pickDrinkSizeClipKey,
+  pickTierClipKey,
+} from './spoken-formatter'
 import { stripSplitTag } from './sub-order-state'
 import type { KoreLang, PendingClarification } from './types'
 
@@ -149,17 +156,21 @@ export function tryAnswerTotalOrPendingPriceFastImpl(ctx: FastPathsCtx, customer
         const drinkLabel = cleanDrinkBase.toLowerCase()
         ctx.pending = { ...p, askedAtMs: Date.now() }
         toolsExecuted.push(`fast:price_pending_drink_size(${medSku.name}|${lrgSku.name})`)
+        const isFemDrink = isSpanishFeminineDrink(cleanDrinkBase)
+        const artDrinkEs = isFemDrink ? 'la' : 'el'
+        const medDrinkEs = isFemDrink ? 'mediana' : 'mediano'
+        const askDrinkEs = formatDrinkSizeQuestion(cleanDrinkBase, qty, 'es')
         if (ctx.order.lines.length > 0) {
           const reply =
             ctx.lang === 'en'
               ? `With the medium ${drinkLabel}, your total with tax is ${formatKoreUsd(medCents)}, and with the large it's ${formatKoreUsd(lrgCents)}. Would you like medium or large?`
-              : `Con la ${drinkLabel} mediana su total con impuesto es de ${formatKoreSpokenUsdEs(medCents)}, y con la grande sería de ${formatKoreSpokenUsdEs(lrgCents)}. ¿La prefiere mediana o grande?`
+              : `Con ${artDrinkEs} ${drinkLabel} ${medDrinkEs} su total con impuesto es de ${formatKoreSpokenUsdEs(medCents)}, y con ${artDrinkEs} grande sería de ${formatKoreSpokenUsdEs(lrgCents)}. ${askDrinkEs}`
           return { reply }
         }
         const reply =
           ctx.lang === 'en'
             ? `With tax, the medium ${drinkLabel} is ${formatKoreUsd(medCents)} and the large is ${formatKoreUsd(lrgCents)}. Which size would you like?`
-            : `Con impuesto, la ${drinkLabel} mediana sale en ${formatKoreSpokenUsdEs(medCents)} y la grande en ${formatKoreSpokenUsdEs(lrgCents)}. ¿La prefiere mediana o grande?`
+            : `Con impuesto, ${artDrinkEs} ${drinkLabel} ${medDrinkEs} sale en ${formatKoreSpokenUsdEs(medCents)} y ${artDrinkEs} grande en ${formatKoreSpokenUsdEs(lrgCents)}. ${askDrinkEs}`
         return { reply }
       }
     }
@@ -175,17 +186,20 @@ export function tryAnswerTotalOrPendingPriceFastImpl(ctx: FastPathsCtx, customer
         const supCents = computeProjectedTotalWithExtraItemImpl(ctx, supSku, qty)
         ctx.pending = { ...p, askedAtMs: Date.now() }
         toolsExecuted.push(`fast:price_pending_tier(${regSku.name}|${supSku.name})`)
+        const isFemDish = isSpanishFeminineDish(regName)
+        const artDishEs = isFemDish ? 'la' : 'el'
+        const askTierEs = formatRegularOrSuperQuestion(regName, qty, 'es')
         if (ctx.order.lines.length > 0) {
           const reply =
             ctx.lang === 'en'
               ? `With the regular, your total with tax is ${formatKoreUsd(regCents)}, and with the super it's ${formatKoreUsd(supCents)}. Would you like Regular or Super?`
-              : `Con el regular su total con impuesto es de ${formatKoreSpokenUsdEs(regCents)}, y con el super sería de ${formatKoreSpokenUsdEs(supCents)}. ¿Lo prefiere Regular o Super?`
+              : `Con ${artDishEs} regular su total con impuesto es de ${formatKoreSpokenUsdEs(regCents)}, y con ${artDishEs} super sería de ${formatKoreSpokenUsdEs(supCents)}. ${askTierEs}`
           return { reply }
         }
         const reply =
           ctx.lang === 'en'
             ? `With tax, the regular is ${formatKoreUsd(regCents)} and the super is ${formatKoreUsd(supCents)}. Would you like Regular or Super?`
-            : `Con impuesto, el regular sale en ${formatKoreSpokenUsdEs(regCents)} y el super en ${formatKoreSpokenUsdEs(supCents)}. ¿Lo prefiere Regular o Super?`
+            : `Con impuesto, ${artDishEs} regular sale en ${formatKoreSpokenUsdEs(regCents)} y ${artDishEs} super en ${formatKoreSpokenUsdEs(supCents)}. ${askTierEs}`
         return { reply }
       }
     }
@@ -650,9 +664,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         }
         return {
           reply: formatDrinkSizeQuestion(drink.canonical, qty, ctx.lang),
-          clipKey: qty === 1 && (ctx.lang === 'en' || !/\b(?:tamarindos?|refrescos?|caf[eé]s?|iced\s*teas?|tes?|jugos?)\b/i.test(drink.canonical))
-            ? (ctx.lang === 'en' ? 'ask_size_en' : 'ask_size_es')
-            : undefined,
+          clipKey: pickDrinkSizeClipKey(drink.canonical, qty, ctx.lang),
         }
       }
     }
@@ -949,16 +961,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
             }
             return {
               reply: formatRegularOrSuperQuestion(baseName, qty, ctx.lang),
-              clipKey:
-                ctx.lang === 'en'
-                  ? qty > 1
-                    ? 'ask_tier_plural_en'
-                    : 'ask_tier_en'
-                  : qty > 1
-                    ? /quesadilla|mulita/i.test(baseName)
-                      ? 'ask_tier_plural_f_es'
-                      : 'ask_tier_plural_es'
-                    : 'ask_tier_es',
+              clipKey: pickTierClipKey(baseName, qty, ctx.lang),
             }
           }
           const finalTier = chosenTier || 'regular'
