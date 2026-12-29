@@ -959,7 +959,7 @@ function DriveThruContent() {
             {/* ═══════════════════════════════════════════ */}
             {!isFullscreen && !isKioskMode && (
                 <div className="relative bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-sm">
-                    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4">
+                    <div className={`${activeTab === 'audios' ? 'max-w-[1800px]' : 'max-w-7xl'} mx-auto px-4 sm:px-6 py-3.5`}>
                         <div className="flex items-center justify-between flex-wrap gap-3">
                             <div className="flex items-center gap-3">
                                 <div className="p-2.5 bg-gradient-to-br from-orange-500 to-red-500 rounded-xl shadow-lg shadow-orange-500/20">
@@ -1011,7 +1011,7 @@ function DriveThruContent() {
             {/* ═══════════════════════════════════════════ */}
             {/* TAB CONTENT */}
             {/* ═══════════════════════════════════════════ */}
-            <div className={`${isFullscreen ? 'w-full flex-1 flex flex-col min-h-0' : isKioskMode ? 'w-full px-3 py-2.5' : 'max-w-7xl mx-auto px-4 sm:px-6 py-6'}`}>
+            <div className={`${isFullscreen ? 'w-full flex-1 flex flex-col min-h-0' : isKioskMode ? 'w-full px-3 py-2.5' : activeTab === 'audios' ? 'w-full max-w-[1800px] mx-auto px-3 sm:px-5 py-4' : 'max-w-7xl mx-auto px-4 sm:px-6 py-6'}`}>
 
                 {/* ─────────────────────────────────── */}
                 {/* TAB 1: LEADERBOARD */}
@@ -2024,18 +2024,7 @@ function DriveThruContent() {
 
                 {/* TAB 6: BÓVEDA PRIVADA DE AUDIOS TORRE 1 (EXCLUSIVO ADMIN) */}
                 {activeTab === 'audios' && isAdminAudioViewer && (
-                    <div className="space-y-4">
-                        {!isFullscreen && (
-                            <div className="flex items-center justify-between">
-                                <button
-                                    onClick={() => setActiveTab('kore')}
-                                    className="inline-flex items-center gap-2 text-sm sm:text-base font-bold text-orange-600 dark:text-orange-400 hover:text-orange-700 dark:hover:text-orange-300 transition-colors cursor-pointer group"
-                                >
-                                    <ArrowLeft size={18} className="transition-transform group-hover:-translate-x-1" />
-                                    <span>{t('drive_thru.kore_tab')}</span>
-                                </button>
-                            </div>
-                        )}
+                    <div>
                         <KorePrivateAudioVault />
                     </div>
                 )}

@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.45` (2026-12-29, Fixes reales WAVs `132453`, `131646` y `131428` en `#6 LA Central`): (1) `132453`: `"No salsa"` / `"Sin salsa"` / `"No chiles"` / `"No jalapeños"` jamás pierden `"no"` en `stripExtraFillers` ni preguntan `"Green or red salsa?"`; (2) `131646`: guardia `0 ms` para `"Regular"`/`"Super"` aislado sin `pending` (cero duplicado `Burrito Pollo`), guardia anti-pregunta fantasma Regular/Super sobre platillo ya confirmado, `"los tacos vienen plain"` actualiza línea existente en vez de triplicar tacos, y detector verbal de cajera ampliado; (3) `131428`: `"Adentro"`/`"Inside"` en inglés se lee `"inside"` (jamás `"and Adentro"`), `localizeDishNameEn` (`Burrito Pollo` -> `chicken burrito`) y *Dual-Ear* re-verifica `"Yes"`/`"Sí"` aislado tras `"Anything else?"`.
  * - `v1.6.44` (2026-12-29, Auditoría forense WAV real `lane1_20261229_120528_112s.wav` / `ff580c36` — Café tamaño único, reemplazo sin duplicación y cremas/azúcares acotados): (1) si piden café con tamaño (`large/medium/small/grande/mediano/chico`) sin tipo (`regular` vs `de olla`) ni contenedor bulk, aclara en `0 ms` que el café viene en un solo tamaño (sin onzas salvo que pregunten) y pregunta Regular o de la Olla (`pending.kind = 'coffee_type'`, sin agregar `Coffee` silenciosamente); (2) `FAST-PATH #2c` permite reemplazar `Coffee <-> Café de olla` vía `update_item` incluso durante `pending.kind === 'coffee_condiments'` (`"Yeah, I want a large coffee pero de olla"` -> `update_item` en lugar de duplicar 2 cafés); (3) `"Sí, me da otro café"` sin tipo pregunta Regular vs de la Olla en `0 ms`; (4) `"Okay, está bien"` en `coffee_condiments` acepta el café tal cual (`pending = null`); (5) `pairMatch` soporta `"five creams, three sugars"` / `"5 cremas, 3 azúcares"` acotado a un solo `lineId` (jamás rocía a todos los cafés del carrito salvo `"cada uno/both/each/all"`), y guardia LLM `update_item:blocked_multi_coffee_spray` bloquea ráfagas multi-línea de cremas/azúcares.
  * - `v1.6.40` (2026-12-28, Auditoría Acústica Profunda 51 WAVs / 63 Autos — Oído Limpio Wideband & Cero Word-Swap): `A5b` resolución determinista `0 ms` de `pending.kind === 'salsa_color'` para `"Aparte, los dos."` / `"las dos aparte"` / `"both on the side"` / `"los dos"` / `"ambas"` (`Salsa Verde` + `Salsa Roja` aparte sin intercambio forzado a `"verde"`, `#208`) y re-pregunta determinista en `"Aparte."` / `"on the side"` sin color (`"Claro, aparte. ¿La prefiere salsa verde, salsa roja, o las dos?"`, conservando `pending.kind = 'salsa_color'`); compuerta acústica por `dBFS`/`SNR` (`turnOpts.acoustics`) que suprime `repeat_pull_screen` en voces fuertes/cercanas (`speechPeakDbFs >= -16 dBFS` -> repetición normal cortés, `#90`) y dispara `repeat_pull_screen` desde Turno 1 en voces tenues/lejanas (`speechP90DbFs < -35 dBFS` o `snrHp85Db < 14 dB`).
  * - `v1.6.39` (2026-12-27, Auditoría Forense Corte 5:30 PM — 11 WAVs / 16 Autos Reales #6 LA Central): `P0-2` pausa respiratoria `hold:open_filler_breath` con puntuación invertida inicial `¿` (`"¿Me das"`, `"¿Me puedes dar"`, `#585`), retención silenciosa de acuses/disculpas aisladas de Turno 1 con carrito vacío (`"Sí."`, `"Sorry,"`, `"Perdón"`, `"Disculpe"`, `#585`/`#610`, jamás con `pending` activo o líneas en carrito), y desambiguación determinista `0 ms` de cantidad suelta `2..12` con carrito vacío (`"tres"` -> `"Claro, ¿tres de qué platillo le gustaría: tacos, burritos, quesadillas o mulitas?"`, jamás `"ordenar de tres"` que TTS pronuncia `"de postre"`, preservando cantidad para `"super burritos de asada"` -> `3x Super Burrito Asada` `$35.07`); `P1-1` recorte de sufijo `"Hello?"`/`"¿Hola?"` en `pending` (`"Beef. Hello?"` -> `1x Super Burrito Asada` `$11.69` `<10 ms`, `#567`), reemplazo inmediato de familia recién agregada (`2x Super Burrito Asada` -> `"Pues... ¡Mulitas!"` -> `2x Super Mulita Asada` `$11.98`, `#580`) y rescate `"free <platillo>" -> "three <platillo>"` bajo beeps HME de Carril 2 (`#575`) con FAQ `0 ms` para preguntas reales `"Do you have free tacos?"`.
@@ -189,6 +190,7 @@ import {
   getPacificTimeContext,
   isSpanishFeminineDish,
   isSpanishFeminineDrink,
+  localizeDishNameEn,
   matchPrewarmedClipKey,
   sanitizeKoreSpokenReply,
   SPANISH_ACKS,
@@ -4429,6 +4431,96 @@ export class KoreOrderBrain {
         .replace(/^(?:(?:y|and|con|with|si|yes)\s+)+/, '')
         .replace(/\s+(?:por favor|please|thanks|gracias)$/, '')
         .trim()
+      // v1.6.45 (132453): verificar negaciones ANTES de stripExtraFillers (jamás borrar "no" y convertir "No salsa." en "Green or red salsa?"!)
+      // Anclado estrictamente para no tragar frases compuestas como "No salsa and a large horchata" o "Sin salsa y sin cebolla".
+      const hasSalsaColorInBase = /\b(?:verde|green|roja|rojo|red|ambas|both|las\s+dos|los\s+dos)\b/i.test(rawExtraBase)
+      const hasOtherClauseInNeg =
+        /\b(?:and|y|pero|but|also|tambien|plus|solo|only|just|nomas|dame|quiero|need|want|give)\b/i.test(
+          rawExtraBase
+        )
+      const NEG_SCOPE_TAIL_SRC =
+        '(?:\\s+(?:at\\s+all|either|on\\s+(?:it|them|that|those|the\\s+(?:tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?|plate|plato|order|orden))|en\\s+(?:el|la|los|las)\\s+(?:tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?|plato|orden)|for\\s+(?:me|us|it|them)))*[.!?]*$'
+      const isNegatedSalsaOnly =
+        !hasSalsaColorInBase &&
+        !hasOtherClauseInNeg &&
+        new RegExp(
+          `^(?:(?:ok|okay|uh|um|no|nah|not)[,\\s]+)*(?:no|sin|without|nada\\s+de|neither|ningun[ao]?)\\s+(?:salsas?|sauces?|hot\\s+sauce)${NEG_SCOPE_TAIL_SRC}`,
+          'i'
+        ).test(rawExtraBase)
+      if (isNegatedSalsaOnly) {
+        const targetSavory =
+          [...this.order.lines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name)) ||
+          this.order.lines[this.order.lines.length - 1]
+        if (targetSavory) {
+          const noSalsaOut = applyKoreTool(
+            this.order,
+            this.menu,
+            'update_item',
+            { line_id: targetSavory.lineId, add_modifiers: ['Sin Salsa'] },
+            this.buildToolOpts(customerText)
+          )
+          if (noSalsaOut.result.ok) this.order = noSalsaOut.state
+        }
+        toolsExecuted.push('extra:no_salsa_0ms')
+        const reply =
+          this.lang === 'en'
+            ? `${this.nextAck('en')}, no salsa. ${this.nextTailPrompt()}`
+            : `${this.nextAck('es')}, sin salsa. ${this.nextTailPrompt()}`
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      const isNegatedChilesOnly =
+        !hasOtherClauseInNeg &&
+        new RegExp(
+          `^(?:(?:ok|okay|uh|um|no|nah|not)[,\\s]+)*(?:no|sin|without|nada\\s+de|neither|ningun[ao]?)\\s+(?:chiles?|jalapenos?)${NEG_SCOPE_TAIL_SRC}`,
+          'i'
+        ).test(rawExtraBase)
+      if (isNegatedChilesOnly) {
+        toolsExecuted.push('extra:no_chiles_0ms')
+        const reply =
+          this.lang === 'en'
+            ? `${this.nextAck('en')}, no jalapeños. ${this.nextTailPrompt()}`
+            : `${this.nextAck('es')}, sin jalapeños. ${this.nextTailPrompt()}`
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      // v1.6.45 (131646): "Regular" / "Super" aislado sin `pending` NO debe ir al LLM ni duplicar un burrito/quesadilla/mulita ya en carrito!
+      const bareTierOnly = /^(?:(?:si|yes|yeah|ok|okay|no|thanks|gracias)\s*,?\s*)*(regular|super)(?:\s*,?\s*(?:please|por\s+favor))?[.!?]*$/i.exec(norm)
+      if (bareTierOnly) {
+        const lastTierLine = [...this.order.lines].reverse().find((l) => /\b(?:burrito|quesadilla|mulita)\b/i.test(l.name))
+        if (lastTierLine) {
+          const wantedSuper = bareTierOnly[1].toLowerCase() === 'super'
+          const isAlreadySuper = /^super\s+/i.test(lastTierLine.name.trim())
+          if (wantedSuper === isAlreadySuper) {
+            toolsExecuted.push(`guard:bare_tier_no_dup(${lastTierLine.lineId})`)
+            const spokenKeep =
+              this.lang === 'en'
+                ? localizeDishNameEn(lastTierLine.name)
+                : lastTierLine.name.toLowerCase()
+            const reply =
+              this.lang === 'en'
+                ? `${this.nextAck('en')}, keeping your ${isAlreadySuper ? '' : 'regular '}${spokenKeep} as is. ${this.nextTailPrompt()}`
+                : `${this.nextAck('es')}, su ${spokenKeep}${isAlreadySuper ? '' : ' regular'} se queda así. ${this.nextTailPrompt()}`
+            return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+          }
+          const upgradedName = wantedSuper ? `Super ${lastTierLine.name}` : lastTierLine.name.replace(/^Super\s+/i, '')
+          const upOut = applyKoreTool(
+            this.order,
+            this.menu,
+            'update_item',
+            { line_id: lastTierLine.lineId, item_name: upgradedName },
+            this.buildToolOpts(customerText)
+          )
+          if (upOut.result.ok) {
+            this.order = upOut.state
+            toolsExecuted.push(`update_item:bare_tier(${lastTierLine.lineId}:${upgradedName})`)
+            const spokenUp = formatKoreSpokenOrderReadback(
+              { ...this.order, lines: [this.order.lines.find((l) => l.lineId === lastTierLine.lineId) || lastTierLine] },
+              { lang: this.lang, includeTotal: false }
+            ).itemsReadback
+            const reply = `${this.nextAck(this.lang)}, ${spokenUp}. ${this.nextTailPrompt()}`
+            return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+          }
+        }
+      }
       const bareSalsa = /^(?:salsa|sauce)$/.test(stripExtraFillers(rawExtraBase))
       if (bareSalsa) {
         toolsExecuted.push('extra:ask_salsa_color')
@@ -6872,6 +6964,26 @@ export class KoreOrderBrain {
         // Corrección inmediata o reafirmación de cantidad en turnos multi-ítem (#1401: 2->3 Champurrado; 08:16 AM: 4->4 Super Burrito Asada!)
         const isAdditiveMultiTurn =
           /^(?:y|and|plus|tambi[eé]n|also)\s+/i.test(normTurnForGuards) || ADDITIVE_QTY_CUE_RE.test(normTurnForGuards)
+        // v1.6.45 (131646): "Sí, los tacos vienen plain" / "son solos" actualiza línea existente en vez de triplicar tacos!
+        const isPlainDescriptorTurn =
+          /\b(?:vienen?|son|est[aá]n|are|make\s+(?:them|those)|keep\s+(?:them|those))\s+(?:plain|solos?|sin\s+(?:nada|condimentos|salsa))\b/i.test(
+            normTurnForGuards
+          )
+        const matchingPlainLine =
+          isPlainDescriptorTurn && !isAdditiveMultiTurn
+            ? [...this.order.lines].reverse().find((l) => normalizeKoreText(l.name) === normalizeKoreText(finalItem))
+            : undefined
+        if (matchingPlainLine) {
+          toolName = 'update_item'
+          args.line_id = matchingPlainLine.lineId
+          args.notes = appendNoteUnique(matchingPlainLine.notes, 'Solo carne (plain)')
+          delete args.item_name
+          delete args.name
+          delete args.quantity
+          delete args.modifiers
+          upgradedLineIdsInTurn.add(matchingPlainLine.lineId)
+          toolsExecuted.push(`add_item:rewrote_plain_to_update(${matchingPlainLine.lineId})`)
+        } else {
         const prevLastAddedLine = prevLastAddedLineIdBeforeTurn
           ? this.order.lines.find((l) => l.lineId === prevLastAddedLineIdBeforeTurn)
           : undefined
@@ -6970,6 +7082,7 @@ export class KoreOrderBrain {
           delete args.modifiers
           upgradedLineIdsInTurn.add(prevLastAddedLine.lineId)
           toolsExecuted.push(`add_item:upgrade_prev_qty(${prevLastAddedLine.lineId}:${prevLastAddedLine.quantity}->${qty})`)
+        }
         }
       } else if (toolName === 'update_item') {
         if (typeof args.item_name === 'string') {
@@ -8500,6 +8613,24 @@ export class KoreOrderBrain {
       }
     }
 
+    // v1.6.45 (131646): bloquear pregunta fantasma Regular/Super cuando NO hay `pending`, ya existe burrito/quesadilla/mulita en carrito
+    // y el turno NO mencionó ningún burrito/quesadilla/mulita nuevo (evita duplicar L4 Burrito Pollo -> L5 Burrito Pollo).
+    if (
+      !this.pending &&
+      /(?:regular\s+or\s+super|regular\s+o\s+super)/i.test(rawReply) &&
+      this.order.lines.some((l) => /\b(?:burrito|quesadilla|mulita)\b/i.test(l.name)) &&
+      !/\b(?:burritos?|quesadillas?|mulitas?|burros?|otro|otra|another|more|mas)\b/i.test(
+        normalizeKoreText(lastCustText)
+      )
+    ) {
+      rawReply =
+        this.lang === 'en'
+          ? "Sorry, I didn't quite catch that — was that everything?"
+          : 'Disculpe, no alcancé a escuchar bien — ¿sería todo?'
+      clipKey = undefined
+      toolsExecuted.push('guard:blocked_phantom_tier_reask')
+    }
+
     // v1.6.30 (#85cf53c6): si quedó pending='tier' sobre un platillo (ej. Mulita Pollo) y la respuesta mencionó otro plato antes
     // (ej. "1 torta de asada. ¿La prefiere Regular o Super?"), nombrar explícitamente el platillo pendiente para no confundir.
     if (this.pending?.kind === 'tier' && this.pending.rawDishName) {
@@ -8527,7 +8658,7 @@ export class KoreOrderBrain {
         const tierPron = isPluralTier ? (isFem ? 'las' : 'los') : isFem ? 'la' : 'lo'
         const namedAsk =
           this.lang === 'en'
-            ? `Would you like your ${this.pending.rawDishName.toLowerCase()} Regular or Super?`
+            ? `Would you like your ${localizeDishNameEn(this.pending.rawDishName)} Regular or Super?`
             : `¿${isPluralTier ? 'Sus' : 'Su'} ${pretty} ${tierPron} prefiere Regular o Super?`
         rawReply = rawReply.replace(
           /(?:¿\s*(?:la|lo|las|los)\s+prefiere\s+regular\s+o\s+super\s*\?|would\s+you\s+like\s+(?:that|it|those)\s+regular\s+or\s+super\s*\?)/i,

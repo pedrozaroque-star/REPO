@@ -119,6 +119,8 @@ const TRANSCRIBE_MODELS = [
 interface ShadowTranscriptResult {
   is_meaningful_conversation?: boolean
   lang?: 'es' | 'en'
+  customer_lang?: 'es' | 'en' | 'mixed'
+  customer_gender?: 'male' | 'female' | 'mixed' | 'unknown'
   session_kind?: 'customer_order' | 'driver_pickup'
   outcome?: 'confirmed' | 'cancelled' | 'abandoned'
   summary?: string
@@ -131,7 +133,7 @@ interface ShadowTranscriptResult {
   companion_chatter?: string[]
   split_orders?: boolean
   multi_car_merged?: boolean
-  transcript?: Array<{ role?: string; text?: string }>
+  transcript?: Array<{ role?: string; text?: string; start_sec?: number; end_sec?: number }>
 }
 
 function getLaDateYmd(date: Date): string {
@@ -274,8 +276,9 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
     '5. Captura en customer_slang modismos reales, Spanglish o formas coloquiales de pedir comida/modificadores (omite muletillas triviales como "es todo", "gracias", "me da").',
     '6. Captura en cashier_phrases cómo agilizó o respondió la cajera.',
     '7. Marca session_kind = "driver_pickup" solo si es repartidor DoorDash/Uber Eats/Grubhub recogiendo pedido (si además ordena comida para sí mismo, inclúyela en structured_items). Marca split_orders = true si pide 2+ órdenes separadas. Marca multi_car_merged = true si el clip grabó claramente 2 carros distintos seguidos.',
+    '8. Clasifica customer_gender según la voz REAL del conductor/cliente ("male" = hombre, "female" = mujer, "mixed" = hombre y mujer piden juntos, "unknown" = no distinguible). Clasifica customer_lang según lo que habla el cliente ("es", "en", o "mixed" si mezcla/cambia entre ambos). En cada turno de transcript incluye start_sec y end_sec aproximados en segundos desde el inicio del WAV.',
     'Devuelve EXCLUSIVAMENTE un JSON válido con esta forma exacta:',
-    '{"is_meaningful_conversation":boolean,"lang":"es"|"en","session_kind":"customer_order"|"driver_pickup","outcome":"confirmed"|"cancelled"|"abandoned","summary":"string breve en español","observed_items":["string"],"structured_items":[{"item_name":"string","quantity":1,"modifiers":["string"],"notes":""}],"unavailable_requests":["string"],"customer_slang":["string"],"cashier_phrases":["string"],"has_companion_chatter":boolean,"companion_chatter":["string"],"split_orders":boolean,"multi_car_merged":boolean,"transcript":[{"role":"customer"|"companion"|"cashier","text":"string"}]}',
+    '{"is_meaningful_conversation":boolean,"lang":"es"|"en","customer_lang":"es"|"en"|"mixed","customer_gender":"male"|"female"|"mixed"|"unknown","session_kind":"customer_order"|"driver_pickup","outcome":"confirmed"|"cancelled"|"abandoned","summary":"string breve en español","observed_items":["string"],"structured_items":[{"item_name":"string","quantity":1,"modifiers":["string"],"notes":""}],"unavailable_requests":["string"],"customer_slang":["string"],"cashier_phrases":["string"],"has_companion_chatter":boolean,"companion_chatter":["string"],"split_orders":boolean,"multi_car_merged":boolean,"transcript":[{"role":"customer"|"companion"|"cashier","text":"string","start_sec":0,"end_sec":2}]}',
   ].join('\n')
 
   // Priorizar llaves AQ. y luego clásicas (igual que generateGeminiLearningJson en lib/order-ready-tts.ts)
@@ -594,11 +597,15 @@ export async function POST(request: Request) {
         const rawRole = String(t?.role || '').toLowerCase().trim()
         const isCashier = rawRole === 'cashier'
         const isCompanion = rawRole === 'companion' || rawRole === 'passenger'
+        const sSec = Number.isFinite(Number(t?.start_sec)) ? Math.max(0, Number(t.start_sec)) : null
+        const eSec = Number.isFinite(Number(t?.end_sec)) ? Math.max(0, Number(t.end_sec)) : null
         return {
           role: isCashier ? 'cashier' : 'customer',
           speaker: isCashier ? 'cashier' : isCompanion ? 'companion' : 'driver',
           text: String(t?.text || '').trim().slice(0, 1800),
-          ts: new Date(startedAt.getTime() + idx * 2000).toISOString(),
+          ts: sSec !== null ? new Date(startedAt.getTime() + sSec * 1000).toISOString() : new Date(startedAt.getTime() + idx * 2000).toISOString(),
+          ...(sSec !== null ? { startSec: sSec } : {}),
+          ...(eSec !== null ? { endSec: eSec } : {}),
         }
       })
       .filter((t) => t.text.length >= 2)
@@ -860,9 +867,18 @@ export async function POST(request: Request) {
     })
     const effectiveItemCount = totals.itemCount > 0 ? totals.itemCount : observedItems.length
 
+    const rawGender = String(tr.parsed.customer_gender || '').toLowerCase().trim()
+    const customerGender: 'male' | 'female' | 'mixed' | 'unknown' =
+      rawGender === 'male' || rawGender === 'female' || rawGender === 'mixed' ? rawGender : 'unknown'
+    const rawCustLang = String(tr.parsed.customer_lang || '').toLowerCase().trim()
+    const customerLang: 'es' | 'en' | 'mixed' =
+      rawCustLang === 'en' || rawCustLang === 'es' || rawCustLang === 'mixed' ? rawCustLang : lang
+
     const orderJson = {
       source: 'live_hme_shadow',
       shadowMode: true,
+      customerGender,
+      customerLang,
       ...(totals.discountCents && totals.discountCents > 0
         ? { discountCents: totals.discountCents, promoApplied: 'Taco Tuesday' }
         : {}),

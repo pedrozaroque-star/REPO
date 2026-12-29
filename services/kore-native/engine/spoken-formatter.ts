@@ -124,6 +124,27 @@ export function normalizeSpanishFeminineArticles(text: string): string {
     .replace(/\b1\s+(agua(?:\s+(?:de\s+pi[ñn]a|fresca|embotellada))?)\b/gi, 'un $1')
 }
 
+/** v1.6.45 (131428): localiza SKUs `<Familia> <Carne>` a inglés natural (`Burrito Pollo` -> `chicken burrito`). */
+export function localizeDishNameEn(rawDishName: string): string {
+  const clean = String(rawDishName || '').trim()
+  const m = /^(super\s+)?(burrito|quesadilla|mulita|torta|sope|taco|plato)\s+(.+)$/i.exec(clean)
+  if (!m) return clean.toLowerCase()
+  const prefix = m[1] ? 'super ' : ''
+  const famRaw = m[2].toLowerCase()
+  const fam = famRaw === 'plato' ? 'plate' : famRaw
+  const meatLow = m[3].trim().toLowerCase()
+  const meatMap: Record<string, string> = {
+    pollo: 'chicken',
+    queso: 'cheese',
+    'frijol': 'bean',
+    'frijoles': 'bean',
+    vegetariano: 'veggie',
+    'carne asada': 'asada',
+  }
+  const meatEn = meatMap[meatLow] || meatLow
+  return `${prefix}${meatEn} ${fam}`.trim()
+}
+
 /** v1.6.24 (B19 / 36 sesiones + #397a07a4): concordancia estricta de género y número para Regular/Super. */
 export function formatRegularOrSuperQuestion(dishName: string, qty: number, lang: KoreLang): string {
   const plural = qty > 1

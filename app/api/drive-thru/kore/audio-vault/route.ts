@@ -30,11 +30,231 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { authorizePhoneModuleRequest, type PhoneAuthorizedUser } from '@/lib/phone-agent-access'
 import { supabaseAdmin } from '@/lib/supabase'
+import { getAuthToken } from '@/lib/toast-api'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
+const TOAST_API_HOST = process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com'
+const TOAST_TICKET_CACHE_TTL_MS = 10 * 60 * 1000
+const TOAST_TICKET_CACHE_MAX = 150
+const STORE_GUID_CACHE_TTL_MS = 30 * 60 * 1000
+
+const storeGuidCache = new Map<number, { guid: string; cachedAt: number }>()
+const toastTicketCache = new Map<string, { ticket: ToastTicketDetail | null; cachedAt: number }>()
+
+interface ToastTicketSelection {
+  name: string
+  quantity: number
+  priceDollars: number
+  preDiscountDollars: number
+  voided: boolean
+  modifiers: string[]
+}
+
+interface ToastTicketDetail {
+  orderGuid: string
+  orderNumber: string | null
+  openedAt: string | null
+  closedAt: string | null
+  cashierName: string | null
+  diningOptionGuid: string | null
+  voided: boolean
+  items: ToastTicketSelection[]
+  grossSalesDollars: number
+  discountsDollars: number
+  netSalesDollars: number
+  taxDollars: number
+  totalDollars: number
+  tipsDollars: number
+}
+
+function normalizeCustomerGender(raw: unknown): 'male' | 'female' | 'mixed' | 'unknown' | null {
+  const s = String(raw || '').trim().toLowerCase()
+  if (s === 'male' || s === 'hombre' || s === 'm') return 'male'
+  if (s === 'female' || s === 'mujer' || s === 'f') return 'female'
+  if (s === 'mixed' || s === 'mixto' || s === 'both') return 'mixed'
+  if (s === 'unknown') return 'unknown'
+  return null
+}
+
+function normalizeCustomerLang(raw: unknown): 'es' | 'en' | 'mixed' | null {
+  const s = String(raw || '').trim().toLowerCase()
+  if (s === 'es' || s === 'spanish' || s === 'español') return 'es'
+  if (s === 'en' || s === 'english' || s === 'inglés') return 'en'
+  if (s === 'mixed' || s === 'bilingual' || s === 'bilingue' || s === 'es/en') return 'mixed'
+  return null
+}
+
+async function resolveStoreExternalGuid(storeId: number): Promise<string | null> {
+  const cached = storeGuidCache.get(storeId)
+  if (cached && Date.now() - cached.cachedAt < STORE_GUID_CACHE_TTL_MS) return cached.guid
+  const { data } = await supabaseAdmin
+    .from('stores')
+    .select('external_id')
+    .eq('id', storeId)
+    .maybeSingle()
+  const guid = typeof data?.external_id === 'string' && data.external_id.trim() ? data.external_id.trim() : null
+  if (guid) storeGuidCache.set(storeId, { guid, cachedAt: Date.now() })
+  return guid
+}
+
+function sanitizeOrderLines(raw: unknown): Array<{
+  name: string
+  quantity: number
+  lineTotalCents: number
+  modifiers: string[]
+  notes: string | null
+}> {
+  if (!Array.isArray(raw)) return []
+  return raw.slice(0, 60).map((l: any) => ({
+    name: String(l?.name || '').slice(0, 140),
+    quantity: Math.max(1, Number(l?.quantity || 1)),
+    lineTotalCents: Number.isFinite(Number(l?.lineTotalCents))
+      ? Math.round(Number(l.lineTotalCents))
+      : Math.round(Number(l?.lineTotal || 0) * 100),
+    modifiers: Array.isArray(l?.modifiers)
+      ? l.modifiers
+          .slice(0, 20)
+          .map((m: any) => {
+            if (typeof m === 'string') return m
+            const q = Number(m?.quantity || 1)
+            const n = String(m?.name || '').trim()
+            return n ? (q > 1 ? `${q}x ${n}` : n) : ''
+          })
+          .filter(Boolean)
+      : [],
+    notes: typeof l?.notes === 'string' && l.notes.trim() ? l.notes.trim().slice(0, 200) : null,
+  }))
+}
+
+async function fetchLiveToastTicket(orderGuid: string, storeGuid: string): Promise<ToastTicketDetail | null> {
+  const cacheKey = `${storeGuid}:${orderGuid}`
+  const cached = toastTicketCache.get(cacheKey)
+  if (cached && Date.now() - cached.cachedAt < TOAST_TICKET_CACHE_TTL_MS) return cached.ticket
+
+  try {
+    const token = await getAuthToken()
+    if (!token) return null
+    const res = await fetch(`${TOAST_API_HOST}/orders/v2/orders/${encodeURIComponent(orderGuid)}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Toast-Restaurant-External-ID': storeGuid,
+      },
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (!res.ok) return null
+    const ord = (await res.json()) as any
+    const checks: any[] = Array.isArray(ord?.checks) ? ord.checks : []
+    const items: ToastTicketSelection[] = []
+    let grossSum = 0
+    let itemNetSum = 0
+    let itemRefundSum = 0
+    let checkLevelDiscounts = 0
+    let taxSum = 0
+    let tipsSum = 0
+    let paymentRefundSum = 0
+
+    for (const check of checks) {
+      if (check?.voided) continue
+      const selections: any[] = Array.isArray(check?.selections) ? check.selections : []
+      for (const sel of selections) {
+        const isVoid = Boolean(sel?.voided)
+        const qty = Number(sel?.quantity || 1)
+        const price = Number(sel?.price || 0)
+        const preDisc = Number(sel?.preDiscountPrice ?? sel?.price ?? 0)
+        const modNames: string[] = Array.isArray(sel?.modifiers)
+          ? sel.modifiers
+              .filter((m: any) => !m?.voided)
+              .map((m: any) => {
+                const mq = Number(m?.quantity || 1)
+                const mn = String(m?.displayName || '').trim()
+                return mn ? (mq > 1 ? `${mq}x ${mn}` : mn) : ''
+              })
+              .filter(Boolean)
+          : []
+        items.push({
+          name: String(sel?.displayName || 'Item').slice(0, 140),
+          quantity: qty,
+          priceDollars: Number(price.toFixed(2)),
+          preDiscountDollars: Number(preDisc.toFixed(2)),
+          voided: isVoid,
+          modifiers: modNames,
+        })
+        if (!isVoid) {
+          grossSum += preDisc
+          itemNetSum += price
+          if (sel?.refundDetails && Number(sel.refundDetails.refundAmount || 0) > 0) {
+            itemRefundSum += Number(sel.refundDetails.refundAmount)
+          }
+        }
+      }
+      if (Array.isArray(check?.appliedDiscounts)) {
+        for (const d of check.appliedDiscounts) {
+          checkLevelDiscounts += Number(d?.discountAmount ?? d?.amount ?? 0)
+        }
+      }
+      taxSum += Number(check?.taxAmount || 0)
+      if (Array.isArray(check?.payments)) {
+        for (const p of check.payments) {
+          tipsSum += Number(p?.tipAmount || 0)
+          paymentRefundSum += Number(p?.refundAmount || 0)
+        }
+      }
+    }
+
+    let netSum = itemNetSum - checkLevelDiscounts - itemRefundSum
+    if (paymentRefundSum > itemRefundSum + 0.01) {
+      netSum -= paymentRefundSum - itemRefundSum
+    }
+    const discountsDollars = Math.max(0, grossSum - itemNetSum) + checkLevelDiscounts
+    const totalDollars = Math.max(0, netSum) + taxSum
+
+    // Resolver nombre real de la cajera desde toast_employees (1 lookup indexado)
+    let cashierName: string | null = null
+    const serverGuid = typeof ord?.server?.guid === 'string' ? ord.server.guid.trim() : ''
+    if (serverGuid) {
+      const { data: emp } = await supabaseAdmin
+        .from('toast_employees')
+        .select('chosen_name, first_name, last_name')
+        .eq('toast_guid', serverGuid)
+        .maybeSingle()
+      if (emp) {
+        cashierName =
+          (typeof emp.chosen_name === 'string' && emp.chosen_name.trim()) ||
+          [emp.first_name, emp.last_name].filter(Boolean).join(' ').trim() ||
+          null
+      }
+    }
+
+    const detail: ToastTicketDetail = {
+      orderGuid,
+      orderNumber: checks[0]?.displayNumber ? String(checks[0].displayNumber) : ord?.displayNumber ? String(ord.displayNumber) : null,
+      openedAt: typeof ord?.openedDate === 'string' ? ord.openedDate : null,
+      closedAt: typeof ord?.closedDate === 'string' ? ord.closedDate : null,
+      cashierName,
+      diningOptionGuid: typeof ord?.diningOption?.guid === 'string' ? ord.diningOption.guid : null,
+      voided: Boolean(ord?.voided),
+      items,
+      grossSalesDollars: Number(grossSum.toFixed(2)),
+      discountsDollars: Number(discountsDollars.toFixed(2)),
+      netSalesDollars: Number(Math.max(0, netSum).toFixed(2)),
+      taxDollars: Number(taxSum.toFixed(2)),
+      totalDollars: Number(totalDollars.toFixed(2)),
+      tipsDollars: Number(tipsSum.toFixed(2)),
+    }
+
+    if (toastTicketCache.size >= TOAST_TICKET_CACHE_MAX) {
+      const oldestKey = toastTicketCache.keys().next().value
+      if (oldestKey) toastTicketCache.delete(oldestKey)
+    }
+    toastTicketCache.set(cacheKey, { ticket: detail, cachedAt: Date.now() })
+    return detail
+  } catch {
+    return null
+  }
+}
 const STORAGE_BUCKET = 'order-ready-tts'
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -151,12 +371,22 @@ function formatPtClock(isoUtc: string): string {
   }
 }
 
-function sanitizeTranscript(raw: unknown): Array<{ role: string; text: string; at: string | null }> {
+function sanitizeTranscript(raw: unknown): Array<{
+  role: string
+  speaker?: string
+  text: string
+  at: string | null
+  startSec: number | null
+  endSec: number | null
+}> {
   if (!Array.isArray(raw)) return []
-  return raw.slice(0, 140).map((entry: any) => ({
+  return raw.slice(0, 160).map((entry: any) => ({
     role: String(entry?.role || entry?.speaker || 'system'),
+    ...(typeof entry?.speaker === 'string' ? { speaker: entry.speaker } : {}),
     text: String(entry?.text || '').slice(0, 900),
     at: typeof entry?.at === 'string' ? entry.at : typeof entry?.ts === 'string' ? entry.ts : null,
+    startSec: Number.isFinite(Number(entry?.startSec)) ? Number(entry.startSec) : null,
+    endSec: Number.isFinite(Number(entry?.endSec)) ? Number(entry.endSec) : null,
   }))
 }
 
@@ -204,25 +434,34 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  // ─── MODO 1: REPRODUCIR 1 AUDIO BAJO DEMANDA (+ TRANSCRIPCIÓN REAL Y DE KORE) ───
+  // ─── MODO 1: REPRODUCIR 1 AUDIO BAJO DEMANDA (+ TRANSCRIPCIÓN REAL, KORE Y TICKET REAL TOAST POS) ───
   if (mode === 'play') {
     const rawPath = (sp.get('audioPath') || '').trim()
     const sessionId = (sp.get('sessionId') || '').trim()
     const pairedKoreId = (sp.get('pairedKoreId') || '').trim()
+    const toastOrderGuid = (sp.get('toastOrderGuid') || '').trim()
+    const rawStoreIdPlay = Number(sp.get('storeId') || '6')
+    const storeIdPlay = Number.isInteger(rawStoreIdPlay) && DT_STORE_CODES[rawStoreIdPlay] ? rawStoreIdPlay : 6
 
     let resolvedAudioPath = rawPath
     let recordingDetail: {
       id: string
+      startedAt: string | null
       createdAt: string
       durationSec: number | null
       outcome: string | null
-      transcript: Array<{ role: string; text: string; at: string | null }>
+      lang: string | null
+      customerGender: 'male' | 'female' | 'mixed' | 'unknown' | null
+      customerLang: 'es' | 'en' | 'mixed' | null
+      summary: string | null
+      lines: ReturnType<typeof sanitizeOrderLines>
+      transcript: ReturnType<typeof sanitizeTranscript>
     } | null = null
 
     if (sessionId && UUID_RE.test(sessionId)) {
       const { data: recRow } = await supabaseAdmin
         .from('dt_kore_sim_sessions')
-        .select('id, created_at, duration_sec, outcome, transcript, order_json')
+        .select('id, started_at, created_at, duration_sec, outcome, lang, transcript, order_json')
         .eq('id', sessionId)
         .maybeSingle()
       if (recRow) {
@@ -232,9 +471,15 @@ export async function GET(request: NextRequest) {
         }
         recordingDetail = {
           id: recRow.id,
+          startedAt: recRow.started_at || null,
           createdAt: recRow.created_at,
           durationSec: recRow.duration_sec,
           outcome: recRow.outcome,
+          lang: recRow.lang || null,
+          customerGender: normalizeCustomerGender(oj.customerGender),
+          customerLang: normalizeCustomerLang(oj.customerLang || recRow.lang),
+          summary: typeof oj.summary === 'string' ? oj.summary.slice(0, 400) : null,
+          lines: sanitizeOrderLines(oj.lines),
           transcript: sanitizeTranscript(recRow.transcript),
         }
       }
@@ -245,16 +490,21 @@ export async function GET(request: NextRequest) {
     }
 
     const fileName = resolvedAudioPath.split('/').pop() || 'drive_thru_audio.wav'
-    const [signedRes, downloadRes, koreRes] = await Promise.all([
+    const storeGuid = toastOrderGuid && UUID_RE.test(toastOrderGuid) ? await resolveStoreExternalGuid(storeIdPlay) : null
+
+    const [signedRes, downloadRes, koreRes, toastTicket] = await Promise.all([
       supabaseAdmin.storage.from(STORAGE_BUCKET).createSignedUrl(resolvedAudioPath, 3600),
       supabaseAdmin.storage.from(STORAGE_BUCKET).createSignedUrl(resolvedAudioPath, 3600, { download: fileName }),
       pairedKoreId && UUID_RE.test(pairedKoreId)
         ? supabaseAdmin
             .from('dt_kore_sim_sessions')
-            .select('id, created_at, duration_sec, outcome, item_count, total_cents, transcript')
+            .select('id, started_at, created_at, duration_sec, lang, outcome, item_count, subtotal_cents, tax_cents, total_cents, transcript, order_json')
             .eq('id', pairedKoreId)
             .maybeSingle()
         : Promise.resolve({ data: null, error: null }),
+      toastOrderGuid && UUID_RE.test(toastOrderGuid) && storeGuid
+        ? fetchLiveToastTicket(toastOrderGuid, storeGuid)
+        : Promise.resolve(null),
     ])
 
     if (signedRes.error || !signedRes.data?.signedUrl) {
@@ -265,6 +515,7 @@ export async function GET(request: NextRequest) {
     }
 
     const koreRow = koreRes.data as any
+    const koreOj = (koreRow?.order_json && typeof koreRow.order_json === 'object' ? koreRow.order_json : {}) as Record<string, any>
     return NextResponse.json(
       {
         ok: true,
@@ -275,14 +526,21 @@ export async function GET(request: NextRequest) {
         pairedKore: koreRow
           ? {
               id: koreRow.id,
+              startedAt: koreRow.started_at || null,
               createdAt: koreRow.created_at,
               durationSec: koreRow.duration_sec,
+              lang: koreRow.lang || null,
               outcome: koreRow.outcome,
               itemCount: koreRow.item_count,
+              subtotalCents: koreRow.subtotal_cents ?? null,
+              taxCents: koreRow.tax_cents ?? null,
+              discountCents: Number.isFinite(Number(koreOj.discountCents)) ? Number(koreOj.discountCents) : 0,
               totalCents: koreRow.total_cents,
+              lines: sanitizeOrderLines(koreOj.lines),
               transcript: sanitizeTranscript(koreRow.transcript),
             }
           : null,
+        toastTicket,
       },
       { headers: NO_STORE_HEADERS }
     )
@@ -301,20 +559,21 @@ export async function GET(request: NextRequest) {
   const windowStartUtc = pacificLocalToUtcIso(dateStr, 6, 0, 0)
   const windowEndUtc = pacificLocalToUtcIso(nextDateStr, 5, 59, 59)
 
-  // Consulta escalar ligera (cero transcript, cero SELECT *) + listado ligero por carril en Storage
+  // Consulta escalar ligera (cero transcript, cero SELECT *) + listado ligero por carril en Storage + dt_orders del día
   const storageSearchPrefix = laneFilter === '1' ? 'lane1_' : laneFilter === '2' ? 'lane2_' : undefined
-  const [sessionsRes, storageDayRes, storageNextEarlyRes] = await Promise.all([
+  const storeGuidForList = await resolveStoreExternalGuid(storeId)
+  const [sessionsRes, storageDayRes, storageNextEarlyRes, dtOrdersRes] = await Promise.all([
     supabaseAdmin
       .from('dt_kore_sim_sessions')
       .select(
-        'id, store_id, created_at, duration_sec, outcome, item_count, total_cents, audio_path:order_json->>audioStoragePath, order_lane:order_json->>lane, shadow_mode:order_json->>shadowMode'
+        'id, store_id, created_at, started_at, duration_sec, lang, outcome, item_count, subtotal_cents, total_cents, audio_path:order_json->>audioStoragePath, order_lane:order_json->>lane, shadow_mode:order_json->>shadowMode, customer_gender:order_json->>customerGender, customer_lang:order_json->>customerLang'
       )
       .eq('store_id', storeId)
       .gte('created_at', windowStartUtc)
       .lte('created_at', windowEndUtc)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
-      .limit(400),
+      .limit(500),
     supabaseAdmin.storage.from(STORAGE_BUCKET).list(`dt-training/${storeCode}/${dateStr}`, {
       limit: 400,
       sortBy: { column: 'created_at', order: 'desc' },
@@ -325,6 +584,15 @@ export async function GET(request: NextRequest) {
       sortBy: { column: 'created_at', order: 'desc' },
       ...(storageSearchPrefix ? { search: storageSearchPrefix } : {}),
     }),
+    storeGuidForList
+      ? supabaseAdmin
+          .from('dt_orders')
+          .select('order_guid, order_number, opened_at, closed_at, net_sales')
+          .eq('store_id', storeGuidForList)
+          .eq('business_date', dateStr)
+          .order('opened_at', { ascending: true })
+          .limit(500)
+      : Promise.resolve({ data: [], error: null }),
   ])
 
   if (sessionsRes.error) {
@@ -335,14 +603,34 @@ export async function GET(request: NextRequest) {
     id: string
     store_id: number
     created_at: string
+    started_at: string | null
     duration_sec: number | null
+    lang: string | null
     outcome: string | null
     item_count: number | null
+    subtotal_cents: number | null
     total_cents: number | null
     audio_path: string | null
     order_lane: string | null
     shadow_mode: string | null
+    customer_gender: string | null
+    customer_lang: string | null
   }>
+
+  const dtOrdersList = ((dtOrdersRes.data || []) as Array<{
+    order_guid: string
+    order_number: string | null
+    opened_at: string | null
+    closed_at: string | null
+    net_sales: number | string | null
+  }>).map((o) => ({
+    orderGuid: String(o.order_guid),
+    orderNumber: o.order_number ? String(o.order_number) : null,
+    openedAt: o.opened_at,
+    closedAt: o.closed_at,
+    openedMs: o.opened_at ? new Date(o.opened_at).getTime() : 0,
+    netSales: Number(o.net_sales || 0),
+  }))
 
   const shadowByPath = new Map<string, (typeof allRows)[number]>()
   const liveKoreSessions: Array<(typeof allRows)[number] & { tsMs: number; laneNum: 1 | 2 | null }> = []
@@ -354,7 +642,7 @@ export async function GET(request: NextRequest) {
     } else if (r.shadow_mode !== 'true') {
       liveKoreSessions.push({
         ...r,
-        tsMs: new Date(r.created_at).getTime(),
+        tsMs: new Date(r.started_at || r.created_at).getTime(),
         laneNum: parseLaneFromPathOrValue(r.order_lane, ''),
       })
     }
@@ -374,10 +662,22 @@ export async function GET(request: NextRequest) {
       shadowOutcome: string | null
       shadowItems: number | null
       shadowTotalCents: number | null
+      shadowSubtotalCents: number | null
       pairedKoreId: string | null
       pairedKoreOutcome: string | null
       pairedKoreItems: number | null
       pairedKoreTotalCents: number | null
+      pairedKoreSubtotalCents: number | null
+      customerLang: 'es' | 'en' | 'mixed' | null
+      customerGender: 'male' | 'female' | 'mixed' | 'unknown' | null
+      toastMatch: {
+        orderGuid: string
+        orderNumber: string | null
+        openedAt: string | null
+        closedAt: string | null
+        netSales: number
+        matchConfidence: 'exact' | 'probable' | 'time_only'
+      } | null
       source: 'db+storage' | 'storage_only' | 'db_only'
     }
   >()
@@ -407,10 +707,15 @@ export async function GET(request: NextRequest) {
         shadowOutcome: dbRow?.outcome || null,
         shadowItems: dbRow?.item_count ?? null,
         shadowTotalCents: dbRow?.total_cents ?? null,
+        shadowSubtotalCents: dbRow?.subtotal_cents ?? null,
         pairedKoreId: null,
         pairedKoreOutcome: null,
         pairedKoreItems: null,
         pairedKoreTotalCents: null,
+        pairedKoreSubtotalCents: null,
+        customerLang: normalizeCustomerLang(dbRow?.customer_lang || dbRow?.lang),
+        customerGender: normalizeCustomerGender(dbRow?.customer_gender),
+        toastMatch: null,
         source: dbRow ? 'db+storage' : 'storage_only',
       })
     }
@@ -423,7 +728,7 @@ export async function GET(request: NextRequest) {
     if (itemsByPath.has(ap)) continue
     const fname = ap.split('/').pop() || ap
     const meta = parseWavFilenameMeta(fname)
-    const tsUtc = meta.recordedAtUtc || dbRow.created_at
+    const tsUtc = meta.recordedAtUtc || dbRow.started_at || dbRow.created_at
     itemsByPath.set(ap, {
       audioPath: ap,
       fileName: fname,
@@ -435,15 +740,20 @@ export async function GET(request: NextRequest) {
       shadowOutcome: dbRow.outcome,
       shadowItems: dbRow.item_count,
       shadowTotalCents: dbRow.total_cents,
+      shadowSubtotalCents: dbRow.subtotal_cents,
       pairedKoreId: null,
       pairedKoreOutcome: null,
       pairedKoreItems: null,
       pairedKoreTotalCents: null,
+      pairedKoreSubtotalCents: null,
+      customerLang: normalizeCustomerLang(dbRow.customer_lang || dbRow.lang),
+      customerGender: normalizeCustomerGender(dbRow.customer_gender),
+      toastMatch: null,
       source: 'db_only',
     })
   }
 
-  // Emparejar cada grabación WAV con su sesión Kore IA en vivo más cercana (mismo carril, +/- 35s desde fin del audio)
+  // Emparejar cada grabación WAV con su sesión Kore IA y su ticket real de Toast POS (`dt_orders`)
   const items = Array.from(itemsByPath.values())
     .map((item) => {
       const recStartMs = new Date(item.recordedAtUtc).getTime()
@@ -465,6 +775,60 @@ export async function GET(request: NextRequest) {
         item.pairedKoreOutcome = best.outcome
         item.pairedKoreItems = best.item_count
         item.pairedKoreTotalCents = best.total_cents
+        item.pairedKoreSubtotalCents = best.subtotal_cents
+        if (!item.customerLang) item.customerLang = normalizeCustomerLang(best.lang)
+      }
+
+      // Mejor ticket real de Toast POS (`dt_orders`): ventana [recStart - 20s .. recEnd + 180s] + afinidad de monto
+      const refNet =
+        typeof item.shadowSubtotalCents === 'number' && item.shadowSubtotalCents > 0
+          ? item.shadowSubtotalCents / 100
+          : typeof item.pairedKoreSubtotalCents === 'number' && item.pairedKoreSubtotalCents > 0
+            ? item.pairedKoreSubtotalCents / 100
+            : typeof item.shadowTotalCents === 'number' && item.shadowTotalCents > 0
+              ? item.shadowTotalCents / 110.25
+              : typeof item.pairedKoreTotalCents === 'number' && item.pairedKoreTotalCents > 0
+                ? item.pairedKoreTotalCents / 110.25
+                : null
+
+      const candidates = dtOrdersList.filter(
+        (o) => o.openedMs >= recStartMs - 20_000 && o.openedMs <= recEndMs + 180_000
+      )
+      if (candidates.length > 0) {
+        let bestOrder: (typeof candidates)[number] | null = null
+        let bestScore = Infinity
+        let bestConf: 'exact' | 'probable' | 'time_only' = 'time_only'
+        for (const o of candidates) {
+          const timeDistSec = Math.max(0, o.openedMs - recStartMs) / 1000
+          if (refNet !== null && refNet > 0) {
+            const diffUsd = Math.abs(o.netSales - refNet)
+            const conf: 'exact' | 'probable' | 'time_only' =
+              diffUsd <= 0.15 ? 'exact' : diffUsd <= 1.25 ? 'probable' : 'time_only'
+            const score = diffUsd * 60 + timeDistSec * 0.25
+            if (score < bestScore) {
+              bestScore = score
+              bestOrder = o
+              bestConf = conf
+            }
+          } else {
+            const score = Math.abs(o.openedMs - recEndMs) / 1000
+            if (score < bestScore) {
+              bestScore = score
+              bestOrder = o
+              bestConf = 'time_only'
+            }
+          }
+        }
+        if (bestOrder && (bestConf !== 'time_only' || refNet === null || Math.abs(bestOrder.openedMs - recEndMs) <= 90_000)) {
+          item.toastMatch = {
+            orderGuid: bestOrder.orderGuid,
+            orderNumber: bestOrder.orderNumber,
+            openedAt: bestOrder.openedAt,
+            closedAt: bestOrder.closedAt,
+            netSales: bestOrder.netSales,
+            matchConfidence: bestConf,
+          }
+        }
       }
       return item
     })

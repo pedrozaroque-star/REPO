@@ -2094,11 +2094,17 @@ export class KoreNativeTranscriber extends EventEmitter {
     const finalVoiceBlocks = this.lastFinalVoiceBlocks
     this.lastFinalRawPcm = null
     this.lastFinalVoiceBlocks = 0
+    // v1.6.45 (131428): tras "Anything else?" / "¿Algo más?", un "Yes" / "Sí" aislado suele ser "That's it." / "Es todo."
+    // mutilado por la banda alta del HME; re-verificar 1x contra el audio real en RAM para evitar 11s de repetición.
+    const suspiciousBareYesOnClosing =
+      isClosingTurnExpectation(this.activeExpectation) &&
+      /^(?:yes|yeah|yep|s[ií])[.!?]*$/i.test(mergedText.trim())
     if (
       rawSnap &&
       rawSnap.length >= 3_200 &&
       !this.reverifyInFlight &&
-      isOutOfContextForActiveState(mergedText, this.activeExpectation)
+      (isOutOfContextForActiveState(mergedText, this.activeExpectation) ||
+        (suspiciousBareYesOnClosing && rawSnap.length >= 8_000))
     ) {
       const expSnap = this.activeExpectation!
       void this.reverifyContextualFinal(this.connEpoch, mergedText, mergedLang, rawSnap, expSnap, now)

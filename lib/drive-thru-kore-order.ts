@@ -5407,6 +5407,19 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           }
           continue
         }
+        // v1.6.45 (131428): "Adentro" / "Inside" es ubicación de ingredientes, jamás un ingrediente ("with onions, cilantro, and Adentro")
+        if (/^(?:adentro|por\s+dentro|dentro|inside)$/i.test(segNormForCleanup)) {
+          const insideLbl = lang === 'en' ? 'inside' : 'adentro'
+          if (withParts.length > 0) {
+            const lastIdx = withParts.length - 1
+            if (!/\b(?:adentro|inside)\b/i.test(withParts[lastIdx])) {
+              withParts[lastIdx] = `${withParts[lastIdx]} ${insideLbl}`
+            }
+          } else {
+            pushUnique(prepTrailingParts, insideLbl)
+          }
+          continue
+        }
         if (/^(?:orden|order)\s*#?\d+$/i.test(seg.trim())) {
           pushUnique(prepTrailingParts, lang === 'en' ? `for ${seg.trim()}` : `para la ${seg.trim()}`)
         } else if (/^(?:scrambled|sunny\s+side\s+up|over\s+easy|medium\s+well|well\s+done)$/i.test(normalizeKoreText(seg))) {
@@ -12075,7 +12088,10 @@ const CASHIER_VERBAL_TAKEOVER_QUESTION_PATTERNS: readonly RegExp[] = [
   /\b(?:(?:pase|pasele|avance|avancele)\s+a\s+la\s+(?:primera\s+|segunda\s+)?ventan(?:a|illa)|(?:primera|segunda)\s+ventan(?:a|illa)\s+por\s+favor|pasele\s+por\s+favor)\b/,
   /\b(?:(?:su\s+total\s+(?:es|seria)(?:\s+de)?|van\s+a\s+ser|serian|son)\s+(?:\d+|un|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieci\w+|veint\w+|treint\w+|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa)(?:\s+(?:dolares|con|y|\d+)))\b/,
   /\b(?:(?:please\s+|go\s+ahead\s+and\s+)?pull\s+(?:up|forward)\s+to\s+the\s+(?:first\s+|second\s+|1st\s+|2nd\s+)?window|go\s+ahead\s+and\s+pull\s+(?:up|forward)|next\s+window\s+please|(?:your\s+total\s+(?:is|will\s+be)|that(?:\s+will|ll)\s+be)\s+\d+)\b/,
-  /\b(?:how\s+can\s+i\s+help\s+you|what\s+can\s+i\s+get\s+(?:started\s+)?for\s+you|(?:may|can)\s+i\s+take\s+your\s+order|would\s+you\s+like\s+anything\s+else|which\s+meat\s+(?:would\s+you\s+like|do\s+you\s+want))\b/
+  /\b(?:how\s+can\s+i\s+help\s+you|what\s+can\s+i\s+get\s+(?:started\s+)?for\s+you|(?:may|can)\s+i\s+take\s+your\s+order|would\s+you\s+like\s+anything\s+else|which\s+meat\s+(?:would\s+you\s+like|do\s+you\s+want))\b/,
+  // v1.6.45 (131646): confirmaciones típicas de cajera humana por headset (cuando falta cable COM3 CTS)
+  /\b(?:disculpe|perdon)\s+(?:habia\s+dicho|dijo\s+que)\b/,
+  /\b(?:los|las|sus)\s+(?:tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?)\s+vienen\s+(?:plain|solos?|con\s+todo|sin\s+nada)\b/
 ]
 
 /** Frases breves de cajera (solo activas cuando Kore lleva >= 1.8 s callada para cero riesgo de auto-eco). */
