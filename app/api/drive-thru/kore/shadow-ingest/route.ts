@@ -72,9 +72,40 @@ export const maxDuration = 180
 const MAX_AUDIO_BYTES = 4_200_000
 /** Tope de audio subido directo a Storage (~15 min a 16 kHz mono = ~28.8 MB; Gemini inline acepta < 20 MB -> ~10 min). */
 const MAX_DIRECT_STORAGE_AUDIO_BYTES = 19_000_000
-/** Pausado por defecto para proteger saldo Gemini (~$20+/día en audio crudo). Reactivar con DT_SHADOW_INGEST_ENABLED=true. */
-function isShadowIngestEnabled(): boolean {
-  return String(process.env.DT_SHADOW_INGEST_ENABLED || '').trim().toLowerCase() === 'true'
+/** Reactivación temporal autorizada por Carlos exclusivamente para el día laboral `2026-12-29` (`06:00 AM` -> `05:59:59 AM PT`). Al cambiar al `2026-12-30 06:00 AM PT` se apaga sola automáticamente ($0 Gemini). */
+const ONE_DAY_SHADOW_ONLY_BUSINESS_DATE = '2026-12-29'
+
+function getLaBusinessDateYmd(date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date)
+    const y = parts.find((p) => p.type === 'year')?.value || '2026'
+    const m = parts.find((p) => p.type === 'month')?.value || '01'
+    const d = parts.find((p) => p.type === 'day')?.value || '01'
+    const h = Number(parts.find((p) => p.type === 'hour')?.value || '0')
+    const baseUtc = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)))
+    if (h < 6) baseUtc.setUTCDate(baseUtc.getUTCDate() - 1)
+    return baseUtc.toISOString().slice(0, 10)
+  } catch {
+    return date.toISOString().slice(0, 10)
+  }
+}
+
+/** Pausado por defecto para proteger saldo Gemini (~$20+/día en audio crudo). Reactivar con DT_SHADOW_INGEST_ENABLED=true o DT_SHADOW_INGEST_ONLY_BUSINESS_DATE=YYYY-MM-DD. */
+function isShadowIngestEnabled(now = new Date()): boolean {
+  if (String(process.env.DT_SHADOW_INGEST_ENABLED || '').trim().toLowerCase() === 'true') return true
+  const envOnlyDate = String(process.env.DT_SHADOW_INGEST_ONLY_BUSINESS_DATE || '').trim()
+  const onlyBizDate = /^\d{4}-\d{2}-\d{2}$/.test(envOnlyDate) ? envOnlyDate : ONE_DAY_SHADOW_ONLY_BUSINESS_DATE
+  if (/^\d{4}-\d{2}-\d{2}$/.test(onlyBizDate)) {
+    return getLaBusinessDateYmd(now) === onlyBizDate
+  }
+  return false
 }
 /** Opción A ($0 Gemini): con Gemini pausado, archivar solo el `.wav` en Storage para la Bóveda de Audios (default true; 'false' apaga todo). */
 function isShadowArchiveWavOnlyEnabled(): boolean {
