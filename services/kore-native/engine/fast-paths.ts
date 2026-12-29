@@ -548,6 +548,25 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
               : `Sí, ya tenemos anotado ${spoken}. ${ctx.nextTailPrompt()}`
           return { reply }
         }
+        const hasExplicitQtyInTurn =
+          /\b(?:\d+|un[ao]?|one|dos|two|tres|three|cuatro|four|cinco|five|seis|six|siete|seven|ocho|eight|nueve|nine|diez|ten|once|eleven|doce|twelve|a\s+single|only\s+one|just\s+one|solo\s+un[ao]?)\b/i.test(
+            norm
+          )
+        // v1.6.48 (150155 / a526c20d): JAMÁS bajar cantidad (ej. 4 -> 1 taco) cuando el cliente repitió solo el nombre
+        // del platillo sin decir un número explícito ("Asada tacos?").
+        if (qty < candidatePrevLine.quantity && !hasExplicitQtyInTurn) {
+          ctx.lastAddedAtMs = Date.now()
+          toolsExecuted.push(`guard:blocked_implicit_qty_downgrade(${candidatePrevLine.lineId}:${candidatePrevLine.quantity}->${qty})`)
+          const spokenKeep = formatKoreSpokenOrderReadback(
+            { ...ctx.order, lines: [candidatePrevLine] },
+            { lang: ctx.lang, includeTotal: false }
+          ).itemsReadback
+          const reply =
+            ctx.lang === 'en'
+              ? `Yes, I still have ${spokenKeep} on your order. ${ctx.nextTailPrompt()}`
+              : `Sí, todavía tenemos ${spokenKeep} en su orden. ${ctx.nextTailPrompt()}`
+          return { reply }
+        }
         const updOut = applyKoreTool(
           ctx.order,
           ctx.menu,

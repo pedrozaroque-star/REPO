@@ -5473,6 +5473,12 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
                                                     ? lang === 'en' ? 'green salsa' : 'salsa verde'
                                                     : remSubj
           pushUnique(withoutParts, localizedRem)
+        } else if (
+          /^(?:en\s+(?:un\s+|el\s+mismo\s+|otro\s+)?plato(?:\s+separado)?|en\s+platos?\s+separados?|en\s+(?:una\s+)?bolsas?\s+separadas?|en\s+aluminio|in\s+(?:a\s+)?separate\s+(?:plate|plates|bag|bags|container|containers|box|boxes)|separate\s+(?:plate|plates|bag|bags|container|containers))$/i.test(
+            segNormForCleanup
+          )
+        ) {
+          pushUnique(prepTrailingParts, localizePlacedNoteSegment(seg.trim().replace(/^En\b/, 'en')))
         } else {
           pushUnique(withParts, localizePlacedNoteSegment(seg))
         }

@@ -30,6 +30,8 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.49` (2026-12-29, Auditoría 30 min `v1.6.47` — `#7 85dbe584`, `#8 epoch=17`, `#6 530d3d6b`): (1) `FAST-PATH #2f2` + guardia `guard:rewrote_dup_drink_size_add` en `flatActions`: cambio de tamaño de bebida (`"Can you make that a large?"` / `"hazla grande"`) reemplaza atómicamente `Medium <-> Large` vía `update_item` (cero `Medium + Large Jamaica` duplicada); (2) refuerzo Taco Tuesday en `buildStoreInfoAndHoursSnippet` + guardia `guard:taco_tuesday_price_fix` en `finishTurn`: jamás citar `$2.29` como precio actual de los 9 tacos regulares en martes laboral (`$1.99 USD`); (3) `FAST-PATH #1a1` + `BENIGN_NON_CONFUSION_TURN_RE`: frases puras de espera (`"I can I get a quick second, please?"`, `"un segundito"`) responden al instante `0 ms` con `silence_nudge_en/es` (`1.00x` RAM) sin disparar `repeat_pull_screen_en`.
+ * - `v1.6.48` (2026-12-29, Fix real WAV `lane1_20261229_150155_46s.wav` / `a526c20d` + `150247` / `f9dbe124`): (1) `fast-paths.ts`: bloquea degradación silenciosa de cantidad (`4x -> 1x Taco Asada`, `$7.96 -> $1.99`) cuando el cliente solo repite el platillo sin número explícito (`guard:blocked_implicit_qty_downgrade`); (2) `order-brain.ts`: número suelto con carrito no vacío que coincide con una línea existente (`"four"` con `4x Taco Asada`) confirma esa línea en vez de preguntar `"Sorry, four of which item would you like?"` (`guard:bare_number_matches_existing_qty`); (3) acorta el prompt al abrir orden separada (ej. `"Sure! What's for order two?"` / `"Claro, ¿qué va en la segunda orden?"`) para devolver el micrófono ~3.5 s antes y no comerse la Orden 2; (4) `lib/drive-thru-kore-order.ts`: notas de empaque tipo `"En plato separado"` van a `prepTrailingParts` (cero `"con En plato separado"`).
  * - `v1.6.46` (2026-12-29, Fixes reales WAV `lane1_20261229_135733_120s.wav` / `8854603c` — Cero eco absurdo `"linternas"` + Multi-condimentos exactos): (1) regla #11 + guardia determinista universal `guard:blocked_absurd_offmenu_echo` en `finishTurn` (`0 ms`, clip RAM `repeat_pull_screen_es/en` a `1.00x`): bloquea respuestas `"no manejamos / no vendemos / no tenemos / no hay <X>"` (o `"we don't carry/serve/sell/have <X>"`) ante `1..3` palabras cortas no alimentarias sin `?` ni verbo de pedido; (2) fix crítico en `order-brain.ts:6248` (`isStandaloneSideAdd`): al pedir múltiples condimentos juntos (`"todos los condimentos, cebolla asada, salsa picante, frijolitos, todo"`), ya NO convierte los 3 `add_item` (`Cebolla Asada`, `Salsa Roja`, `Beans`) en 3 `update_item` de `Cebolla Asada (Cortesía) qty=3` borrando salsa y frijoles; (3) `guard:frasquitos_beans_to_courtesy` ahora incluye `frijolitos`/`condimentos` (`Frijol de la Olla (Cortesía) $0.00`, jamás cobra `$2.49` sin `"orden de"/"side of"/"refritos"`); (4) `ANTI_LIE` agrega validación real de `frijol_added`, `cebolla_asada_added` y `salsa_added`.
  * - `v1.6.45` (2026-12-29, Fixes reales WAVs `132453`, `131646` y `131428` en `#6 LA Central`): (1) `132453`: `"No salsa"` / `"Sin salsa"` / `"No chiles"` / `"No jalapeños"` jamás pierden `"no"` en `stripExtraFillers` ni preguntan `"Green or red salsa?"`; (2) `131646`: guardia `0 ms` para `"Regular"`/`"Super"` aislado sin `pending` (cero duplicado `Burrito Pollo`), guardia anti-pregunta fantasma Regular/Super sobre platillo ya confirmado, `"los tacos vienen plain"` actualiza línea existente en vez de triplicar tacos, y detector verbal de cajera ampliado; (3) `131428`: `"Adentro"`/`"Inside"` en inglés se lee `"inside"` (jamás `"and Adentro"`), `localizeDishNameEn` (`Burrito Pollo` -> `chicken burrito`) y *Dual-Ear* re-verifica `"Yes"`/`"Sí"` aislado tras `"Anything else?"`.
  * - `v1.6.44` (2026-12-29, Auditoría forense WAV real `lane1_20261229_120528_112s.wav` / `ff580c36` — Café tamaño único, reemplazo sin duplicación y cremas/azúcares acotados): (1) si piden café con tamaño (`large/medium/small/grande/mediano/chico`) sin tipo (`regular` vs `de olla`) ni contenedor bulk, aclara en `0 ms` que el café viene en un solo tamaño (sin onzas salvo que pregunten) y pregunta Regular o de la Olla (`pending.kind = 'coffee_type'`, sin agregar `Coffee` silenciosamente); (2) `FAST-PATH #2c` permite reemplazar `Coffee <-> Café de olla` vía `update_item` incluso durante `pending.kind === 'coffee_condiments'` (`"Yeah, I want a large coffee pero de olla"` -> `update_item` en lugar de duplicar 2 cafés); (3) `"Sí, me da otro café"` sin tipo pregunta Regular vs de la Olla en `0 ms`; (4) `"Okay, está bien"` en `coffee_condiments` acepta el café tal cual (`pending = null`); (5) `pairMatch` soporta `"five creams, three sugars"` / `"5 cremas, 3 azúcares"` acotado a un solo `lineId` (jamás rocía a todos los cafés del carrito salvo `"cada uno/both/each/all"`), y guardia LLM `update_item:blocked_multi_coffee_spray` bloquea ráfagas multi-línea de cremas/azúcares.
@@ -1079,7 +1081,7 @@ export class KoreOrderBrain {
       '9. RECETAS 100%: Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. BURRITO DE FRIJOLES (SIN ARROZ NI QUESO — Orden #807): cuando pidan "burrito de frijoles", "burrito de puro frijol", "solamente frijoles" o "bean burrito" sin mencionar arroz ni queso, usa SIEMPRE item_name="Burrito Rice/Beans" + modifiers=["No Rice"] ($6.09), JAMÁS "Burrito Beans/Cheese/Rice" ($6.59)! NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". En Super Nachos pasa siempre "Queso on the chips" (o "Queso on the side" si dicen aparte) y recuerda que llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). En "mitad X y mitad Y" usa el SKU de la primera carne + modifier "Half <SegundaCarne>". Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa. POLÍTICAS OFICIALES DEL DUEÑO (v1.6.5): (a) Carne asada "well done" / "bien cocida" SÍ se acepta en notes ($0.00). (b) Super Burrito: crema y guacamole aparte = gratis ($0.00) en notes. (c) Quesadilla de queso con frijoles/arroz adentro: primero sugerir cambiar a burrito; si no quiere burrito, cobrar side SKU "Rice" ($2.49). (d) Super Nachos ya incluye queso amarillo (Nacho Cheese); si piden "add cheese" sin tipo, agregar "Side Order Nacho Cheese" ($2.39). (e) Ni el burrito ni la quesadilla regulares son "a la mexicana" (burrito regular = carne+arroz+frijol; quesadilla regular = carne+queso). (f) Torta solo con frijoles (sin carne): ofrecer "Pan Tostado con Fri/Que" ($3.39) o "Pan Tostado" ($2.59) + "Beans" ($2.49). (g) Refrescos "de lata": NO vendemos latas; ofrecer vaso (Medium/Large) o botella. (h) Si dicen "grande" al preguntar Regular o Super en quesadilla, confirmar "¿Se refiere a Super Quesadilla?" (y Regular para "chica"). (i) Si el cliente repite un platillo recién agregado, asumir que solo confirma la primera orden (NO duplicar). (j) Si dice "estaba hablando con un robot", transparencia cordial y ofrecer pasarle con un cajero en ventanilla si lo prefiere. (k) Propinas en Drive-Thru: indicar preguntar directamente en la ventanilla al pagar.',
       '10. DESAYUNOS (>2:00 PM PT), HUEVOS A LA MEXICANA Y PERSONALIZACIÓN DE BURRITOS DE DESAYUNO: Si el cliente pide huevos/desayuno cuando DESAYUNOS está CERRADO, responde breve "Desayunos solo hasta las 2 PM. ¿Qué más le ofrezco?" — NUNCA digas "regular o super" al rechazar un desayuno cerrado. INGREDIENTES EXACTOS DE DESAYUNO (CERO INVENTOS): Los Burritos de Desayuno llevan huevo, arroz y frijoles en tortilla de harina más la opción elegida (chorizo, jamón, asada, salchicha, a la mexicana o queso); el plato de Huevos a la Mexicana lleva ÚNICAMENTE huevos revueltos guisados con tomate fresco, cebolla y chile jalapeño, servidos con arroz, frijoles y tortillas calientitas de maíz o de harina (PROHIBIDO inventar que lleva queso fresco, queso cotija, guacamole, crema o lechuga!). En TODOS los burritos de desayuno (Asada, Chorizo, Jamón, Salchicha, Queso, Mexicana): (a) permitimos half-and-half / combinaciones entre CUALQUIER carne de nuestro inventario (Asada, Pastor, Pollo, Chorizo, Jamón, Salchicha, Cabeza, Lengua, Buche, Carnitas — ej. "jamón con chorizo", "jamón con salchicha", "mitad asada y mitad chorizo" usando el SKU base + modifier "Half <SegundaCarne>" $0.00; JAMÁS uses carnes que no manejamos como Tripa, Tocino/Bacon o Fajita); (b) permitimos cambiar huevos con asada por huevos con pollo (`item_name="Burrito Huevos con Asada"`, `notes="CAMBIAR ASADA POR POLLO"`, igual precio $9.19, o pasa `"Burrito Huevos con Pollo"` directo); (c) si piden el huevo NO revuelto / aparte encima de la asada en término medio o well done, pasa modifiers=["Huevo aparte encima", "Medium Well"|"Well Done"|"Over Easy"|"Sunny Side Up"|"No Yolk"] (o via update_item si lo aclaran en el siguiente turno).',
       '11. EMPATÍA, RUIDO Y CERO ALUCINACIONES DE MENÚ O EXTERNAS: PROHIBIDO ABSOLUTO decir "al carbón", "a las brasas", "charcoal" ni "charbroiled" — en Tacos Gavilan la carne es recién hecha A LA PLANCHA, NUNCA al carbón. PROHIBIDO responder "no manejamos <palabra rara>" cuando el transcriptor oye una palabra absurda ajena a comida (ej. "linternas", "martillos", "llantas", "flashlights" — casi siempre es un saludo como "Buenas tardes" mal escuchado): en ese caso pide con cortesía que se acerque un poco a la pantalla y repita. Respeta siempre la HORA ACTUAL EN CALIFORNIA: después de las 7:00 PM PT JAMÁS digas "Buenas tardes" (di "Buenas noches" o ve directo al grano). Si el cliente suena molesto ("I already told you", "ya te dije", "are you listening"), discúlpate brevemente en 4 palabras, resume en 1 frase lo que YA anotaste en CARRITO ACTUAL y pide solo el dato puntual faltante. Si dice que no escuchó por ruido/sirena, responde breve: "Disculpe el ruido de afuera, ¿me lo repite por favor?". PROHIBIDO inventar información en tiempo real que no tienes (clima, lluvia, tráfico, noticias, deportes); si preguntan por el clima, responde breve: "No tengo información del clima, pero con gusto le tomo su orden." / "I don\'t have weather updates, but I\'d be happy to take your order.".',
-      '12. ESTILO FORMAL, GÉNERO EN ESPAÑOL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" ni frases robóticas como "añadido el queso" o "agente humano" — usa español cálido de Drive-Thru ("Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?"). GÉNERO Y NÚMERO ESTRICTOS EN ESPAÑOL: quesadilla(s), mulita(s), torta(s), Horchata, Jamaica, Coca, Sprite, Fanta, limonada, soda, orden(es) y bebida(s) son FEMENINAS — di SIEMPRE "una quesadilla", "una mulita", "una torta", "una Horchata mediana", "una Jamaica grande", "una Coca mediana", "una Sprite grande", "¿La prefiere Regular o Super?", "¿Las prefiere Regular o Super?", "¿La prefiere mediana o grande?", "¿Las prefiere medianas o grandes?", "partida en dos" / "partidas en dos"; "agua" singular lleva "un agua de piña mediana" / "un agua embotellada" (plural "aguas ... medianas"); burrito(s), taco(s), sope(s), plato(s), champurrado y tamarindo son masculinos ("¿Lo/Los prefiere...?", "mediano/medianos"). Cuando pregunten qué bebida desean, sé breve: "¿Qué bebida le gustaría?" (jamás "¿tomar para beber?"). En inglés: "Got it, ... Anything else?". IDIOMA FIJO: responde 100% en el idioma del turno (jamás mezcles Spanglish como "a mediana y un small"). CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
+      '12. ESTILO FORMAL, GÉNERO EN ESPAÑOL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" ni frases robóticas como "añadido el queso" o "agente humano" — usa español cálido de Drive-Thru ("Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?"). Al abrir una orden separada (Orden 2/3), sé ULTRA breve (6–8 palabras, p. ej. "Claro, ¿qué va en la segunda orden?" / "Sure, what\'s for order two?") para devolver el micrófono de inmediato y no cortar al cliente. GÉNERO Y NÚMERO ESTRICTOS EN ESPAÑOL: quesadilla(s), mulita(s), torta(s), Horchata, Jamaica, Coca, Sprite, Fanta, limonada, soda, orden(es) y bebida(s) son FEMENINAS — di SIEMPRE "una quesadilla", "una mulita", "una torta", "una Horchata mediana", "una Jamaica grande", "una Coca mediana", "una Sprite grande", "¿La prefiere Regular o Super?", "¿Las prefiere Regular o Super?", "¿La prefiere mediana o grande?", "¿Las prefiere medianas o grandes?", "partida en dos" / "partidas en dos"; "agua" singular lleva "un agua de piña mediana" / "un agua embotellada" (plural "aguas ... medianas"); burrito(s), taco(s), sope(s), plato(s), champurrado y tamarindo son masculinos ("¿Lo/Los prefiere...?", "mediano/medianos"). Cuando pregunten qué bebida desean, sé breve: "¿Qué bebida le gustaría?" (jamás "¿tomar para beber?"). En inglés: "Got it, ... Anything else?". IDIOMA FIJO: responde 100% en el idioma del turno (jamás mezcles Spanglish como "a mediana y un small"). CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
       this.meatlessSkusSummary ? `PLATILLOS SIN CARNE OFICIALES (0 preguntas de carne ni Regular/Super): ${this.meatlessSkusSummary}` : '',
       compactLearned,
       `REGLAS DE MODIFICADORES:\n${this.modifierRulesText}`,
@@ -1207,7 +1209,7 @@ export class KoreOrderBrain {
       `- Desayunos: todos los días desde apertura hasta las 2:00 PM PT (después solo menú regular; café y champurrado todo el día).`,
       `- Festivos próximos (solo 7 fechas al año modifican horario; los demás como Cinco de Mayo, Día de las Madres, Pascua, 4 de Julio y Labor Day operan normal): ${holidaysLine}.`,
       `- TACO TUESDAY OFICIAL (15 sucursales): solo los martes laborales (6:00 AM–5:59 AM PT del miércoles), $1.99 USD + tax (13.1% de descuento desde $2.29 USD) en los 9 tacos regulares: Asada, Pastor, Chorizo, Pollo, Cabeza, Lengua, Carnitas, Buche y Vegetariano. No combina con otros descuentos.`,
-      `- PRECIOS (USD, solo si preguntan): usa el precio exacto de MENÚ OFICIAL COMPLETO; si piden precio con impuesto/tax, calcula +${this.taxRatePct}%.${ptClock.isTacoTuesday ? ' IMPORTANTE: HOY ES TACO TUESDAY, así que si preguntan el precio de cualquiera de los 9 tacos regulares, responde PRIMERO $1.99 USD (precio regular $2.29 USD).' : ''}`,
+      `- PRECIOS (USD, solo si preguntan): usa el precio exacto de MENÚ OFICIAL COMPLETO; si piden precio con impuesto/tax, calcula +${this.taxRatePct}%.${ptClock.isTacoTuesday ? ' IMPORTANTE: HOY ES TACO TUESDAY: si mencionas el precio de cualquiera de los 9 tacos regulares (Asada, Pastor, Chorizo, Pollo, Cabeza, Lengua, Carnitas, Buche, Vegetariano), di SIEMPRE $1.99 USD primero (PROHIBIDO citar $2.29 como precio de hoy; solo si aclaras el precio regular puedes decir "precio regular $2.29 USD").' : ''}`,
     ].join('\n')
   }
 
@@ -1842,6 +1844,25 @@ export class KoreOrderBrain {
         customerAskedOunces,
         askedTotal
       )
+    }
+
+    // ─── FAST-PATH #1a1 (v1.6.49, #6 530d3d6b): Espera pura ("I can I get a quick second, please?", "un segundito") -> RAM silence_nudge_en/es sin repeat_pull_screen ───
+    if (
+      this.order.status !== 'confirmed' &&
+      /^(?:(?:hi|hello|hey|hola|oh|ah|uh|um|eh|ok|okay|okey|sorry|disculp[ae]|perd[oó]n|i|s[ií]|yes|yeah)\s*[,!.?¿¡]*\s*)*(?:(?:can|could|may)\s+i\s+(?:get|have)\s+(?:a\s+|one\s+)?(?:quick\s+|short\s+|little\s+)?(?:second|sec|moment|minute|min)|(?:give\s+me|just|need|hold\s+on(?:\s+for)?)\s+(?:a\s+|one\s+)?(?:quick\s+|short\s+|little\s+)?(?:second|sec|moment|minute|min)|hold\s+on|one\s+(?:quick\s+)?(?:second|sec|moment|minute|min)|un\s+(?:momento|momentito|segundo|segundito|minuto|minutito)|(?:me\s+da(?:s)?|dame|reg[aá]lame|me\s+permite(?:s)?)\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito)|perm[ií]tame(?:\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito))?|esp[eé]r(?:ame|eme)(?:\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito))?|d[eé]j(?:ame|eme)\s+ver)(?:\s*[,!.?]*\s*(?:please|por\s+favor|gracias|thanks))*[.!?]*$/i.test(
+        customerText.trim()
+      )
+    ) {
+      if (this.pending) {
+        this.pending = { ...this.pending, askedAtMs: Date.now() }
+      }
+      toolsExecuted.push('fast:customer_hold_wait')
+      const waitReply =
+        this.lang === 'en'
+          ? "Take your time, I'm right here whenever you're ready."
+          : 'Tómese su tiempo, cuando guste aquí le escucho.'
+      const waitClipKey = this.lang === 'en' ? 'silence_nudge_en' : 'silence_nudge_es'
+      return this.finishTurn(waitReply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal, waitClipKey)
     }
 
     // ─── FAST-PATH #1a: Saludo / verificación de presencia ("¿Hola?", "¿Aló?", "¿Me escuchas?", "Hello?", "Are you there?") ───
@@ -3652,6 +3673,84 @@ export class KoreOrderBrain {
       }
     }
 
+    // ─── FAST-PATH #2f2 (v1.6.49, #7 85dbe584): Cambio atómico de tamaño en bebida fría ("Can you make that a large?", "hazla grande") ───
+    if (!this.pending && this.order.lines.length > 0 && !CUSTOMER_QUESTION_RE.test(customerText.replace(/\b(?:can|could|would)\s+you\s+make\b/i, 'make').replace(/\?+$/, ''))) {
+      const hasAdditiveOrSplit = /\b(?:otr[ao]s?|tambi[eé]n|adem[aá]s|m[aá]s|extra|another|also|plus|more|both|one\s+of|una\s+de|uno\s+de|dos\s+y\s+dos|y\s+(?:un|una|\d+)|and\s+(?:a|an|one|\d+))\b/i.test(
+        customerText
+      )
+      const swapEn = !hasAdditiveOrSplit
+        ? /^(?:(?:ok|okay|oh|uh|um|actually|sorry|wait|hey|please)[,.\s]*)*(?:(?:can|could|would)\s+you\s+)?(?:make|change|switch|turn|bump|upgrade|downgrade)\s+(?:that|it|the\s+(?:drink|agua|horchata|jamaica|tamarindo|pi[nñ]a|pineapple|coca|coke|sprite|fanta|lemonade|limonada|tea|iced\s+tea|soda)|my\s+(?:drink|agua|horchata|jamaica|tamarindo|pi[nñ]a|pineapple|coca|coke|sprite|fanta|lemonade|limonada|tea|iced\s+tea|soda))(?:\s+one|\s+drink)?\s+(?:to\s+|into\s+)?(?:a\s+)?(large|lg|big|medium|med)(?:\s+(?:please|thanks))?[.!?]*$/i.exec(
+            customerText.trim()
+          )
+        : null
+      const swapEs = !hasAdditiveOrSplit && !swapEn
+        ? /^(?:(?:ok|okay|oh|eh|ah|perd[oó]n|disculp[ae]|espera|por\s+favor)[,.\s]*)*(?:me\s+)?(?:(?:puedes|puede)\s+)?(?:haz(?:mela|melo|la|lo)|h[aá]z(?:mela|melo)|c[aá]mbi(?:amela|amelo|ala|alo|a|ar)|pon(?:mela|melo|la|lo)|mejor)\s*(?:(?:la|el)\s+)?(horchata|jamaica|tamarindo|pi[nñ]a|coca|sprite|fanta|limonada|bebida|agua|refresco)?\s*(?:a\s+|en\s+|de\s+tama[ñn]o\s+)?(grande|mediana|mediano)(?:\s+(?:por\s+favor|gracias))?[.!?]*$/i.exec(
+            customerText.trim()
+          )
+        : null
+      if (swapEn || swapEs) {
+        const rawSizeWord = (swapEn ? swapEn[1] : swapEs![2]).toLowerCase()
+        const targetSizeEn: 'Large' | 'Medium' = /^(?:large|lg|big|grande)$/.test(rawSizeWord) ? 'Large' : 'Medium'
+        const rawFlavorHint = normalizeKoreText(
+          swapEn
+            ? (customerText.match(/\b(?:horchata|jamaica|tamarindo|pi[nñ]a|pineapple|coca|coke|sprite|fanta|lemonade|limonada|iced\s+tea|tea)\b/i)?.[0] || '')
+            : swapEs![1] || ''
+        )
+        const flavorAlias =
+          rawFlavorHint === 'pineapple'
+            ? 'pina'
+            : rawFlavorHint === 'coke' || rawFlavorHint === 'coca'
+              ? 'coke'
+              : rawFlavorHint === 'limonada'
+                ? 'lemonade'
+                : rawFlavorHint === 'tea'
+                  ? 'iced tea'
+                  : rawFlavorHint
+        const sizedCandidates = [...this.order.lines].reverse().filter(
+          (l) => COLD_DRINK_LINE_RE.test(l.name) && /^(?:Medium|Large)\s+/i.test(l.name.trim())
+        )
+        const targetDrink =
+          flavorAlias && !['drink', 'agua', 'bebida', 'refresco', 'soda'].includes(flavorAlias)
+            ? sizedCandidates.find((l) => normalizeKoreText(stripDrinkSizeWords(l.name)).includes(flavorAlias))
+            : sizedCandidates[0]
+        if (targetDrink) {
+          const baseDrink = stripDrinkSizeWords(targetDrink.name)
+          const nextName = `${targetSizeEn} ${baseDrink}`
+          const alreadySameSize = normalizeKoreText(targetDrink.name) === normalizeKoreText(nextName)
+          const updOut = alreadySameSize
+            ? { result: { ok: true }, state: this.order }
+            : applyKoreTool(
+                this.order,
+                this.menu,
+                'update_item',
+                { line_id: targetDrink.lineId, item_name: nextName, quantity: targetDrink.quantity, notes: targetDrink.notes || '' },
+                this.buildToolOpts(customerText)
+              )
+          if (updOut.result.ok) {
+            this.order = updOut.state
+            this.hadCorrectionOrEditInSession = true
+            toolsExecuted.push(`update_item:fast_drink_size(${targetDrink.lineId}:${targetDrink.name}->${nextName})`)
+            const updatedLine = this.order.lines.find((l) => l.lineId === targetDrink.lineId)
+            const spoken = formatKoreSpokenOrderReadback(
+              { ...this.order, lines: updatedLine ? [updatedLine] : [] },
+              { lang: this.lang, includeTotal: false }
+            ).itemsReadback
+            const ack = this.nextAck(this.lang)
+            return this.finishTurn(
+              `${ack}, ${spoken}. ${this.nextTailPrompt()}`,
+              toolsExecuted,
+              false,
+              undefined,
+              true,
+              t0,
+              customerAskedOunces,
+              askedTotal
+            )
+          }
+        }
+      }
+    }
+
     // ─── FAST-PATH #2g (Orden #222): Upgrade 0 ms de último Burrito -> "Meat Only [Super] Burrito" ("No rice. Can I make it all meat?") ───
     if (
       !this.pending &&
@@ -4093,6 +4192,22 @@ export class KoreOrderBrain {
             askedTotal
           )
         }
+      }
+      const existingSameQtyLine =
+        Number.isFinite(parsedBareNum) && parsedBareNum >= 1
+          ? [...this.order.lines].reverse().find((l) => l.quantity === parsedBareNum)
+          : undefined
+      if (existingSameQtyLine) {
+        toolsExecuted.push(`guard:bare_number_matches_existing_qty(${existingSameQtyLine.lineId}:${parsedBareNum})`)
+        const spokenSame = formatKoreSpokenOrderReadback(
+          { ...this.order, lines: [existingSameQtyLine] },
+          { lang: this.lang, includeTotal: false }
+        ).itemsReadback
+        const reply =
+          this.lang === 'en'
+            ? `Right, I already have ${spokenSame} on your order. ${this.nextTailPrompt()}`
+            : `Sí, ya tenemos ${spokenSame} en su orden. ${this.nextTailPrompt()}`
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
       toolsExecuted.push(`guard:bare_number_needs_item(${rawNum})`)
       const reply =
@@ -6160,6 +6275,49 @@ export class KoreOrderBrain {
           }
         }
         toolsExecuted.push(`update_item:rewrote_champ_box_upgrade(${singleChampCup.lineId})`)
+      }
+    }
+
+    // v1.6.49 (#7 85dbe584): si el LLM emite add_item para cambiar tamaño de una bebida fría ya existente ("make that a large" -> update_item + add_item),
+    // reescribir atómicamente a update_item sobre la misma línea (cero Medium + Large duplicadas).
+    const drinkSizeSwapCue =
+      /(?:\b(?:make\s+(?:that|it|the\s+\w+)\s+(?:a\s+|into\s+a\s+)?(?:large|lg|big|medium|med)|change\s+.*\s+(?:to|into)\s+(?:a\s+)?(?:large|lg|medium|med)|switch\s+.*\s+to\s+(?:a\s+)?(?:large|lg|medium|med)|upgrade\s+.*(?:large|grande)|downgrade\s+.*(?:medium|mediana|mediano)|haz(?:mela|melo|la|lo)\s+(?:a\s+)?(?:grande|mediana|mediano)|c[aá]mbia\w*\s+.*\s+a\s+(?:grande|mediana|mediano)|mejor\s+(?:grande|mediana|mediano)|pon(?:mela|melo|la|lo)\s+(?:grande|mediana|mediano))\b)/i.test(
+        customerText
+      ) &&
+      !/\b(?:otr[ao]s?|tambi[eé]n|adem[aá]s|m[aá]s|extra|another|also|plus|more|both|one\s+of|una\s+de|uno\s+de|dos\s+y\s+dos|y\s+(?:un|una|\d+)|and\s+(?:a|an|one|\d+))\b/i.test(
+        customerText
+      )
+    if (drinkSizeSwapCue && this.order.lines.length > 0) {
+      for (let i = flatActions.length - 1; i >= 0; i--) {
+        const act = flatActions[i]
+        if (act.tool !== 'add_item') continue
+        const addName = String(act.args?.item_name || act.args?.name || '').trim()
+        if (!/^(?:Medium|Large)\s+/i.test(addName) || !COLD_DRINK_LINE_RE.test(addName)) continue
+        const addBaseNorm = normalizeKoreText(stripDrinkSizeWords(addName))
+        const existingSameDrink = [...this.order.lines].reverse().find(
+          (l) =>
+            /^(?:Medium|Large)\s+/i.test(l.name.trim()) &&
+            COLD_DRINK_LINE_RE.test(l.name) &&
+            normalizeKoreText(stripDrinkSizeWords(l.name)) === addBaseNorm &&
+            normalizeKoreText(l.name) !== normalizeKoreText(addName)
+        )
+        if (!existingSameDrink) continue
+        flatActions[i] = {
+          tool: 'update_item',
+          args: {
+            line_id: existingSameDrink.lineId,
+            item_name: addName,
+            quantity: existingSameDrink.quantity,
+            notes: existingSameDrink.notes || '',
+          },
+        }
+        for (let j = flatActions.length - 1; j >= 0; j--) {
+          if (j !== i && flatActions[j].tool === 'update_item' && String(flatActions[j].args?.line_id || '') === existingSameDrink.lineId) {
+            flatActions.splice(j, 1)
+            if (j < i) i -= 1
+          }
+        }
+        toolsExecuted.push(`guard:rewrote_dup_drink_size_add(${existingSameDrink.lineId}->${addName})`)
       }
     }
 
@@ -8718,6 +8876,28 @@ export class KoreOrderBrain {
         rawReply = this.lang === 'en' ? REPEAT_NOISE_REPLY_EN : REPEAT_NOISE_REPLY_ES
         clipKey = this.lang === 'en' ? 'repeat_pull_screen_en' : 'repeat_pull_screen_es'
         toolsExecuted.push(`guard:blocked_absurd_offmenu_echo(${echoedNorm.slice(0, 32)})`)
+      }
+    }
+
+    // v1.6.49 (#8 epoch=17): en martes laboral (Taco Tuesday PT), jamás citar $2.29 como precio actual de los 9 tacos regulares.
+    if (
+      getPacificTimeContext(this.getSessionNow()).isTacoTuesday &&
+      /\btacos?\b/i.test(rawReply) &&
+      !/\b(?:taco\s+plate|plato\s+de\s+(?:3|tres)\s+tacos|party\s+tray|charola)\b/i.test(rawReply) &&
+      /\$2\.29\b/.test(rawReply)
+    ) {
+      let replacedPrice = false
+      rawReply = rawReply.replace(/\$2\.29\b/g, (match, offset: number, full: string) => {
+        const before = full.slice(Math.max(0, offset - 30), offset)
+        if (/(?:regular(?:ly|mente)?|reg\.?|normal(?:ly|mente)?|usually|precio\s+(?:normal|regular)|from|desde)\s*[:\-]?\s*(?:is|es|de|was|era)?\s*$/i.test(before)) {
+          return match
+        }
+        replacedPrice = true
+        return '$1.99'
+      })
+      if (replacedPrice) {
+        clipKey = undefined
+        toolsExecuted.push('guard:taco_tuesday_price_fix')
       }
     }
 
