@@ -24,6 +24,9 @@
  * @notes
  * - `GET` es 100% de solo lectura (Regla Protección de Servidores Ley #2).
  * - Caché en RAM acotada por `storeId` (TTL 5 min, máx 30 llaves) con invalidación inmediata en `PUT`.
+ * - FIX (2026-12-29, P1.5d): `START` maneja colisión `23505` como respuesta idempotente/`409 CHANNEL_BUSY`,
+ *   y `COMPLETE`/`CANCEL` cierran condicionalmente con `.in('status', ['RUNNING', 'ALARMING'])` usando orden
+ *   determinista `started_at DESC` cuando `logId` es nulo (sin errores `PGRST116` ni sobrescritura de `COMPLETED`).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -305,13 +308,15 @@ export async function POST(request: NextRequest) {
       const expectedEndAtMs = startedAtMs + targetSeconds * 1000
       const { businessDate, shiftPeriod } = resolveBeanBusinessContext(startedAtMs)
 
-      const { data: existingActive } = await supabaseAdmin
+      const { data: existingActiveRows } = await supabaseAdmin
         .from('bean_cooking_logs')
         .select(BEAN_LOG_COLUMNS)
         .eq('store_id', numericStoreId)
         .eq('product_key', productKey)
         .in('status', ['RUNNING', 'ALARMING'])
-        .maybeSingle()
+        .order('started_at', { ascending: false })
+        .limit(1)
+      const existingActive = Array.isArray(existingActiveRows) ? existingActiveRows[0] || null : null
 
       if (existingActive) {
         const existingStartMs = new Date(existingActive.started_at).getTime()
@@ -357,6 +362,45 @@ export async function POST(request: NextRequest) {
         .single()
 
       if (insertErr) {
+        const isUniqueViolation =
+          insertErr.code === '23505' || /duplicate key/i.test(String(insertErr.message || ''))
+        if (isUniqueViolation) {
+          const { data: raceRows } = await supabaseAdmin
+            .from('bean_cooking_logs')
+            .select(BEAN_LOG_COLUMNS)
+            .eq('store_id', numericStoreId)
+            .eq('product_key', productKey)
+            .in('status', ['RUNNING', 'ALARMING'])
+            .order('started_at', { ascending: false })
+            .limit(1)
+          const raceRow = Array.isArray(raceRows) ? raceRows[0] || null : null
+          if (raceRow) {
+            const raceStartMs = new Date(raceRow.started_at).getTime()
+            if (Math.abs(raceStartMs - startedAtMs) <= 5000) {
+              return NextResponse.json({
+                success: true,
+                idempotent: true,
+                log: raceRow,
+                session: dbLogRowToActiveSession(raceRow, nowMs),
+              })
+            }
+            return NextResponse.json(
+              {
+                error: `El cronómetro ${channelId} ya tiene una cocción activa en esta sucursal.`,
+                code: 'CHANNEL_BUSY',
+                existingSession: dbLogRowToActiveSession(raceRow, nowMs),
+              },
+              { status: 409 }
+            )
+          }
+          return NextResponse.json(
+            {
+              error: `El cronómetro ${channelId} ya tiene una cocción activa en esta sucursal.`,
+              code: 'CHANNEL_BUSY',
+            },
+            { status: 409 }
+          )
+        }
         console.error('[bean-timer] Error iniciando cronómetro:', insertErr)
         return NextResponse.json({ error: insertErr.message }, { status: 500 })
       }
@@ -444,7 +488,8 @@ export async function POST(request: NextRequest) {
       query = logId
         ? query.eq('id', logId)
         : query.eq('product_key', getProductForChannel(channelId))
-      const { data: activeRow } = await query.maybeSingle()
+      const { data: activeRows } = await query.order('started_at', { ascending: false }).limit(1)
+      const activeRow = Array.isArray(activeRows) ? activeRows[0] || null : null
 
       if (!activeRow) {
         return NextResponse.json({ success: true, alreadyClosed: true })
@@ -463,7 +508,7 @@ export async function POST(request: NextRequest) {
           ? activeRow.expected_end_at
           : null)
 
-      const { data: closedRow, error: closeErr } = await supabaseAdmin
+      const { data: closedRows, error: closeErr } = await supabaseAdmin
         .from('bean_cooking_logs')
         .update({
           status: isComplete ? 'COMPLETED' : 'CANCELLED',
@@ -475,12 +520,16 @@ export async function POST(request: NextRequest) {
         })
         .eq('id', activeRow.id)
         .eq('store_id', numericStoreId)
+        .in('status', ['RUNNING', 'ALARMING'])
         .select(BEAN_LOG_COLUMNS)
-        .single()
 
       if (closeErr) {
         console.error('[bean-timer] Error cerrando cocción:', closeErr)
         return NextResponse.json({ error: closeErr.message }, { status: 500 })
+      }
+      const closedRow = Array.isArray(closedRows) ? closedRows[0] || null : null
+      if (!closedRow) {
+        return NextResponse.json({ success: true, alreadyClosed: true })
       }
 
       return NextResponse.json({

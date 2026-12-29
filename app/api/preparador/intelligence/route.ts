@@ -17,6 +17,14 @@
  *        si la fila de hoy existe, tiene `net_sales > 0` y su `updated_at` tiene `<= 20 min`, lee directamente
  *        del caché en DB (sin llamada a Toast ni doble auth/query vía `fetchToastData`, que omitiría hoy por dirty window);
  *        si falta o tiene `> 20 min`, cae automáticamente a `fetchToastData(..., { skipCache: true })`.
+ *   - [2026-12-29] FIX CRÍTICO P0.1 (Días Cortos / Horarios Especiales v3.2):
+ *     En `ticket-holiday-lift` (ej. Nochebuena `12/24` `0.4622`, Fin de Año `12/31` `0.4404`, Año Nuevo `01/01` `1.0186`),
+ *     `growth_factor_applied` representa la proporción de **día completo** vs. un día regular, NO la intensidad por hora.
+ *     Aquí se normaliza a intensidad horaria (`baseGrowthFactor / (activeSpanMin / regularSpanMin)`, acotado `[0.75, 1.35]`,
+ *     respaldo `1.0` si el horario no es resoluble) sin tocar `sales_projections_cache` ni `lib/intelligence.ts`, protegiendo
+ *     las 6 preparaciones de Cocina Trasera y evitando doble recorte junto con `closeShiftMin = 16:00`. También evita aplicar
+ *     `-15%` legacy (`LOW`) en días con horario especial y expone `weather_factor`, `is_special_hours_day`, `raw_growth_factor`
+ *     y `hourly_intensity_applied`.
  *   - Protegido con `verifyStaffAuth`.
  */
 import { NextResponse } from 'next/server'
@@ -24,28 +32,43 @@ import { generateSmartForecast } from '@/lib/intelligence'
 import { fetchToastData } from '@/lib/toast-api'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { verifyStaffAuth } from '@/lib/auth-server'
+import { getHolidayEarlyClose, getHolidayLateOpen, getOfficialStoreHolidaySchedule } from '@/lib/holidays'
+import {
+    normalizeHhMmTime,
+    normalizeStoreWeeklyHours,
+    parseHhMmToMinutes,
+} from '@/lib/store-hours-schedule'
 
 export const dynamic = 'force-dynamic'
 
 const STORE_EXT_ID_CACHE_TTL_MS = 15 * 60 * 1000
 const SALES_CACHE_MAX_AGE_MS = 20 * 60 * 1000
 
-const storeExternalIdCache = new Map<string, { externalId: string; cachedAt: number }>()
+interface CachedStoreMeta {
+    numericId: number | null
+    externalId: string
+    openingTime: string | null
+    closingTime: string | null
+    weeklyHours: unknown
+    cachedAt: number
+}
 
-async function getStoreExternalIdCached(
+const storeMetaCache = new Map<string, CachedStoreMeta>()
+
+async function getStoreMetaCached(
     supabase: Awaited<ReturnType<typeof getSupabaseAdminClient>>,
     storeId: string
-): Promise<string | null> {
+): Promise<CachedStoreMeta | null> {
     const key = String(storeId).trim()
     const now = Date.now()
-    const hit = storeExternalIdCache.get(key)
+    const hit = storeMetaCache.get(key)
     if (hit && now - hit.cachedAt < STORE_EXT_ID_CACHE_TTL_MS) {
-        return hit.externalId
+        return hit
     }
 
     const { data: storeInfo, error: storeErr } = await supabase
         .from('stores')
-        .select('external_id')
+        .select('id, external_id, opening_time, closing_time, weekly_hours')
         .eq('id', storeId)
         .single()
 
@@ -53,9 +76,23 @@ async function getStoreExternalIdCached(
         return null
     }
 
-    const externalId = String(storeInfo.external_id)
-    storeExternalIdCache.set(key, { externalId, cachedAt: now })
-    return externalId
+    const entry: CachedStoreMeta = {
+        numericId: Number.isFinite(Number(storeInfo.id)) ? Number(storeInfo.id) : null,
+        externalId: String(storeInfo.external_id),
+        openingTime: storeInfo.opening_time ? String(storeInfo.opening_time) : null,
+        closingTime: storeInfo.closing_time ? String(storeInfo.closing_time) : null,
+        weeklyHours: storeInfo.weekly_hours ?? null,
+        cachedAt: now,
+    }
+    storeMetaCache.set(key, entry)
+    return entry
+}
+
+function spanMinutes(openHhMm: string | null, closeHhMm: string | null): number {
+    if (!openHhMm || !closeHhMm) return 0
+    const openMin = parseHhMmToMinutes(openHhMm)
+    const closeMin = parseHhMmToMinutes(closeHhMm)
+    return closeMin <= openMin ? closeMin + 1440 - openMin : closeMin - openMin
 }
 
 export async function GET(request: Request) {
@@ -74,10 +111,11 @@ export async function GET(request: Request) {
     try {
         const supabase = await getSupabaseAdminClient()
 
-        // Necesitamos el external_id para Toast/sales_daily_cache (cacheado 15 min en RAM)
-        const externalId = await getStoreExternalIdCached(supabase, storeId)
+        // Necesitamos el external_id y horario regular para Toast/sales_daily_cache y normalización de días cortos (cacheado 15 min en RAM)
+        const storeMeta = await getStoreMetaCached(supabase, storeId)
+        const externalId = storeMeta?.externalId || null
 
-        if (!externalId) {
+        if (!externalId || !storeMeta) {
             return NextResponse.json({ error: 'Store external_id no encontrado' }, { status: 400 })
         }
 
@@ -179,7 +217,7 @@ export async function GET(request: Request) {
             // Si falla Toast por rate limit, silenciosamente cae en el promedio de tendencia 4 semanas intacto
         }
 
-        // Apply preparation-only holiday multipliers
+        // Apply preparation-only holiday multipliers & normalize short/modified-hours holiday intensity
         const { getHolidayImpact } = await import('@/lib/holidays')
         const holidayImpact = getHolidayImpact(todayStr)
         const baseGrowthFactor =
@@ -189,6 +227,70 @@ export async function GET(request: Request) {
         const isClosedDay =
             String(forecast.methodology || '').startsWith('closed') ||
             (holidayImpact === 'CLOSED' && baseGrowthFactor === 0)
+
+        // Detectar si hoy tiene horario modificado/corto (ej. 12/24, 12/31 cierre 16:00, o 01/01 apertura 11:00)
+        const officialRule = getOfficialStoreHolidaySchedule(todayStr)
+        const hasStaticShortOrLate =
+            getHolidayEarlyClose(todayStr) !== null || getHolidayLateOpen(todayStr) !== null
+        const weekly = normalizeStoreWeeklyHours(storeMeta.weeklyHours)
+        const dow = new Date(`${todayStr}T12:00:00Z`).getUTCDay()
+        const regSlot = weekly[String(dow)]
+        const regOpen =
+            regSlot && regSlot.open !== 'CLOSED'
+                ? normalizeHhMmTime(regSlot.open)
+                : normalizeHhMmTime(storeMeta.openingTime)
+        const regClose =
+            regSlot && regSlot.close !== 'CLOSED'
+                ? normalizeHhMmTime(regSlot.close)
+                : normalizeHhMmTime(storeMeta.closingTime)
+        let effOpen = regOpen
+        let effClose = regClose
+        if (officialRule && !officialRule.is_closed) {
+            if (officialRule.open_time && (!regOpen || parseHhMmToMinutes(officialRule.open_time) > parseHhMmToMinutes(regOpen))) {
+                effOpen = normalizeHhMmTime(officialRule.open_time)
+            }
+            if (officialRule.close_time) {
+                effClose = normalizeHhMmTime(officialRule.close_time)
+            }
+        }
+
+        let hasSpecialHoursRow = false
+        try {
+            const { data: spRows } = await supabase
+                .from('phone_special_hours')
+                .select('store_id, is_closed, open_time, close_time')
+                .eq('event_date', todayStr)
+                .limit(20)
+            if (Array.isArray(spRows) && spRows.length > 0) {
+                const storeSpecific = storeMeta.numericId !== null
+                    ? spRows.find((r: any) => Number(r.store_id) === storeMeta.numericId)
+                    : null
+                const globalOverride = spRows.find((r: any) => r.store_id === null || r.store_id === undefined)
+                const matched = storeSpecific || globalOverride
+                if (matched && matched.is_closed !== true) {
+                    hasSpecialHoursRow = Boolean(matched.open_time || matched.close_time)
+                    if (matched.open_time) {
+                        const ovOpen = normalizeHhMmTime(String(matched.open_time))
+                        if (ovOpen) effOpen = ovOpen
+                    }
+                    if (matched.close_time) {
+                        const ovClose = normalizeHhMmTime(String(matched.close_time))
+                        if (ovClose) effClose = ovClose
+                    }
+                }
+            }
+        } catch {
+            // Continuar con reglas oficiales de lib/holidays.ts si falla la consulta de horarios especiales
+        }
+
+        const regularSpanMin = spanMinutes(regOpen, regClose)
+        const activeSpanMin = spanMinutes(effOpen, effClose)
+        const isSpecialHoursDay =
+            !isClosedDay &&
+            (hasStaticShortOrLate ||
+                hasSpecialHoursRow ||
+                Boolean(officialRule && !officialRule.is_closed) ||
+                (regularSpanMin > 0 && activeSpanMin > 0 && activeSpanMin !== regularSpanMin))
 
         // V3.2: if generateSmartForecast already applied the empirical holiday/eve lift ratio,
         // do NOT apply the legacy static HIGH (+20%) / LOW (-15%) multiplier a second time.
@@ -200,22 +302,45 @@ export async function GET(request: Request) {
             holidayMultiplier = 1.0
         } else if (holidayImpact === 'HIGH') {
             holidayMultiplier = 1.20 // +20% boost (legacy fallback only)
-        } else if (holidayImpact === 'LOW') {
-            holidayMultiplier = 0.85 // -15% drop (legacy fallback only)
+        } else if (holidayImpact === 'LOW' && !isSpecialHoursDay) {
+            holidayMultiplier = 0.85 // -15% drop (solo en días regulares de baja demanda; jamás en cierres tempranos)
+        }
+
+        // P0.1: En días cortos/modificados con `ticket-holiday-lift`, `baseGrowthFactor` es proporción de DÍA COMPLETO
+        // (ej. `0.4622` en 12/24, `0.4404` en 12/31), NO intensidad horaria. Convertirlo a intensidad por hora abierta
+        // acotada `[0.75, 1.35]` (o `1.0` si no se pueden resolver horas exactas).
+        let normalizedBaseGrowth = baseGrowthFactor
+        if (!isClosedDay && hasV32HolidayLift && isSpecialHoursDay) {
+            if (regularSpanMin > 0 && activeSpanMin > 0 && activeSpanMin < regularSpanMin) {
+                const scheduleRatio = activeSpanMin / regularSpanMin
+                const intensity = baseGrowthFactor / scheduleRatio
+                normalizedBaseGrowth = Number.isFinite(intensity)
+                    ? Math.round(Math.min(1.35, Math.max(0.75, intensity)) * 1000) / 1000
+                    : 1.0
+            } else if (baseGrowthFactor < 0.70) {
+                normalizedBaseGrowth = 1.0
+            }
         }
 
         const finalGrowthFactor = isClosedDay
             ? 0
-            : baseGrowthFactor * intradayAccelerator * holidayMultiplier
+            : normalizedBaseGrowth * intradayAccelerator * holidayMultiplier
 
-        // Devolvemos sólo los parámetros vitales para el Front-End del preparador
+        // Devolvemos los parámetros vitales para el Front-End del preparador (sin romper consumidores existentes)
         return NextResponse.json(
             {
                 store_id: storeId,
                 target_date: todayStr,
                 growth_factor: finalGrowthFactor,
+                raw_growth_factor: baseGrowthFactor,
+                hourly_intensity_applied: normalizedBaseGrowth,
+                is_special_hours_day: isSpecialHoursDay,
                 is_closed: isClosedDay,
                 weather_adjustment: forecast.weather_adjustment || false,
+                weather_factor:
+                    typeof forecast.weather_factor === 'number' && Number.isFinite(forecast.weather_factor)
+                        ? forecast.weather_factor
+                        : 1.0,
                 intraday_factor: intradayAccelerator // Debug info
             },
             {

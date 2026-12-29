@@ -27,6 +27,12 @@
  * @notes
  * - Normaliza todas las columnas `numeric` de PostgREST a `number` nativo de JavaScript.
  * - Caché en RAM acotada (`TTL 6h`, máx `60` llaves) para `seasonalDailyBags`, evitando lecturas repetidas en `ci_small`.
+ * - [2026-12-29] Correcciones P0/P1:
+ *   1) `numOr` ahora respeta `null`/`undefined`/`''` antes de evaluar `Number(val)` (antes `Number(null)` devolvía `0`).
+ *   2) `buildVirtualDefaultLiveState` deja `calibrated_at`/`active_batch_prepared_at`/`active_batch_expires_at` en `null`
+ *      para reflejar honestamente que no existe verificación física en DB todavía (y jamás silenciar `MORNING_OPEN`).
+ *   3) Deduplica `actorLabel` evitando `"Aaron Chay:Aaron Chay"` cuando `body.actor` coincide con `staffIdentity`.
+ *   4) Registra `todayBucketsRes.error` con `console.warn` y expone `todayBucketsDegraded`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -34,7 +40,6 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { getServerUser, authorizeStoreScope } from '@/lib/auth-server'
 import { resolveBeanBusinessContext } from '@/lib/bean-timer'
 import {
-  CHAMPURRADO_MAX_SHELF_LIFE_MIN,
   DEFAULT_OPENING_BASE_BAGS,
   DEFAULT_POT_CAPACITY_BAGS,
   type ChampurradoCalibratableLevel,
@@ -127,15 +132,13 @@ function parsePositiveIntegerStoreId(raw: unknown): number | null {
 }
 
 function buildVirtualDefaultLiveState(storeId: number, businessDate: string) {
-  const nowMs = Date.now()
-  const nowIso = new Date(nowMs).toISOString()
-  const expiresIso = new Date(nowMs + CHAMPURRADO_MAX_SHELF_LIFE_MIN * 60_000).toISOString()
+  const nowIso = new Date().toISOString()
   return {
     store_id: storeId,
     business_date: businessDate,
     pot_capacity_bags: DEFAULT_POT_CAPACITY_BAGS,
     current_bags: DEFAULT_OPENING_BASE_BAGS,
-    calibrated_at: nowIso,
+    calibrated_at: null,
     calibrated_by: 'AUTO_INIT',
     cooking_bags: 0,
     cooking_started_at: null,
@@ -147,8 +150,8 @@ function buildVirtualDefaultLiveState(storeId: number, businessDate: string) {
     last_bulk_boxes: 0,
     last_bulk_order_label: null,
     last_bulk_acknowledged_at: null,
-    active_batch_prepared_at: nowIso,
-    active_batch_expires_at: expiresIso,
+    active_batch_prepared_at: null,
+    active_batch_expires_at: null,
     active_batch_remaining_bags: DEFAULT_OPENING_BASE_BAGS,
     queued_batch_prepared_at: null,
     queued_batch_expires_at: null,
@@ -163,9 +166,20 @@ function serializeLiveStateRow(row: any, fallbackStoreId: number, fallbackBusine
     return buildVirtualDefaultLiveState(fallbackStoreId, fallbackBusinessDate)
   }
 
-  const numOr = (val: unknown, fallback: number) => {
+  const numOr = (val: unknown, fallback: number): number => {
+    if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) {
+      return fallback
+    }
     const n = Number(val)
     return Number.isFinite(n) ? n : fallback
+  }
+
+  const numOrNull = (val: unknown): number | null => {
+    if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) {
+      return null
+    }
+    const n = Number(val)
+    return Number.isFinite(n) ? n : null
   }
 
   const currentBags = numOr(row.current_bags, DEFAULT_OPENING_BASE_BAGS)
@@ -189,7 +203,7 @@ function serializeLiveStateRow(row: any, fallbackStoreId: number, fallbackBusine
     last_bulk_acknowledged_at: row.last_bulk_acknowledged_at ? String(row.last_bulk_acknowledged_at) : null,
     active_batch_prepared_at: row.active_batch_prepared_at ? String(row.active_batch_prepared_at) : null,
     active_batch_expires_at: row.active_batch_expires_at ? String(row.active_batch_expires_at) : null,
-    active_batch_remaining_bags: numOr(row.active_batch_remaining_bags, currentBags),
+    active_batch_remaining_bags: numOrNull(row.active_batch_remaining_bags) ?? currentBags,
     queued_batch_prepared_at: row.queued_batch_prepared_at ? String(row.queued_batch_prepared_at) : null,
     queued_batch_expires_at: row.queued_batch_expires_at ? String(row.queued_batch_expires_at) : null,
     queued_batch_bags: numOr(row.queued_batch_bags, 0),
@@ -257,7 +271,15 @@ export async function GET(request: NextRequest) {
       ? serializeLiveStateRow(row, numericStoreId, businessDate)
       : buildVirtualDefaultLiveState(numericStoreId, businessDate)
 
-    const todayActualBuckets = Array.isArray(todayBucketsRes.data)
+    const todayBucketsDegraded = Boolean(todayBucketsRes.error)
+    if (todayBucketsRes.error) {
+      console.warn(
+        '[api/preparador/champurrado] Error leyendo todayActualBuckets:',
+        todayBucketsRes.error.message
+      )
+    }
+
+    const todayActualBuckets = !todayBucketsDegraded && Array.isArray(todayBucketsRes.data)
       ? todayBucketsRes.data.map((b) => ({
           interval_start: String(b.interval_start || ''),
           raw_lbs: Number(b.raw_lbs) || 0,
@@ -270,6 +292,7 @@ export async function GET(request: NextRequest) {
       initialized,
       liveState,
       todayActualBuckets,
+      todayBucketsDegraded,
       seasonalDailyBags,
     })
   } catch (err: any) {
@@ -386,12 +409,15 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const staffIdentity = user?.name || user?.email || 'cocina'
+    const staffIdentity = String(user?.name || user?.email || 'cocina').trim()
     const customActorTag =
       typeof body.actor === 'string' && body.actor.trim()
         ? String(body.actor).trim().slice(0, 32)
         : null
-    const actorLabel = customActorTag ? `${customActorTag}:${staffIdentity}` : staffIdentity
+    const actorLabel =
+      customActorTag && customActorTag.toLowerCase() !== staffIdentity.toLowerCase()
+        ? `${customActorTag}:${staffIdentity}`
+        : staffIdentity
 
     const { data, error } = await supabaseAdmin.rpc('apply_champurrado_live_event', {
       p_store_id: numericStoreId,

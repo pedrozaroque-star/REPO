@@ -27,6 +27,18 @@
  * @dataFlow
  * - `localStorage` (`teg_bean_timer_active_${storeId}`) + `/api/preparador/bean-timer` + Realtime
  *   (`bean_cooking_logs`, `bean_timer_presets`, `bean_timer_store_presets`).
+ *
+ * @notes
+ * - FIX (2026-12-29, P1.5a–e):
+ *   1) Migra `bindGloveTap` al motor unificado `useKitchenTapGuard` (`lib/kitchen-touch.ts`) con paridad mouse/táctil.
+ *   2) Agrega bloqueo `1500ms` post-`START` y separa físicamente `Cancelar` (zona izquierda inferior) del botón `INICIAR`/`APAGAR`
+ *      derecho + espera `400ms` entre `Cancelar` y `Confirmar ✕` para erradicar cancelaciones accidentales con guantes húmedos.
+ *   3) Selector táctil `1B | 2B | 3B` en la tarjeta `T3 CHAMPURRADO IDLE` (tiempos por tienda, cero decimales, cero `%`).
+ *   4) Serializa `POST START` en vuelo antes de enviar `POST CANCEL`/`COMPLETE`, bloquea resurrección por Realtime durante el cierre,
+ *      muestra avisos de error reales si falla red/servidor y consume `externalChampurradoStartRequest` una sola vez vía callback.
+ * - UPGRADE (2026-12-29, Alarma Sonora/Visual de Poner Champurrado):
+ *   Reporta `onBeanAlarmActiveChange` para evitar colisión de sirenas, ilumina `T3` (`IDLE`) con anillo GPU pulsante y
+ *   botón `INICIAR` rojo/ámbar de alto contraste, y muestra `alarmCrownStartBoil` en la corona superior cuando no hay alarma de olla lista.
  */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
@@ -48,6 +60,7 @@ import { useLanguage } from '@/lib/i18n'
 import { createClient } from '@/lib/supabase-client'
 import { ensureFreshTabletAuth, getTabletNoCacheHeaders, safeLocalStorageSet } from '@/lib/tablet-cache-cleaner'
 import { pickStrictFemaleBrowserVoice } from '@/lib/phone-speech-format'
+import { useKitchenTapGuard } from '@/lib/kitchen-touch'
 import KitchenTimersSettingsModal from '@/components/KitchenTimersSettingsModal'
 import {
   BEAN_PRODUCT_KEYS,
@@ -108,13 +121,24 @@ export interface BeanCookingTimerTFS4Props {
   onToggleMaximize?: () => void
   champurradoActiveBags?: ChampurradoBagBatchOption
   externalChampurradoStartRequest?: { seq: number; bags: ChampurradoBagBatchOption } | null
+  onExternalChampurradoStartConsumed?: (seq: number) => void
+  onChampurradoActiveBagsChange?: (bags: ChampurradoBagBatchOption) => void
   externalPresetsOverride?: BeanTimerPresetMap | null
   onPresetsChange?: (presets: BeanTimerPresetMap) => void
   onOpenChampurradoTimes?: () => void
   onChampurradoSnapshotChange?: (snap: ChampurradoT3SnapshotInput) => void
-  onChampurradoDirectStart?: (targetSec: number) => void
+  onChampurradoDirectStart?: (targetSec: number, bags: ChampurradoBagBatchOption) => void
   onChampurradoCancel?: () => void
   onChampurradoComplete?: () => void
+  champurradoBoilAlert?: {
+    active: boolean
+    urgent: boolean
+    expired6h: boolean
+    bags: ChampurradoBagBatchOption
+    snoozed: boolean
+  } | null
+  onBeanAlarmActiveChange?: (active: boolean) => void
+  onFocusChampurradoTab?: () => void
 }
 
 export default function BeanCookingTimerTFS4({
@@ -129,6 +153,8 @@ export default function BeanCookingTimerTFS4({
   onToggleMaximize,
   champurradoActiveBags = 1,
   externalChampurradoStartRequest = null,
+  onExternalChampurradoStartConsumed,
+  onChampurradoActiveBagsChange,
   externalPresetsOverride = null,
   onPresetsChange,
   onOpenChampurradoTimes,
@@ -136,8 +162,12 @@ export default function BeanCookingTimerTFS4({
   onChampurradoDirectStart,
   onChampurradoCancel,
   onChampurradoComplete,
+  champurradoBoilAlert = null,
+  onBeanAlarmActiveChange,
+  onFocusChampurradoTab,
 }: BeanCookingTimerTFS4Props) {
   const { t, language } = useLanguage()
+  const { bindInstantTap } = useKitchenTapGuard()
   const supabase = useMemo(() => createClient(), [])
 
   const roleLower = (userRole || '').trim().toLowerCase()
@@ -150,14 +180,60 @@ export default function BeanCookingTimerTFS4({
   const [todayHistory, setTodayHistory] = useState<BeanCookingHistoryEntry[]>([])
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
 
-  // Protección de 2 toques para cancelar un cronómetro activo sin accidentes con guante
+  // Protección de 2 toques + bloqueo 1.5s post-START + espera 400ms arm->confirmar para cancelar sin accidentes con guante
   const [confirmCancelChannel, setConfirmCancelChannel] = useState<BeanTimerChannelId | null>(null)
   const cancelResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancelArmedAtMsRef = useRef<number>(0)
+  const lastStartedAtMsByChannelRef = useRef<Record<BeanTimerChannelId, number>>({
+    T1: 0,
+    T2: 0,
+    T3: 0,
+  })
+  const channelOpGenRef = useRef<Record<BeanTimerChannelId, number>>({
+    T1: 0,
+    T2: 0,
+    T3: 0,
+  })
+  const pendingStartPromiseRef = useRef<
+    Record<BeanTimerChannelId, Promise<{ ok: boolean; logId: string | null }> | null>
+  >({
+    T1: null,
+    T2: null,
+    T3: null,
+  })
+  const recentlyClosedUntilRef = useRef<Record<BeanTimerChannelId, number>>({
+    T1: 0,
+    T2: 0,
+    T3: 0,
+  })
+  const [t3LocalSelectedBags, setT3LocalSelectedBags] = useState<ChampurradoBagBatchOption>(
+    () => (champurradoActiveBags === 3 ? 3 : champurradoActiveBags === 2 ? 2 : 1)
+  )
+  const t3ActiveBagsRef = useRef<ChampurradoBagBatchOption>(
+    champurradoActiveBags === 3 ? 3 : champurradoActiveBags === 2 ? 2 : 1
+  )
+
+  useEffect(() => {
+    const safeProp: ChampurradoBagBatchOption =
+      champurradoActiveBags === 3 ? 3 : champurradoActiveBags === 2 ? 2 : 1
+    setT3LocalSelectedBags(safeProp)
+    t3ActiveBagsRef.current = safeProp
+  }, [champurradoActiveBags])
 
   // Modales y avisos
   const [savedBanner, setSavedBanner] = useState<boolean>(false)
+  const [timerErrorToast, setTimerErrorToast] = useState<string | null>(null)
+  const timerErrorTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [showHistoryModal, setShowHistoryModal] = useState<boolean>(false)
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false)
+
+  const showTimerError = useCallback((msg: string) => {
+    if (timerErrorTimeoutRef.current) clearTimeout(timerErrorTimeoutRef.current)
+    setTimerErrorToast(msg)
+    timerErrorTimeoutRef.current = setTimeout(() => {
+      setTimerErrorToast(null)
+    }, 6000)
+  }, [])
 
   // Motor de Audio de Alta Potencia en Cocina (`/sounds/alarm.mp3` amplificado + Voz Neuronal Oficial `Kore`)
   const audioCtxRef = useRef<AudioContext | null>(null)
@@ -177,7 +253,6 @@ export default function BeanCookingTimerTFS4({
   const calloutRotationRef = useRef<number>(0)
   const announcedSessionKeysRef = useRef<Set<string>>(new Set())
   const alarmNotifiedDbSetRef = useRef<Set<string>>(new Set())
-  const lastGloveTapMsRef = useRef<number>(0)
 
   const getProductLabel = useCallback(
     (key: BeanHistoryProductKey) => {
@@ -723,7 +798,10 @@ export default function BeanCookingTimerTFS4({
           for (const ch of BEAN_TIMER_CHANNELS) {
             const serverSession = data.activeChannels[ch] || null
             const localSession = prev[ch] || null
-            if (serverSession) {
+            const isClosingNow = currentNow < recentlyClosedUntilRef.current[ch]
+            if (isClosingNow && !localSession) {
+              merged[ch] = null
+            } else if (serverSession) {
               merged[ch] = serverSession
             } else if (
               localSession &&
@@ -863,9 +941,21 @@ export default function BeanCookingTimerTFS4({
   }, [hasAnyActiveChannel])
 
   // Snapshots en vivo de los 3 cronómetros dedicados (T1 Olla, T2 Molidos, T3 Champurrado)
+  const effectiveIdleChampBags: ChampurradoBagBatchOption = t3LocalSelectedBags
+  const inferBagsFromTargetSeconds = useCallback(
+    (targetSec: number | undefined | null): ChampurradoBagBatchOption => {
+      const n = Math.round(Number(targetSec) || 0)
+      if (n <= 0) return t3ActiveBagsRef.current
+      if (Math.abs(n - presets.CHAMPURRADO_3) <= 5) return 3
+      if (Math.abs(n - presets.CHAMPURRADO_2) <= 5) return 2
+      if (Math.abs(n - presets.CHAMPURRADO) <= 5) return 1
+      return t3ActiveBagsRef.current
+    },
+    [presets]
+  )
   const champIdlePresetSeconds = useMemo(
-    () => getChampurradoPresetSecondsForBags(presets, champurradoActiveBags),
-    [presets, champurradoActiveBags]
+    () => getChampurradoPresetSecondsForBags(presets, effectiveIdleChampBags),
+    [presets, effectiveIdleChampBags]
   )
 
   const onPresetsChangeRef = useRef(onPresetsChange)
@@ -920,11 +1010,21 @@ export default function BeanCookingTimerTFS4({
   onChampCancelRef.current = onChampurradoCancel
   const onChampCompleteRef = useRef(onChampurradoComplete)
   onChampCompleteRef.current = onChampurradoComplete
+  const onExternalConsumedRef = useRef(onExternalChampurradoStartConsumed)
+  onExternalConsumedRef.current = onExternalChampurradoStartConsumed
+  const onChampActiveBagsChangeRef = useRef(onChampurradoActiveBagsChange)
+  onChampActiveBagsChangeRef.current = onChampurradoActiveBagsChange
 
   const t3ChannelSnapshot = useMemo(
     () => channelSnapshots.find((s) => s.productKey === 'CHAMPURRADO' || s.channelId === 'T3') || null,
     [channelSnapshots]
   )
+  const runningChampBags: ChampurradoBagBatchOption = useMemo(() => {
+    if (t3ChannelSnapshot && t3ChannelSnapshot.state !== 'IDLE') {
+      return inferBagsFromTargetSeconds(t3ChannelSnapshot.session?.targetSeconds)
+    }
+    return effectiveIdleChampBags
+  }, [t3ChannelSnapshot, effectiveIdleChampBags, inferBagsFromTargetSeconds])
 
   useEffect(() => {
     if (!t3ChannelSnapshot || !onChampSnapshotRef.current) return
@@ -933,7 +1033,7 @@ export default function BeanCookingTimerTFS4({
       remainingSeconds: t3ChannelSnapshot.remainingSeconds,
       overtimeSeconds: t3ChannelSnapshot.overtimeSeconds,
       targetSeconds: t3ChannelSnapshot.session?.targetSeconds ?? champIdlePresetSeconds,
-      cookingBags: t3ChannelSnapshot.state !== 'IDLE' ? champurradoActiveBags : 0,
+      cookingBags: t3ChannelSnapshot.state !== 'IDLE' ? runningChampBags : 0,
     })
   }, [
     t3ChannelSnapshot?.state,
@@ -941,7 +1041,7 @@ export default function BeanCookingTimerTFS4({
     t3ChannelSnapshot?.overtimeSeconds,
     t3ChannelSnapshot?.session?.targetSeconds,
     champIdlePresetSeconds,
-    champurradoActiveBags,
+    runningChampBags,
   ])
 
   useEffect(() => {
@@ -967,6 +1067,17 @@ export default function BeanCookingTimerTFS4({
   }, [alarmingSnapshots, fetchBeanTimerAuth, storeId])
 
   const primaryAlarmChannel = alarmingSnapshots[0] || null
+  const hasBeanAlarmActive = Boolean(primaryAlarmChannel)
+  const onBeanAlarmActiveChangeRef = useRef(onBeanAlarmActiveChange)
+  onBeanAlarmActiveChangeRef.current = onBeanAlarmActiveChange
+  useEffect(() => {
+    onBeanAlarmActiveChangeRef.current?.(hasBeanAlarmActive)
+  }, [hasBeanAlarmActive])
+  useEffect(() => {
+    return () => {
+      onBeanAlarmActiveChangeRef.current?.(false)
+    }
+  }, [])
   const latestAlarmingRef = useRef(alarmingSnapshots)
   latestAlarmingRef.current = alarmingSnapshots
 
@@ -1035,8 +1146,13 @@ export default function BeanCookingTimerTFS4({
     stopAllBeanAlarmAudio,
   ])
 
+  const POST_START_CANCEL_LOCK_MS = 1500
+  const CANCEL_CONFIRM_ARM_DELAY_MS = 400
+
   const armCancelConfirmation = useCallback((ch: BeanTimerChannelId) => {
+    if (Date.now() - lastStartedAtMsByChannelRef.current[ch] < POST_START_CANCEL_LOCK_MS) return
     if (cancelResetTimeoutRef.current) clearTimeout(cancelResetTimeoutRef.current)
+    cancelArmedAtMsRef.current = Date.now()
     setConfirmCancelChannel(ch)
     cancelResetTimeoutRef.current = setTimeout(() => {
       setConfirmCancelChannel(null)
@@ -1046,6 +1162,7 @@ export default function BeanCookingTimerTFS4({
   useEffect(() => {
     return () => {
       if (cancelResetTimeoutRef.current) clearTimeout(cancelResetTimeoutRef.current)
+      if (timerErrorTimeoutRef.current) clearTimeout(timerErrorTimeoutRef.current)
     }
   }, [])
 
@@ -1063,7 +1180,15 @@ export default function BeanCookingTimerTFS4({
 
       playTactileBeep(1175, 85)
       const startMs = Date.now()
-      const effectiveChampBags = options?.champurradoBags ?? champurradoActiveBags
+      const startGen = ++channelOpGenRef.current[targetChannel]
+      lastStartedAtMsByChannelRef.current[targetChannel] = startMs
+      recentlyClosedUntilRef.current[targetChannel] = 0
+      const effectiveChampBags: ChampurradoBagBatchOption =
+        options?.champurradoBags ?? effectiveIdleChampBags
+      if (productKey === 'CHAMPURRADO') {
+        t3ActiveBagsRef.current = effectiveChampBags
+        setT3LocalSelectedBags(effectiveChampBags)
+      }
       const durationSec =
         productKey === 'CHAMPURRADO'
           ? getChampurradoPresetSecondsForBags(presets, effectiveChampBags)
@@ -1071,7 +1196,7 @@ export default function BeanCookingTimerTFS4({
       const { businessDate, shiftPeriod } = resolveBeanBusinessContext(startMs)
 
       if (productKey === 'CHAMPURRADO' && !options?.fromExternalRequest) {
-        onChampDirectStartRef.current?.(durationSec)
+        onChampDirectStartRef.current?.(durationSec, effectiveChampBags)
       }
 
       const optimisticSession = {
@@ -1093,49 +1218,102 @@ export default function BeanCookingTimerTFS4({
       })
       setNowMs(startMs)
 
-      try {
-        const res = await fetchBeanTimerAuth('/api/preparador/bean-timer', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            storeId,
-            action: 'START',
-            channelId: targetChannel,
-            productKey,
-            ...(productKey === 'CHAMPURRADO' ? { champurradoBags: effectiveChampBags } : {}),
-            clientStartedAtMs: startMs,
-          }),
-        })
+      const startJob = (async (): Promise<{ ok: boolean; logId: string | null }> => {
+        try {
+          const res = await fetchBeanTimerAuth('/api/preparador/bean-timer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              storeId,
+              action: 'START',
+              channelId: targetChannel,
+              productKey,
+              ...(productKey === 'CHAMPURRADO' ? { champurradoBags: effectiveChampBags } : {}),
+              clientStartedAtMs: startMs,
+            }),
+          })
 
-        const data = await res.json()
-        if (res.ok && data?.session) {
+          const data = await res.json().catch(() => null)
+          const resolvedLogId: string | null = data?.session?.logId
+            ? String(data.session.logId)
+            : data?.existingSession?.logId
+              ? String(data.existingSession.logId)
+              : null
+
+          // Si el usuario ya canceló o cerró este canal mientras START iba en vuelo, devolver logId al cierre para evitar fantasmas
+          if (channelOpGenRef.current[targetChannel] !== startGen) {
+            return { ok: res.ok, logId: resolvedLogId }
+          }
+
+          if (res.ok && data?.session) {
+            setChannels((prev) => {
+              const cur = prev[targetChannel]
+              if (!cur || cur.startedAtMs !== startMs) return prev
+              const next = { ...prev, [targetChannel]: data.session }
+              persistLocalChannels(next)
+              return next
+            })
+            return { ok: true, logId: resolvedLogId }
+          }
+
+          if (res.status === 409 && data?.existingSession) {
+            setChannels((prev) => {
+              const next = { ...prev, [targetChannel]: data.existingSession }
+              persistLocalChannels(next)
+              return next
+            })
+            return { ok: true, logId: resolvedLogId }
+          }
+
+          // Fallo real (500 / 401 / etc.): revertir y mostrar error claro
           setChannels((prev) => {
             const cur = prev[targetChannel]
             if (!cur || cur.startedAtMs !== startMs) return prev
-            const next = { ...prev, [targetChannel]: data.session }
+            const next = { ...prev, [targetChannel]: null }
             persistLocalChannels(next)
             return next
           })
-        } else if (res.status === 409 && data?.existingSession) {
-          setChannels((prev) => {
-            const next = { ...prev, [targetChannel]: data.existingSession }
-            persistLocalChannels(next)
-            return next
-          })
+          showTimerError(t('prep.beanTimer.startFailedToast'))
+          void syncFromServer()
+          return { ok: false, logId: null }
+        } catch (err) {
+          console.warn('[BeanCookingTimerTFS4] Error iniciando cronómetro:', err)
+          if (channelOpGenRef.current[targetChannel] === startGen) {
+            setChannels((prev) => {
+              const cur = prev[targetChannel]
+              if (!cur || cur.startedAtMs !== startMs) return prev
+              const next = { ...prev, [targetChannel]: null }
+              persistLocalChannels(next)
+              return next
+            })
+            showTimerError(t('prep.beanTimer.startFailedToast'))
+            void syncFromServer()
+          }
+          return { ok: false, logId: null }
         }
-      } catch (err) {
-        console.warn('[BeanCookingTimerTFS4] Inicio guardado localmente; sincronizará al reconectar:', err)
+      })()
+
+      pendingStartPromiseRef.current[targetChannel] = startJob
+      try {
+        await startJob
+      } finally {
+        if (pendingStartPromiseRef.current[targetChannel] === startJob) {
+          pendingStartPromiseRef.current[targetChannel] = null
+        }
       }
     },
     [
-      champurradoActiveBags,
       channels,
+      effectiveIdleChampBags,
       ensureAudioContextUnlocked,
       fetchBeanTimerAuth,
       persistLocalChannels,
       playTactileBeep,
       presets,
+      showTimerError,
       storeId,
+      syncFromServer,
+      t,
     ]
   )
 
@@ -1145,6 +1323,7 @@ export default function BeanCookingTimerTFS4({
     const nextSeq = Number(externalChampurradoStartRequest.seq)
     if (!Number.isFinite(nextSeq) || nextSeq <= lastExternalChampSeqRef.current) return
     lastExternalChampSeqRef.current = nextSeq
+    onExternalConsumedRef.current?.(nextSeq)
     const t3Ch = getChannelForProduct('CHAMPURRADO')
     if (!channels[t3Ch]) {
       void handleStartProductTimer('CHAMPURRADO', {
@@ -1159,8 +1338,17 @@ export default function BeanCookingTimerTFS4({
       ensureAudioContextUnlocked()
       const activeSession = channels[channelId]
       if (!activeSession) return
+      if (
+        mode === 'CANCEL' &&
+        Date.now() - lastStartedAtMsByChannelRef.current[channelId] < POST_START_CANCEL_LOCK_MS
+      ) {
+        return
+      }
 
       const isChampChannel = activeSession.productKey === 'CHAMPURRADO' || channelId === 'T3'
+      const closeGen = ++channelOpGenRef.current[channelId]
+      recentlyClosedUntilRef.current[channelId] = Date.now() + 8000
+      const inFlightStart = pendingStartPromiseRef.current[channelId]
 
       const nextChannelsSnapshot = { ...channels, [channelId]: null }
       const remainingAlarming = getAlarmingChannelsOrdered(nextChannelsSnapshot, Date.now())
@@ -1175,6 +1363,19 @@ export default function BeanCookingTimerTFS4({
         persistLocalChannels(next)
         return next
       })
+
+      let resolvedLogId: string | null = activeSession.logId
+      if (!resolvedLogId && inFlightStart) {
+        const settled = await Promise.race([
+          inFlightStart,
+          new Promise<{ ok: boolean; logId: string | null }>((resolve) =>
+            setTimeout(() => resolve({ ok: false, logId: null }), 4500)
+          ),
+        ])
+        if (settled.logId) {
+          resolvedLogId = settled.logId
+        }
+      }
 
       if (isChampChannel) {
         if (mode === 'COMPLETE') {
@@ -1192,19 +1393,39 @@ export default function BeanCookingTimerTFS4({
             storeId,
             action: mode,
             channelId,
-            logId: activeSession.logId,
+            logId: resolvedLogId,
           }),
         })
-        const data = await res.json()
+        const data = await res.json().catch(() => null)
+        if (channelOpGenRef.current[channelId] === closeGen) {
+          recentlyClosedUntilRef.current[channelId] = 0
+        }
         if (res.ok && data?.log) {
           setTodayHistory((prev) => [
             data.log,
             ...prev.filter((item) => item.id !== data.log.id),
           ])
+        } else if (!res.ok) {
+          showTimerError(
+            mode === 'CANCEL'
+              ? t('prep.beanTimer.cancelFailedToast')
+              : t('prep.beanTimer.completeFailedToast')
+          )
+          void syncFromServer()
         } else {
           void syncFromServer()
         }
-      } catch {}
+      } catch {
+        if (channelOpGenRef.current[channelId] === closeGen) {
+          recentlyClosedUntilRef.current[channelId] = 0
+        }
+        showTimerError(
+          mode === 'CANCEL'
+            ? t('prep.beanTimer.cancelFailedToast')
+            : t('prep.beanTimer.completeFailedToast')
+        )
+        void syncFromServer()
+      }
     },
     [
       channels,
@@ -1212,33 +1433,13 @@ export default function BeanCookingTimerTFS4({
       fetchBeanTimerAuth,
       persistLocalChannels,
       playTactileBeep,
+      showTimerError,
       stopAllBeanAlarmAudio,
       storeId,
       syncFromServer,
+      t,
     ]
   )
-
-  const bindGloveTap = (action: () => void) => ({
-    'data-ultra-tap': 'true' as const,
-    onPointerDown: (e: React.PointerEvent) => {
-      if (e.pointerType === 'touch' || e.pointerType === 'pen') {
-        e.preventDefault()
-        e.stopPropagation()
-        const now = Date.now()
-        if (now - lastGloveTapMsRef.current < 320) return
-        lastGloveTapMsRef.current = now
-        action()
-      }
-    },
-    onClick: (e: React.MouseEvent) => {
-      e.stopPropagation()
-      if (Date.now() - lastGloveTapMsRef.current < 1200) return
-      action()
-    },
-    onContextMenu: (e: React.MouseEvent) => {
-      e.preventDefault()
-    },
-  })
 
   const completedTodayCounts = useMemo(() => {
     let molidos = 0
@@ -1260,7 +1461,15 @@ export default function BeanCookingTimerTFS4({
     }
   }, [todayHistory])
 
-  const normalizedChampBags = Math.min(3, Math.max(1, Math.round(Number(champurradoActiveBags) || 1)))
+  const normalizedChampBags: ChampurradoBagBatchOption =
+    t3ChannelSnapshot && t3ChannelSnapshot.state !== 'IDLE' ? runningChampBags : effectiveIdleChampBags
+
+  const handleSelectT3ChampBags = (bags: ChampurradoBagBatchOption) => {
+    playTactileBeep(1046, 55)
+    t3ActiveBagsRef.current = bags
+    setT3LocalSelectedBags(bags)
+    onChampActiveBagsChangeRef.current?.(bags)
+  }
 
   const champT3RunningLabel = useMemo(() => {
     if (normalizedChampBags === 1) return t('champurradoMaestro.t3RunningOneState')
@@ -1273,6 +1482,26 @@ export default function BeanCookingTimerTFS4({
   }, [normalizedChampBags, t])
 
   // Promesa inquebrantable: los 3 cronómetros (#1, #2, #3) JAMÁS se ocultan ni devuelven null
+  const showT3ChampBoilAlarm = Boolean(
+    champurradoBoilAlert?.active &&
+      !champurradoBoilAlert.snoozed &&
+      t3ChannelSnapshot?.state === 'IDLE'
+  )
+  const isT3ChampBoilUrgent = Boolean(
+    showT3ChampBoilAlarm && (champurradoBoilAlert?.urgent || champurradoBoilAlert?.expired6h)
+  )
+  const t3BoilAlarmBags = champurradoBoilAlert?.bags ?? effectiveIdleChampBags
+  const t3BoilAlarmBagsLabel =
+    t3BoilAlarmBags === 1
+      ? t('champurradoMaestro.oneBag')
+      : t('champurradoMaestro.nBags', { count: t3BoilAlarmBags })
+  const t3BoilAlarmCallout = champurradoBoilAlert?.expired6h
+    ? t('champurradoMaestro.t3AlarmCalloutExpired', { bags: t3BoilAlarmBagsLabel })
+    : isT3ChampBoilUrgent
+      ? t('champurradoMaestro.t3AlarmCalloutUrgent', { bags: t3BoilAlarmBagsLabel })
+      : t('champurradoMaestro.t3AlarmCalloutAmber', { bags: t3BoilAlarmBagsLabel })
+  const showCrownChampBoilAlert = Boolean(!primaryAlarmChannel && showT3ChampBoilAlarm)
+
   const neutralBtnClass = isDark
     ? 'bg-[#23272F] hover:bg-[#2C313B] text-[#F5F2EB] border border-[#343944] border-b-[3px] border-b-[#090A0C]'
     : 'bg-white hover:bg-[#F7F4EE] text-[#171614] border border-[#D8D0C2] border-b-[3px] border-b-[#BFB5A3]'
@@ -1281,25 +1510,36 @@ export default function BeanCookingTimerTFS4({
     <div className="w-full h-full min-h-0 flex flex-col select-none relative">
       <audio ref={backupAudioRef} src={BEAN_TIMER_ALARM_SOUND_URL} loop preload="auto" className="hidden" />
 
-      {/* BOTÓN SUPERIOR CORONA (Paro inmediato de alarma) */}
+      {/* BOTÓN SUPERIOR CORONA (Paro inmediato de alarma de cocción O aviso de poner Champurrado) */}
       <div className="flex justify-center -mb-2 z-10 px-5 shrink-0">
         <button
           type="button"
-          disabled={!primaryAlarmChannel}
+          disabled={!primaryAlarmChannel && !showCrownChampBoilAlert}
           {...(primaryAlarmChannel
-            ? bindGloveTap(() => void handleCloseChannel(primaryAlarmChannel.channelId, 'COMPLETE'))
-            : {})}
-          className={`w-full max-w-md rounded-t-2xl px-4 py-1.5 lg:py-2 border-t-2 border-x-2 font-black uppercase tracking-wider text-[11px] lg:text-xs transition-all touch-manipulation flex items-center justify-center gap-2 ${
+            ? bindInstantTap(
+                `timer-crown-stop-${primaryAlarmChannel.channelId}`,
+                () => void handleCloseChannel(primaryAlarmChannel.channelId, 'COMPLETE')
+              )
+            : showCrownChampBoilAlert
+              ? bindInstantTap('timer-crown-focus-champ', () => {
+                  onFocusChampurradoTab?.()
+                })
+              : {})}
+          className={`relative w-full max-w-md rounded-t-2xl px-4 py-1.5 lg:py-2 border-t-2 border-x-2 font-black uppercase tracking-wider text-[11px] lg:text-xs transition-all touch-manipulation flex items-center justify-center gap-2 ${
             primaryAlarmChannel && primaryAlarmChannel.session
               ? 'bg-[#DC2626] hover:bg-[#B91C1C] border-white text-white shadow-[0_-6px_28px_rgba(220,38,38,0.65)] animate-bounce cursor-pointer active:scale-95'
-              : isDark
-                ? 'bg-[#1B1D21] border-[#2C3038] text-[#9CA3AF] cursor-default'
-                : 'bg-[#E8E2D6] border-[#D8D0C2] text-[#5C574F] cursor-default'
+              : showCrownChampBoilAlert
+                ? isT3ChampBoilUrgent
+                  ? 'bg-[#DC2626] hover:bg-[#B91C1C] border-[#FEF08A] text-white shadow-[0_-4px_20px_rgba(220,38,38,0.45)] cursor-pointer active:scale-95'
+                  : 'bg-[#D97706] hover:bg-[#B45309] border-[#FDE68A] text-white shadow-[0_-4px_16px_rgba(217,119,6,0.35)] cursor-pointer active:scale-95'
+                : isDark
+                  ? 'bg-[#1B1D21] border-[#2C3038] text-[#9CA3AF] cursor-default'
+                  : 'bg-[#E8E2D6] border-[#D8D0C2] text-[#5C574F] cursor-default'
           }`}
         >
           <span
-            className={`w-2.5 h-2.5 rounded-full ${
-              primaryAlarmChannel
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+              primaryAlarmChannel || showCrownChampBoilAlert
                 ? 'bg-white animate-ping'
                 : isDark
                   ? 'bg-[#4B5563]'
@@ -1311,7 +1551,9 @@ export default function BeanCookingTimerTFS4({
               ? t('prep.beanTimer.stopAlarmTopBtn', {
                   product: getProductLabel(primaryAlarmChannel.session.productKey),
                 })
-              : t('prep.beanTimer.stopAlarmIdleTopBtn')}
+              : showCrownChampBoilAlert
+                ? t('champurradoMaestro.alarmCrownStartBoil', { bags: t3BoilAlarmBagsLabel })
+                : t('prep.beanTimer.stopAlarmIdleTopBtn')}
           </span>
         </button>
       </div>
@@ -1400,6 +1642,28 @@ export default function BeanCookingTimerTFS4({
           </div>
         </div>
 
+        {/* Error visible de red/servidor al iniciar, cancelar o apagar */}
+        <AnimatePresence>
+          {timerErrorToast && (
+            <motion.div
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              className="mb-2 px-3 py-1.5 rounded-xl border border-[#C8371A] bg-[#FDECE8] dark:bg-[#3A1614] dark:border-[#EF4444] text-[#9A2711] dark:text-[#FCA5A5] text-xs font-black flex items-center justify-between gap-2 shrink-0"
+            >
+              <span className="truncate">{timerErrorToast}</span>
+              <button
+                type="button"
+                onClick={() => setTimerErrorToast(null)}
+                aria-label={t('prep.beanTimer.closeBtn')}
+                className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Aviso de tiempos guardados */}
         <AnimatePresence>
           {savedBanner && (
@@ -1427,28 +1691,58 @@ export default function BeanCookingTimerTFS4({
             const isRunning = snap.state === 'RUNNING'
             const isIdle = snap.state === 'IDLE'
             const isConfirmingCancel = confirmCancelChannel === snap.channelId
+            const isPostStartCancelLocked =
+              isRunning && nowMs - lastStartedAtMsByChannelRef.current[snap.channelId] < POST_START_CANCEL_LOCK_MS
             const productTitle = getProductLabel(snap.productKey)
             const isChamp = snap.productKey === 'CHAMPURRADO'
+            const isThisT3BoilAlarm = isChamp && isIdle && showT3ChampBoilAlarm
             const presetSeconds = isChamp ? champIdlePresetSeconds : presets[snap.productKey]
 
             return (
               <div
                 key={snap.channelId}
-                style={{ borderLeftWidth: '5px', borderLeftColor: isAlarm ? '#DC2626' : spec.accentHex }}
+                style={{
+                  borderLeftWidth: '5px',
+                  borderLeftColor: isAlarm
+                    ? '#DC2626'
+                    : isThisT3BoilAlarm
+                      ? isT3ChampBoilUrgent
+                        ? '#DC2626'
+                        : '#D97706'
+                      : spec.accentHex,
+                }}
                 className={`relative flex-1 min-h-[72px] rounded-2xl border px-2.5 lg:px-3.5 py-1.5 lg:py-2 transition-all overflow-hidden flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 lg:gap-2.5 ${
                   isAlarm
                     ? isDark
                       ? 'bg-[#3A1210] border-2 border-[#EF4444] shadow-[0_0_24px_rgba(239,68,68,0.45)]'
                       : 'bg-[#FEF2F2] border-2 border-[#DC2626] shadow-[0_0_20px_rgba(220,38,38,0.22)]'
-                    : isRunning
-                      ? isDark
-                        ? `bg-[#1B1D21] border-2 ${spec.rowActiveBorder}`
-                        : `bg-white border-2 ${spec.rowActiveBorderLight} shadow-sm`
-                      : isDark
-                        ? 'bg-[#111214] border-[#2C3038] border-b-[3px] border-b-[#090A0C]'
-                        : 'bg-[#FAF8F4] border-[#D8D0C2] border-b-[3px] border-b-[#BFB5A3]'
+                    : isThisT3BoilAlarm
+                      ? isT3ChampBoilUrgent
+                        ? isDark
+                          ? 'bg-[#2E1312] border-2 border-[#EF4444]'
+                          : 'bg-[#FEF2F2] border-2 border-[#DC2626]'
+                        : isDark
+                          ? 'bg-[#2C200D] border-2 border-[#F59E0B]'
+                          : 'bg-[#FFFBEB] border-2 border-[#D97706]'
+                      : isRunning
+                        ? isDark
+                          ? `bg-[#1B1D21] border-2 ${spec.rowActiveBorder}`
+                          : `bg-white border-2 ${spec.rowActiveBorderLight} shadow-sm`
+                        : isDark
+                          ? 'bg-[#111214] border-[#2C3038] border-b-[3px] border-b-[#090A0C]'
+                          : 'bg-[#FAF8F4] border-[#D8D0C2] border-b-[3px] border-b-[#BFB5A3]'
                 }`}
               >
+                {isThisT3BoilAlarm && (
+                  <div
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 rounded-2xl border-[3px] z-20 ${
+                      isT3ChampBoilUrgent
+                        ? 'border-[#DC2626] teg-champ-alarm-ring-urgent'
+                        : 'border-[#D97706] teg-champ-alarm-ring-amber'
+                    }`}
+                  />
+                )}
                 {/* Barra de progreso inferior cuando está corriendo */}
                 {isRunning && (
                   <div
@@ -1536,7 +1830,7 @@ export default function BeanCookingTimerTFS4({
                             {isChamp && onOpenChampurradoTimes && (
                               <button
                                 type="button"
-                                {...bindGloveTap(() => onOpenChampurradoTimes())}
+                                {...bindInstantTap('timer-open-champ-times', () => onOpenChampurradoTimes())}
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wide cursor-pointer touch-manipulation ${
                                   isDark
                                     ? 'bg-[#142442] border-[#1D4ED8] text-[#93C5FD] hover:bg-[#1E3A8A]'
@@ -1552,31 +1846,118 @@ export default function BeanCookingTimerTFS4({
                       </div>
 
                       {isChamp && (
-                        <span
-                          className={`text-[11px] font-extrabold truncate ${
-                            isAlarm
-                              ? isDark
-                                ? 'text-[#FECACA]'
-                                : 'text-[#991B1B]'
-                              : isRunning
+                        <div className="flex flex-col gap-1">
+                          {isThisT3BoilAlarm && (
+                            <span
+                              className={`self-start px-2 py-0.5 rounded-md text-[10px] lg:text-[11px] font-black uppercase tracking-wide text-white truncate max-w-full ${
+                                isT3ChampBoilUrgent ? 'bg-[#DC2626]' : 'bg-[#D97706]'
+                              }`}
+                            >
+                              {t3BoilAlarmCallout}
+                            </span>
+                          )}
+                          {isIdle && (
+                            <div className="inline-flex items-center gap-1 flex-wrap">
+                              {([1, 2, 3] as ChampurradoBagBatchOption[]).map((bagOpt) => {
+                                const isSel = effectiveIdleChampBags === bagOpt
+                                const bagMin = Math.max(
+                                  1,
+                                  Math.round(getChampurradoPresetSecondsForBags(presets, bagOpt) / 60)
+                                )
+                                const shortKey =
+                                  bagOpt === 1
+                                    ? 'prep.beanTimer.champBagShort1'
+                                    : bagOpt === 2
+                                      ? 'prep.beanTimer.champBagShort2'
+                                      : 'prep.beanTimer.champBagShort3'
+                                return (
+                                  <button
+                                    key={`t3-bag-${bagOpt}`}
+                                    type="button"
+                                    aria-label={t('prep.beanTimer.champSelectBagsAria', { count: bagOpt })}
+                                    {...bindInstantTap(`timer-t3-bag-${bagOpt}`, () =>
+                                      handleSelectT3ChampBags(bagOpt)
+                                    )}
+                                    className={`h-7 px-2 rounded-lg border text-[11px] font-black tabular-nums cursor-pointer touch-manipulation select-none transition-colors ${
+                                      isSel
+                                        ? 'bg-[#2563EB] text-white border-[#1D4ED8] shadow-xs'
+                                        : isDark
+                                          ? 'bg-[#1B1D21] text-[#D1D5DB] border-[#343944] hover:bg-[#23272F]'
+                                          : 'bg-white text-[#171614] border-[#D8D0C2] hover:bg-[#FAF8F4]'
+                                    }`}
+                                  >
+                                    {t(shortKey)} · {t('champurradoMaestro.timesMinShort', { minutes: bagMin })}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )}
+                          <span
+                            className={`text-[11px] font-extrabold truncate ${
+                              isAlarm
                                 ? isDark
-                                  ? 'text-[#BFDBFE]'
-                                  : 'text-[#2563EB]'
-                                : isDark
-                                  ? 'text-[#93C5FD]'
-                                  : 'text-[#1D4ED8]'
-                          }`}
-                        >
-                          {isIdle
-                            ? champurradoActiveBags === 1
-                              ? t('champurradoMaestro.t3IdleDefaultCredit')
-                              : t('champurradoMaestro.t3IdleManyBagsCredit', {
-                                  count: champurradoActiveBags,
-                                })
-                            : isAlarm
-                              ? `${champT3RunningLabel} · ${champT3WaterLabel}`
-                              : champT3WaterLabel}
-                        </span>
+                                  ? 'text-[#FECACA]'
+                                  : 'text-[#991B1B]'
+                                : isRunning
+                                  ? isDark
+                                    ? 'text-[#BFDBFE]'
+                                    : 'text-[#2563EB]'
+                                  : isDark
+                                    ? 'text-[#93C5FD]'
+                                    : 'text-[#1D4ED8]'
+                            }`}
+                          >
+                            {isIdle
+                              ? effectiveIdleChampBags === 1
+                                ? t('champurradoMaestro.t3IdleDefaultCredit')
+                                : t('champurradoMaestro.t3IdleManyBagsCredit', {
+                                    count: effectiveIdleChampBags,
+                                  })
+                              : isAlarm
+                                ? `${champT3RunningLabel} · ${champT3WaterLabel}`
+                                : champT3WaterLabel}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Cancelar separado físicamente a la izquierda/inferior (jamás en la misma caja que INICIAR) */}
+                      {isRunning && (
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isPostStartCancelLocked}
+                            aria-label={t('prep.beanTimer.cancelBtnAria')}
+                            {...(!isPostStartCancelLocked
+                              ? bindInstantTap(
+                                  isConfirmingCancel
+                                    ? `timer-cancel-confirm-${snap.channelId}`
+                                    : `timer-cancel-arm-${snap.channelId}`,
+                                  () => {
+                                    if (isConfirmingCancel) {
+                                      if (Date.now() - cancelArmedAtMsRef.current < CANCEL_CONFIRM_ARM_DELAY_MS) {
+                                        return
+                                      }
+                                      void handleCloseChannel(snap.channelId, 'CANCEL')
+                                    } else {
+                                      playTactileBeep(600, 50)
+                                      armCancelConfirmation(snap.channelId)
+                                    }
+                                  }
+                                )
+                              : {})}
+                            className={`h-8 px-2.5 rounded-lg font-black text-[11px] uppercase tracking-wide transition-colors cursor-pointer touch-manipulation select-none disabled:opacity-45 disabled:cursor-not-allowed ${
+                              isConfirmingCancel
+                                ? 'bg-[#DC2626] border-2 border-[#FCA5A5] text-white shadow-sm ml-4'
+                                : neutralBtnClass
+                            }`}
+                          >
+                            {isPostStartCancelLocked
+                              ? t('prep.beanTimer.justStartedWait')
+                              : isConfirmingCancel
+                                ? t('prep.beanTimer.cancelConfirm')
+                                : t('prep.beanTimer.cancelTap1')}
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -1630,46 +2011,63 @@ export default function BeanCookingTimerTFS4({
                   )}
                 </div>
 
-                {/* Derecha: Acción directa 1 toque (INICIAR / CANCELAR 2 toques / APAGAR) */}
-                <div className="flex items-center justify-end shrink-0 sm:w-[122px] lg:w-[134px] xl:w-[164px]">
+                {/* Derecha: INICIAR (IDLE) / Indicador pasivo EN COCCIÓN (RUNNING — cero auto-cancel) / APAGAR (ALARMING) */}
+                <div className="flex items-center justify-end shrink-0 sm:w-[116px] lg:w-[128px] xl:w-[158px]">
                   {isIdle && (
                     <button
                       type="button"
-                      {...bindGloveTap(() => void handleStartProductTimer(snap.productKey))}
-                      className={`w-full h-11 lg:h-12 xl:h-15 px-2.5 lg:px-3.5 rounded-xl border border-b-[4px] active:translate-y-[1px] font-black text-xs lg:text-sm xl:text-base uppercase tracking-wide flex items-center justify-center gap-1.5 shadow-sm cursor-pointer touch-manipulation ${spec.startBtnClass}`}
+                      {...bindInstantTap(
+                        `timer-start-${snap.channelId}`,
+                        () => void handleStartProductTimer(snap.productKey)
+                      )}
+                      className={`relative w-full h-11 lg:h-12 xl:h-15 px-2.5 lg:px-3.5 rounded-xl border border-b-[4px] active:translate-y-[1px] font-black text-xs lg:text-sm xl:text-base uppercase tracking-wide flex items-center justify-center gap-1.5 shadow-sm cursor-pointer touch-manipulation ${
+                        isThisT3BoilAlarm
+                          ? isT3ChampBoilUrgent
+                            ? 'bg-[#DC2626] hover:bg-[#B91C1C] border-[#FCA5A5] border-b-[#7F1D1D] text-white'
+                            : 'bg-[#D97706] hover:bg-[#B45309] border-[#FDE68A] border-b-[#78350F] text-white'
+                          : spec.startBtnClass
+                      }`}
                     >
+                      {isThisT3BoilAlarm && (
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute -inset-[3px] rounded-[14px] border-[3px] ${
+                            isT3ChampBoilUrgent
+                              ? 'border-[#DC2626] teg-champ-alarm-ring-urgent'
+                              : 'border-[#F59E0B] teg-champ-alarm-ring-amber'
+                          }`}
+                        />
+                      )}
                       <Play size={16} className="fill-current shrink-0" />
                       <span>{t('prep.beanTimer.startTimerBtn')}</span>
                     </button>
                   )}
 
                   {isRunning && (
-                    <button
-                      type="button"
-                      {...bindGloveTap(() => {
-                        if (isConfirmingCancel) {
-                          void handleCloseChannel(snap.channelId, 'CANCEL')
-                        } else {
-                          playTactileBeep(600, 50)
-                          armCancelConfirmation(snap.channelId)
-                        }
-                      })}
-                      className={`w-full h-11 lg:h-12 xl:h-14 px-2.5 rounded-xl font-black text-xs lg:text-sm uppercase tracking-wide transition-all cursor-pointer touch-manipulation ${
-                        isConfirmingCancel
-                          ? 'bg-[#DC2626] border-2 border-[#FCA5A5] text-white shadow-md'
-                          : neutralBtnClass
+                    <div
+                      aria-hidden="true"
+                      className={`w-full h-11 lg:h-12 xl:h-14 px-2 rounded-xl border flex items-center justify-center gap-1.5 font-black text-[11px] lg:text-xs uppercase tracking-wide select-none pointer-events-none ${
+                        isChamp
+                          ? isDark
+                            ? 'bg-[#142442] border-[#1D4ED8] text-[#93C5FD]'
+                            : 'bg-[#E8F0FE] border-[#93C5FD] text-[#1E3A8A]'
+                          : isDark
+                            ? 'bg-[#33230B] border-[#6E4912] text-[#FCD34D]'
+                            : 'bg-[#FEF3C7] border-[#E5B84B] text-[#92400E]'
                       }`}
                     >
-                      {isConfirmingCancel
-                        ? t('prep.beanTimer.cancelConfirm')
-                        : t('prep.beanTimer.cancelTap1')}
-                    </button>
+                      <Flame size={14} className="shrink-0 animate-pulse" />
+                      <span className="truncate">{t('prep.beanTimer.cookingInProgress')}</span>
+                    </div>
                   )}
 
                   {isAlarm && (
                     <button
                       type="button"
-                      {...bindGloveTap(() => void handleCloseChannel(snap.channelId, 'COMPLETE'))}
+                      {...bindInstantTap(
+                        `timer-stop-${snap.channelId}`,
+                        () => void handleCloseChannel(snap.channelId, 'COMPLETE')
+                      )}
                       className="w-full h-11 lg:h-12 xl:h-15 px-2.5 lg:px-3.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] active:scale-95 border-2 border-white border-b-[4px] border-b-[#7F1D1D] text-white font-black text-xs lg:text-sm xl:text-base uppercase tracking-wider shadow-lg cursor-pointer touch-manipulation"
                     >
                       {t('prep.beanTimer.stopChannelBtn')}

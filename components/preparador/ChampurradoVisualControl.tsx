@@ -35,11 +35,15 @@
  * @notes
  * - Usa `useId()` en todos los `<linearGradient>` y `<clipPath>` SVG para evitar colisiones de IDs en DOM
  *   cuando coexisten múltiples bolsas, garrafas u ollas simultáneamente en Chrome Android / Safari iPad.
+ * - FIX (2026-12-29, P1.8c): Calibración responsiva real a `1024×640` / `1152×720` (Samsung Galaxy Tab S10 FE):
+ *   evita recorte horizontal de `3 BOLSAS`/`3 GALLONS` (`whitespace-nowrap` eliminado + escala `clamp`),
+ *   habilita `overflow-y-auto` de seguridad ante banners simultáneos y corrige el pill `CIERRE · NO MÁS` en `SAFE_GREEN`.
  */
 
 import React, { useId } from 'react'
 import {
   Ban,
+  BellOff,
   BellRing,
   Check,
   Clock,
@@ -78,6 +82,13 @@ export interface ChampurradoMasterPanelProps {
   bagTimerMinutes?: Record<ChampurradoBagBatchOption, number>
   /** Abre el modal sencillo de ajuste de tiempos `1 / 2 / 3 Bolsas` directo en la tableta. */
   onOpenAdjustTimes?: () => void
+  /** Alarma sonora/visual activa de poner Champurrado en Cronómetro #3. */
+  alarmActive?: boolean
+  alarmUrgent?: boolean
+  alarmSnoozed?: boolean
+  alarmSnoozeRemainingMin?: number
+  onSnoozeAlarm?: () => void
+  onResumeAlarm?: () => void
   loading?: boolean
   mutating?: boolean
   className?: string
@@ -704,6 +715,12 @@ export function ChampurradoMasterPanel({
   timerDurationMin = 15,
   bagTimerMinutes,
   onOpenAdjustTimes,
+  alarmActive = false,
+  alarmUrgent = false,
+  alarmSnoozed = false,
+  alarmSnoozeRemainingMin = 0,
+  onSnoozeAlarm,
+  onResumeAlarm,
   loading = false,
   mutating = false,
   className = '',
@@ -749,15 +766,35 @@ export function ChampurradoMasterPanel({
       ? t('champurradoMaestro.oneGallon')
       : t('champurradoMaestro.nGallons', { count: integerCount })
 
+  const bulkBoxesCount = Math.max(0, Math.round(Number(directive.unackedBulkBoxes) || 0))
+  const showBoilAlarmBanner = Boolean(alarmActive && !isBoiling && !isExpired6hClosingBrake)
+  const isAlarmVisualUrgent = Boolean(showBoilAlarmBanner && (alarmUrgent || isExpired6h))
+  const alarmTargetBags =
+    directive.recommendedBags !== 0 ? directive.recommendedBags : selectedBags
+  const alarmBagsLabel =
+    alarmTargetBags === 1
+      ? t('champurradoMaestro.oneBag')
+      : t('champurradoMaestro.nBags', { count: alarmTargetBags })
+  const alarmBannerText = isExpired6h
+    ? t('champurradoMaestro.alarmBannerExpired', { bags: alarmBagsLabel })
+    : isAlarmVisualUrgent
+      ? t('champurradoMaestro.alarmBannerUrgent', { bags: alarmBagsLabel })
+      : t('champurradoMaestro.alarmBannerAmber', { bags: alarmBagsLabel })
+  const hasStackedAlerts = bulkBoxesCount >= 1 || isExpired6h || showBoilAlarmBanner
   const bagItemSizeClass =
     integerCount === 3
-      ? 'max-w-[31%] w-auto h-auto max-h-[54px] lg:max-h-[64px] 2xl:max-h-[86px] min-w-0 !shrink'
+      ? hasStackedAlerts
+        ? 'max-w-[31%] w-auto h-auto max-h-[42px] xl:max-h-[62px] 2xl:max-h-[84px] min-w-0 !shrink'
+        : 'max-w-[31%] w-auto h-auto max-h-[48px] lg:max-h-[58px] xl:max-h-[66px] 2xl:max-h-[86px] min-w-0 !shrink'
       : integerCount === 2
-        ? 'max-w-[47%] w-auto h-auto max-h-[72px] lg:max-h-[84px] 2xl:max-h-[100px] min-w-0 !shrink'
-        : 'w-auto h-full max-h-[78px] lg:max-h-[88px] 2xl:max-h-[106px] min-w-0 !shrink'
+        ? hasStackedAlerts
+          ? 'max-w-[47%] w-auto h-auto max-h-[48px] xl:max-h-[74px] 2xl:max-h-[96px] min-w-0 !shrink'
+          : 'max-w-[47%] w-auto h-auto max-h-[60px] lg:max-h-[76px] xl:max-h-[84px] 2xl:max-h-[100px] min-w-0 !shrink'
+        : hasStackedAlerts
+          ? 'w-auto h-full max-h-[52px] xl:max-h-[82px] 2xl:max-h-[102px] min-w-0 !shrink'
+          : 'w-auto h-full max-h-[66px] lg:max-h-[80px] xl:max-h-[88px] 2xl:max-h-[106px] min-w-0 !shrink'
 
   // Franja superior de aviso de Pedido Grande (96 oz / 192 oz) — 100% libre de decimales y sin medios
-  const bulkBoxesCount = Math.max(0, Math.round(Number(directive.unackedBulkBoxes) || 0))
   const safeBoilingBagsInt = Math.max(1, Math.min(3, Math.round(Number(directive.boilingBags) || 1)))
   let bulkNoticeText = ''
   if (bulkBoxesCount >= 1) {
@@ -923,10 +960,10 @@ export function ChampurradoMasterPanel({
             {...(!isLocked
               ? bindInstantTap(`champurrado:select-bags-${opt}`, () => onSelectBags(opt))
               : {})}
-            className={`h-11 lg:h-12 2xl:h-[58px] rounded-lg font-black uppercase flex flex-col items-center justify-center gap-0.5 leading-none overflow-hidden select-none touch-manipulation cursor-pointer transition-colors px-1 ${btnStyle}`}
+            className={`h-10 lg:h-11 2xl:h-[56px] rounded-lg font-black uppercase flex flex-col items-center justify-center gap-0.5 leading-none overflow-hidden select-none touch-manipulation cursor-pointer transition-colors px-1 ${btnStyle}`}
           >
             <span
-              style={{ fontSize: 'clamp(0.76rem, 1.04vw, 1.08rem)' }}
+              style={{ fontSize: 'clamp(0.7rem, 0.96vw, 1.05rem)' }}
               className="inline-flex items-center justify-center gap-1 whitespace-nowrap max-w-full truncate"
             >
               {isLocked && <Lock className="w-3 h-3 shrink-0" />}
@@ -957,58 +994,58 @@ export function ChampurradoMasterPanel({
 
     return (
       <div
-        className={`flex-1 min-h-0 rounded-2xl border-2 px-2.5 py-1.5 lg:px-3 lg:py-2 flex flex-col justify-center gap-1 overflow-hidden ${borderClass}`}
+        className={`flex-1 min-h-[96px] rounded-2xl border-2 px-2 py-1.5 lg:px-2.5 lg:py-1.5 2xl:px-3 2xl:py-2 flex flex-col justify-center gap-1 overflow-hidden ${borderClass}`}
       >
-        <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_34px_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_42px_minmax(0,1fr)] items-center gap-1">
+        <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_28px_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)] items-center gap-1">
           {/* Bolsas cafés de Champurrado (1, 2 o 3 enteras) */}
-          <div className="h-full min-h-0 flex flex-col items-center justify-center gap-1 min-w-0">
-            <div className="flex-1 min-h-[36px] max-h-[88px] 2xl:max-h-[108px] w-full flex items-center justify-center gap-1 min-w-0">
+          <div className="h-full min-h-0 flex flex-col items-center justify-center gap-0.5 min-w-0">
+            <div className="flex-1 min-h-[30px] max-h-[84px] 2xl:max-h-[108px] w-full flex items-center justify-center gap-1 min-w-0">
               {Array.from({ length: integerCount }).map((_, idx) => (
                 <ChampurradoBagSvg key={`bag-${idx}`} className={bagItemSizeClass} />
               ))}
             </div>
             <div
-              style={{ fontSize: 'clamp(1.22rem, 2.08vw, 2.55rem)' }}
-              className="font-black uppercase tracking-tight leading-none text-[#582E17] dark:text-[#FDE68A] whitespace-nowrap"
+              style={{ fontSize: 'clamp(0.95rem, 1.55vw, 2.35rem)' }}
+              className="max-w-full text-center font-black uppercase tracking-tight leading-[1.05] text-[#582E17] dark:text-[#FDE68A] break-words"
             >
               {bagQtyTitle}
             </div>
             <div
-              style={{ fontSize: 'clamp(0.82rem, 1.15vw, 1.22rem)' }}
-              className="font-black uppercase tracking-wide text-[#5C574F] dark:text-[#9CA3AF] leading-none"
+              style={{ fontSize: 'clamp(0.68rem, 0.95vw, 1.15rem)' }}
+              className="max-w-full text-center truncate font-black uppercase tracking-wide text-[#5C574F] dark:text-[#9CA3AF] leading-none"
             >
               {t('champurradoMaestro.ingredientChampurradoUpper')}
             </div>
           </div>
 
           {/* Signo + central grande */}
-          <div className="w-8 h-8 lg:w-10 lg:h-10 2xl:w-11 2xl:h-11 rounded-full bg-[#E8E2D6] dark:bg-[#23272F] border border-[#D8D0C2] dark:border-[#343944] flex items-center justify-center text-xl lg:text-2xl 2xl:text-3xl font-black text-[#171614] dark:text-[#F5F2EB] mb-3 mx-auto shrink-0">
+          <div className="w-7 h-7 lg:w-8 lg:h-8 xl:w-10 xl:h-10 2xl:w-11 2xl:h-11 rounded-full bg-[#E8E2D6] dark:bg-[#23272F] border border-[#D8D0C2] dark:border-[#343944] flex items-center justify-center text-lg lg:text-xl xl:text-2xl 2xl:text-3xl font-black text-[#171614] dark:text-[#F5F2EB] mb-3 mx-auto shrink-0">
             +
           </div>
 
           {/* Galones azules de Agua (1, 2 o 3 enteros) */}
-          <div className="h-full min-h-0 flex flex-col items-center justify-center gap-1 min-w-0">
-            <div className="flex-1 min-h-[36px] max-h-[88px] 2xl:max-h-[108px] w-full flex items-center justify-center gap-1 min-w-0">
+          <div className="h-full min-h-0 flex flex-col items-center justify-center gap-0.5 min-w-0">
+            <div className="flex-1 min-h-[30px] max-h-[84px] 2xl:max-h-[108px] w-full flex items-center justify-center gap-1 min-w-0">
               {Array.from({ length: integerCount }).map((_, idx) => (
                 <WaterGallonJugSvg key={`jug-${idx}`} className={bagItemSizeClass} />
               ))}
             </div>
             <div
-              style={{ fontSize: 'clamp(1.22rem, 2.08vw, 2.55rem)' }}
-              className="font-black uppercase tracking-tight leading-none text-[#1E3A8A] dark:text-[#93C5FD] whitespace-nowrap"
+              style={{ fontSize: 'clamp(0.95rem, 1.55vw, 2.35rem)' }}
+              className="max-w-full text-center font-black uppercase tracking-tight leading-[1.05] text-[#1E3A8A] dark:text-[#93C5FD] break-words"
             >
               {jugQtyTitle}
             </div>
             <div
-              style={{ fontSize: 'clamp(0.82rem, 1.15vw, 1.22rem)' }}
-              className="font-black uppercase tracking-wide text-[#5C574F] dark:text-[#9CA3AF] leading-none"
+              style={{ fontSize: 'clamp(0.68rem, 0.95vw, 1.15rem)' }}
+              className="max-w-full text-center truncate font-black uppercase tracking-wide text-[#5C574F] dark:text-[#9CA3AF] leading-none"
             >
               {t('champurradoMaestro.ingredientWaterUpper')}
             </div>
           </div>
         </div>
 
-        {isClosingLastBag && (
+        {isClosingLastBag && integerCount === 1 && directive.recommendedBags <= 1 && (
           <div
             style={{ fontSize: 'clamp(0.9rem, 1.22vw, 1.28rem)' }}
             className="text-center font-black text-[#92400E] dark:text-[#FCD34D] bg-[#FEF3C7] dark:bg-[#33230B] rounded-lg px-2.5 py-1 shrink-0 leading-tight"
@@ -1021,10 +1058,67 @@ export function ChampurradoMasterPanel({
   }
 
   return (
-    <div className={`w-full flex-1 min-h-0 flex flex-col gap-1.5 lg:gap-2 select-none overflow-hidden ${className}`}>
+    <div className={`w-full flex-1 min-h-0 flex flex-col gap-1.5 lg:gap-2 select-none overflow-y-auto overscroll-contain ${className}`}>
+      {/* BANNER ALTO CONTRASTE: ALARMA DE PONER CHAMPURRADO + SILENCIAR 5 MIN */}
+      {showBoilAlarmBanner && (
+        alarmSnoozed ? (
+          <div className="min-h-[34px] lg:min-h-[36px] px-2.5 py-1 rounded-xl bg-[#FEF3C7] dark:bg-[#33230B] border-[1.5px] border-[#D97706] text-[#92400E] dark:text-[#FCD34D] flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0 text-xs lg:text-sm font-black uppercase tracking-tight">
+              <BellOff className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {t('champurradoMaestro.alarmSnoozedNote', {
+                  mins: Math.max(1, Math.round(alarmSnoozeRemainingMin || 1)),
+                })}
+              </span>
+            </div>
+            {onResumeAlarm && (
+              <button
+                type="button"
+                {...bindInstantTap('champurrado:alarm-resume', () => onResumeAlarm())}
+                className="h-7 lg:h-8 px-2.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white text-[11px] lg:text-xs font-black uppercase shrink-0 cursor-pointer touch-manipulation"
+              >
+                {t('champurradoMaestro.alarmResumeBtn')}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div
+            className={`relative min-h-[34px] lg:min-h-[38px] px-2.5 py-1 rounded-xl border-2 text-white flex items-center justify-between gap-2 shrink-0 ${
+              isAlarmVisualUrgent
+                ? 'bg-[#DC2626] border-[#FCA5A5]'
+                : 'bg-[#D97706] border-[#FDE68A]'
+            }`}
+          >
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute -inset-[2px] rounded-xl border-[3px] ${
+                isAlarmVisualUrgent
+                  ? 'border-[#FEF08A] teg-champ-alarm-ring-urgent'
+                  : 'border-white teg-champ-alarm-ring-amber'
+              }`}
+            />
+            <div className="relative z-10 flex items-center gap-1.5 lg:gap-2 min-w-0 text-xs lg:text-sm 2xl:text-base font-black uppercase tracking-tight">
+              <BellRing className="w-4 h-4 lg:w-5 lg:h-5 shrink-0" />
+              <span className="truncate">{alarmBannerText}</span>
+            </div>
+            {onSnoozeAlarm && (
+              <button
+                type="button"
+                {...bindInstantTap('champurrado:alarm-snooze', () => onSnoozeAlarm())}
+                className={`relative z-10 h-7 lg:h-8 px-2.5 rounded-lg bg-white hover:bg-[#FAF8F4] text-[11px] lg:text-xs font-black uppercase whitespace-nowrap shrink-0 cursor-pointer touch-manipulation active:translate-y-[1px] ${
+                  isAlarmVisualUrgent ? 'text-[#991B1B]' : 'text-[#92400E]'
+                }`}
+              >
+                {t('champurradoMaestro.alarmSnoozeBtn')}
+              </button>
+            )}
+          </div>
+        )
+      )}
+
       {/* FRANJA SUPERIOR DE PEDIDO GRANDE (96 OZ / 192 OZ — CERO DECIMALES) */}
       {bulkBoxesCount >= 1 && (
-        <div className="min-h-[38px] lg:min-h-[42px] px-3 py-1 rounded-xl bg-[#FDECE8] dark:bg-[#3A1210] border-[1.5px] border-[#C8371A] dark:border-[#EF4444] border-l-[5px] text-[#7F1D1D] dark:text-[#FECACA] flex items-center justify-between gap-2 shrink-0">
+        <div className="min-h-[34px] lg:min-h-[36px] 2xl:min-h-[42px] px-2.5 py-0.5 rounded-xl bg-[#FDECE8] dark:bg-[#3A1210] border-[1.5px] border-[#C8371A] dark:border-[#EF4444] border-l-[5px] text-[#7F1D1D] dark:text-[#FECACA] flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0 text-sm lg:text-base 2xl:text-lg font-black">
             <Package className="w-4 h-4 lg:w-5 lg:h-5 text-[#C8371A] dark:text-[#FCA5A5] shrink-0" />
             <span className="truncate">{bulkNoticeText}</span>
@@ -1047,8 +1141,18 @@ export function ChampurradoMasterPanel({
       {/* ESCENARIO PRINCIPAL 100% FLUIDO CALIBRADO A SAMSUNG GALAXY TAB S10 FE (1024×640 / 1152×720) */}
       <div
         style={{ borderLeftWidth: '5px', borderLeftColor: stageAccentHex }}
-        className="w-full flex-1 min-h-0 rounded-2xl border border-b-[3px] p-2.5 lg:p-3 grid grid-cols-1 sm:grid-cols-[clamp(152px,16.5vw,235px)_minmax(0,1fr)] gap-2.5 lg:gap-3.5 items-stretch bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] dark:bg-[#1B1D21] dark:border-[#2C3038] dark:border-b-[#090A0C]"
+        className="relative w-full flex-1 min-h-[260px] rounded-2xl border border-b-[3px] p-2 lg:p-2.5 2xl:p-3 grid grid-cols-1 sm:grid-cols-[clamp(132px,14.5vw,220px)_minmax(0,1fr)] gap-2 lg:gap-2.5 2xl:gap-3.5 items-stretch bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] dark:bg-[#1B1D21] dark:border-[#2C3038] dark:border-b-[#090A0C]"
       >
+        {showBoilAlarmBanner && !alarmSnoozed && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute -inset-[1px] rounded-2xl border-[3px] z-20 ${
+              isAlarmVisualUrgent
+                ? 'border-[#DC2626] teg-champ-alarm-ring-urgent'
+                : 'border-[#D97706] teg-champ-alarm-ring-amber'
+            }`}
+          />
+        )}
         {/* Pedestal Elástico de la Gran Olla SVG + Chip Vivo de Frescura 6 Horas */}
         <div className="min-h-0 rounded-xl border bg-white border-[#E5DED0] dark:bg-[#141619] dark:border-[#2C3038] px-2 py-2 flex flex-col items-center justify-between gap-1">
           <span
@@ -1073,24 +1177,36 @@ export function ChampurradoMasterPanel({
             <>
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 <span
-                  style={{ fontSize: 'clamp(0.88rem, 1.2vw, 1.15rem)' }}
-                  className="px-3 py-1 rounded-lg border-[1.5px] bg-[#E6F4EA] border-[#B7DFC2] text-[#14532D] dark:bg-[#122E1F] dark:border-[#1E4D33] dark:text-[#86EFAC] font-black uppercase tracking-wide inline-flex items-center gap-2"
+                  style={{ fontSize: 'clamp(0.78rem, 1.05vw, 1.1rem)' }}
+                  className={`px-2.5 py-1 rounded-lg border-[1.5px] font-black uppercase tracking-wide inline-flex items-center gap-1.5 ${
+                    isClosingNoMore
+                      ? 'bg-[#FEF3C7] border-[#E5B84B] text-[#92400E] dark:bg-[#33230B] dark:border-[#6E4912] dark:text-[#FCD34D]'
+                      : 'bg-[#E6F4EA] border-[#B7DFC2] text-[#14532D] dark:bg-[#122E1F] dark:border-[#1E4D33] dark:text-[#86EFAC]'
+                  }`}
                 >
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#15803D] dark:bg-[#22C55E]" />
-                  <span>{t('champurradoMaestro.stateEnough')}</span>
+                  {isClosingNoMore ? (
+                    <Moon className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#15803D] dark:bg-[#22C55E]" />
+                  )}
+                  <span>
+                    {isClosingNoMore
+                      ? t('champurradoMaestro.stateClosingBrakePill')
+                      : t('champurradoMaestro.stateEnough')}
+                  </span>
                 </span>
                 {renderAdjustTimesButton()}
               </div>
 
-              <div className="flex-1 min-h-0 rounded-2xl border-2 bg-white border-[#B7DFC2] dark:bg-[#141619] dark:border-[#1E4D33] px-3.5 py-2.5 flex flex-col items-center justify-center text-center gap-1.5">
+              <div className="flex-1 min-h-[84px] rounded-2xl border-2 bg-white border-[#B7DFC2] dark:bg-[#141619] dark:border-[#1E4D33] px-3 py-2 flex flex-col items-center justify-center text-center gap-1 overflow-hidden">
                 <h3
-                  style={{ fontSize: 'clamp(2.1rem, 3.4vw, 3.45rem)' }}
-                  className="font-black uppercase tracking-tight leading-[1.02] text-[#14532D] dark:text-[#86EFAC]"
+                  style={{ fontSize: 'clamp(1.55rem, 2.85vw, 3.25rem)' }}
+                  className="font-black uppercase tracking-tight leading-[1.04] text-[#14532D] dark:text-[#86EFAC]"
                 >
                   {calmHeadline}
                 </h3>
                 <p
-                  style={{ fontSize: 'clamp(1.12rem, 1.72vw, 1.68rem)' }}
+                  style={{ fontSize: 'clamp(0.92rem, 1.4vw, 1.52rem)' }}
                   className="font-extrabold leading-snug text-[#4A453E] dark:text-[#E5E7EB]"
                 >
                   {calmSubtitle}
@@ -1111,8 +1227,8 @@ export function ChampurradoMasterPanel({
                   {...bindInstantTap('champurrado:manual-boil', () => {
                     void onStartBoiling(selectedBags)
                   })}
-                  style={{ fontSize: 'clamp(0.9rem, 1.25vw, 1.22rem)' }}
-                  className="h-11 lg:h-12 2xl:h-[52px] rounded-xl border border-[#3B82F6] border-b-[4px] border-b-[#172554] bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-black uppercase flex items-center justify-center gap-2 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50"
+                  style={{ fontSize: 'clamp(0.84rem, 1.15vw, 1.18rem)' }}
+                  className="h-10 lg:h-11 2xl:h-[52px] rounded-xl border border-[#3B82F6] border-b-[4px] border-b-[#172554] bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-black uppercase flex items-center justify-center gap-2 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50"
                 >
                   {mutating ? (
                     <Loader2 className="w-4 h-4 lg:w-5 lg:h-5 animate-spin shrink-0" />
@@ -1292,8 +1408,8 @@ export function ChampurradoMasterPanel({
                   {...bindInstantTap('champurrado:discard-expired', () => {
                     void onDiscardExpiredPot()
                   })}
-                  style={{ fontSize: 'clamp(0.92rem, 1.32vw, 1.28rem)' }}
-                  className="h-10 lg:h-11 2xl:h-13 rounded-xl px-3 bg-white hover:bg-[#FFF7F5] dark:bg-[#181A1F] dark:hover:bg-[#261413] border-2 border-[#C8371A] dark:border-[#EF4444] border-b-[3px] border-b-[#7F1D1D] text-[#9A2711] dark:text-[#FCA5A5] font-black uppercase tracking-wide flex items-center justify-center gap-2 shrink-0 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50"
+                  style={{ fontSize: 'clamp(0.84rem, 1.15vw, 1.22rem)' }}
+                  className="h-9 lg:h-10 2xl:h-12 rounded-xl px-3 bg-white hover:bg-[#FFF7F5] dark:bg-[#181A1F] dark:hover:bg-[#261413] border-2 border-[#C8371A] dark:border-[#EF4444] border-b-[3px] border-b-[#7F1D1D] text-[#9A2711] dark:text-[#FCA5A5] font-black uppercase tracking-wide flex items-center justify-center gap-2 shrink-0 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50"
                 >
                   {mutating ? (
                     <Loader2 className="w-4 h-4 lg:w-5 lg:h-5 animate-spin shrink-0" />
@@ -1331,13 +1447,23 @@ export function ChampurradoMasterPanel({
                     {...bindInstantTap('champurrado:primary-boil', () => {
                       void onStartBoiling(selectedBags)
                     })}
-                    style={{ fontSize: 'clamp(1.05rem, 1.55vw, 1.52rem)' }}
-                    className={`h-12 lg:h-[54px] 2xl:h-16 rounded-2xl px-4 text-white font-black uppercase tracking-wide flex items-center justify-center gap-2 shrink-0 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50 ${
+                    style={{ fontSize: 'clamp(0.92rem, 1.35vw, 1.46rem)' }}
+                    className={`relative h-11 lg:h-12 2xl:h-16 rounded-2xl px-3 text-white font-black uppercase tracking-wide flex items-center justify-center gap-2 shrink-0 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50 ${
                       isClosingLastBag
                         ? 'bg-[#D97706] hover:bg-[#B45309] border border-[#F59E0B] border-b-[4px] border-b-[#92400E]'
                         : 'bg-[#C8371A] hover:bg-[#A82D15] border border-[#E04F33] border-b-[4px] border-b-[#7F1D1D]'
                     }`}
                   >
+                    {showBoilAlarmBanner && !alarmSnoozed && (
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute -inset-[3px] rounded-[18px] border-[3px] ${
+                          isAlarmVisualUrgent
+                            ? 'border-[#DC2626] teg-champ-alarm-ring-urgent'
+                            : 'border-[#F59E0B] teg-champ-alarm-ring-amber'
+                        }`}
+                      />
+                    )}
                     {mutating ? (
                       <Loader2 className="w-5 h-5 lg:w-6 lg:h-6 animate-spin shrink-0" />
                     ) : (
@@ -1396,8 +1522,8 @@ export function ChampurradoMasterPanel({
                 {...bindInstantTap(`champurrado:cal-${btn.level}`, () => {
                   void onCalibrateLevel(btn.level)
                 })}
-                style={{ fontSize: 'clamp(0.84rem, 1.25vw, 1.28rem)' }}
-                className={`h-11 lg:h-12 xl:h-13 2xl:h-[58px] rounded-xl px-1 font-black uppercase tracking-tight leading-[1.05] flex items-center justify-center text-center select-none touch-manipulation cursor-pointer active:translate-y-[1px] transition-colors disabled:opacity-50 ${btnClass}`}
+                style={{ fontSize: 'clamp(0.76rem, 1.12vw, 1.22rem)' }}
+                className={`h-10 lg:h-11 xl:h-12 2xl:h-[56px] rounded-xl px-1 font-black uppercase tracking-tight leading-[1.05] flex items-center justify-center text-center select-none touch-manipulation cursor-pointer active:translate-y-[1px] transition-colors disabled:opacity-50 ${btnClass}`}
               >
                 {t(btn.labelKey)}
               </button>

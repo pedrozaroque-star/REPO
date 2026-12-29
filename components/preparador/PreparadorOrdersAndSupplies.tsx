@@ -26,6 +26,8 @@
  * @notes
  * - Cumple `.agents/rules/server-db-protection.md` (`AbortController`, guardia `visibilityState`, actualización directa
  *   desde `payload.new` de Realtime sin re-disparar `GET` innecesarios y backoff en horas muertas `4:15–6:59 AM PT`).
+ * - FIX (2026-12-29, P1.8a/d): Filtra eventos Realtime de `champurrado_live_state` por jornada laboral actual (`business_date`)
+ *   y solo envía `CALIBRATE_LEVEL` (`LOW`/`EMPTY`) cuando `preparador_requests` confirma éxito (evita desincronizar si falla el insert).
  */
 
 'use client'
@@ -54,6 +56,7 @@ import { useLanguage } from '@/lib/i18n'
 import { createClient } from '@/lib/supabase-client'
 import { useAuth } from '@/components/ProtectedRoute'
 import { ensureFreshTabletAuth, getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner'
+import { getCaliforniaBusinessDate } from '@/lib/business-date'
 import { computeSmartOrderAutoCallPlan, formatCountdownMmSs, type AutoCallTimerConfig } from '@/lib/order-ready-auto-timer'
 
 export interface SupplyStationGroup {
@@ -179,7 +182,7 @@ export interface PreparadorOrdersAndSuppliesProps {
   onAddToCart: (name: string) => void
   onDecreaseItem: (name: string) => void
   onRemoveItem: (name: string) => void
-  onSendRequest: () => void
+  onSendRequest: () => void | boolean | Promise<void | boolean>
   storeId?: string | number | null
 }
 
@@ -256,6 +259,11 @@ export default function PreparadorOrdersAndSupplies({
   const [champCookingBags, setChampCookingBags] = useState<number>(0)
   const [urgency, setUrgency] = useState<'normal' | 'urgente'>('normal')
   const champAbortRef = useRef<AbortController | null>(null)
+  const pendingChampSyncRef = useRef<{
+    storeId: number
+    level: 'LOW' | 'EMPTY'
+    triggeredAt: number
+  } | null>(null)
 
   const syncEffectiveStoreId = useCallback(() => {
     if (propStoreId !== undefined && propStoreId !== null && String(propStoreId).trim() !== '') {
@@ -357,7 +365,15 @@ export default function PreparadorOrdersAndSupplies({
         },
         (payload) => {
           const nextRow = (payload as any)?.new
-          if (nextRow && nextRow.cooking_bags !== undefined) {
+          if (!nextRow) {
+            void fetchChampLiveState()
+            return
+          }
+          const todayBizDate = getCaliforniaBusinessDate()
+          if (nextRow.business_date && String(nextRow.business_date) !== todayBizDate) {
+            return
+          }
+          if (nextRow.cooking_bags !== undefined) {
             setChampCookingBags(Math.max(0, Number(nextRow.cooking_bags) || 0))
           } else {
             void fetchChampLiveState()
@@ -385,47 +401,86 @@ export default function PreparadorOrdersAndSupplies({
     }
   }, [numericStoreId, supabase, fetchChampLiveState])
 
-  const handleSendRequestWithChampSync = useCallback(() => {
-    const champInCart = cart.find((c) => c.name === 'Champurrado')
-    const currentUrgency = urgency
-    onSendRequest()
-
-    if (champInCart && numericStoreId > 0) {
-      const targetLevel = currentUrgency === 'urgente' ? 'EMPTY' : 'LOW'
-      setUrgency('normal')
-      void (async () => {
-        const body = JSON.stringify({
-          store_id: numericStoreId,
-          action: 'CALIBRATE_LEVEL',
-          level: targetLevel,
-          actor: 'FRONT_INSUMOS',
-        })
-        try {
-          let res = await fetch('/api/preparador/champurrado', {
+  const dispatchChampCalibrateLevel = useCallback(async (targetStoreId: number, targetLevel: 'LOW' | 'EMPTY') => {
+    const body = JSON.stringify({
+      store_id: targetStoreId,
+      action: 'CALIBRATE_LEVEL',
+      level: targetLevel,
+      actor: 'FRONT_INSUMOS',
+    })
+    try {
+      let res = await fetch('/api/preparador/champurrado', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...getTabletNoCacheHeaders() },
+        body,
+        signal: AbortSignal.timeout(6000),
+      })
+      if (res.status === 401) {
+        const refreshed = await ensureFreshTabletAuth(true).catch(() => null)
+        if (refreshed) {
+          res = await fetch('/api/preparador/champurrado', {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json', ...getTabletNoCacheHeaders() },
             body,
             signal: AbortSignal.timeout(6000),
           })
-          if (res.status === 401) {
-            const refreshed = await ensureFreshTabletAuth(true).catch(() => null)
-            if (refreshed) {
-              res = await fetch('/api/preparador/champurrado', {
-                method: 'POST',
-                credentials: 'include',
-                headers: { 'Content-Type': 'application/json', ...getTabletNoCacheHeaders() },
-                body,
-                signal: AbortSignal.timeout(6000),
-              })
-            }
-          }
-        } catch {
-          // No bloqueante: la alerta principal ya fue enviada por preparador_requests
         }
-      })()
+      }
+    } catch {
+      // No bloqueante: la alerta principal ya fue confirmada en preparador_requests
     }
-  }, [cart, numericStoreId, onSendRequest, urgency])
+  }, [])
+
+  useEffect(() => {
+    const pending = pendingChampSyncRef.current
+    if (!pending || !supplyFeedback) return
+    if (Date.now() - pending.triggeredAt > 20_000) {
+      pendingChampSyncRef.current = null
+      return
+    }
+    pendingChampSyncRef.current = null
+    if (supplyFeedback.type === 'success') {
+      void dispatchChampCalibrateLevel(pending.storeId, pending.level)
+    }
+  }, [supplyFeedback, dispatchChampCalibrateLevel])
+
+  const handleSendRequestWithChampSync = useCallback(() => {
+    const champInCart = cart.find((c) => c.name === 'Champurrado')
+    const currentUrgency = urgency
+    const targetLevel: 'LOW' | 'EMPTY' = currentUrgency === 'urgente' ? 'EMPTY' : 'LOW'
+
+    if (champInCart && numericStoreId > 0) {
+      pendingChampSyncRef.current = {
+        storeId: numericStoreId,
+        level: targetLevel,
+        triggeredAt: Date.now(),
+      }
+      setUrgency('normal')
+    } else {
+      pendingChampSyncRef.current = null
+    }
+
+    const maybeResult = onSendRequest()
+    if (typeof maybeResult === 'boolean') {
+      const pending = pendingChampSyncRef.current
+      pendingChampSyncRef.current = null
+      if (maybeResult && pending) {
+        void dispatchChampCalibrateLevel(pending.storeId, pending.level)
+      }
+    } else if (maybeResult && typeof (maybeResult as Promise<unknown>).then === 'function') {
+      void (maybeResult as Promise<void | boolean>).then((resolved) => {
+        if (typeof resolved === 'boolean') {
+          const pending = pendingChampSyncRef.current
+          pendingChampSyncRef.current = null
+          if (resolved && pending) {
+            void dispatchChampCalibrateLevel(pending.storeId, pending.level)
+          }
+        }
+      })
+    }
+  }, [cart, numericStoreId, onSendRequest, urgency, dispatchChampCalibrateLevel])
 
   const isChampBoiling = champCookingBags > 0
 

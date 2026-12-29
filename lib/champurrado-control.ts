@@ -44,6 +44,13 @@
  *   4) Freno duro nocturno calibrado a `75 min` (`>= leadTime + 35`), déficit mínimo neto `0.55 Bolsa` (~11 vasos) y `LOW` acotado (`<= 0.65` cierre / `<= 0.75` regular).
  *   5) Prioridades B1/B2 (`EXPIRED_6H` / `EXPIRING_SOON`) respetan cierre anti-merma (tirar olla vencida sin pedir hervir nueva si aplica freno).
  *   6) Cero desgaste pasivo fantasma cuando el webhook POS está vivo o en cierre, y `computeChampurradoIntradayRushFactor` incluye bloques recientes en `0`.
+ * - FIX 2026-12-29 (Auditoría Slauson / Festivos P0+P1):
+ *   1) P0.1b: `safeStoreGrowth = Math.max(1.0, rawGrowth)` evita caídas post-festivas de tacos (ej. 12/26 `0.832`) y elimina el salto `+125%` de `58°F -> 57°F`.
+ *   2) P0.2: `chooseClosingBatchBags` autoriza hasta `2 Bolsas` en `isClosingWindow` solo cuando hay rush real (`isRushBoosted && demand90m >= 1.15`) y déficit/demanda `>= 1.65B`.
+ *   3) P0.3b: `isMorningFirstPotPending` permanece activo en `AUTO_INIT` sin producción ni ventas durante `minutesSinceOpen ∈ [0, 60]` (sin silenciar `MORNING_OPEN` en `01/01 11:00 AM`), respetando calibraciones humanas reales.
+ *   4) P0.4: Rampa lineal nocturna `19:00–21:00 PT` (`0°F -> +8°F`) + interpolación térmica suave en `computeChampurradoWeatherBoost`, eliminando el escalón `-19.4%/-32.9%` de las `8:00 PM PT`.
+ *   5) P1.6/P1.7/P1.8b: soporte opcional `baselinePresetSec`, `lastSyncedSlotIdx`/`openShiftMin` (nunca asume bloques atrasados del cron como `0`), y validación post-descarte de `hasUrgentBulkShortfall` en `EXPIRED_6H`.
+ *   6) Eficiencia diurna (menos viajes a estufa, `>4h` antes del cierre): en `chooseNormalBatchBags`, si `!isClosingWindow && !isNearClosingApproach && sumBaseHistBags > 0`, eleva `desired` a `3` cuando `netDemand6h >= 3.00` o a `2` cuando `netDemand6h >= 2.00`, siempre acotado por `maxFit` (olla física) y `maxBy6hNet` (`6h` FIFO).
  */
 
 import {
@@ -106,8 +113,9 @@ export const CHAMPURRADO_HARD_CLOSE_BRAKE_MIN = 75
 /** Déficit neto mínimo hacia el cierre para justificar abrir 1 última bolsa entera en la ventana nocturna (0.55 Bolsa ≈ 11 vasos). */
 export const CHAMPURRADO_CLOSING_MIN_DEFICIT_BAGS = 0.55
 
-/** Inicio de horario nocturno (8:00 PM PT = 1200 min) y compensación térmica nocturna de California (+8°F) para evitar doble conteo de frío cada noche. */
-const CHAMPURRADO_NIGHT_START_SHIFT_MIN = 20 * 60
+/** Rampa térmica nocturna suave en California (19:00 PT = 0°F -> 21:00 PT = +8°F) para evitar escalones bruscos cada noche. */
+const CHAMPURRADO_NIGHT_RAMP_START_SHIFT_MIN = 19 * 60
+const CHAMPURRADO_NIGHT_RAMP_END_SHIFT_MIN = 21 * 60
 const CHAMPURRADO_NIGHT_TEMP_OFFSET_F = 8
 
 /** Talón mínimo no servible con cucharón en el fondo de la olla (~2 vasos = 0.10 Bolsa). */
@@ -252,6 +260,10 @@ export interface EvaluateChampurradoDirectiveParams {
   t3TimerSnapshot?: ChampurradoT3SnapshotInput | null
   /** Segundos configurados para `T3 CHAMPURRADO` en la sucursal (default `900` = `15:00`). */
   timerPresetSec?: number | null
+  /** Opcional (P1.6): segundos base fijos (ej. preset de 1 Bolsa) para calcular `leadTimeMin` sin oscilar al cambiar `1/2/3` manualmente. */
+  baselinePresetSec?: number | null
+  /** Opcional (P1.7): índice `0..47` del último bloque de 30 min confirmado como sincronizado por el cron. */
+  lastSyncedSlotIdx?: number | null
   /** Capacidad máxima de la olla en Bolsas (default `liveState.pot_capacity_bags` o `3.0`). */
   potCapacityBags?: number | null
   /** Horario semanal y festivos de la sucursal para reglas de Apertura y Cierre Anti-Merma. */
@@ -443,14 +455,23 @@ export function computeChampurradoWeatherBoost(
 ): number {
   let base = 1.0
   if (typeof tempF === 'number' && Number.isFinite(tempF)) {
-    if (tempF < 50) {
+    // Interpolación lineal continua entre mesetas empíricas de 90 días LA (sin saltos bruscos de 1°F)
+    if (tempF <= 48) {
       base = 1.38
-    } else if (tempF < 58) {
+    } else if (tempF < 52) {
+      base = 1.38 + ((tempF - 48) / 4) * (1.24 - 1.38)
+    } else if (tempF <= 56) {
       base = 1.24
-    } else if (tempF < 67) {
+    } else if (tempF < 60) {
+      base = 1.24 + ((tempF - 56) / 4) * (1.00 - 1.24)
+    } else if (tempF <= 65) {
       base = 1.00
-    } else if (tempF < 78) {
+    } else if (tempF < 69) {
+      base = 1.00 + ((tempF - 65) / 4) * (0.85 - 1.00)
+    } else if (tempF <= 76) {
       base = 0.85
+    } else if (tempF < 80) {
+      base = 0.85 + ((tempF - 76) / 4) * (0.72 - 0.85)
     } else {
       base = 0.72
     }
@@ -810,6 +831,10 @@ export function computeChampurradoIntradayRushFactor(params: {
   todayActualBuckets: ChampurradoHistoryBucketInput[] | null | undefined
   expectedPreRushBuckets48: Float64Array
   nowShiftMin: number
+  /** Opcional: índice `0..47` del último bloque confirmado como sincronizado por el cron. */
+  lastSyncedSlotIdx?: number | null
+  /** Opcional: minuto de apertura en eje laboral (`360..1799`) para no arrastrar bloques cerrados previos a la apertura. */
+  openShiftMin?: number | null
 }): { rushFactor: number; isRushBoosted: boolean } {
   const { todayActualBuckets, expectedPreRushBuckets48, nowShiftMin } = params
   if (!Array.isArray(todayActualBuckets) || todayActualBuckets.length === 0) {
@@ -817,9 +842,13 @@ export function computeChampurradoIntradayRushFactor(params: {
   }
 
   const currentIdx = clampNum(Math.floor((nowShiftMin - 360) / 30), 0, 47)
-  // Ventana reciente de 90 min: [currentIdx - 3 .. currentIdx] (hasta 3 bloques cerrados + bloque actual si ya sincronizó)
-  const windowStartIdx = Math.max(0, currentIdx - 3)
-  const syncAliveFloorIdx = Math.max(0, currentIdx - 6)
+  const openSlotIdx =
+    typeof params.openShiftMin === 'number' && Number.isFinite(params.openShiftMin)
+      ? clampNum(Math.floor((params.openShiftMin - 360) / 30), 0, 47)
+      : 0
+  // Ventana reciente de 90 min: [currentIdx - 3 .. currentIdx] (acotada a la apertura de la sucursal)
+  const windowStartIdx = Math.max(openSlotIdx, currentIdx - 3)
+  const syncAliveFloorIdx = Math.max(openSlotIdx, currentIdx - 6)
 
   const actualByIdx = new Float64Array(48)
   let latestSyncedRecentIdx = -1
@@ -845,15 +874,25 @@ export function computeChampurradoIntradayRushFactor(params: {
     return { rushFactor: 1.0, isRushBoosted: false }
   }
 
-  // Incluir al menos el bloque cerrado inmediatamente anterior (`currentIdx - 1`) cuando ya sincronizó hoy,
-  // para que si el tráfico murió a 0 ventas rumbo al cierre, el factor de rush enfríe de inmediato.
-  const prevClosedIdx = Math.max(windowStartIdx, currentIdx - 1)
-  const evalEndIdx =
-    latestSyncedRecentIdx === currentIdx
-      ? currentIdx
-      : latestSyncedRecentIdx >= 0
-        ? Math.max(latestSyncedRecentIdx, prevClosedIdx)
-        : prevClosedIdx
+  // P1.7: Nunca asumir que el bloque inmediato anterior (`currentIdx - 1`) tiene `0` ventas si el cron
+  // (`sync-meat-history`: 30 min normal, 60 min en 01:00–03:59 PT) todavía puede estar atrasado.
+  const isLateNightThrottle = nowShiftMin >= 25 * 60 && nowShiftMin < 28 * 60
+  const guaranteedLagSlots = isLateNightThrottle ? 3 : 2
+  const hasExplicitSyncSlot =
+    typeof params.lastSyncedSlotIdx === 'number' && Number.isFinite(params.lastSyncedSlotIdx)
+  const guaranteedSyncedIdx = hasExplicitSyncSlot
+    ? clampNum(Math.floor(params.lastSyncedSlotIdx as number), 0, currentIdx)
+    : Math.max(-1, currentIdx - guaranteedLagSlots)
+
+  let evalEndIdx: number
+  if (latestSyncedRecentIdx >= 0) {
+    evalEndIdx = Math.max(latestSyncedRecentIdx, guaranteedSyncedIdx)
+  } else if (guaranteedSyncedIdx >= windowStartIdx) {
+    evalEndIdx = guaranteedSyncedIdx
+  } else {
+    // Última venta fue hace >90 min pero el bloque más reciente confirmado aún no llega: mantener neutral
+    return { rushFactor: 1.0, isRushBoosted: false }
+  }
 
   const evalFromIdx = Math.max(windowStartIdx, evalEndIdx - 2)
   let actualRecentBags = 0
@@ -1302,7 +1341,9 @@ export function evaluateChampurradoVisualDirective(
     6.0
   )
 
-  const rawPresetSec = Number(params.timerPresetSec ?? params.t3TimerSnapshot?.targetSeconds ?? 900)
+  const rawPresetSec = Number(
+    params.baselinePresetSec ?? params.timerPresetSec ?? params.t3TimerSnapshot?.targetSeconds ?? 900
+  )
   const safePresetSec = Number.isFinite(rawPresetSec) && rawPresetSec >= 60 ? rawPresetSec : 900
   const t3Minutes = Math.round(safePresetSec / 60)
   const leadTimeMin = Math.max(20, t3Minutes + 15)
@@ -1358,9 +1399,16 @@ export function evaluateChampurradoVisualDirective(
     minutesToClose !== null &&
     minutesToClose > 0 &&
     minutesToClose <= 240
-  const isNightTime = clock.shiftMinutes >= CHAMPURRADO_NIGHT_START_SHIFT_MIN
+  // P0.4: Rampa lineal nocturna suave 19:00–21:00 PT (0°F -> +8°F) para erradicar el escalón de las 8:00 PM PT.
+  const nightOffsetFrac = clampNum(
+    (clock.shiftMinutes - CHAMPURRADO_NIGHT_RAMP_START_SHIFT_MIN) /
+      (CHAMPURRADO_NIGHT_RAMP_END_SHIFT_MIN - CHAMPURRADO_NIGHT_RAMP_START_SHIFT_MIN),
+    0,
+    1
+  )
+  const nightTempOffsetF = nightOffsetFrac * CHAMPURRADO_NIGHT_TEMP_OFFSET_F
 
-  // 3. Curva horaria base (des-inflada por frecuencia real `samples/N_dow`) + Ancla estacional DOW + Clima nocturno realista + Rush Bayesiano
+  // 3. Curva horaria base (des-inflada por frecuencia real `samples/N_dow`) + Ancla estacional DOW + Clima nocturno suave + Rush Bayesiano
   const rawBuckets = params.historyBuckets ?? []
   const sampleDenom = resolveHistorySampleDenom(rawBuckets, params.historyDayCount)
   let sumBaseHistBags = 0
@@ -1378,16 +1426,11 @@ export function evaluateChampurradoVisualDirective(
   const hasFiniteTemp = typeof params.tempF === 'number' && Number.isFinite(params.tempF)
   const rainSeverity = classifyRainSeverity(params.weatherCodeOrRain)
   const hasRain = rainSeverity !== 'NONE'
-  // En horario nocturno (>= 8:00 PM PT), compensar +8°F el enfriamiento radiativo normal de California
-  // para evitar doble conteo de frío cada noche (las olas de frío reales < 50°F y la lluvia siguen disparando boost).
   const effectiveTempF = hasFiniteTemp
-    ? isNightTime
-      ? (params.tempF as number) + CHAMPURRADO_NIGHT_TEMP_OFFSET_F
-      : (params.tempF as number)
+    ? (params.tempF as number) + nightTempOffsetF
     : null
   const weatherBoost = computeChampurradoWeatherBoost(effectiveTempF, params.weatherCodeOrRain)
   const isColdWeatherBoosted =
-    (effectiveTempF !== null && effectiveTempF < 58) ||
     weatherBoost >= 1.10 ||
     (hasRain && (!hasFiniteTemp || (params.tempF as number) < 78))
 
@@ -1395,9 +1438,10 @@ export function evaluateChampurradoVisualDirective(
     Number.isFinite(Number(params.growthFactor)) && Number(params.growthFactor) > 0
       ? Number(params.growthFactor)
       : 1.0
-  // Blindaje crítico (#73.3 / #76): cuando hace frío o llueve (weatherBoost >= 1.10), jamás dejar que una baja
-  // del comedor general de tacos bajo lluvia (`growthFactor < 1.0`) neutralice el impulso real del Champurrado.
-  const safeStoreGrowth = weatherBoost >= 1.10 ? Math.max(1.0, rawGrowth) : rawGrowth
+  // P0.1b: Las bajas generales del comedor de tacos (ej. 12/26 `0.832`, días cortos o lluvia `wf=0.96`)
+  // jamás deben recortar la proyección caliente de Champurrado por debajo de `1.0` (el calor real sí escala
+  // hacia abajo vía `weatherBoost = 0.85 / 0.72`), eliminando además el salto de +125% en `58°F -> 57°F`.
+  const safeStoreGrowth = Math.max(1.0, rawGrowth)
 
   // Evitar doble conteo entre estacionalidad invernal seca (`seasonalAnchor > 1.05`) y frío seco (`weatherBoost > 1.05`).
   // En lluvia real (`hasRain`), ambos factores sí pueden apilarse para proteger contra picos fuertes de tormenta.
@@ -1413,6 +1457,8 @@ export function evaluateChampurradoVisualDirective(
     todayActualBuckets: params.todayActualBuckets,
     expectedPreRushBuckets48: preRushBuckets48,
     nowShiftMin: clock.shiftMinutes,
+    lastSyncedSlotIdx: params.lastSyncedSlotIdx,
+    openShiftMin,
   })
 
   // En las últimas 3 horas antes de cerrar, acotar el multiplicador efectivo para no arrastrar picos de cena al cierre
@@ -1423,6 +1469,7 @@ export function evaluateChampurradoVisualDirective(
 
   // 4. Nivel efectivo actual en olla + evaluación FIFO de frescura de 6 horas
   const producedToday = Number(live?.produced_bags_today ?? 0) || 0
+  const soldTodayRaw = Number(live?.sold_bags_today ?? 0) || 0
   const calibratedByUpper = String(live?.calibrated_by || 'AUTO_INIT').trim().toUpperCase()
   const isAutoInitState =
     !live || calibratedByUpper === 'AUTO_INIT' || calibratedByUpper === 'VIRTUAL_DEFAULT'
@@ -1435,7 +1482,18 @@ export function evaluateChampurradoVisualDirective(
     producedToday <= 0 &&
     (isAutoInitState || Number(live?.current_bags ?? 0) <= 0.05)
 
-  let currentBags = isPreOpeningColdStart
+  // P0.3b: Si la tienda acaba de abrir (`minutesSinceOpen ∈ [0, 60]`) y nadie ha cocido, vendido ni calibrado
+  // físicamente la olla (`AUTO_INIT`), no silenciar `MORNING_OPEN` por un `current_bags = 1.0` fantasma.
+  const isUnverifiedMorningAutoInit =
+    !boundaries.isClosedAllDay &&
+    producedToday <= 0 &&
+    soldTodayRaw <= 0 &&
+    isAutoInitState &&
+    minutesSinceOpen !== null &&
+    minutesSinceOpen >= 0 &&
+    minutesSinceOpen <= 60
+
+  let currentBags = isPreOpeningColdStart || isUnverifiedMorningAutoInit
     ? 0
     : live &&
         live.current_bags !== null &&
@@ -1480,7 +1538,7 @@ export function evaluateChampurradoVisualDirective(
   const { potLevel, activeCalibrationButton, potFillPercentVisual } = classifyPotLevelVisual(
     currentBags,
     potCapacityBags,
-    isPreOpeningColdStart ? 'EMPTY' : live?.calibrated_by
+    isPreOpeningColdStart || isUnverifiedMorningAutoInit ? 'EMPTY' : live?.calibrated_by
   )
 
   const {
@@ -1491,7 +1549,7 @@ export function evaluateChampurradoVisualDirective(
   } = evaluatePotFreshness6h({
     live,
     currentBags,
-    isPreOpeningColdStart,
+    isPreOpeningColdStart: isPreOpeningColdStart || isUnverifiedMorningAutoInit,
     nowMs,
   })
 
@@ -1612,6 +1670,9 @@ export function evaluateChampurradoVisualDirective(
     // En la aproximación al cierre (<= 4 horas antes de cerrar), exigir demanda real de 90 min sin que el frío baje el umbral a 0.70
     const allowWeatherLowThreshold = !isNearClosingApproach
 
+    const usableExisting = Math.max(0, survivingCurrent - POT_UNUSABLE_HEEL_BAGS)
+    const netDemand6h = Math.max(0, demand6h - usableExisting)
+
     let desired: ChampurradoBagBatchOption = 1
     if (
       demand90m >= 2.25 ||
@@ -1630,11 +1691,48 @@ export function evaluateChampurradoVisualDirective(
     ) {
       desired = 2
     }
+
+    // Eficiencia diurna (menos viajes a la estufa, >4h antes del cierre): elevar tanda cuando la demanda neta de 6h
+    // lo respalda (2B si >= 2.00B, 3B si >= 3.00B), siempre acotado por olla física (`maxFit`) y caducidad `6h` (`maxBy6hNet`).
+    // En cierre y aproximación al cierre (<=4h), gobiernan exclusivamente demanda, rush y clima.
+    if (!isClosingWindow && !isNearClosingApproach && sumBaseHistBags > 0) {
+      if (netDemand6h >= 3.00) {
+        desired = 3
+      } else if (netDemand6h >= 2.00 && desired < 2) {
+        desired = 2
+      }
+    }
     return Math.min(desired, maxFit, maxBy6hNet) as ChampurradoBagBatchOption
+  }
+
+  // P0.2: En ventana de cierre (`<= 180 min`), mantener `1 Bolsa` en noches tranquilas, pero permitir `2 Bolsas`
+  // cuando exista rush intradía real (`isRushBoosted && demand90m >= 1.15`) y demanda neta al cierre `>= 1.65B`
+  // (ej. cierres tempranos de 4:00 PM en Nochebuena `12/24` y Fin de Año `12/31`).
+  const chooseClosingBatchBags = (
+    survivingCurrentBags: number,
+    netDemandToClose: number
+  ): ChampurradoBagBatchOption => {
+    if (
+      maxPotWholeBags >= 2 &&
+      isRushBoosted &&
+      demand90m >= 1.15 &&
+      netDemandToClose >= CHAMPURRADO_MIN_6H_DEMAND_FOR_2_BAGS &&
+      computeMaxBy6hNet(survivingCurrentBags) >= 2
+    ) {
+      const projectedAtReady = Math.max(
+        0,
+        survivingCurrentBags - integrateDemandBagsWindow(buckets48, nowShiftMin, nowShiftMin + leadTimeMin)
+      )
+      const headroom = Math.max(1, potCapacityBags - projectedAtReady)
+      const maxFit = clampNum(Math.floor(headroom + 0.15), 1, maxPotWholeBags)
+      if (maxFit >= 2) return 2
+    }
+    return 1
   }
 
   const isMorningFirstPotPending =
     isPreOpeningColdStart ||
+    isUnverifiedMorningAutoInit ||
     (producedToday <= 0 &&
       currentBags <= 0.05 &&
       minutesSinceOpen !== null &&
@@ -1699,12 +1797,15 @@ export function evaluateChampurradoVisualDirective(
   // PRIORIDAD B1: OLLA VENCIDA DE 6 HORAS (`EXPIRED_6H` -> TIRAR; NO HERVIR SI YA APLICA FRENO DE CIERRE)
   // ==========================================================================
   if (freshnessState === 'EXPIRED_6H' && currentBags > 0.05) {
+    // P1.8b: Evaluar déficit de pedido grande **después** de tirar la olla vencida (solo queda `queuedBatchBags`).
+    const hasPostDiscardBulkShortfall =
+      unackedBulkBoxes > 0 && queuedBatchBags < bulkFloorDemand + 0.05
     const postDiscardNeededToClose =
       Math.max(remainingCurveToClose, bulkFloorDemand) + POT_UNUSABLE_HEEL_BAGS - queuedBatchBags
     const blockNewBoilForClosing =
       isClosingWindow &&
       minutesToClose !== null &&
-      ((minutesToClose <= hardBrakeCutoff && !hasUrgentBulkShortfall) ||
+      ((minutesToClose <= hardBrakeCutoff && !hasPostDiscardBulkShortfall) ||
         (sumBaseHistBags > 0 && postDiscardNeededToClose < CHAMPURRADO_CLOSING_MIN_DEFICIT_BAGS))
 
     if (blockNewBoilForClosing) {
@@ -1733,7 +1834,7 @@ export function evaluateChampurradoVisualDirective(
     }
 
     const replacementBags: ChampurradoBagBatchOption = isClosingWindow
-      ? 1
+      ? chooseClosingBatchBags(queuedBatchBags, postDiscardNeededToClose)
       : chooseNormalBatchBags(true)
     return {
       potLevel,
@@ -1803,6 +1904,9 @@ export function evaluateChampurradoVisualDirective(
           isHardCloseBrake: true,
         }
       }
+      const expiringNetNeed =
+        Math.max(demandAfterExpiryToClose, bulkFloorDemand) - queuedBatchBags
+      const expiringClosingBags = chooseClosingBatchBags(queuedBatchBags, expiringNetNeed)
       return {
         potLevel,
         activeCalibrationButton,
@@ -1810,10 +1914,10 @@ export function evaluateChampurradoVisualDirective(
         freshnessState: 'EXPIRING_SOON',
         freshnessRemainingMin,
         isBoiling: false,
-        boilingBags: 1,
+        boilingBags: expiringClosingBags,
         remainingSec: 0,
         visualMode: 'CLOSING_LAST_BAG',
-        recommendedBags: 1,
+        recommendedBags: expiringClosingBags,
         lockedBagOptions: closingLockedOptions,
         unackedBulkBoxes,
         unackedBulkOrderLabel,
@@ -1899,6 +2003,7 @@ export function evaluateChampurradoVisualDirective(
       runwayMinutes <= leadTimeMin + CHAMPURRADO_PRE_ALERT_WINDOW_MIN
 
     if (shouldPrepLastBagNow) {
+      const closingBags = chooseClosingBatchBags(currentBags, netDeficitToClose)
       return {
         potLevel,
         activeCalibrationButton,
@@ -1906,10 +2011,10 @@ export function evaluateChampurradoVisualDirective(
         freshnessState,
         freshnessRemainingMin,
         isBoiling: false,
-        boilingBags: 1,
+        boilingBags: closingBags,
         remainingSec: 0,
         visualMode: 'CLOSING_LAST_BAG',
-        recommendedBags: 1,
+        recommendedBags: closingBags,
         lockedBagOptions: closingLockedOptions,
         unackedBulkBoxes,
         unackedBulkOrderLabel,

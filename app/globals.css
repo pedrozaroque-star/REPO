@@ -332,6 +332,37 @@ a,
     }
 }
 
+/* ============================================================================
+ * Champurrado Boil Alarm — Anillo parpadeante 100% GPU compositor (solo opacity/transform)
+ * El texto permanece 100% sólido y nítido en Galaxy Tab S10 FE (60fps) y MESWAO 15.6".
+ * ============================================================================ */
+@keyframes teg-champ-alarm-ring {
+    0%, 100% {
+        opacity: 0.22;
+    }
+    50% {
+        opacity: 1;
+    }
+}
+
+.teg-champ-alarm-ring-urgent {
+    animation: teg-champ-alarm-ring 0.68s ease-in-out infinite;
+    will-change: opacity;
+}
+
+.teg-champ-alarm-ring-amber {
+    animation: teg-champ-alarm-ring 1.15s ease-in-out infinite;
+    will-change: opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .teg-champ-alarm-ring-urgent,
+    .teg-champ-alarm-ring-amber {
+        animation: none !important;
+        opacity: 1 !important;
+    }
+}
+
 /* Impresión limpia con fidelidad cromática (Certificados SOP, Hoja de Control y Bitácoras) */
 @media print {
     html,

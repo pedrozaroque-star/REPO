@@ -23,6 +23,9 @@
  * @notes
  * - Cero dependencias de servidor (no importa Supabase ni APIs de Node) para ejecutarse de forma segura en el navegador
  *   y en simulaciones deterministas con `tsx`.
+ * - [2026-12-29] Agregado `preOpenWakeMinutes` opcional (default `0`, tope `180`) en `evaluateStoreSleepWakeStatus()`
+ *   para que Cocina Trasera (`/inventory/preparador/bodega`) despierte 45 min antes de abrir y dispare `MORNING_OPEN`
+ *   sin afectar kioskos ni pantallas frontales (`isOpenNow` permanece `false` hasta la hora exacta de apertura).
  */
 
 import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
@@ -44,6 +47,7 @@ export interface SpecialHourOverrideRow {
 export interface StoreSleepWakeEvaluation {
   isOpenNow: boolean
   shouldSleep: boolean
+  isPreOpenWakeWindow?: boolean
   activeScheduleDate: string
   isAfterMidnightSpillover: boolean
   todayOpen: string
@@ -401,12 +405,17 @@ export function evaluateStoreSleepWakeStatus(params: {
   closingTime?: string | null
   specialHours?: SpecialHourOverrideRow[]
   now?: Date
+  preOpenWakeMinutes?: number
 }): StoreSleepWakeEvaluation {
   const storeIdNum = Number(params.storeId) || 0
   const fallbackOpen = normalizeHhMmTime(params.openingTime) || '10:00'
   const fallbackClose = normalizeHhMmTime(params.closingTime) || '00:00'
   const specialHours = params.specialHours || []
   const now = params.now || new Date()
+  const rawPreOpenWake = Number(params.preOpenWakeMinutes ?? 0)
+  const preOpenWakeMinutes = Number.isFinite(rawPreOpenWake)
+    ? Math.min(180, Math.max(0, Math.round(rawPreOpenWake)))
+    : 0
 
   const pt = getPacificParts(now)
   const wh = normalizeStoreWeeklyHours(params.weeklyHours)
@@ -536,6 +545,8 @@ export function evaluateStoreSleepWakeStatus(params: {
 
   // Cerrado antes de abrir hoy vs. cerrado después de cerrar hoy (ej. Azusa 11:00 PM o festivo cierre temprano 4:00 PM)
   const isBeforeOpen = pt.currentMinutes < openMin
+  const isPreOpenWakeWindow =
+    isBeforeOpen && preOpenWakeMinutes > 0 && pt.currentMinutes >= Math.max(0, openMin - preOpenWakeMinutes)
   const nextOpen = isBeforeOpen
     ? { offset: 0, dateStr: pt.dateStr, dow: pt.dayOfWeek, sched: todaySched }
     : findNextOpenDay(1)
@@ -543,7 +554,8 @@ export function evaluateStoreSleepWakeStatus(params: {
 
   return {
     isOpenNow: false,
-    shouldSleep: true,
+    shouldSleep: !isPreOpenWakeWindow,
+    isPreOpenWakeWindow,
     activeScheduleDate: pt.dateStr,
     isAfterMidnightSpillover: false,
     todayOpen: todaySched.open,
