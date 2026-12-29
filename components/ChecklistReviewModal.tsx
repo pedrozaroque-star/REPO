@@ -69,13 +69,21 @@ import { useLanguage } from '@/lib/i18n'
 import { calculateInspectionScore, getNumericValue, getRawNumericValue } from '@/lib/scoreCalculator'
 import { type TemperatureZoneType } from '@/lib/checklistValidators'
 import {
-  computeTemperatureStats,
+  computeEquipmentTemperatureStats,
   formatTempTime12h,
   resolveEquipmentNotesMap,
   resolveEquipmentPhotosMap,
-  resolveTemperatureReading,
+  resolveEquipmentReading,
+  type ResolvedEquipmentReading,
   type TempReadingStatus,
 } from '@/lib/temperature-helpers'
+import {
+  computeAssistantScore,
+  resolveAssistantAnswer,
+  resolveAssistantItemComments,
+  resolveAssistantItemPhotos,
+  type AssistantChecklistKind,
+} from '@/lib/assistant-checklist-helpers'
 import { AnswerDisplay } from '@/components/checklists/AnswerDisplay'
 import { ImageViewer } from '@/components/checklists/ImageViewer'
 import SurpriseLoader from '@/components/SurpriseLoader'
@@ -141,7 +149,16 @@ interface RenderedSectionGroup {
   tempZones?: TemperatureZoneType[]
   equipmentNote?: string
   equipmentPhotos?: string[]
+  tempReading?: ResolvedEquipmentReading
 }
+
+const ASSISTANT_FIVE_TYPES: ReadonlySet<string> = new Set([
+  'daily',
+  'sobrante',
+  'recorrido',
+  'cierre',
+  'apertura',
+])
 
 const TYPE_THEMES: Record<string, { icon: any; labelEs: string; labelEn: string }> = {
   temperaturas: { icon: Thermometer, labelEs: 'Control de Temperaturas', labelEn: 'Temperature Control' },
@@ -515,7 +532,7 @@ export default function ChecklistReviewModal({
   )
 
   // Compute section rows & findings cleanly using extractQuestionCommentAndPhotos (100% bilingual ES<->EN!)
-  // For `temperaturas`, resolves via `resolveTemperatureReading` FIRST (zero collision on Refri 4/5 & Vaporera 2/6, full v1 fallback).
+  // For `temperaturas`, resolves 1 reading per EQUIPMENT UNIT via `resolveEquipmentReading` (v3: 13 units, full v0/v1/v2 fallback).
   const renderedSections = useMemo<RenderedSectionGroup[]>(() => {
     if (!template?.sections) return []
     const isTemp = type === 'temperaturas'
@@ -531,19 +548,59 @@ export default function ChecklistReviewModal({
         const secId = String(section.id)
         const equipmentNote = equipmentNotesMap[secId] || ''
         const equipmentPhotos = equipmentPhotosMap[secId] || []
-        const zoneSet = new Set<TemperatureZoneType>()
+        const reading = resolveEquipmentReading(answersData, section)
+        const isFinding = reading.status === 'alert'
+        if (reading.status === 'ok') {
+          sSum = 100
+          sCount = 1
+        } else if (reading.status === 'alert') {
+          sSum = 0
+          sCount = 1
+        }
+        if (isFinding) findingsInSection = 1
 
+        return {
+          section,
+          items: [],
+          sectionAvg: sCount > 0 ? Math.round(sSum / sCount) : null,
+          findingsInSection,
+          tempZones: [reading.zone],
+          equipmentNote,
+          equipmentPhotos,
+          tempReading: reading,
+        }
+      }
+
+      const isAssistantFive = ASSISTANT_FIVE_TYPES.has(type)
+      if (isAssistantFive) {
+        const aKind = type as AssistantChecklistKind
+        const itemCommentsMap = resolveAssistantItemComments(answersData)
+        const itemPhotosMap = resolveAssistantItemPhotos(answersData)
         const items: RenderedSectionItem[] = (section.questions || []).map((q: any, qIdx: number): RenderedSectionItem => {
-          const reading = resolveTemperatureReading(answersData, q, section)
-          zoneSet.add(reading.zone)
+          const qId = String(q.id)
+          const resolved = resolveAssistantAnswer(answersData, q, aKind)
           const extracted = extractQuestionCommentAndPhotos(answersData, section, q, qIdx)
-          const value = reading.value !== null ? reading.value : undefined
-          const isFinding = reading.status === 'alert'
-          if (reading.status === 'ok') {
-            sSum += 100
-            sCount++
-          } else if (reading.status === 'alert') {
-            sCount++
+          const value = resolved.value !== null ? resolved.value : undefined
+          const comment = itemCommentsMap[qId] || extracted.comment
+          const photos = Array.from(new Set([...(itemPhotosMap[qId] || []), ...extracted.photos]))
+          const isNA = value === 'NA'
+          const isFinding =
+            aKind === 'sobrante'
+              ? typeof value === 'number' && value > 2
+              : value === 'NO'
+
+          if (aKind === 'sobrante') {
+            if (typeof value === 'number') {
+              sSum += value <= 2 ? 100 : 0
+              sCount++
+            }
+          } else {
+            if (value === 'SI') {
+              sSum += 100
+              sCount++
+            } else if (value === 'NO') {
+              sCount++
+            }
           }
           if (isFinding) findingsInSection++
 
@@ -551,12 +608,11 @@ export default function ChecklistReviewModal({
             question: q,
             qIdx,
             value,
-            comment: extracted.comment,
-            photos: extracted.photos.filter(u => !equipmentPhotos.includes(u)),
+            comment,
+            photos,
             isFinding,
-            isNA: reading.status === 'na',
-            checkedAt: reading.checkedAt,
-            tempStatus: reading.status,
+            isNA,
+            checkedAt: resolved.checkedAt,
           }
         })
 
@@ -565,9 +621,6 @@ export default function ChecklistReviewModal({
           items,
           sectionAvg: sCount > 0 ? Math.round(sSum / sCount) : null,
           findingsInSection,
-          tempZones: Array.from(zoneSet),
-          equipmentNote,
-          equipmentPhotos,
         }
       }
 
@@ -575,7 +628,7 @@ export default function ChecklistReviewModal({
         const extracted = extractQuestionCommentAndPhotos(answersData, section, q, qIdx)
         let value = extracted.value
 
-        // Fallback for legacy flat assistant/manager checklists (e.g. sobrante)
+        // Fallback for legacy flat manager checklists
         if (!isSupervisor && (value === undefined || value === null)) {
           value = resolveLegacyAnswerValue(q)
         }
@@ -588,9 +641,7 @@ export default function ChecklistReviewModal({
 
         const isFinding = isSupervisor
           ? (numVal !== null && numVal < 100) || Boolean(extracted.comment.trim())
-          : type === 'sobrante' && numVal !== null
-            ? numVal > 2
-            : String(value || '').toUpperCase() === 'NO' || numVal === 0 || numVal === 60
+          : String(value || '').toUpperCase() === 'NO' || numVal === 0 || numVal === 60
 
         if (isFinding) findingsInSection++
 
@@ -625,19 +676,17 @@ export default function ChecklistReviewModal({
     let ok = 0
     let alert = 0
     let na = 0
-    let total = 0
+    const total = renderedSections.length
     for (const grp of renderedSections) {
-      for (const item of grp.items) {
-        total++
-        if (item.tempStatus === 'ok') ok++
-        else if (item.tempStatus === 'alert') alert++
-        else if (item.tempStatus === 'na') na++
-      }
+      const st = grp.tempReading?.status
+      if (st === 'ok') ok++
+      else if (st === 'alert') alert++
+      else if (st === 'na') na++
     }
     return { ok, alert, na, captured: ok + alert + na, total }
   }, [type, renderedSections])
 
-  // Final Score Calculation (preserves historical score; uses computeTemperatureStats for temperaturas excluding N/A!)
+  // Final Score Calculation (preserves historical score; uses computeEquipmentTemperatureStats over 13 units excluding N/A!)
   const finalScore: number | null = useMemo(() => {
     if (!activeRecord) return null
     if (isSupervisor) {
@@ -649,7 +698,25 @@ export default function ChecklistReviewModal({
       return calculateInspectionScore(activeRecord, template)
     }
 
-    if (type !== 'sobrante' && type !== 'temperaturas') {
+    if (ASSISTANT_FIVE_TYPES.has(type)) {
+      if (!template?.sections || template.sections.length === 0) {
+        const raw = activeRecord.score ?? activeRecord.overall_score
+        return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Math.round(Number(raw)) : 0
+      }
+      const aKind = type as AssistantChecklistKind
+      const valuesByQuestionId: Record<string, any> = {}
+      for (const section of template.sections) {
+        for (const q of section.questions || []) {
+          const resolved = resolveAssistantAnswer(answersData, q, aKind)
+          if (resolved.value !== null) {
+            valuesByQuestionId[String(q.id)] = resolved.value
+          }
+        }
+      }
+      return computeAssistantScore(aKind, template.sections, valuesByQuestionId).score
+    }
+
+    if (type !== 'temperaturas') {
       const raw = activeRecord.score ?? activeRecord.overall_score
       return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Math.round(Number(raw)) : 0
     }
@@ -659,37 +726,15 @@ export default function ChecklistReviewModal({
       return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Math.round(Number(raw)) : 0
     }
 
-    if (type === 'temperaturas') {
-      const valuesByQId: Record<string, number | 'NA'> = {}
-      for (const section of template.sections) {
-        for (const q of section.questions || []) {
-          const reading = resolveTemperatureReading(answersData, q, section)
-          if (reading.value !== null) {
-            valuesByQId[String(q.id)] = reading.value
-          }
-        }
+    const valuesBySectionId: Record<string, number | 'NA'> = {}
+    for (const section of template.sections) {
+      const reading = resolveEquipmentReading(answersData, section)
+      if (reading.value !== null) {
+        valuesBySectionId[String(section.id)] = reading.value
       }
-      return computeTemperatureStats(template.sections, valuesByQId).score
     }
-
-    const allQs = template.sections.flatMap((s: any) =>
-      (s.questions || []).map((q: any) => ({ ...q, sectionTitle: s.title }))
-    )
-    if (allQs.length === 0) return 0
-
-    let validCount = 0
-    allQs.forEach((q: any) => {
-      const value = resolveLegacyAnswerValue(q)
-      const numVal = getRawNumericValue(value)
-      if (numVal !== null) {
-        if (numVal <= 2) validCount++
-      } else {
-        validCount++
-      }
-    })
-
-    return Math.round((validCount / allQs.length) * 100)
-  }, [activeRecord, isSupervisor, template, type, resolveLegacyAnswerValue, answersData])
+    return computeEquipmentTemperatureStats(template.sections, valuesBySectionId).score
+  }, [activeRecord, isSupervisor, template, type, answersData])
 
   const scoreStyles = useMemo(() => getInspectionScoreStyles(finalScore), [finalScore])
 
@@ -1436,23 +1481,43 @@ export default function ChecklistReviewModal({
                 {templateLoading || (isSupervisor && loadingDetail && !detailInspection) ? (
                   <SurpriseLoader size="md" />
                 ) : (
-                  renderedSections.map(({ section, items, sectionAvg, findingsInSection, tempZones, equipmentNote, equipmentPhotos }, sIdx) => {
-                    const visibleItems = showFindingsOnly ? items.filter(i => i.isFinding) : items
-                    if (showFindingsOnly && visibleItems.length === 0) return null
+                  renderedSections.map(({ section, items, sectionAvg, findingsInSection, tempZones, equipmentNote, equipmentPhotos, tempReading }, sIdx) => {
+                    const isTempCard = type === 'temperaturas' && Boolean(tempReading)
+                    const visibleItems = isTempCard ? [] : showFindingsOnly ? items.filter(i => i.isFinding) : items
+                    if (showFindingsOnly && (isTempCard ? findingsInSection === 0 : visibleItems.length === 0)) return null
                     const secStyle = getInspectionScoreStyles(sectionAvg)
                     const hasTempEquipmentExtras =
                       type === 'temperaturas' &&
                       (Boolean(equipmentNote) || (Array.isArray(equipmentPhotos) && equipmentPhotos.length > 0))
+                    const unitCheckedAt =
+                      isTempCard && tempReading?.checkedAt ? formatTempTime12h(tempReading.checkedAt) : ''
+                    const showUnitCheckedAt = Boolean(unitCheckedAt && unitCheckedAt !== '—')
 
                     return (
                       <section
                         key={section.id || `section-${sIdx}`}
-                        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden"
+                        className={`bg-white dark:bg-slate-900 rounded-2xl border shadow-2xs overflow-hidden ${
+                          isTempCard && tempReading?.status === 'alert'
+                            ? 'border-red-300 dark:border-red-800/80'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
                       >
                         {/* Clean SM TEG Section Header (NEVER bg-slate-900 in light mode!) */}
-                        <div className="px-4 sm:px-5 py-3.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                        <div className={`px-4 sm:px-5 py-3 border-b flex items-center justify-between gap-3 ${
+                          isTempCard && tempReading?.status === 'alert'
+                            ? 'bg-red-50/60 dark:bg-red-950/25 border-red-200 dark:border-red-900/60'
+                            : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-800'
+                        }`}>
                           <div className="flex items-center gap-3 min-w-0">
-                            <span className="shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60 flex items-center justify-center font-bold text-xs sm:text-sm tabular-nums">
+                            <span className={`shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded-xl border flex items-center justify-center font-bold text-xs sm:text-sm tabular-nums ${
+                              isTempCard && tempReading?.status === 'alert'
+                                ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-300 dark:border-red-800'
+                                : isTempCard && tempReading?.status === 'na'
+                                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                                  : isTempCard && tempReading?.status === 'ok'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                    : 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-900/60'
+                            }`}>
                               {sIdx + 1}
                             </span>
                             <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
@@ -1490,17 +1555,82 @@ export default function ChecklistReviewModal({
                               ))}
                               {findingsInSection > 0 && (
                                 <span className="px-2 py-0.5 rounded-lg border text-[11px] font-bold tabular-nums bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800">
-                                  {findingsInSection} {t('temperatures.alert_label')}
+                                  {t('temperatures.status_alert')}
                                 </span>
                               )}
                             </div>
                           )}
                         </div>
 
-                        <div className="p-3 sm:p-5 space-y-3">
-                          {visibleItems.map(({ question: q, qIdx, value, comment, photos: qPhotos, isFinding, checkedAt, tempStatus }) => {
+                        <div className="p-3 sm:p-4 space-y-3">
+                          {isTempCard && tempReading && (
+                            <div className="space-y-2.5">
+                              {/* Content description pills (informational items inside this single equipment unit) */}
+                              {Array.isArray(section.questions) && section.questions.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {section.questions.map((q: any) => (
+                                    <span
+                                      key={q.id}
+                                      className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                                    >
+                                      {q.text}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* Single unit reading + checked_at time pill */}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <AnswerDisplay
+                                  question={{
+                                    text: section.questions?.[0]?.text || section.title,
+                                    original_text:
+                                      section.questions?.[0]?.original_text ||
+                                      section.original_title ||
+                                      section.title,
+                                  }}
+                                  value={tempReading.value !== null ? tempReading.value : undefined}
+                                  type="temperaturas"
+                                  sectionTitle={section.original_title || section.title}
+                                />
+                                {showUnitCheckedAt && (
+                                  <span
+                                    title={t('temperatures.time_taken_label')}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums"
+                                  >
+                                    <Clock size={12} className="shrink-0 text-slate-400 dark:text-slate-500" />
+                                    <span>{unitCheckedAt}</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Compact legacy breakdown (ONLY when historical v0/v1/v2 log had differing values inside the same unit) */}
+                              {tempReading.legacyDetails && tempReading.legacyDetails.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] tabular-nums">
+                                  {tempReading.legacyDetails.map(d => (
+                                    <span
+                                      key={d.question_id}
+                                      className={`font-semibold ${
+                                        d.status === 'alert'
+                                          ? 'text-red-700 dark:text-red-300'
+                                          : d.status === 'ok'
+                                            ? 'text-emerald-700 dark:text-emerald-300'
+                                            : 'text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {d.label}: {d.value === 'NA' ? 'N/A' : `${d.value}°F`}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {visibleItems.map(({ question: q, qIdx, value, comment, photos: qPhotos, isFinding, isNA, checkedAt, tempStatus }) => {
                             const formattedCheckedAt =
-                              type === 'temperaturas' && checkedAt ? formatTempTime12h(checkedAt) : ''
+                              (type === 'temperaturas' || ASSISTANT_FIVE_TYPES.has(type)) && checkedAt
+                                ? formatTempTime12h(checkedAt)
+                                : ''
                             const showCheckedAt = Boolean(formattedCheckedAt && formattedCheckedAt !== '—')
 
                             return (
@@ -1508,7 +1638,7 @@ export default function ChecklistReviewModal({
                                 key={`q-${sIdx}-${qIdx}`}
                                 className={`rounded-xl p-3.5 sm:p-4 border transition-colors ${
                                   isFinding
-                                    ? type === 'temperaturas'
+                                    ? type === 'temperaturas' || type === 'sobrante'
                                       ? 'bg-red-50/40 dark:bg-red-950/15 border-red-200 dark:border-red-800/70'
                                       : 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-200 dark:border-amber-800/70'
                                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
@@ -1518,10 +1648,10 @@ export default function ChecklistReviewModal({
                                   <span
                                     className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 tabular-nums ${
                                       isFinding
-                                        ? type === 'temperaturas'
+                                        ? type === 'temperaturas' || type === 'sobrante'
                                           ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
                                           : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                                        : type === 'temperaturas' && tempStatus === 'na'
+                                        : (type === 'temperaturas' && tempStatus === 'na') || (ASSISTANT_FIVE_TYPES.has(type) && isNA)
                                           ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                                           : value !== undefined
                                             ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'

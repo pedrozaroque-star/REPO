@@ -6,13 +6,14 @@
  * @businessRules
  * - Valida permisos de edición estrictos según rol y ventana de tiempo mediante `canEditChecklist`.
  * - Respeta la regla de jornada laboral (6:00 AM a 5:59 AM) para edición en el mismo turno o corrección de rechazo.
- * - Cuando `tipo === 'temperaturas'`, renderiza el nuevo `TemperatureLogForm` en modo `edit` SIN `.checklist-container`.
+ * - Los 6 checklists de asistente (`temperaturas`, `daily`, `sobrante`, `recorrido`, `cierre`, `apertura`)
+ *   renderizan los nuevos formularios Heritage 1992 (`TemperatureLogForm` / `AssistantChecklistForm`) SIN `.checklist-container`.
+ * - `manager` conserva `ChecklistForm` con `.checklist-container` intacto.
  * - Cumple protección DB: proyección explícita de columnas escalares por tabla (cero `SELECT *`).
  * @dataFlow
- * - Supabase (`assistant_checklists` o `manager_checklists`) -> `TemperatureLogForm` (temperaturas) o `ChecklistForm` (resto).
+ * - Supabase (`assistant_checklists` o `manager_checklists`) -> Formulario correspondiente en modo `edit`.
  * @notes
- * - [2026-12-29] Actualizado para usar `TemperatureLogForm mode="edit"` sin override CSS `.checklist-container`
- *   y reemplazar `SELECT *` por listas explícitas de columnas para ambas tablas.
+ * - [2026-12-29] Extendido para montar `AssistantChecklistForm mode="edit"` en los 5 checklists restantes sin overrides legacy.
  */
 
 import { useEffect, useState } from 'react'
@@ -23,6 +24,8 @@ import { canEditChecklist } from '@/lib/checklistPermissions'
 import { getSupabaseClient } from '@/lib/supabase'
 import ChecklistForm from '@/components/checklists/ChecklistForm'
 import TemperatureLogForm from '@/components/checklists/TemperatureLogForm'
+import AssistantChecklistForm from '@/components/checklists/AssistantChecklistForm'
+import type { AssistantChecklistKind } from '@/lib/assistant-checklist-helpers'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import '@/app/checklists/checklists.css'
 
@@ -31,6 +34,14 @@ const ASSISTANT_EDIT_COLUMNS =
 
 const MANAGER_EDIT_COLUMNS =
   'id, store_id, user_id, manager_name, created_by, checklist_date, shift, start_time, end_time, answers, score, comments, photo_urls, estatus_supervisor, estatus_admin, created_at'
+
+const ASSISTANT_KINDS = new Set<AssistantChecklistKind>([
+  'daily',
+  'sobrante',
+  'recorrido',
+  'cierre',
+  'apertura',
+])
 
 function EditChecklistContent() {
   const params = useParams()
@@ -52,7 +63,6 @@ function EditChecklistContent() {
       if (!user) return
       const supabase = await getSupabaseClient()
 
-      // 1. Cargar datos según tipo (asistente vs manager) con proyección explícita
       const isManager = tipo === 'manager'
       const { data, error } = isManager
         ? await supabase
@@ -69,13 +79,8 @@ function EditChecklistContent() {
       if (error || !data) throw new Error('Checklist no encontrado')
 
       const row = data as Record<string, any>
-
-      // 2. Permisos (Usando fecha de negocio o created_at)
       const dateToCheck = row.checklist_date || row.created_at
-
-      // Determinar qué estatus revisar según el tipo
       const statusToCheck = isManager ? row.estatus_supervisor : row.estatus_manager
-
       const perms = canEditChecklist(dateToCheck, user.role, row.user_id, user.id, statusToCheck)
 
       if (!perms.canEdit) throw new Error(perms.reason)
@@ -100,7 +105,6 @@ function EditChecklistContent() {
     </div>
   )
 
-  // Temperaturas v2: montaje limpio sin overrides legacy de .checklist-container
   if (tipo === 'temperaturas') {
     return (
       <div className="min-h-screen bg-[#FAF8F4] dark:bg-[#141210] px-3 py-4 sm:px-6 lg:px-8">
@@ -113,6 +117,20 @@ function EditChecklistContent() {
     )
   }
 
+  if (ASSISTANT_KINDS.has(tipo as AssistantChecklistKind)) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F4] dark:bg-[#141210] px-3 py-4 sm:px-6 lg:px-8">
+        <AssistantChecklistForm
+          mode="edit"
+          type={tipo as AssistantChecklistKind}
+          initialData={checklist}
+          onBack={() => router.back()}
+        />
+      </div>
+    )
+  }
+
+  // Manager checklists keep legacy ChecklistForm intact
   return (
     <div className="flex min-h-screen font-sans text-gray-900 checklist-container">
       <div className="flex-1 p-3 sm:p-6 lg:p-8">

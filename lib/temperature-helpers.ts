@@ -4,11 +4,13 @@
  *              de Tacos Gavilan (`temperaturas_v1`, 13 equipos / 26 lecturas).
  * @businessRules
  * - **Estándares oficiales de inocuidad**: Frío / Refrigeración / Walk-In `≤ 40°F`, Congelador `≤ 32°F`, Caliente / Vaporeras `≥ 140°F`.
- * - **Cero colisión de llaves duplicadas**: El formato v2 guarda cada lectura bajo `__temp_entries[question.id]`,
- *   evitando que `REFRIGERADOR 5` sobrescriba a `REFRIGERADOR 4` o que `VAPORERA 6` sobrescriba a `VAPORERA 2`.
- * - **Compatibilidad 100% con los 4,346 registros históricos (`v1`)**: Además de `__temp_entries`, se escriben llaves planas
- *   siempre en español canónico (`original_text`, nunca en inglés) y el lector resuelve `v2` -> `ID` -> texto canónico ->
- *   alias históricos (`FRIJO ENTERO` ↔ `FRIJOL ENTERO`, llaves antiguas en inglés como `RAW MEATS`).
+ * - **Cero colisión de llaves duplicadas**: El formato oficial **v3** (`__schema_version: 3`, **1 lectura por equipo = 13 equipos**)
+ *   guarda cada equipo bajo `__equipment_entries[section.id]` (y refleja la lectura hacia `__temp_entries[question.id]` y llaves planas
+ *   en español canónico para compatibilidad 100% hacia atrás con `v2`, `v1` y `v0`), evitando que `REFRIGERADOR 5` sobrescriba a
+ *   `REFRIGERADOR 4` o que `VAPORERA 6` sobrescriba a `VAPORERA 2`.
+ * - **Compatibilidad 100% con los 4,346 registros históricos (`v0`/`v1`/`v2`)**: `resolveEquipmentReading` lee primero `v3` y, en
+ *   registros previos, agrega las lecturas de la unidad preservando siempre el peor caso (alerta más severa; `cold`: mayor, `hot`: menor)
+ *   y adjuntando `legacyDetails` únicamente si difieren entre ítems del mismo equipo.
  * - **Soporte `N/A` (Sin producto / Equipo apagado)**: Excluido del denominador del puntaje (nunca genera `NaN` ni obliga a escribir `1°F` / `-1°F`).
  * - **Notas y fotos por equipo**: Igual que la hoja `temperaturas.xlsx` (`NOTAS` por equipo), se guardan en
  *   `__equipment_notes[section.id]` y `__question_photos[section.id]`.
@@ -17,7 +19,8 @@
  * - Consumido por `components/checklists/TemperatureLogForm.tsx`, `components/checklists/WeeklyTempLogView.tsx`,
  *   `components/ChecklistReviewModal.tsx` y `components/checklists/AnswerDisplay.tsx`.
  * @notes
- * - [2026-12-29] Creado para superar `temperaturas.xlsx` y `temperaturas - Google Sheets.pdf` con diseño Gavilán Heritage 1992.
+ * - [2026-12-29] Evolucionado a `v3` (`13 equipos · 1 lectura c/u`, celda combinada real de `temperaturas.xlsx`/PDF),
+ *   manteniendo intactos los helpers `v2` (`resolveTemperatureReading`, `buildTemperatureAnswersPayload`).
  */
 
 import {
@@ -33,10 +36,39 @@ import {
     isAnswerNA,
 } from '@/lib/inspection-helpers'
 
-export const TEMP_SCHEMA_VERSION = 2
+export const TEMP_SCHEMA_VERSION = 3
 
 export type TempEntryValue = number | 'NA'
 export type TempReadingStatus = 'ok' | 'alert' | 'na' | 'pending'
+
+export interface EquipmentEntryV3 {
+    value: TempEntryValue
+    status: Exclude<TempReadingStatus, 'pending'>
+    section_id: string
+    section_title: string
+    items: string[]
+    type: TemperatureZoneType
+    checked_at: string
+}
+
+export interface LegacyTempItemDetail {
+    question_id: string
+    label: string
+    value: TempEntryValue
+    status: Exclude<TempReadingStatus, 'pending'>
+    checked_at: string | null
+}
+
+export interface ResolvedEquipmentReading {
+    value: TempEntryValue | null
+    numericValue: number | null
+    status: TempReadingStatus
+    zone: TemperatureZoneType
+    checkedAt: string | null
+    source: 'v3' | 'legacy_aggregated' | 'none'
+    /** Presente únicamente cuando un registro histórico (v0/v1/v2) tiene valores distintos dentro del mismo equipo. */
+    legacyDetails?: LegacyTempItemDetail[]
+}
 
 export interface TempEntryV2 {
     value: TempEntryValue
@@ -508,7 +540,272 @@ export function buildTemperatureAnswersPayload(params: {
     const stats = computeTemperatureStats(sections, valuesByQuestionId)
     const answers: Record<string, any> = {
         ...flatCompat,
+        __schema_version: 2,
+        __temp_entries: tempEntries,
+        ...(Object.keys(equipmentNotes).length > 0 ? { __equipment_notes: equipmentNotes } : {}),
+        ...(Object.keys(equipmentPhotos).length > 0 ? { __question_photos: equipmentPhotos } : {}),
+    }
+
+    return { answers, stats, allPhotos: Array.from(photoUrlSet) }
+}
+
+/**
+ * Resuelve la lectura ÚNICA de un equipo (`section`) siguiendo el esquema oficial **v3** (13 equipos · 1 lectura c/u):
+ * 1. Prioriza `__equipment_entries[section.id]` (`v3`).
+ * 2. En registros históricos (`v0`/`v1`/`v2`), agrega las lecturas de `section.questions`:
+ *    - Si hay cualquier alerta, conserva la **peor alerta** (`cold`/`freezer`: mayor, `hot`: menor).
+ *    - Si todas las numéricas están en rango, conserva el peor caso válido (`cold`/`freezer`: mayor, `hot`: menor).
+ *    - Adjunta `legacyDetails` **solo** cuando existen valores distintos dentro del mismo equipo.
+ *    - Si todas las capturadas son `'NA'`, devuelve `'NA'`; si no hay lecturas, `'pending'`.
+ */
+export function resolveEquipmentReading(
+    rawAnswers: unknown,
+    section: TempSectionRef
+): ResolvedEquipmentReading {
+    const answers = parseRawAnswers(rawAnswers)
+    const secId = String(section.id)
+    const secCanonical = section.original_title || section.title || ''
+    const firstQCanonical = section.questions?.[0]?.original_text || section.questions?.[0]?.text || ''
+    const zone = getTempThresholds(firstQCanonical, secCanonical).type
+
+    // 1. Formato v3 autoritativo (1 lectura por equipo, cero colisiones!)
+    const v3Map = answers.__equipment_entries
+    if (v3Map && typeof v3Map === 'object' && v3Map[secId] !== undefined) {
+        const entry = v3Map[secId]
+        const parsed = parseTempRawValue(entry)
+        const checkedAt =
+            entry && typeof entry === 'object' && typeof entry.checked_at === 'string'
+                ? entry.checked_at
+                : null
+        if (parsed !== null) {
+            if (parsed === 'NA') {
+                return { value: 'NA', numericValue: null, status: 'na', zone, checkedAt, source: 'v3' }
+            }
+            const { isValid } = getTempValidation(firstQCanonical, parsed, secCanonical)
+            return {
+                value: parsed,
+                numericValue: parsed,
+                status: isValid ? 'ok' : 'alert',
+                zone,
+                checkedAt,
+                source: 'v3',
+            }
+        }
+    }
+
+    // 2. Respaldo y agregación de registros históricos (v0/v1/v2)
+    const found: LegacyTempItemDetail[] = []
+    let checkedAt: string | null = null
+    for (const q of section.questions || []) {
+        const r = resolveTemperatureReading(answers, q, section)
+        if (r.value === null || r.status === 'pending') continue
+        if (!checkedAt && r.checkedAt) checkedAt = r.checkedAt
+        found.push({
+            question_id: String(q.id),
+            label: q.text || q.original_text || String(q.id),
+            value: r.value,
+            status: r.status,
+            checked_at: r.checkedAt,
+        })
+    }
+
+    if (found.length === 0) {
+        return { value: null, numericValue: null, status: 'pending', zone, checkedAt: null, source: 'none' }
+    }
+
+    const hasDiff = new Set(found.map(f => String(f.value))).size > 1
+    const isColdSide = zone === 'cold' || zone === 'freezer'
+    const pickWorst = (list: LegacyTempItemDetail[]): LegacyTempItemDetail =>
+        list.reduce((worst, curr) => {
+            const wNum = Number(worst.value)
+            const cNum = Number(curr.value)
+            if (isColdSide) return cNum > wNum ? curr : worst
+            return cNum < wNum ? curr : worst
+        })
+
+    const alerts = found.filter(f => f.status === 'alert' && typeof f.value === 'number')
+    if (alerts.length > 0) {
+        const worst = pickWorst(alerts)
+        return {
+            value: worst.value,
+            numericValue: worst.value as number,
+            status: 'alert',
+            zone,
+            checkedAt: worst.checked_at || checkedAt,
+            source: 'legacy_aggregated',
+            ...(hasDiff ? { legacyDetails: found } : {}),
+        }
+    }
+
+    const oks = found.filter(f => f.status === 'ok' && typeof f.value === 'number')
+    if (oks.length > 0) {
+        const worst = pickWorst(oks)
+        return {
+            value: worst.value,
+            numericValue: worst.value as number,
+            status: 'ok',
+            zone,
+            checkedAt: worst.checked_at || checkedAt,
+            source: 'legacy_aggregated',
+            ...(hasDiff ? { legacyDetails: found } : {}),
+        }
+    }
+
+    return {
+        value: 'NA',
+        numericValue: null,
+        status: 'na',
+        zone,
+        checkedAt,
+        source: 'legacy_aggregated',
+        ...(hasDiff ? { legacyDetails: found } : {}),
+    }
+}
+
+/**
+ * Calcula estadísticas y puntaje oficial **v3** sobre los **13 equipos** (`sections.length`),
+ * excluyendo `'NA'` y pendientes del denominador (0/0 -> `100`, nunca `NaN`).
+ */
+export function computeEquipmentTemperatureStats(
+    sections: TempSectionRef[],
+    valuesBySectionId: Record<string, TempEntryValue | null | undefined>
+): TempSummaryStats {
+    const total = sections.length
+    let ok = 0
+    let alert = 0
+    let na = 0
+    let coldCount = 0
+    let hotCount = 0
+    let freezerCount = 0
+
+    for (const sec of sections) {
+        const secCanonical = sec.original_title || sec.title || ''
+        const firstQCanonical = sec.questions?.[0]?.original_text || sec.questions?.[0]?.text || ''
+        const zone = getTempThresholds(firstQCanonical, secCanonical).type
+        if (zone === 'freezer') freezerCount++
+        else if (zone === 'cold') coldCount++
+        else hotCount++
+
+        const val = parseTempRawValue(valuesBySectionId[String(sec.id)])
+        if (val === null) continue
+        if (val === 'NA') {
+            na++
+            continue
+        }
+        const { isValid } = getTempValidation(firstQCanonical, val, secCanonical)
+        if (isValid) ok++
+        else alert++
+    }
+
+    const captured = ok + alert + na
+    const pending = Math.max(0, total - captured)
+    const evaluated = ok + alert
+    const score = evaluated === 0 ? 100 : Math.round((ok / evaluated) * 100)
+
+    return { total, captured, pending, ok, alert, na, score, coldCount, hotCount, freezerCount }
+}
+
+/**
+ * Construye el payload JSONB oficial **v3** de `assistant_checklists.answers` (13 equipos · 1 lectura c/u):
+ * - `__schema_version: 3`
+ * - `__equipment_entries[section.id]` (fuente autoritativa v3)
+ * - `__temp_entries[question.id]` (espejo por ítem para compatibilidad con lectores v2)
+ * - Llaves planas en español canónico (`original_text`) para reportes heredados
+ * - `__equipment_notes[section.id]` y `__question_photos[section.id]` por equipo.
+ */
+export function buildEquipmentTemperaturePayload(params: {
+    sections: TempSectionRef[]
+    valuesBySectionId: Record<string, TempEntryValue | null | undefined>
+    checkedAtBySectionId: Record<string, string | undefined>
+    equipmentNotesBySectionId: Record<string, string | undefined>
+    equipmentPhotosBySectionId: Record<string, string[] | undefined>
+    fallbackCheckedAt?: string
+}): { answers: Record<string, any>; stats: TempSummaryStats; allPhotos: string[] } {
+    const {
+        sections,
+        valuesBySectionId,
+        checkedAtBySectionId,
+        equipmentNotesBySectionId,
+        equipmentPhotosBySectionId,
+        fallbackCheckedAt,
+    } = params
+
+    const defaultTime = fallbackCheckedAt || getLATimeHHMMShort()
+    const equipmentEntries: Record<string, EquipmentEntryV3> = {}
+    const tempEntries: Record<string, TempEntryV2> = {}
+    const flatCompat: Record<string, TempEntryValue> = {}
+    const equipmentNotes: Record<string, string> = {}
+    const equipmentPhotos: Record<string, string[]> = {}
+    const photoUrlSet = new Set<string>()
+
+    for (const sec of sections) {
+        const secId = String(sec.id)
+        const secCanonical = sec.original_title || sec.title || ''
+        const firstQCanonical = sec.questions?.[0]?.original_text || sec.questions?.[0]?.text || ''
+
+        const cleanNote = (equipmentNotesBySectionId[secId] || '').trim()
+        if (cleanNote) equipmentNotes[secId] = cleanNote
+
+        const secPhotos = (equipmentPhotosBySectionId[secId] || []).filter(
+            (u): u is string => typeof u === 'string' && u.trim().length > 5
+        )
+        if (secPhotos.length > 0) {
+            equipmentPhotos[secId] = secPhotos
+            secPhotos.forEach(u => photoUrlSet.add(u))
+        }
+
+        const val = parseTempRawValue(valuesBySectionId[secId])
+        if (val === null) continue
+
+        const zone = getTempThresholds(firstQCanonical, secCanonical).type
+        const status: EquipmentEntryV3['status'] =
+            val === 'NA'
+                ? 'na'
+                : getTempValidation(firstQCanonical, val, secCanonical).isValid
+                  ? 'ok'
+                  : 'alert'
+        const checkedAt = checkedAtBySectionId[secId] || defaultTime
+        const itemLabels = (sec.questions || []).map(q => q.original_text || q.text)
+
+        equipmentEntries[secId] = {
+            value: val,
+            status,
+            section_id: secId,
+            section_title: secCanonical,
+            items: itemLabels,
+            type: zone,
+            checked_at: checkedAt,
+        }
+
+        // Espejo v2 + respaldo plano en español canónico para compatibilidad 100% hacia atrás
+        for (const q of sec.questions || []) {
+            const qId = String(q.id)
+            const qCanonical = q.original_text || q.text
+            tempEntries[qId] = {
+                value: val,
+                status,
+                section_id: secId,
+                section_title: secCanonical,
+                label: qCanonical,
+                type: zone,
+                checked_at: checkedAt,
+            }
+
+            if (!(qCanonical in flatCompat)) {
+                flatCompat[qCanonical] = val
+            } else if (flatCompat[qCanonical] === 'NA' && val !== 'NA') {
+                flatCompat[qCanonical] = val
+            } else if (status === 'alert' && flatCompat[qCanonical] !== 'NA') {
+                flatCompat[qCanonical] = val
+            }
+        }
+    }
+
+    const stats = computeEquipmentTemperatureStats(sections, valuesBySectionId)
+    const answers: Record<string, any> = {
+        ...flatCompat,
         __schema_version: TEMP_SCHEMA_VERSION,
+        __equipment_entries: equipmentEntries,
         __temp_entries: tempEntries,
         ...(Object.keys(equipmentNotes).length > 0 ? { __equipment_notes: equipmentNotes } : {}),
         ...(Object.keys(equipmentPhotos).length > 0 ? { __question_photos: equipmentPhotos } : {}),

@@ -43,7 +43,7 @@ import { getLAShift } from '@/lib/inspection-helpers'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import type { Section } from '@/hooks/useDynamicChecklist'
 import {
-    resolveTemperatureReading,
+    resolveEquipmentReading,
     resolveEquipmentNotesMap,
     getWeekStartMondayISO,
     getWeekDaysMondayToSunday,
@@ -192,7 +192,7 @@ export default function WeeklyTempLogView({
         return (row.start_time || row.end_time || '').trim() ? 'inferred' : 'missing'
     }
 
-    // Métricas semanales
+    // Métricas semanales (13 equipos · 1 lectura c/u)
     const weeklyStats = useMemo(() => {
         let completedSlots = 0
         let okCount = 0
@@ -205,12 +205,10 @@ export default function WeeklyTempLogView({
                 if (!row) continue
                 completedSlots++
                 for (const sec of sections) {
-                    for (const q of sec.questions) {
-                        const r = resolveTemperatureReading(row.answers, q, sec)
-                        if (r.status === 'ok') okCount++
-                        else if (r.status === 'alert') alertCount++
-                        else if (r.status === 'na') naCount++
-                    }
+                    const r = resolveEquipmentReading(row.answers, sec)
+                    if (r.status === 'ok') okCount++
+                    else if (r.status === 'alert') alertCount++
+                    else if (r.status === 'na') naCount++
                 }
             }
         }
@@ -275,15 +273,20 @@ export default function WeeklyTempLogView({
         return <Flame size={size} className="text-amber-600 dark:text-amber-400 shrink-0" />
     }
 
-    const renderReadingCell = (row: WeeklyChecklistRow | null, q: any, sec: Section, compact = false) => {
+    const renderReadingCell = (row: WeeklyChecklistRow | null, sec: Section, compact = false) => {
         if (!row) {
             return <span className="text-stone-300 dark:text-stone-700 text-[11px] font-medium">—</span>
         }
-        const reading = resolveTemperatureReading(row.answers, q, sec)
+        const reading = resolveEquipmentReading(row.answers, sec)
         if (reading.status === 'pending') {
             return <span className="text-stone-300 dark:text-stone-700 text-[11px] font-medium">—</span>
         }
-        const title = `${row.user_name || ''} · ${formatTempTime12h(reading.checkedAt || row.end_time || row.start_time)} (${t('temperatures.weekly_view_log')})`
+        const legacySummary =
+            reading.legacyDetails && reading.legacyDetails.length > 0
+                ? ' | ' + reading.legacyDetails.map(d => `${d.label}: ${d.value === 'NA' ? 'N/A' : `${d.value}°F`}`).join(', ')
+                : ''
+        const hasLegacyDiff = Boolean(reading.legacyDetails && reading.legacyDetails.length > 0)
+        const title = `${row.user_name || ''} · ${formatTempTime12h(reading.checkedAt || row.end_time || row.start_time)}${legacySummary} (${t('temperatures.weekly_view_log')})`
         if (reading.status === 'na') {
             return (
                 <button
@@ -292,7 +295,7 @@ export default function WeeklyTempLogView({
                     title={title}
                     className={`w-full rounded px-1 py-0.5 font-bold italic tabular-nums bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400 hover:bg-stone-200 dark:hover:bg-stone-700 cursor-pointer transition-colors ${compact ? 'text-[10px]' : 'text-xs'}`}
                 >
-                    N/A
+                    N/A{hasLegacyDiff ? '*' : ''}
                 </button>
             )
         }
@@ -304,7 +307,7 @@ export default function WeeklyTempLogView({
                     title={title}
                     className={`w-full rounded px-1 py-0.5 font-black tabular-nums bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 ring-1 ring-inset ring-red-300 dark:ring-red-800 hover:bg-red-200 dark:hover:bg-red-900/60 cursor-pointer transition-colors ${compact ? 'text-[11px]' : 'text-xs'}`}
                 >
-                    {reading.value}°
+                    {reading.value}°{hasLegacyDiff ? '*' : ''}
                 </button>
             )
         }
@@ -315,7 +318,7 @@ export default function WeeklyTempLogView({
                 title={title}
                 className={`w-full rounded px-1 py-0.5 font-bold tabular-nums bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer transition-colors ${compact ? 'text-[11px]' : 'text-xs'}`}
             >
-                {reading.value}°
+                {reading.value}°{hasLegacyDiff ? '*' : ''}
             </button>
         )
     }
@@ -613,34 +616,57 @@ export default function WeeklyTempLogView({
                                             const zone = getTempThresholds(sec.questions[0]?.original_text || sec.questions[0]?.text || '', sec.original_title || sec.title).type
                                             const amNotes = amLog ? resolveEquipmentNotesMap(amLog.answers)[String(sec.id)] : ''
                                             const pmNotes = pmLog ? resolveEquipmentNotesMap(pmLog.answers)[String(sec.id)] : ''
+                                            const amReading = amLog ? resolveEquipmentReading(amLog.answers, sec) : null
+                                            const pmReading = pmLog ? resolveEquipmentReading(pmLog.answers, sec) : null
+                                            const contentsLabel = sec.questions.map(q => q.text).join(' · ')
                                             return (
                                                 <div key={sec.id} className="p-3 space-y-2">
-                                                    <div className="flex items-center justify-between gap-2">
-                                                        <div className="flex items-center gap-2 min-w-0">
-                                                            {renderZoneIcon(zone, 15)}
-                                                            <span className="text-xs font-black uppercase tracking-wide text-[#1C1917] dark:text-stone-100 truncate">
-                                                                {sec.title}
-                                                            </span>
+                                                    <div className="grid grid-cols-[1fr_58px_58px] items-center gap-2">
+                                                        <div className="min-w-0">
+                                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                                {renderZoneIcon(zone, 14)}
+                                                                <span className="text-xs font-black uppercase tracking-wide text-[#1C1917] dark:text-stone-100">
+                                                                    {sec.title}
+                                                                </span>
+                                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400">
+                                                                    {zone === 'freezer' ? '≤32°F' : zone === 'cold' ? '≤40°F' : '≥140°F'}
+                                                                </span>
+                                                            </div>
+                                                            {contentsLabel && (
+                                                                <p className="text-[10px] font-medium text-stone-500 dark:text-stone-400 leading-snug mt-0.5">
+                                                                    {contentsLabel}
+                                                                </p>
+                                                            )}
                                                         </div>
-                                                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400">
-                                                            {zone === 'freezer' ? '≤32°F' : zone === 'cold' ? '≤40°F' : '≥140°F'}
-                                                        </span>
+                                                        <div className="text-center">
+                                                            <div className="text-[9px] font-bold uppercase text-stone-400 mb-0.5">AM</div>
+                                                            {renderReadingCell(amLog, sec)}
+                                                        </div>
+                                                        <div className="text-center">
+                                                            <div className="text-[9px] font-bold uppercase text-stone-400 mb-0.5">PM</div>
+                                                            {renderReadingCell(pmLog, sec)}
+                                                        </div>
                                                     </div>
 
-                                                    <div className="space-y-1.5">
-                                                        {sec.questions.map(q => (
-                                                            <div key={q.id} className="grid grid-cols-[1fr_64px_64px] items-center gap-2">
-                                                                <span className="text-xs font-medium text-stone-700 dark:text-stone-300 leading-tight">
-                                                                    {q.text}
-                                                                </span>
-                                                                <div className="text-center">{renderReadingCell(amLog, q, sec)}</div>
-                                                                <div className="text-center">{renderReadingCell(pmLog, q, sec)}</div>
-                                                            </div>
-                                                        ))}
-                                                    </div>
+                                                    {(amReading?.legacyDetails?.length || pmReading?.legacyDetails?.length) ? (
+                                                        <div className="px-2 py-1 rounded-lg bg-stone-50 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 text-[10px] text-stone-600 dark:text-stone-300 space-y-0.5">
+                                                            {amReading?.legacyDetails && amReading.legacyDetails.length > 0 && (
+                                                                <div>
+                                                                    <strong>AM:</strong>{' '}
+                                                                    {amReading.legacyDetails.map(d => `${d.label}: ${d.value === 'NA' ? 'N/A' : `${d.value}°F`}`).join(' · ')}
+                                                                </div>
+                                                            )}
+                                                            {pmReading?.legacyDetails && pmReading.legacyDetails.length > 0 && (
+                                                                <div>
+                                                                    <strong>PM:</strong>{' '}
+                                                                    {pmReading.legacyDetails.map(d => `${d.label}: ${d.value === 'NA' ? 'N/A' : `${d.value}°F`}`).join(' · ')}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    ) : null}
 
                                                     {(amNotes || pmNotes) && (
-                                                        <div className="mt-1.5 p-2 rounded-lg bg-[#FAF8F4] dark:bg-stone-950 border border-[#E7E2D8] dark:border-stone-800 text-[11px] text-stone-600 dark:text-stone-300 space-y-1">
+                                                        <div className="mt-1 p-2 rounded-lg bg-[#FAF8F4] dark:bg-stone-950 border border-[#E7E2D8] dark:border-stone-800 text-[11px] text-stone-600 dark:text-stone-300 space-y-1">
                                                             {amNotes && (
                                                                 <div className="flex items-start gap-1.5">
                                                                     <MessageSquare size={12} className="shrink-0 mt-0.5 text-[#C98A1A]" />
@@ -672,7 +698,7 @@ export default function WeeklyTempLogView({
                                     <tr className="bg-[#FAF8F4] dark:bg-stone-950 border-b border-[#E7E2D8] dark:border-stone-800 print:bg-stone-100">
                                         <th
                                             rowSpan={2}
-                                            className="sticky left-0 z-10 bg-[#FAF8F4] dark:bg-stone-950 print:static print:bg-stone-100 px-3 py-2 text-[11px] font-black uppercase tracking-wider text-[#1C1917] dark:text-stone-100 border-r border-[#E7E2D8] dark:border-stone-800 min-w-[200px] print:min-w-[155px] print:text-[9px] print:px-1.5"
+                                            className="sticky left-0 z-10 bg-[#FAF8F4] dark:bg-stone-950 print:static print:bg-stone-100 px-3 py-2 text-[11px] font-black uppercase tracking-wider text-[#1C1917] dark:text-stone-100 border-r border-[#E7E2D8] dark:border-stone-800 min-w-[235px] print:min-w-[205px] print:text-[9px] print:px-1.5"
                                         >
                                             {t('temperatures.weekly_equipment_col')}
                                         </th>
@@ -713,60 +739,51 @@ export default function WeeklyTempLogView({
                                         const secId = String(sec.id)
                                         const zone = getTempThresholds(sec.questions[0]?.original_text || sec.questions[0]?.text || '', sec.original_title || sec.title).type
                                         const unitNotes = sectionNotesMap[secId] || []
+                                        const contentsLabel = sec.questions.map(q => q.text).join(' · ')
                                         return (
                                             <React.Fragment key={sec.id}>
-                                                {/* Equipment group banner */}
-                                                <tr className="bg-[#FAF8F4]/90 dark:bg-stone-950/70 border-t border-[#E7E2D8] dark:border-stone-800 print:bg-stone-50">
-                                                    <td
-                                                        colSpan={15}
-                                                        className="px-3 py-1 print:px-1.5 print:py-0.5"
-                                                    >
-                                                        <div className="flex items-center justify-between">
-                                                            <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-[#1C1917] dark:text-stone-100 print:text-[9px]">
+                                                {/* Single merged row per equipment unit (mirrors temperaturas.xlsx / PDF) */}
+                                                <tr className="border-t border-[#E7E2D8] dark:border-stone-800 hover:bg-stone-50/60 dark:hover:bg-stone-800/30">
+                                                    <td className="sticky left-0 z-10 bg-white dark:bg-stone-900 print:static px-3 py-1.5 border-r border-[#E7E2D8] dark:border-stone-800 print:px-1.5 print:py-1 align-middle">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-[#1C1917] dark:text-stone-100 print:text-[8.5px]">
                                                                 {renderZoneIcon(zone, 13)}
                                                                 <span>{sec.title}</span>
                                                             </span>
-                                                            <span className="text-[10px] font-bold text-stone-500 dark:text-stone-400 print:text-[8px]">
-                                                                {zone === 'freezer' ? '≤ 32°F' : zone === 'cold' ? '≤ 40°F' : '≥ 140°F'}
+                                                            <span className="text-[9.5px] font-bold text-stone-500 dark:text-stone-400 tabular-nums shrink-0 print:text-[7.5px]">
+                                                                {zone === 'freezer' ? '≤32°F' : zone === 'cold' ? '≤40°F' : '≥140°F'}
                                                             </span>
                                                         </div>
+                                                        {contentsLabel && (
+                                                            <div className="text-[10px] font-medium text-stone-500 dark:text-stone-400 leading-tight mt-0.5 print:text-[6.8px] print:leading-tight">
+                                                                {contentsLabel}
+                                                            </div>
+                                                        )}
                                                     </td>
+                                                    {weekDays.map(day => {
+                                                        const amLog = getSlotLog(day.iso, 'AM')
+                                                        const pmLog = getSlotLog(day.iso, 'PM')
+                                                        return (
+                                                            <React.Fragment key={`${sec.id}-${day.iso}`}>
+                                                                <td className="px-0.5 py-1 text-center align-middle border-r border-stone-100 dark:border-stone-800 print:py-0.5">
+                                                                    {renderReadingCell(amLog, sec, true)}
+                                                                </td>
+                                                                <td className="px-0.5 py-1 text-center align-middle border-r border-[#E7E2D8] dark:border-stone-800 last:border-r-0 print:py-0.5">
+                                                                    {renderReadingCell(pmLog, sec, true)}
+                                                                </td>
+                                                            </React.Fragment>
+                                                        )
+                                                    })}
                                                 </tr>
 
-                                                {/* Item rows */}
-                                                {sec.questions.map(q => (
-                                                    <tr
-                                                        key={q.id}
-                                                        className="border-t border-stone-100 dark:border-stone-800/80 hover:bg-stone-50/60 dark:hover:bg-stone-800/30"
-                                                    >
-                                                        <td className="sticky left-0 z-10 bg-white dark:bg-stone-900 print:static px-3 py-1 text-[11px] font-semibold text-stone-700 dark:text-stone-300 border-r border-[#E7E2D8] dark:border-stone-800 print:text-[8px] print:px-1.5 print:py-0.5">
-                                                            {q.text}
-                                                        </td>
-                                                        {weekDays.map(day => {
-                                                            const amLog = getSlotLog(day.iso, 'AM')
-                                                            const pmLog = getSlotLog(day.iso, 'PM')
-                                                            return (
-                                                                <React.Fragment key={`${q.id}-${day.iso}`}>
-                                                                    <td className="px-0.5 py-0.5 text-center border-r border-stone-100 dark:border-stone-800 print:py-[1px]">
-                                                                        {renderReadingCell(amLog, q, sec, true)}
-                                                                    </td>
-                                                                    <td className="px-0.5 py-0.5 text-center border-r border-[#E7E2D8] dark:border-stone-800 last:border-r-0 print:py-[1px]">
-                                                                        {renderReadingCell(pmLog, q, sec, true)}
-                                                                    </td>
-                                                                </React.Fragment>
-                                                            )
-                                                        })}
-                                                    </tr>
-                                                ))}
-
-                                                {/* Per-equipment NOTAS row (mirrors Excel — compact height for 1-page Letter Landscape print!) */}
+                                                {/* Per-equipment NOTAS row (13 units + 13 compact notes fit spaciously on 1 Letter Landscape page!) */}
                                                 <tr className={`border-t border-stone-100 dark:border-stone-800/60 ${unitNotes.length === 0 ? 'hidden print:table-row' : 'bg-amber-50/30 dark:bg-amber-950/10'}`}>
-                                                    <td className="px-3 py-0.5 text-[10px] font-bold uppercase text-stone-500 dark:text-stone-400 border-r border-[#E7E2D8] dark:border-stone-800 print:text-[6.5px] print:px-1.5 print:py-0 print:leading-none">
+                                                    <td className="px-3 py-0.5 text-[9.5px] font-bold uppercase text-stone-500 dark:text-stone-400 border-r border-[#E7E2D8] dark:border-stone-800 print:text-[6.5px] print:px-1.5 print:py-0.5 print:leading-none">
                                                         {t('temperatures.weekly_notes_label')}
                                                     </td>
                                                     <td
                                                         colSpan={14}
-                                                        className="px-2 py-0.5 text-[10px] text-stone-700 dark:text-stone-300 print:text-[6.5px] print:py-0 print:h-2.5 print:leading-none"
+                                                        className="px-2 py-0.5 text-[10px] text-stone-700 dark:text-stone-300 print:text-[6.5px] print:py-0.5 print:h-3.5 print:leading-none"
                                                     >
                                                         {unitNotes.length > 0 ? (
                                                             <div className="flex flex-wrap gap-x-3 gap-y-0.5">

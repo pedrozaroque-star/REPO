@@ -36,7 +36,7 @@ function VerChecklistContent() {
       const supabase = await getSupabaseClient()
       const { data, error } = await supabase
         .from('assistant_checklists')
-        .select('*, stores(name, code), users!user_id(full_name)')
+        .select('id, checklist_type, store_id, user_id, user_name, created_by, checklist_date, shift, start_time, end_time, answers, score, comments, photos, photo_urls, estatus_manager, estatus_supervisor, estatus_admin, fecha_revision_manager, created_at, stores(name, code), users!user_id(full_name)')
         .eq('id', params.id)
         .single()
 

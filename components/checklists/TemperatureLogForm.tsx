@@ -3,24 +3,30 @@
 /**
  * @module components/checklists/TemperatureLogForm
  * @description Formulario unificado de captura y edición para la Bitácora Diaria de Temperaturas de Tacos Gavilan
- *              (`temperaturas_v1`, 13 equipos / 26 lecturas), diseñado bajo la identidad Gavilán Heritage 1992.
+ *              (`temperaturas_v1`, 13 equipos / 1 lectura por equipo = 13 toques rápidos), identidad Gavilán Heritage 1992.
  * @businessRules
+ * - Cada equipo (`REFRIGERADOR 1..5`, `WALKING`, `VAPORERA 1..7`) registra **UNA sola temperatura** por turno (`AM`/`PM`),
+ *   igual que la celda combinada de `temperaturas.xlsx` / PDF. Los productos (`template_questions`) se muestran como
+ *   etiquetas informativas del contenido de cada equipo (sin pedir capturas repetidas).
  * - Estándares oficiales de inocuidad: Frío / Refrigeración / Walk-In `≤ 40°F`, Congelador `≤ 32°F`, Caliente / Vaporeras `≥ 140°F`.
- * - Formato JSONB v2 (`__temp_entries[question.id]`, `__equipment_notes[section.id]`, `__question_photos[section.id]`)
- *   + llaves planas en español canónico (`buildTemperatureAnswersPayload`) para cero colisión entre Refrigerador 4/5 y Vaporera 2/6.
+ * - Formato JSONB v3 (`__schema_version: 3`, `__equipment_entries[section.id]`, `__equipment_notes[section.id]`,
+ *   `__question_photos[section.id]`) más espejo `__temp_entries` y llaves planas en español canónico (`buildEquipmentTemperaturePayload`).
  * - Soporte `N/A` (Sin producto / Equipo apagado) excluido del denominador del puntaje; valor `0°F` siempre válido (nunca vacío).
  * - Steppers táctiles arrancan desde `defaultStepStart` (38°F frío, 0°F congelador, 165°F caliente) cuando el campo está vacío,
  *   eliminando el bug histórico de `-1°F` en Arroz/Buche.
- * - Auto-guardado de borrador en `localStorage`, alerta de registro duplicado (solo en creación), y validación de sanidad inline.
- * - En modo edición preserva estrictamente `user_id`, `user_name`, `created_by`, `store_id` y fotos previas no mapeadas.
+ * - Auto-guardado de borrador en `localStorage` (`v3`, nunca carga borradores viejos de 26 preguntas), alerta de duplicado
+ *   (solo creación), y validación de sanidad inline (`hot <= 45°F` con botón `N/A`, `cold/freezer >= 100°F`).
+ * - En modo edición resuelve registros `v3`, `v2`, `v1` y `v0` mediante `resolveEquipmentReading` y preserva estrictamente
+ *   `user_id`, `user_name`, `created_by`, `store_id` y fotos previas no mapeadas.
  * - Zona horaria estricta `America/Los_Angeles` (día laboral `06:00 AM–05:59 AM`, turno PM inicia `05:00 PM`).
  * - Nombres limpios de sucursal sin `#` ordenados A–Z (`lib/store-display.ts`) y marca oficial `Tacos Gavilan`.
  * @dataFlow
- * - Plantilla `temperaturas_v1` (`useDynamicChecklist`) + `stores` -> Estado local + `localStorage` draft
+ * - Plantilla `temperaturas_v1` (`useDynamicChecklist`) + `stores` -> Estado local por equipo (`section.id`) + `localStorage` draft `v3`
  *   -> Fotos opcionales vía `uploadPhotos('checklist-photos', 'temperaturas')`
  *   -> Inserción / actualización en `assistant_checklists` -> Pantalla de confirmación o Hoja Semanal.
  * @notes
- * - [2026-12-29] Creado para reemplazar captura plana legacy y unificar creación/edición sin `.checklist-container`.
+ * - [2026-12-29] Pivot v3: actualizado de 26 lecturas individuales a 13 equipos (1 lectura por equipo) replicando la
+ *   celda combinada oficial de Excel/PDF. Mantiene `template_questions` como contenido informativo y compatibilidad total.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -60,8 +66,8 @@ import { useDynamicChecklist, type Section, type Template } from '@/hooks/useDyn
 import { getBusinessDateISO, getCurrentShift } from '@/lib/checklistPermissions'
 import { getTempThresholds, type TemperatureZoneType } from '@/lib/checklistValidators'
 import {
-    buildTemperatureAnswersPayload,
-    computeTemperatureStats,
+    buildEquipmentTemperaturePayload,
+    computeEquipmentTemperatureStats,
     formatTempTime12h,
     getLATimeHHMMSS,
     getLATimeHHMMShort,
@@ -69,12 +75,13 @@ import {
     parseTempRawValue,
     resolveEquipmentNotesMap,
     resolveEquipmentPhotosMap,
-    resolveTemperatureReading,
+    resolveEquipmentReading,
     type TempEntryValue,
     type TempReadingStatus,
 } from '@/lib/temperature-helpers'
 import { uploadPhotos } from '@/lib/uploadPhotos'
 import { ImageViewer } from '@/components/checklists/ImageViewer'
+import ChecklistContextBanner from '@/components/checklists/ChecklistContextBanner'
 import SurpriseLoader from '@/components/SurpriseLoader'
 
 export interface TempStoreOption {
@@ -109,7 +116,7 @@ interface DuplicateLogInfo {
     end_time: string | null
 }
 
-interface StoredTempDraft {
+interface StoredTempDraftV3 {
     values: Record<string, TempEntryValue>
     checkedAt: Record<string, string>
     notes: Record<string, string>
@@ -118,17 +125,17 @@ interface StoredTempDraft {
     savedAt: string
 }
 
-interface FlatQuestionItem {
-    qId: string
-    sectionId: string
-    sectionTitle: string
-    sectionCanonicalTitle: string
-    label: string
-    canonicalLabel: string
+interface EquipmentUnitItem {
+    secId: string
+    orderNum: number
+    title: string
+    canonicalTitle: string
     zone: TemperatureZoneType
     presets: number[]
     defaultStepStart: number
     rangeLabel: string
+    contents: string[]
+    section: Section
 }
 
 const VALID_DECIMAL_DRAFT_RE = /^-?\d*(?:\.\d*)?$/
@@ -321,13 +328,16 @@ export default function TemperatureLogForm({
         }
     }, [])
 
-    // Readings, timestamps, per-equipment notes & photos
+    // State keyed STRICTLY by equipment unit (section.id — 13 readings total!)
     const [values, setValues] = useState<Record<string, TempEntryValue>>({})
     const [rawInputs, setRawInputs] = useState<Record<string, string>>({})
     const [checkedAt, setCheckedAt] = useState<Record<string, string>>({})
     const [equipmentNotes, setEquipmentNotes] = useState<Record<string, string>>({})
     const [equipmentPhotos, setEquipmentPhotos] = useState<Record<string, string[]>>({})
     const [unmappedLegacyPhotos, setUnmappedLegacyPhotos] = useState<string[]>([])
+    const [legacyBreakdownBySec, setLegacyBreakdownBySec] = useState<
+        Record<string, Array<{ label: string; value: TempEntryValue; status: TempReadingStatus }>>
+    >({})
 
     // UI state
     const [zoneFilter, setZoneFilter] = useState<ZoneFilter>('all')
@@ -340,6 +350,9 @@ export default function TemperatureLogForm({
     const [showSuccess, setShowSuccess] = useState<boolean>(false)
     const [draftRestoredBanner, setDraftRestoredBanner] = useState<boolean>(false)
     const [duplicateLog, setDuplicateLog] = useState<DuplicateLogInfo | null>(null)
+    const [contextConfirmed, setContextConfirmed] = useState<boolean>(isEdit)
+    const [pulseConfirm, setPulseConfirm] = useState<boolean>(false)
+    const confirmPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
     // Viewer lightbox state
     const [viewerImages, setViewerImages] = useState<string[]>([])
@@ -358,58 +371,64 @@ export default function TemperatureLogForm({
     useEffect(() => {
         return () => {
             if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current)
+            if (confirmPulseTimerRef.current) clearTimeout(confirmPulseTimerRef.current)
         }
     }, [])
 
-    // Flatten template questions once with derived zone/threshold metadata
-    const flatQuestions: FlatQuestionItem[] = useMemo(() => {
-        const list: FlatQuestionItem[] = []
-        for (const sec of sections) {
+    // Derive the 13 equipment units with threshold metadata + informational contents tags
+    const equipmentUnits: EquipmentUnitItem[] = useMemo(() => {
+        return sections.map((sec, idx) => {
             const secId = String(sec.id)
-            const secCanonical = sec.original_title || sec.title
-            for (const q of sec.questions) {
-                const qId = String(q.id)
-                const qCanonical = q.original_text || q.text
-                const th = getTempThresholds(qCanonical, secCanonical)
-                list.push({
-                    qId,
-                    sectionId: secId,
-                    sectionTitle: sec.title,
-                    sectionCanonicalTitle: secCanonical,
-                    label: q.text,
-                    canonicalLabel: qCanonical,
-                    zone: th.type,
-                    presets: th.presets,
-                    defaultStepStart: th.defaultStepStart,
-                    rangeLabel: lang === 'en' ? th.rangeLabelEn : th.rangeLabelEs,
-                })
+            const canonicalTitle = sec.original_title || sec.title
+            const firstQ = sec.questions[0]
+            const firstQCanonical = firstQ?.original_text || firstQ?.text || ''
+            const th = getTempThresholds(firstQCanonical, canonicalTitle)
+            const contents = sec.questions
+                .map(q => (q.text || '').trim())
+                .filter(Boolean)
+
+            return {
+                secId,
+                orderNum: idx + 1,
+                title: sec.title,
+                canonicalTitle,
+                zone: th.type,
+                presets: th.presets,
+                defaultStepStart: th.defaultStepStart,
+                rangeLabel: lang === 'en' ? th.rangeLabelEn : th.rangeLabelEs,
+                contents,
+                section: sec,
             }
-        }
-        return list
+        })
     }, [sections, lang])
 
-    const flatQuestionMap = useMemo(() => {
-        const map = new Map<string, FlatQuestionItem>()
-        for (const item of flatQuestions) map.set(item.qId, item)
+    const unitMap = useMemo(() => {
+        const map = new Map<string, EquipmentUnitItem>()
+        for (const u of equipmentUnits) map.set(u.secId, u)
         return map
-    }, [flatQuestions])
+    }, [equipmentUnits])
 
-    // Compute edit baseline from initialData (reused when clearing edit draft)
+    // Compute edit baseline from initialData via resolveEquipmentReading (supports v3, v2, v1, v0!)
     const hydrateFromInitialData = useCallback(() => {
         if (!isEdit || !initialData || sections.length === 0) return
         const nextValues: Record<string, TempEntryValue> = {}
         const nextRaw: Record<string, string> = {}
         const nextChecked: Record<string, string> = {}
+        const nextBreakdown: Record<
+            string,
+            Array<{ label: string; value: TempEntryValue; status: TempReadingStatus }>
+        > = {}
 
         for (const sec of sections) {
-            for (const q of sec.questions) {
-                const qId = String(q.id)
-                const r = resolveTemperatureReading(initialData.answers, q, sec)
-                if (r.value !== null) {
-                    nextValues[qId] = r.value
-                    nextRaw[qId] = r.value === 'NA' ? '' : String(r.value)
-                    if (r.checkedAt) nextChecked[qId] = r.checkedAt
-                }
+            const secId = String(sec.id)
+            const resolved = resolveEquipmentReading(initialData.answers, sec)
+            if (resolved.value !== null) {
+                nextValues[secId] = resolved.value
+                nextRaw[secId] = resolved.value === 'NA' ? '' : String(resolved.value)
+                if (resolved.checkedAt) nextChecked[secId] = resolved.checkedAt
+            }
+            if (Array.isArray(resolved.legacyDetails) && resolved.legacyDetails.length > 0) {
+                nextBreakdown[secId] = resolved.legacyDetails
             }
         }
 
@@ -428,23 +447,23 @@ export default function TemperatureLogForm({
         setEquipmentNotes(nextNotes)
         setEquipmentPhotos(nextPhotos)
         setUnmappedLegacyPhotos(legacyUnmapped)
+        setLegacyBreakdownBySec(nextBreakdown)
         setComments(typeof initialData.comments === 'string' ? initialData.comments : '')
     }, [isEdit, initialData, sections])
 
-    // Draft storage key (scoped per user + store + date + shift in create, or edit id)
+    // Draft storage key bumped to v3 (never loads old 26-item v2 drafts!)
     const draftKey = useMemo(() => {
-        if (isEdit) return `temp_log_draft_v2_edit_${initialData.id}`
+        if (isEdit) return `temp_log_draft_v3_edit_${initialData.id}`
         if (!resolvedStoreId) return null
-        return `temp_log_draft_v2_${user?.id || 'anon'}_${resolvedStoreId}_${checklistDate}_${shift}`
+        return `temp_log_draft_v3_${user?.id || 'anon'}_${resolvedStoreId}_${checklistDate}_${shift}`
     }, [isEdit, initialData?.id, user?.id, resolvedStoreId, checklistDate, shift])
 
-    // Hydrate state + check for saved draft whenever draftKey or template becomes ready
+    // Hydrate state + check for saved v3 draft whenever draftKey or template becomes ready
     useEffect(() => {
         if (sections.length === 0) return
         const activeKey = draftKey || '__pending_store__'
         if (hydratedDraftKeyRef.current === activeKey) return
 
-        // Avoid re-clearing while user hasn't picked a store yet on initial create render
         if (!isEdit && !draftKey) {
             hydratedDraftKeyRef.current = activeKey
             allowAutoSaveRef.current = false
@@ -457,7 +476,6 @@ export default function TemperatureLogForm({
         if (isEdit) {
             hydrateFromInitialData()
         } else {
-            // Only clear when transitioning between explicit store/date/shift keys that have drafts or already initialized
             setDraftRestoredBanner(false)
         }
 
@@ -465,7 +483,7 @@ export default function TemperatureLogForm({
             try {
                 const raw = localStorage.getItem(draftKey)
                 if (raw) {
-                    const parsed = JSON.parse(raw) as Partial<StoredTempDraft>
+                    const parsed = JSON.parse(raw) as Partial<StoredTempDraftV3>
                     const hasAnyData =
                         (parsed.values && Object.keys(parsed.values).length > 0) ||
                         (parsed.notes && Object.values(parsed.notes).some(v => v && v.trim())) ||
@@ -473,22 +491,37 @@ export default function TemperatureLogForm({
                         Boolean(parsed.comments && parsed.comments.trim())
 
                     if (hasAnyData) {
+                        const validSecIds = new Set(sections.map(s => String(s.id)))
                         const restoredValues: Record<string, TempEntryValue> = {}
                         const restoredRaw: Record<string, string> = {}
                         for (const [k, v] of Object.entries(parsed.values || {})) {
+                            if (!validSecIds.has(String(k))) continue
                             const safe = parseTempRawValue(v)
                             if (safe !== null) {
                                 restoredValues[k] = safe
                                 restoredRaw[k] = safe === 'NA' ? '' : String(safe)
                             }
                         }
-                        setValues(restoredValues)
-                        setRawInputs(restoredRaw)
-                        setCheckedAt(parsed.checkedAt && typeof parsed.checkedAt === 'object' ? parsed.checkedAt : {})
-                        setEquipmentNotes(parsed.notes && typeof parsed.notes === 'object' ? parsed.notes : {})
-                        setEquipmentPhotos(parsed.photos && typeof parsed.photos === 'object' ? parsed.photos : {})
-                        if (typeof parsed.comments === 'string') setComments(parsed.comments)
-                        setDraftRestoredBanner(true)
+                        if (
+                            Object.keys(restoredValues).length > 0 ||
+                            (parsed.notes && Object.values(parsed.notes).some(v => v && v.trim())) ||
+                            (parsed.photos && Object.values(parsed.photos).some(arr => arr && arr.length > 0)) ||
+                            Boolean(parsed.comments && parsed.comments.trim())
+                        ) {
+                            setValues(restoredValues)
+                            setRawInputs(restoredRaw)
+                            setCheckedAt(
+                                parsed.checkedAt && typeof parsed.checkedAt === 'object' ? parsed.checkedAt : {}
+                            )
+                            setEquipmentNotes(parsed.notes && typeof parsed.notes === 'object' ? parsed.notes : {})
+                            setEquipmentPhotos(
+                                parsed.photos && typeof parsed.photos === 'object' ? parsed.photos : {}
+                            )
+                            if (typeof parsed.comments === 'string') setComments(parsed.comments)
+                            setDraftRestoredBanner(true)
+                        } else {
+                            setDraftRestoredBanner(false)
+                        }
                     } else {
                         setDraftRestoredBanner(false)
                     }
@@ -496,7 +529,7 @@ export default function TemperatureLogForm({
                     setDraftRestoredBanner(false)
                 }
             } catch (err) {
-                console.warn('[TemperatureLogForm] Failed to read draft:', err)
+                console.warn('[TemperatureLogForm] Failed to read v3 draft:', err)
                 setDraftRestoredBanner(false)
             }
         }
@@ -505,9 +538,9 @@ export default function TemperatureLogForm({
             allowAutoSaveRef.current = true
         }, 120)
         return () => clearTimeout(enableTimer)
-    }, [draftKey, isEdit, sections.length, hydrateFromInitialData])
+    }, [draftKey, isEdit, sections, hydrateFromInitialData])
 
-    // Debounced auto-save draft to localStorage
+    // Debounced auto-save draft to localStorage (v3)
     useEffect(() => {
         if (!draftKey || !allowAutoSaveRef.current || showSuccess || typeof window === 'undefined') return
         const hasAnyData =
@@ -522,7 +555,7 @@ export default function TemperatureLogForm({
                     localStorage.removeItem(draftKey)
                     return
                 }
-                const draftPayload: StoredTempDraft = {
+                const draftPayload: StoredTempDraftV3 = {
                     values,
                     checkedAt,
                     notes: equipmentNotes,
@@ -604,102 +637,48 @@ export default function TemperatureLogForm({
         checkDuplicate()
     }, [isEdit, resolvedStoreId, checklistDate, shift, showSuccess])
 
-    // Reading mutation helpers (always stamp LA checked_at and clear manual collapse on alert/NA)
-    const setReadingValue = useCallback((qId: string, secId: string, val: TempEntryValue | null) => {
-        setFormError(null)
-        if (val === null) {
-            setValues(prev => {
-                if (!(qId in prev)) return prev
-                const next = { ...prev }
-                delete next[qId]
-                return next
-            })
-            setRawInputs(prev => {
-                const next = { ...prev }
-                delete next[qId]
-                return next
-            })
-            setCheckedAt(prev => {
-                if (!(qId in prev)) return prev
-                const next = { ...prev }
-                delete next[qId]
-                return next
-            })
-            return
-        }
-
-        const stamp = getLATimeHHMMShort()
-        setValues(prev => ({ ...prev, [qId]: val }))
-        setRawInputs(prev => ({ ...prev, [qId]: val === 'NA' ? '' : String(val) }))
-        setCheckedAt(prev => ({ ...prev, [qId]: stamp }))
-
-        // If reading turns into N/A or Alert, auto-expand the section's notes drawer
-        const meta = flatQuestionMap.get(qId)
-        if (meta) {
-            const isAlert =
-                val !== 'NA' &&
-                ((meta.zone === 'freezer' && val > 32) ||
-                    (meta.zone === 'cold' && val > 40) ||
-                    (meta.zone === 'hot' && val < 140))
-            if (val === 'NA' || isAlert) {
-                setManualNotesOpen(prev => {
-                    if (prev[secId] === false) {
-                        const next = { ...prev }
-                        delete next[secId]
-                        return next
-                    }
-                    return prev
-                })
-            }
-        }
-    }, [flatQuestionMap])
-
-    const handleStep = useCallback(
-        (item: FlatQuestionItem, delta: number) => {
-            const current = values[item.qId]
-            if (typeof current === 'number' && Number.isFinite(current)) {
-                const nextVal = Math.round((current + delta) * 10) / 10
-                setReadingValue(item.qId, item.sectionId, nextVal)
-            } else {
-                // Safe default start prevents historic -1°F bug on empty hot items!
-                setReadingValue(item.qId, item.sectionId, item.defaultStepStart)
-            }
-        },
-        [values, setReadingValue]
-    )
-
-    const handleManualChange = useCallback(
-        (item: FlatQuestionItem, rawInputStr: string) => {
+    // Unit reading mutation helpers (always stamp LA checked_at and clear manual collapse on alert/NA)
+    const setUnitReading = useCallback(
+        (secId: string, val: TempEntryValue | null) => {
             setFormError(null)
-            const inputStr = rawInputStr.trim()
-            if (inputStr === '') {
-                setReadingValue(item.qId, item.sectionId, null)
-                return
-            }
-            if (!VALID_DECIMAL_DRAFT_RE.test(inputStr)) return
-            setRawInputs(prev => ({ ...prev, [item.qId]: inputStr }))
-            if (inputStr === '-' || inputStr === '.' || inputStr === '-.') {
+            if (val === null) {
                 setValues(prev => {
+                    if (!(secId in prev)) return prev
                     const next = { ...prev }
-                    delete next[item.qId]
+                    delete next[secId]
+                    return next
+                })
+                setRawInputs(prev => {
+                    const next = { ...prev }
+                    delete next[secId]
+                    return next
+                })
+                setCheckedAt(prev => {
+                    if (!(secId in prev)) return prev
+                    const next = { ...prev }
+                    delete next[secId]
                     return next
                 })
                 return
             }
-            const parsed = Number(inputStr)
-            if (Number.isFinite(parsed)) {
-                const stamp = getLATimeHHMMShort()
-                setValues(prev => ({ ...prev, [item.qId]: parsed }))
-                setCheckedAt(prev => ({ ...prev, [item.qId]: stamp }))
+
+            const stamp = getLATimeHHMMShort()
+            setValues(prev => ({ ...prev, [secId]: val }))
+            setRawInputs(prev => ({ ...prev, [secId]: val === 'NA' ? '' : String(val) }))
+            setCheckedAt(prev => ({ ...prev, [secId]: stamp }))
+
+            const meta = unitMap.get(secId)
+            if (meta) {
                 const isAlert =
-                    (item.zone === 'freezer' && parsed > 32) ||
-                    (item.zone === 'cold' && parsed > 40) ||
-                    (item.zone === 'hot' && parsed < 140)
-                if (isAlert) {
+                    val !== 'NA' &&
+                    ((meta.zone === 'freezer' && val > 32) ||
+                        (meta.zone === 'cold' && val > 40) ||
+                        (meta.zone === 'hot' && val < 140))
+                if (val === 'NA' || isAlert) {
                     setManualNotesOpen(prev => {
-                        if (prev[item.sectionId] === false) {
+                        if (prev[secId] === false) {
                             const next = { ...prev }
-                            delete next[item.sectionId]
+                            delete next[secId]
                             return next
                         }
                         return prev
@@ -707,33 +686,90 @@ export default function TemperatureLogForm({
                 }
             }
         },
-        [setReadingValue]
+        [unitMap]
+    )
+
+    const handleStep = useCallback(
+        (unit: EquipmentUnitItem, delta: number) => {
+            const current = values[unit.secId]
+            if (typeof current === 'number' && Number.isFinite(current)) {
+                const nextVal = Math.round((current + delta) * 10) / 10
+                setUnitReading(unit.secId, nextVal)
+            } else {
+                // Safe default start prevents historic -1°F bug on empty hot items!
+                setUnitReading(unit.secId, unit.defaultStepStart)
+            }
+        },
+        [values, setUnitReading]
+    )
+
+    const handleManualChange = useCallback(
+        (unit: EquipmentUnitItem, rawInputStr: string) => {
+            setFormError(null)
+            const inputStr = rawInputStr.trim()
+            if (inputStr === '') {
+                setUnitReading(unit.secId, null)
+                return
+            }
+            if (!VALID_DECIMAL_DRAFT_RE.test(inputStr)) return
+            setRawInputs(prev => ({ ...prev, [unit.secId]: inputStr }))
+            if (inputStr === '-' || inputStr === '.' || inputStr === '-.') {
+                setValues(prev => {
+                    const next = { ...prev }
+                    delete next[unit.secId]
+                    return next
+                })
+                return
+            }
+            const parsed = Number(inputStr)
+            if (Number.isFinite(parsed)) {
+                const stamp = getLATimeHHMMShort()
+                setValues(prev => ({ ...prev, [unit.secId]: parsed }))
+                setCheckedAt(prev => ({ ...prev, [unit.secId]: stamp }))
+                const isAlert =
+                    (unit.zone === 'freezer' && parsed > 32) ||
+                    (unit.zone === 'cold' && parsed > 40) ||
+                    (unit.zone === 'hot' && parsed < 140)
+                if (isAlert) {
+                    setManualNotesOpen(prev => {
+                        if (prev[unit.secId] === false) {
+                            const next = { ...prev }
+                            delete next[unit.secId]
+                            return next
+                        }
+                        return prev
+                    })
+                }
+            }
+        },
+        [setUnitReading]
     )
 
     const handleManualBlur = useCallback(
-        (item: FlatQuestionItem) => {
-            const raw = rawInputs[item.qId]
+        (unit: EquipmentUnitItem) => {
+            const raw = rawInputs[unit.secId]
             if (raw === '-' || raw === '.' || raw === '-.') {
                 setRawInputs(prev => {
                     const next = { ...prev }
-                    delete next[item.qId]
+                    delete next[unit.secId]
                     return next
                 })
-            } else if (typeof values[item.qId] === 'number' && Number.isFinite(values[item.qId] as number)) {
-                setRawInputs(prev => ({ ...prev, [item.qId]: String(values[item.qId]) }))
+            } else if (typeof values[unit.secId] === 'number' && Number.isFinite(values[unit.secId] as number)) {
+                setRawInputs(prev => ({ ...prev, [unit.secId]: String(values[unit.secId]) }))
             }
         },
         [rawInputs, values]
     )
 
+    // Enter jumps directly to the NEXT equipment card's input!
     const handleInputKeyDown = useCallback(
-        (e: React.KeyboardEvent<HTMLInputElement>, item: FlatQuestionItem) => {
+        (e: React.KeyboardEvent<HTMLInputElement>, unit: EquipmentUnitItem) => {
             if (e.key !== 'Enter') return
             e.preventDefault()
-            const idx = flatQuestions.findIndex(q => q.qId === item.qId)
+            const idx = equipmentUnits.findIndex(u => u.secId === unit.secId)
             if (idx < 0) return
-            for (let i = idx + 1; i < flatQuestions.length; i++) {
-                const nextEl = inputRefs.current[flatQuestions[i].qId]
+            for (let i = idx + 1; i < equipmentUnits.length; i++) {
+                const nextEl = inputRefs.current[equipmentUnits[i].secId]
                 if (nextEl) {
                     nextEl.focus()
                     nextEl.select()
@@ -743,72 +779,63 @@ export default function TemperatureLogForm({
             }
             e.currentTarget.blur()
         },
-        [flatQuestions]
+        [equipmentUnits]
     )
 
     const handleToggleNA = useCallback(
-        (item: FlatQuestionItem) => {
-            const current = values[item.qId]
-            if (current === 'NA') {
-                setReadingValue(item.qId, item.sectionId, null)
-            } else {
-                setReadingValue(item.qId, item.sectionId, 'NA')
-            }
+        (unit: EquipmentUnitItem) => {
+            const current = values[unit.secId]
+            setUnitReading(unit.secId, current === 'NA' ? null : 'NA')
         },
-        [values, setReadingValue]
+        [values, setUnitReading]
     )
 
-    const getItemStatus = useCallback(
-        (item: FlatQuestionItem): TempReadingStatus => {
-            const val = values[item.qId]
+    const getUnitStatus = useCallback(
+        (unit: EquipmentUnitItem): TempReadingStatus => {
+            const val = values[unit.secId]
             if (!hasCapturedValue(val)) return 'pending'
             if (val === 'NA') return 'na'
-            if (item.zone === 'freezer') return val <= 32 ? 'ok' : 'alert'
-            if (item.zone === 'cold') return val <= 40 ? 'ok' : 'alert'
+            if (unit.zone === 'freezer') return val <= 32 ? 'ok' : 'alert'
+            if (unit.zone === 'cold') return val <= 40 ? 'ok' : 'alert'
             return val >= 140 ? 'ok' : 'alert'
         },
         [values]
     )
 
-    // Live compliance stats
+    // Live compliance stats strictly over the 13 equipment units!
     const stats = useMemo(
-        () => computeTemperatureStats(sections, values),
+        () => computeEquipmentTemperatureStats(sections, values),
         [sections, values]
     )
 
     const progressPct = stats.total > 0 ? Math.round((stats.captured / stats.total) * 100) : 0
 
-    // Alert list for completion screen
-    const alertItemsSummary = useMemo(() => {
-        const list: Array<{ sectionTitle: string; label: string; value: number; rangeLabel: string }> = []
-        for (const item of flatQuestions) {
-            if (getItemStatus(item) === 'alert' && typeof values[item.qId] === 'number') {
+    // Alert summary for completion screen
+    const alertUnitsSummary = useMemo(() => {
+        const list: Array<{ title: string; value: number; rangeLabel: string }> = []
+        for (const u of equipmentUnits) {
+            if (getUnitStatus(u) === 'alert' && typeof values[u.secId] === 'number') {
                 list.push({
-                    sectionTitle: item.sectionTitle,
-                    label: item.label,
-                    value: values[item.qId] as number,
-                    rangeLabel: item.rangeLabel,
+                    title: u.title,
+                    value: values[u.secId] as number,
+                    rangeLabel: u.rangeLabel,
                 })
             }
         }
         return list
-    }, [flatQuestions, getItemStatus, values])
+    }, [equipmentUnits, getUnitStatus, values])
 
-    // Filter equipment sections
-    const visibleSections = useMemo(() => {
-        return sections.filter(sec => {
-            const secItems = flatQuestions.filter(q => q.sectionId === String(sec.id))
+    // Filter equipment cards
+    const visibleUnits = useMemo(() => {
+        return equipmentUnits.filter(u => {
             if (zoneFilter === 'all') return true
-            if (zoneFilter === 'pending') return secItems.some(i => getItemStatus(i) === 'pending')
-            if (zoneFilter === 'alerts') return secItems.some(i => getItemStatus(i) === 'alert')
-            if (zoneFilter === 'cold') return secItems.some(i => i.zone === 'cold')
-            if (zoneFilter === 'hot') return secItems.some(i => i.zone === 'hot')
-            if (zoneFilter === 'freezer') return secItems.some(i => i.zone === 'freezer')
-            return true
+            if (zoneFilter === 'pending') return getUnitStatus(u) === 'pending'
+            if (zoneFilter === 'alerts') return getUnitStatus(u) === 'alert'
+            return u.zone === zoneFilter
         })
-    }, [sections, flatQuestions, zoneFilter, getItemStatus])
+    }, [equipmentUnits, zoneFilter, getUnitStatus])
 
-    // Append quick corrective-action chip cleanly into section notes
+    // Append quick corrective-action chip cleanly into unit notes
     const handleAppendChip = useCallback((secId: string, chipText: string) => {
         setEquipmentNotes(prev => {
             const existing = (prev[secId] || '').trim()
@@ -867,26 +894,26 @@ export default function TemperatureLogForm({
         setViewerOpen(true)
     }, [])
 
-    // Smooth scroll & pulse first missing item/card
+    // Smooth scroll & pulse first missing equipment card
     const focusFirstMissing = useCallback(() => {
-        const firstMissing = flatQuestions.find(item => getItemStatus(item) === 'pending')
+        const firstMissing = equipmentUnits.find(u => getUnitStatus(u) === 'pending')
         if (!firstMissing) return
 
-        const isVisibleInCurrentFilter = visibleSections.some(s => String(s.id) === firstMissing.sectionId)
+        const isVisibleInCurrentFilter = visibleUnits.some(u => u.secId === firstMissing.secId)
         if (!isVisibleInCurrentFilter) {
             setZoneFilter('all')
         }
 
         const scrollAndFocus = () => {
-            const cardEl = document.getElementById(`temp-section-${firstMissing.sectionId}`)
+            const cardEl = document.getElementById(`temp-section-${firstMissing.secId}`)
             if (cardEl) {
                 cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
             }
-            setPulsedSectionId(firstMissing.sectionId)
+            setPulsedSectionId(firstMissing.secId)
             if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current)
             pulseTimerRef.current = setTimeout(() => setPulsedSectionId(null), 2400)
 
-            const inputEl = inputRefs.current[firstMissing.qId]
+            const inputEl = inputRefs.current[firstMissing.secId]
             if (inputEl) {
                 inputEl.focus({ preventScroll: true })
             }
@@ -897,9 +924,9 @@ export default function TemperatureLogForm({
         } else {
             scrollAndFocus()
         }
-    }, [flatQuestions, getItemStatus, visibleSections])
+    }, [equipmentUnits, getUnitStatus, visibleUnits])
 
-    // Submit handler (zero ugly alerts — smooth scroll + inline errors)
+    // Submit handler (v3 payload, zero ugly alerts)
     const handleSubmit = async (e?: React.FormEvent) => {
         if (e) e.preventDefault()
         setFormError(null)
@@ -913,6 +940,16 @@ export default function TemperatureLogForm({
             setFormError(t('temperatures.select_store_error'))
             storeSelectRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
             storeSelectRef.current?.focus({ preventScroll: true })
+            return
+        }
+
+        if (!isEdit && !contextConfirmed) {
+            setFormError(t('checklist_ctx.confirm_required'))
+            setPulseConfirm(true)
+            if (confirmPulseTimerRef.current) clearTimeout(confirmPulseTimerRef.current)
+            confirmPulseTimerRef.current = setTimeout(() => setPulseConfirm(false), 2400)
+            const bannerEl = document.getElementById('checklist-context-banner')
+            bannerEl?.scrollIntoView({ behavior: 'smooth', block: 'center' })
             return
         }
 
@@ -932,10 +969,10 @@ export default function TemperatureLogForm({
         try {
             const supabase = await getSupabaseClient()
             const endTimeNow = getLATimeHHMMSS()
-            const { answers, stats: finalStats, allPhotos } = buildTemperatureAnswersPayload({
+            const { answers, stats: finalStats, allPhotos } = buildEquipmentTemperaturePayload({
                 sections,
-                valuesByQuestionId: values,
-                checkedAtByQuestionId: checkedAt,
+                valuesBySectionId: values,
+                checkedAtBySectionId: checkedAt,
                 equipmentNotesBySectionId: equipmentNotes,
                 equipmentPhotosBySectionId: equipmentPhotos,
                 fallbackCheckedAt: endTimeNow.slice(0, 5),
@@ -1132,7 +1169,7 @@ export default function TemperatureLogForm({
                             </div>
                         </div>
 
-                        {/* KPI Summary Grid */}
+                        {/* KPI Summary Grid (over 13 equipment units) */}
                         <div className="grid grid-cols-4 gap-2">
                             <div className="rounded-xl bg-white dark:bg-stone-950 border border-[#E7E2D8] dark:border-stone-800 py-2.5 px-1">
                                 <div className="text-lg font-black tabular-nums text-[#1C1917] dark:text-stone-100">
@@ -1175,20 +1212,18 @@ export default function TemperatureLogForm({
                         </div>
 
                         {/* Alert Summary List */}
-                        {alertItemsSummary.length > 0 && (
+                        {alertUnitsSummary.length > 0 && (
                             <div className="text-left rounded-2xl bg-red-50/70 dark:bg-red-950/30 border border-red-200 dark:border-red-800 p-3.5 space-y-2">
                                 <div className="flex items-center gap-1.5 text-xs font-bold text-red-700 dark:text-red-300">
                                     <AlertTriangle size={14} className="shrink-0" />
                                     <span>
-                                        {t('temperatures.success_alerts_note').replace('{count}', String(alertItemsSummary.length))}
+                                        {t('temperatures.success_alerts_note').replace('{count}', String(alertUnitsSummary.length))}
                                     </span>
                                 </div>
                                 <ul className="space-y-1 text-xs text-red-800 dark:text-red-200 max-h-40 overflow-y-auto">
-                                    {alertItemsSummary.map((a, idx) => (
+                                    {alertUnitsSummary.map((a, idx) => (
                                         <li key={idx} className="flex items-center justify-between gap-2">
-                                            <span className="truncate">
-                                                <strong>{a.sectionTitle}:</strong> {a.label}
-                                            </span>
+                                            <span className="truncate font-bold">{a.title}</span>
                                             <span className="font-black tabular-nums shrink-0">
                                                 {a.value}°F ({a.rangeLabel})
                                             </span>
@@ -1250,7 +1285,7 @@ export default function TemperatureLogForm({
         { id: 'alerts', label: t('temperatures.filter_alerts'), count: stats.alert, isAlert: stats.alert > 0 },
     ]
 
-    const firstMissingItem = flatQuestions.find(item => getItemStatus(item) === 'pending')
+    const firstMissingUnit = equipmentUnits.find(u => getUnitStatus(u) === 'pending')
 
     return (
         <div className="max-w-4xl mx-auto pb-48 lg:pb-28 space-y-4">
@@ -1293,7 +1328,7 @@ export default function TemperatureLogForm({
                                 {t('temperatures.title')}
                             </h1>
                             <p className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 truncate">
-                                {t('temperatures.subtitle')} · {t('temperatures.weekly_equipment_count').replace('{count}', String(sections.length))}
+                                {t('temperatures.subtitle')} · {t('temperatures.weekly_equipment_count').replace('{count}', String(equipmentUnits.length))}
                             </p>
                         </div>
                     </div>
@@ -1302,104 +1337,32 @@ export default function TemperatureLogForm({
                 </div>
             </header>
 
-            {/* METADATA CARD: Store / Date / AM-PM 1-tap toggle */}
-            <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 p-3.5 sm:p-4 shadow-2xs space-y-3">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    {/* Store */}
-                    <div className="space-y-1">
-                        <label
-                            htmlFor="temp-log-store"
-                            className="block text-[10px] font-black uppercase tracking-wider text-stone-500 dark:text-stone-400"
-                        >
-                            {t('temperatures.store_label')} *
-                        </label>
-                        {isEdit ? (
-                            <div className="min-h-[42px] px-3 py-2 rounded-xl bg-[#FAF8F4] dark:bg-stone-950 border border-[#E7E2D8] dark:border-stone-700 text-sm font-bold text-[#1C1917] dark:text-stone-100 flex items-center justify-between">
-                                <span className="truncate">{selectedStoreLabel || '—'}</span>
-                            </div>
-                        ) : (
-                            <select
-                                ref={storeSelectRef}
-                                id="temp-log-store"
-                                value={resolvedStoreId}
-                                onChange={(e) => handleSelectStore(e.target.value)}
-                                disabled={storesLoading && availableStores.length === 0}
-                                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-stone-300 dark:border-stone-700 text-sm font-bold text-[#1C1917] dark:text-stone-100 outline-none focus:border-[#B91C1C] focus:ring-2 focus:ring-[#B91C1C]/15"
-                            >
-                                <option value="">{t('temperatures.select_store')}</option>
-                                {availableStores.map(s => (
-                                    <option key={s.id} value={s.id}>
-                                        {formatStoreDisplayName(s.name)}
-                                    </option>
-                                ))}
-                            </select>
-                        )}
-                    </div>
-
-                    {/* Date */}
-                    <div className="space-y-1">
-                        <label
-                            htmlFor="temp-log-date"
-                            className="block text-[10px] font-black uppercase tracking-wider text-stone-500 dark:text-stone-400"
-                        >
-                            {t('temperatures.date_label')} *
-                        </label>
-                        <input
-                            id="temp-log-date"
-                            type="date"
-                            value={checklistDate}
-                            onChange={(e) => setChecklistDate(e.target.value)}
-                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-stone-300 dark:border-stone-700 text-sm font-bold text-[#1C1917] dark:text-stone-100 outline-none focus:border-[#B91C1C] focus:ring-2 focus:ring-[#B91C1C]/15"
-                        />
-                    </div>
-
-                    {/* 1-Tap AM / PM Segmented Toggle */}
-                    <div className="space-y-1">
-                        <span className="block text-[10px] font-black uppercase tracking-wider text-stone-500 dark:text-stone-400">
-                            {t('temperatures.shift_label')} *
-                        </span>
-                        <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F2EDE4] dark:bg-stone-950 border border-[#E7E2D8] dark:border-stone-800 min-h-[42px]">
-                            <button
-                                type="button"
-                                onClick={() => setShift('AM')}
-                                className={`rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                    shift === 'AM'
-                                        ? 'bg-[#B91C1C] text-white shadow-xs'
-                                        : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-stone-100'
-                                }`}
-                            >
-                                {t('temperatures.shift_am')}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setShift('PM')}
-                                className={`rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                    shift === 'PM'
-                                        ? 'bg-[#B91C1C] text-white shadow-xs'
-                                        : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-stone-100'
-                                }`}
-                            >
-                                {t('temperatures.shift_pm')}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                {/* Author micro-line in edit mode */}
-                {isEdit && (initialData?.user_name || initialData?.created_by) && (
-                    <div className="pt-2 border-t border-stone-100 dark:border-stone-800 text-[11px] text-stone-500 dark:text-stone-400 flex flex-wrap items-center justify-between gap-2">
-                        <span>
-                            {t('temperatures.weekly_by')}:{' '}
-                            <strong className="text-stone-700 dark:text-stone-200">
-                                {initialData.user_name || initialData.created_by}
-                            </strong>
-                        </span>
-                        <span className="tabular-nums">
-                            {formatTempTime12h(initialData.end_time || initialData.start_time)}
-                        </span>
-                    </div>
-                )}
-            </div>
+            {/* SHARED AUTO-DETECT & 1-TAP CONFIRM BANNER */}
+            <ChecklistContextBanner
+                user={user}
+                stores={availableStores}
+                storeId={resolvedStoreId}
+                onStoreChange={handleSelectStore}
+                checklistDate={checklistDate}
+                onDateChange={setChecklistDate}
+                shift={shift}
+                onShiftChange={setShift}
+                liveTime12h={formatTempTime12h(liveClock)}
+                confirmed={contextConfirmed}
+                onConfirmChange={(next) => {
+                    setContextConfirmed(next)
+                    if (next) {
+                        setPulseConfirm(false)
+                        setFormError(prev => (prev === t('checklist_ctx.confirm_required') ? null : prev))
+                    }
+                }}
+                mode={isEdit ? 'edit' : 'create'}
+                pulseConfirm={pulseConfirm}
+                storeDisabled={isEdit}
+                storesLoading={storesLoading}
+                storeSelectRef={storeSelectRef}
+                authorOverride={isEdit ? (initialData?.user_name || initialData?.created_by || undefined) : undefined}
+            />
 
             {/* DUPLICATE LOG WARNING BANNER (Create Mode) */}
             {!isEdit && duplicateLog && (
@@ -1477,7 +1440,7 @@ export default function TemperatureLogForm({
                 </div>
             )}
 
-            {/* STICKY COMPACT PROGRESS STRIP + FILTER PILLS */}
+            {/* STICKY COMPACT PROGRESS STRIP + FILTER PILLS (13 EQUIPMENT UNITS) */}
             <div className="sticky top-14 z-30 bg-[#FAF8F4]/95 dark:bg-[#141210]/95 backdrop-blur-md -mx-1 px-1 py-2 space-y-2 border-b border-[#E7E2D8]/80 dark:border-stone-800/80">
                 <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 px-3 py-2.5 shadow-xs space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -1570,9 +1533,9 @@ export default function TemperatureLogForm({
                 </div>
             </div>
 
-            {/* EQUIPMENT CARDS */}
-            <form onSubmit={handleSubmit} className="space-y-4">
-                {visibleSections.length === 0 ? (
+            {/* 13 EQUIPMENT UNIT CARDS — 1 READING PER UNIT */}
+            <form onSubmit={handleSubmit} className="space-y-3">
+                {visibleUnits.length === 0 ? (
                     <div className="bg-white dark:bg-stone-900 rounded-2xl border border-[#E7E2D8] dark:border-stone-800 p-8 text-center space-y-3">
                         <CheckCircle2 size={32} className="mx-auto text-emerald-500" />
                         <h3 className="text-sm font-bold text-[#1C1917] dark:text-stone-100">
@@ -1590,311 +1553,293 @@ export default function TemperatureLogForm({
                         </button>
                     </div>
                 ) : (
-                    visibleSections.map(sec => {
-                        const secId = String(sec.id)
-                        const secItems = flatQuestions.filter(q => q.sectionId === secId)
-                        const primaryZone: TemperatureZoneType = secItems[0]?.zone || 'cold'
-                        const primaryRange = secItems[0]?.rangeLabel || (primaryZone === 'hot' ? '≥ 140°F' : primaryZone === 'freezer' ? '≤ 32°F' : '≤ 40°F')
-
-                        let secCaptured = 0
-                        let secAlerts = 0
-                        let secNA = 0
-                        let secHasHotAlert = false
-                        for (const item of secItems) {
-                            const st = getItemStatus(item)
-                            if (st !== 'pending') secCaptured++
-                            if (st === 'alert') {
-                                secAlerts++
-                                if (item.zone === 'hot') secHasHotAlert = true
-                            }
-                            if (st === 'na') secNA++
-                        }
+                    visibleUnits.map(unit => {
+                        const secId = unit.secId
+                        const val = values[secId]
+                        const status = getUnitStatus(unit)
+                        const isNA = val === 'NA'
+                        const isAlert = status === 'alert'
+                        const displayInput = isNA
+                            ? ''
+                            : rawInputs[secId] !== undefined
+                              ? rawInputs[secId]
+                              : typeof val === 'number' && Number.isFinite(val)
+                                ? String(val)
+                                : ''
+                        const stamp = checkedAt[secId]
+                        const sanityWarn = getTempSanityWarning(val, unit.zone)
+                        const legacyDetails = legacyBreakdownBySec[secId] || []
 
                         const secNotes = equipmentNotes[secId] || ''
                         const secPhotos = equipmentPhotos[secId] || []
                         const isUploading = Boolean(uploadingBySec[secId])
                         const secPhotoError = photoErrorBySec[secId]
                         const shouldAutoExpand =
-                            secAlerts > 0 || secNA > 0 || secNotes.trim().length > 0 || secPhotos.length > 0
+                            isAlert || isNA || secNotes.trim().length > 0 || secPhotos.length > 0
                         const isNotesOpen =
                             manualNotesOpen[secId] !== undefined ? manualNotesOpen[secId] : shouldAutoExpand
                         const isPulsed = pulsedSectionId === secId
 
-                        const correctiveChips =
-                            secAlerts > 0
-                                ? secHasHotAlert || primaryZone === 'hot'
-                                    ? [
-                                          t('temperatures.chip_hot_1'),
-                                          t('temperatures.chip_hot_2'),
-                                          t('temperatures.chip_hot_3'),
-                                          t('temperatures.chip_hot_4'),
-                                      ]
-                                    : [
-                                          t('temperatures.chip_cold_1'),
-                                          t('temperatures.chip_cold_2'),
-                                          t('temperatures.chip_cold_3'),
-                                          t('temperatures.chip_cold_4'),
-                                      ]
-                                : secNA > 0
-                                  ? [
-                                        t('temperatures.chip_na_1'),
-                                        t('temperatures.chip_na_2'),
-                                        t('temperatures.chip_na_3'),
-                                    ]
-                                  : primaryZone === 'hot'
-                                    ? [
-                                          t('temperatures.chip_hot_1'),
-                                          t('temperatures.chip_hot_2'),
-                                          t('temperatures.chip_hot_3'),
-                                          t('temperatures.chip_hot_4'),
-                                      ]
-                                    : [
-                                          t('temperatures.chip_cold_1'),
-                                          t('temperatures.chip_cold_2'),
-                                          t('temperatures.chip_cold_3'),
-                                          t('temperatures.chip_cold_4'),
-                                      ]
+                        const correctiveChips = isAlert
+                            ? unit.zone === 'hot'
+                                ? [
+                                      t('temperatures.chip_hot_1'),
+                                      t('temperatures.chip_hot_2'),
+                                      t('temperatures.chip_hot_3'),
+                                      t('temperatures.chip_hot_4'),
+                                  ]
+                                : [
+                                      t('temperatures.chip_cold_1'),
+                                      t('temperatures.chip_cold_2'),
+                                      t('temperatures.chip_cold_3'),
+                                      t('temperatures.chip_cold_4'),
+                                  ]
+                            : isNA
+                              ? [
+                                    t('temperatures.chip_na_1'),
+                                    t('temperatures.chip_na_2'),
+                                    t('temperatures.chip_na_3'),
+                                ]
+                              : unit.zone === 'hot'
+                                ? [
+                                      t('temperatures.chip_hot_1'),
+                                      t('temperatures.chip_hot_2'),
+                                      t('temperatures.chip_hot_3'),
+                                      t('temperatures.chip_hot_4'),
+                                  ]
+                                : [
+                                      t('temperatures.chip_cold_1'),
+                                      t('temperatures.chip_cold_2'),
+                                      t('temperatures.chip_cold_3'),
+                                      t('temperatures.chip_cold_4'),
+                                  ]
 
                         return (
                             <section
                                 key={secId}
                                 id={`temp-section-${secId}`}
-                                className={`bg-white dark:bg-stone-900 rounded-2xl border overflow-hidden shadow-2xs transition-all scroll-mt-44 ${
+                                data-temp-secid={secId}
+                                className={`rounded-2xl border overflow-hidden shadow-2xs transition-all scroll-mt-44 ${
                                     isPulsed
-                                        ? 'border-[#B91C1C] ring-2 ring-[#B91C1C]/40 animate-pulse'
-                                        : secAlerts > 0
-                                          ? 'border-red-300 dark:border-red-800'
-                                          : secCaptured === secItems.length && secItems.length > 0
-                                            ? 'border-emerald-200 dark:border-emerald-900/70'
-                                            : 'border-[#E7E2D8] dark:border-stone-800'
+                                        ? 'border-[#B91C1C] ring-2 ring-[#B91C1C]/40 animate-pulse bg-white dark:bg-stone-900'
+                                        : isAlert
+                                          ? 'border-red-300 dark:border-red-800 bg-red-50/35 dark:bg-red-950/15'
+                                          : status === 'ok'
+                                            ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/25 dark:bg-emerald-950/10'
+                                            : status === 'na'
+                                              ? 'border-stone-300 dark:border-stone-700 bg-stone-50/70 dark:bg-stone-950/40'
+                                              : 'border-[#E7E2D8] dark:border-stone-800 bg-white dark:bg-stone-900'
                                 }`}
                             >
-                                {/* Equipment Card Header */}
+                                {/* Unit Card Header */}
                                 <div className="px-3.5 py-2.5 sm:px-4 bg-[#FAF8F4] dark:bg-stone-950 border-b border-[#E7E2D8] dark:border-stone-800 flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2 min-w-0">
-                                        <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${getZoneBadgeClasses(primaryZone)}`}>
-                                            {renderZoneIcon(primaryZone, 16)}
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                        <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${getZoneBadgeClasses(unit.zone)}`}>
+                                            {renderZoneIcon(unit.zone, 16)}
                                         </div>
                                         <div className="min-w-0">
-                                            <h2 className="text-xs sm:text-sm font-black uppercase tracking-wide text-[#1C1917] dark:text-stone-100 truncate">
-                                                {sec.title}
-                                            </h2>
-                                            <div className="flex items-center gap-1.5 mt-0.5">
-                                                <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${getZoneBadgeClasses(primaryZone)}`}>
-                                                    {primaryRange}
+                                            <div className="flex items-center gap-1.5 min-w-0">
+                                                <h2 className="text-xs sm:text-sm font-black uppercase tracking-wide text-[#1C1917] dark:text-stone-100 truncate">
+                                                    {unit.title}
+                                                </h2>
+                                                <span className="shrink-0 text-[10px] font-bold text-stone-400 dark:text-stone-500 tabular-nums">
+                                                    {unit.orderNum}/{equipmentUnits.length}
+                                                </span>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                                <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${getZoneBadgeClasses(unit.zone)}`}>
+                                                    {unit.rangeLabel}
                                                 </span>
                                                 <span className="text-[10px] font-semibold text-stone-500 dark:text-stone-400">
-                                                    {primaryZone === 'freezer'
+                                                    {unit.zone === 'freezer'
                                                         ? t('temperatures.zone_freezer')
-                                                        : primaryZone === 'cold'
+                                                        : unit.zone === 'cold'
                                                           ? t('temperatures.zone_cold')
                                                           : t('temperatures.zone_hot')}
                                                 </span>
+                                                {stamp && (
+                                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-stone-500 dark:text-stone-400 tabular-nums">
+                                                        <Clock size={10} />
+                                                        {formatTempTime12h(stamp)}
+                                                    </span>
+                                                )}
                                             </div>
                                         </div>
                                     </div>
 
-                                    <span className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-black tabular-nums border ${
-                                        secAlerts > 0
-                                            ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800'
-                                            : secCaptured === secItems.length && secItems.length > 0
-                                              ? secNA > 0 && secCaptured === secNA
-                                                  ? 'bg-stone-100 text-stone-600 border-stone-300 dark:bg-stone-800 dark:text-stone-300 dark:border-stone-700'
-                                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                                              : 'bg-white text-stone-600 border-[#E7E2D8] dark:bg-stone-900 dark:text-stone-300 dark:border-stone-700'
+                                    <span className={`shrink-0 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wide border ${
+                                        status === 'ok'
+                                            ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                                            : status === 'alert'
+                                              ? 'bg-red-100 text-red-800 border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800'
+                                              : status === 'na'
+                                                ? 'bg-stone-200 text-stone-700 border-stone-300 dark:bg-stone-800 dark:text-stone-300 dark:border-stone-700'
+                                                : 'bg-white text-stone-400 border-stone-200 dark:bg-stone-900 dark:text-stone-500 dark:border-stone-700'
                                     }`}>
-                                        {secCaptured}/{secItems.length}
+                                        {status === 'ok'
+                                            ? t('temperatures.status_ok')
+                                            : status === 'alert'
+                                              ? t('temperatures.status_alert')
+                                              : status === 'na'
+                                                ? t('temperatures.na_short')
+                                                : t('temperatures.status_pending')}
                                     </span>
                                 </div>
 
-                                {/* Equipment Item Rows */}
-                                <div className="divide-y divide-stone-100 dark:divide-stone-800/80">
-                                    {secItems.map(item => {
-                                        const val = values[item.qId]
-                                        const status = getItemStatus(item)
-                                        const isNA = val === 'NA'
-                                        const displayInput = isNA
-                                            ? ''
-                                            : rawInputs[item.qId] !== undefined
-                                              ? rawInputs[item.qId]
-                                              : typeof val === 'number' && Number.isFinite(val)
-                                                ? String(val)
-                                                : ''
-                                        const stamp = checkedAt[item.qId]
-                                        const sanityWarn = getTempSanityWarning(val, item.zone)
+                                {/* Body: Informational Contents Tags + Single Control Row */}
+                                <div className="p-3 sm:p-3.5 space-y-2.5">
+                                    {/* Informational contents tags (mirrors merged Excel/PDF cell description) */}
+                                    {unit.contents.length > 0 && (
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            {unit.contents.map((label, cIdx) => (
+                                                <span
+                                                    key={cIdx}
+                                                    className="inline-flex items-center px-2 py-0.5 rounded-md bg-stone-100/90 dark:bg-stone-800/80 border border-stone-200/80 dark:border-stone-700/80 text-[11px] font-medium text-stone-600 dark:text-stone-300 leading-tight"
+                                                >
+                                                    {label}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
 
-                                        return (
-                                            <div
-                                                key={item.qId}
-                                                data-temp-qid={item.qId}
-                                                className={`p-3 sm:p-3.5 space-y-2.5 transition-colors ${
-                                                    status === 'ok'
-                                                        ? 'bg-emerald-50/35 dark:bg-emerald-950/15'
-                                                        : status === 'alert'
-                                                          ? 'bg-red-50/45 dark:bg-red-950/20'
-                                                          : status === 'na'
-                                                            ? 'bg-stone-50/80 dark:bg-stone-950/40'
-                                                            : 'bg-white dark:bg-stone-900'
-                                                }`}
-                                            >
-                                                {/* Row Header: label + timestamp + status pill */}
-                                                <div className="flex items-start sm:items-center justify-between gap-2">
-                                                    <div className="min-w-0 flex-1">
-                                                        <div className="text-sm font-bold text-[#1C1917] dark:text-stone-100 leading-snug">
-                                                            {item.label}
-                                                        </div>
-                                                        {stamp && (
-                                                            <div className="inline-flex items-center gap-1 text-[10px] font-semibold text-stone-500 dark:text-stone-400 tabular-nums mt-0.5">
-                                                                <Clock size={10} />
-                                                                <span>{formatTempTime12h(stamp)}</span>
-                                                            </div>
-                                                        )}
-                                                    </div>
-
-                                                    <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wide border ${
-                                                        status === 'ok'
-                                                            ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
-                                                            : status === 'alert'
-                                                              ? 'bg-red-100 text-red-800 border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800'
-                                                              : status === 'na'
-                                                                ? 'bg-stone-200 text-stone-700 border-stone-300 dark:bg-stone-800 dark:text-stone-300 dark:border-stone-700'
-                                                                : 'bg-stone-50 text-stone-400 border-stone-200 dark:bg-stone-900 dark:text-stone-500 dark:border-stone-700'
-                                                    }`}>
-                                                        {status === 'ok'
-                                                            ? t('temperatures.status_ok')
-                                                            : status === 'alert'
-                                                              ? t('temperatures.status_alert')
-                                                              : status === 'na'
-                                                                ? t('temperatures.na_short')
-                                                                : t('temperatures.status_pending')}
+                                    {/* Legacy breakdown notice when editing old records that had differing values inside the same unit */}
+                                    {isEdit && legacyDetails.length > 0 && (
+                                        <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 flex flex-wrap gap-x-2.5 gap-y-0.5">
+                                            {legacyDetails.map((d, dIdx) => (
+                                                <span key={dIdx} className="tabular-nums">
+                                                    <strong>{d.label}:</strong>{' '}
+                                                    <span className={d.status === 'alert' ? 'text-red-700 dark:text-red-300 font-black' : 'font-semibold'}>
+                                                        {d.value === 'NA' ? 'N/A' : `${d.value}°F`}
                                                     </span>
-                                                </div>
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
 
-                                                {/* Controls: 4 Quick Presets + Tactile Stepper + N/A Toggle */}
-                                                <div className="flex flex-col md:flex-row md:items-center gap-2">
-                                                    {/* 4 Quick-Tap Preset Chips */}
-                                                    <div className="grid grid-cols-4 gap-1.5 md:w-[252px] shrink-0">
-                                                        {item.presets.map(preset => {
-                                                            const isPresetActive =
-                                                                typeof val === 'number' && val === preset
-                                                            return (
-                                                                <button
-                                                                    key={preset}
-                                                                    type="button"
-                                                                    onClick={() =>
-                                                                        setReadingValue(item.qId, item.sectionId, preset)
-                                                                    }
-                                                                    className={`min-h-[40px] rounded-xl border text-xs font-black tabular-nums transition-all active:scale-95 cursor-pointer ${
-                                                                        isPresetActive
-                                                                            ? getActivePresetClasses(item.zone)
-                                                                            : 'bg-white dark:bg-stone-950 border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800'
-                                                                    }`}
-                                                                >
-                                                                    {preset}°
-                                                                </button>
-                                                            )
-                                                        })}
-                                                    </div>
+                                    {/* ONE single control row: 4 quick presets + tactile - / decimal input / + stepper + N/A chip */}
+                                    <div className="flex flex-col md:flex-row md:items-center gap-2">
+                                        {/* 4 Quick-Tap Preset Chips */}
+                                        <div className="grid grid-cols-4 gap-1.5 md:w-[252px] shrink-0">
+                                            {unit.presets.map(preset => {
+                                                const isPresetActive =
+                                                    typeof val === 'number' && val === preset
+                                                return (
+                                                    <button
+                                                        key={preset}
+                                                        type="button"
+                                                        onClick={() => setUnitReading(secId, preset)}
+                                                        className={`min-h-[40px] rounded-xl border text-xs font-black tabular-nums transition-all active:scale-95 cursor-pointer ${
+                                                            isPresetActive
+                                                                ? getActivePresetClasses(unit.zone)
+                                                                : 'bg-white dark:bg-stone-950 border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800'
+                                                        }`}
+                                                    >
+                                                        {preset}°
+                                                    </button>
+                                                )
+                                            })}
+                                        </div>
 
-                                                    {/* Tactile - / decimal input / + Stepper + N/A toggle */}
-                                                    <div className="flex items-center gap-1.5 flex-1">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleStep(item, -1)}
-                                                            aria-label={t('temperatures.step_minus_aria')}
-                                                            className="min-w-[44px] min-h-[44px] rounded-xl bg-white dark:bg-stone-950 border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-100 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
-                                                        >
-                                                            <Minus size={18} />
-                                                        </button>
+                                        {/* Tactile - / decimal input / + Stepper + N/A toggle */}
+                                        <div className="flex items-center gap-1.5 flex-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleStep(unit, -1)}
+                                                aria-label={t('temperatures.step_minus_aria')}
+                                                className="min-w-[44px] min-h-[44px] rounded-xl bg-white dark:bg-stone-950 border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-100 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+                                            >
+                                                <Minus size={18} />
+                                            </button>
 
-                                                        <div className="relative flex-1 min-w-[76px]">
-                                                            <input
-                                                                ref={(el) => {
-                                                                    inputRefs.current[item.qId] = el
-                                                                }}
-                                                                type="text"
-                                                                inputMode="decimal"
-                                                                enterKeyHint="next"
-                                                                value={displayInput}
-                                                                onChange={(e) => handleManualChange(item, e.target.value)}
-                                                                onBlur={() => handleManualBlur(item)}
-                                                                onKeyDown={(e) => handleInputKeyDown(e, item)}
-                                                                placeholder={isNA ? t('temperatures.na_short') : t('temperatures.input_placeholder')}
-                                                                aria-label={item.label}
-                                                                className={`w-full min-h-[44px] pl-3 pr-7 rounded-xl border text-center text-lg font-black tabular-nums outline-none transition-all ${
-                                                                    status === 'ok'
-                                                                        ? 'bg-white dark:bg-stone-950 border-emerald-400 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 focus:ring-2 focus:ring-emerald-200'
-                                                                        : status === 'alert'
-                                                                          ? 'bg-white dark:bg-stone-950 border-red-400 dark:border-red-700 text-red-700 dark:text-red-300 focus:ring-2 focus:ring-red-200'
-                                                                          : status === 'na'
-                                                                            ? 'bg-stone-100 dark:bg-stone-800 border-stone-300 dark:border-stone-700 text-stone-500 dark:text-stone-400 italic placeholder:text-stone-500'
-                                                                            : 'bg-white dark:bg-stone-950 border-stone-300 dark:border-stone-700 text-[#1C1917] dark:text-stone-100 focus:border-[#B91C1C] focus:ring-2 focus:ring-[#B91C1C]/15'
-                                                                }`}
-                                                            />
-                                                            {!isNA && (
-                                                                <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-stone-400 dark:text-stone-500">
-                                                                    °F
-                                                                </span>
-                                                            )}
-                                                        </div>
-
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleStep(item, 1)}
-                                                            aria-label={t('temperatures.step_plus_aria')}
-                                                            className="min-w-[44px] min-h-[44px] rounded-xl bg-white dark:bg-stone-950 border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-100 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
-                                                        >
-                                                            <Plus size={18} />
-                                                        </button>
-
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleToggleNA(item)}
-                                                            title={t('temperatures.na_hint')}
-                                                            aria-pressed={isNA}
-                                                            className={`min-w-[56px] min-h-[44px] px-2.5 rounded-xl border text-xs font-black uppercase tracking-wide transition-all active:scale-95 cursor-pointer shrink-0 ${
-                                                                isNA
-                                                                    ? 'bg-stone-700 dark:bg-stone-200 border-stone-700 dark:border-stone-200 text-white dark:text-stone-900 shadow-xs'
-                                                                    : 'bg-white dark:bg-stone-950 border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
-                                                            }`}
-                                                        >
-                                                            {t('temperatures.na_short')}
-                                                        </button>
-                                                    </div>
-                                                </div>
-
-                                                {/* Sanity warning inline hint */}
-                                                {sanityWarn && (
-                                                    <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
-                                                        <span className="inline-flex items-center gap-1.5">
-                                                            <AlertTriangle size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />
-                                                            <span>
-                                                                {sanityWarn === 'hot_too_low'
-                                                                    ? t('temperatures.sanity_hot_low')
-                                                                    : t('temperatures.sanity_cold_high')}
-                                                            </span>
-                                                        </span>
-                                                        {sanityWarn === 'hot_too_low' && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setReadingValue(item.qId, item.sectionId, 'NA')}
-                                                                className="px-2.5 py-1 rounded-lg bg-white dark:bg-stone-900 border border-amber-400 dark:border-amber-600 text-[10px] font-black uppercase text-amber-900 dark:text-amber-200 hover:bg-amber-100 cursor-pointer shrink-0"
-                                                            >
-                                                                {t('temperatures.na_short')}
-                                                            </button>
-                                                        )}
-                                                    </div>
+                                            <div className="relative flex-1 min-w-[80px]">
+                                                <input
+                                                    ref={(el) => {
+                                                        inputRefs.current[secId] = el
+                                                    }}
+                                                    type="text"
+                                                    inputMode="decimal"
+                                                    enterKeyHint="next"
+                                                    value={displayInput}
+                                                    onChange={(e) => handleManualChange(unit, e.target.value)}
+                                                    onBlur={() => handleManualBlur(unit)}
+                                                    onKeyDown={(e) => handleInputKeyDown(e, unit)}
+                                                    placeholder={
+                                                        isNA
+                                                            ? t('temperatures.na_short')
+                                                            : t('temperatures.input_placeholder')
+                                                    }
+                                                    aria-label={unit.title}
+                                                    className={`w-full min-h-[44px] pl-3 pr-7 rounded-xl border text-center text-lg font-black tabular-nums outline-none transition-all ${
+                                                        status === 'ok'
+                                                            ? 'bg-white dark:bg-stone-950 border-emerald-400 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 focus:ring-2 focus:ring-emerald-200'
+                                                            : status === 'alert'
+                                                              ? 'bg-white dark:bg-stone-950 border-red-400 dark:border-red-700 text-red-700 dark:text-red-300 focus:ring-2 focus:ring-red-200'
+                                                              : status === 'na'
+                                                                ? 'bg-stone-100 dark:bg-stone-800 border-stone-300 dark:border-stone-700 text-stone-500 dark:text-stone-400 italic placeholder:text-stone-500'
+                                                                : 'bg-white dark:bg-stone-950 border-stone-300 dark:border-stone-700 text-[#1C1917] dark:text-stone-100 focus:border-[#B91C1C] focus:ring-2 focus:ring-[#B91C1C]/15'
+                                                    }`}
+                                                />
+                                                {!isNA && (
+                                                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-stone-400 dark:text-stone-500">
+                                                        °F
+                                                    </span>
                                                 )}
                                             </div>
-                                        )
-                                    })}
+
+                                            <button
+                                                type="button"
+                                                onClick={() => handleStep(unit, 1)}
+                                                aria-label={t('temperatures.step_plus_aria')}
+                                                className="min-w-[44px] min-h-[44px] rounded-xl bg-white dark:bg-stone-950 border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-100 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+                                            >
+                                                <Plus size={18} />
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                onClick={() => handleToggleNA(unit)}
+                                                title={t('temperatures.na_hint')}
+                                                aria-pressed={isNA}
+                                                className={`min-w-[56px] min-h-[44px] px-2.5 rounded-xl border text-xs font-black uppercase tracking-wide transition-all active:scale-95 cursor-pointer shrink-0 ${
+                                                    isNA
+                                                        ? 'bg-stone-700 dark:bg-stone-200 border-stone-700 dark:border-stone-200 text-white dark:text-stone-900 shadow-xs'
+                                                        : 'bg-white dark:bg-stone-950 border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                                                }`}
+                                            >
+                                                {t('temperatures.na_short')}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {/* Inline sanity warning */}
+                                    {sanityWarn && (
+                                        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                                            <span className="inline-flex items-center gap-1.5">
+                                                <AlertTriangle size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                                                <span>
+                                                    {sanityWarn === 'hot_too_low'
+                                                        ? t('temperatures.sanity_hot_low')
+                                                        : t('temperatures.sanity_cold_high')}
+                                                </span>
+                                            </span>
+                                            {sanityWarn === 'hot_too_low' && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setUnitReading(secId, 'NA')}
+                                                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-stone-900 border border-amber-400 dark:border-amber-600 text-[10px] font-black uppercase text-amber-900 dark:text-amber-200 hover:bg-amber-100 cursor-pointer shrink-0"
+                                                >
+                                                    {t('temperatures.na_short')}
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* Per-equipment NOTAS & optional Camera Photo footer */}
                                 <div className={`border-t px-3.5 py-2.5 sm:px-4 ${
-                                    secAlerts > 0
+                                    isAlert
                                         ? 'border-red-200 dark:border-red-900 bg-red-50/40 dark:bg-red-950/20'
-                                        : secNA > 0
+                                        : isNA
                                           ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/30 dark:bg-amber-950/15'
                                           : 'border-stone-100 dark:border-stone-800 bg-[#FAF8F4]/60 dark:bg-stone-950/40'
                                 }`}>
@@ -1909,10 +1854,10 @@ export default function TemperatureLogForm({
                                         className="w-full flex items-center justify-between gap-2 text-xs font-bold text-stone-700 dark:text-stone-300 hover:text-[#1C1917] dark:hover:text-white cursor-pointer"
                                     >
                                         <span className="inline-flex items-center gap-1.5">
-                                            {secAlerts > 0 && (
+                                            {isAlert && (
                                                 <AlertTriangle size={13} className="text-red-600 dark:text-red-400 shrink-0" />
                                             )}
-                                            <span className={secAlerts > 0 ? 'text-red-700 dark:text-red-300' : ''}>
+                                            <span className={isAlert ? 'text-red-700 dark:text-red-300' : ''}>
                                                 {isNotesOpen
                                                     ? t('temperatures.notes_title')
                                                     : t('temperatures.notes_add')}
@@ -1940,18 +1885,17 @@ export default function TemperatureLogForm({
 
                                     {isNotesOpen && (
                                         <div className="mt-2.5 space-y-2.5">
-                                            {secAlerts > 0 && (
+                                            {isAlert && (
                                                 <p className="text-[11px] font-bold text-red-700 dark:text-red-300">
                                                     {t('temperatures.notes_alert_prompt')}
                                                 </p>
                                             )}
-                                            {secAlerts === 0 && secNA > 0 && (
+                                            {!isAlert && isNA && (
                                                 <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
                                                     {t('temperatures.notes_na_prompt')}
                                                 </p>
                                             )}
 
-                                            {/* 1-tap corrective action quick chips */}
                                             <div className="flex flex-wrap gap-1.5">
                                                 {correctiveChips.map((chip, idx) => (
                                                     <button
@@ -1959,7 +1903,7 @@ export default function TemperatureLogForm({
                                                         type="button"
                                                         onClick={() => handleAppendChip(secId, chip)}
                                                         className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer ${
-                                                            secAlerts > 0
+                                                            isAlert
                                                                 ? 'bg-white dark:bg-stone-900 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 hover:bg-red-100/70'
                                                                 : 'bg-white dark:bg-stone-900 border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
                                                         }`}
@@ -1982,7 +1926,6 @@ export default function TemperatureLogForm({
                                                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-stone-300 dark:border-stone-700 text-xs sm:text-sm text-[#1C1917] dark:text-stone-100 outline-none focus:border-[#B91C1C] focus:ring-2 focus:ring-[#B91C1C]/15 resize-none"
                                             />
 
-                                            {/* Optional Camera Photo Controls + Thumbnails */}
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <input
                                                     ref={(el) => {
@@ -2027,7 +1970,7 @@ export default function TemperatureLogForm({
                                                         >
                                                             <img
                                                                 src={url}
-                                                                alt={`${sec.title} ${pIdx + 1}`}
+                                                                alt={`${unit.title} ${pIdx + 1}`}
                                                                 className="w-full h-full object-cover"
                                                             />
                                                         </button>
@@ -2078,7 +2021,7 @@ export default function TemperatureLogForm({
             {/* STICKY BOTTOM ACTION BAR (positioned cleanly above BottomTabBar on mobile) */}
             <div className="fixed bottom-[calc(80px+env(safe-area-inset-bottom))] lg:bottom-4 left-0 right-0 z-30 px-3 sm:px-4 pointer-events-none">
                 <div className="max-w-4xl mx-auto pointer-events-auto rounded-2xl border border-[#E7E2D8] dark:border-stone-700 bg-white/95 dark:bg-stone-900/95 backdrop-blur-md shadow-lg p-2.5 sm:p-3 flex items-center gap-2">
-                    {firstMissingItem && (
+                    {firstMissingUnit && (
                         <button
                             type="button"
                             onClick={focusFirstMissing}

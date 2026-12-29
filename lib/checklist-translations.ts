@@ -10,7 +10,7 @@ export const CHECKLIST_TRANSLATIONS: Record<string, { en: string }> = {
     "1393": { en: "Check bathrooms, dining area, and parking" },
     "1394": { en: "Proper merchandise reception" },
     "1395": { en: "Organize all merchandise in its place" },
-    "1396": { en: "Walk-in cooler cleaning" },
+    "1396": { en: "Walk-In Cooler cleaning" },
     "1397": { en: "Restaurant opening on time" },
     "1398": { en: "Production line stocked" },
     "1399": { en: "Registers opened correctly" },
@@ -119,6 +119,13 @@ export const CHECKLIST_TRANSLATIONS: Record<string, { en: string }> = {
     "1752": { en: "KITCHENS MOP AND SWEEP" },
     "1753": { en: "CHANGE GARBAGE BAGS" },
     "1754": { en: "CLEANING BATHROOM" },
+    "1755": { en: "8AM - 9AM" },
+    "1756": { en: "1PM - 2PM" },
+    "1757": { en: "3PM - 4PM" },
+    "1758": { en: "6PM - 7PM" },
+    "1759": { en: "10PM - 11PM" },
+    "1760": { en: "1AM - 2AM" },
+    "1761": { en: "3AM - 4AM" },
 
     // SOBRANTE
     "1680": { en: "RICE" },

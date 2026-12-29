@@ -25,6 +25,7 @@ import { Star, CheckCircle, AlertCircle } from 'lucide-react'
 import { getTempThresholds, getTempValidation } from '@/lib/checklistValidators'
 import { useLanguage } from '@/lib/i18n'
 import { isAnswerNA } from '@/lib/inspection-helpers'
+import { parseSobranteValue } from '@/lib/assistant-checklist-helpers'
 
 interface AnswerDisplayProps {
     question: {
@@ -118,6 +119,43 @@ export function AnswerDisplay({ question, value: rawValue, type, sectionTitle }:
                     <span className={`inline-flex items-center px-2 py-1 rounded-md text-[11px] font-semibold border tabular-nums ${thresholdChipClass}`}>
                         {thresholdLabel}
                     </span>
+                </div>
+            )
+        }
+    }
+
+    // SOBRANTES (evaluado antes de yes_no para soportar 'NA', '0', decimales y registros v0 '8.10 lb')
+    if (type === 'sobrante') {
+        const parsedSobrante = parseSobranteValue(value)
+        if (parsedSobrante === 'NA') {
+            return (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700">
+                    <span>{t('assistant_form.na_short')}</span>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        — {t('assistant_form.na_hint_sobrante')}
+                    </span>
+                </div>
+            )
+        }
+        if (typeof parsedSobrante === 'number') {
+            const isAlarm = parsedSobrante > 2
+            return (
+                <div className="inline-flex flex-wrap items-center gap-2">
+                    <div
+                        className={`inline-flex items-baseline gap-1.5 px-4 py-1.5 rounded-xl border font-bold text-base tabular-nums ${
+                            isAlarm
+                                ? 'border-red-300 bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300 dark:border-red-800'
+                                : 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
+                        }`}
+                    >
+                        <span>{parsedSobrante}</span>
+                        <span className="text-xs font-medium opacity-80">{t('assistant_form.lbs_unit')}</span>
+                    </div>
+                    {isAlarm && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800">
+                            {t('assistant_form.over_limit_badge')}
+                        </span>
+                    )}
                 </div>
             )
         }
@@ -258,23 +296,6 @@ export function AnswerDisplay({ question, value: rawValue, type, sectionTitle }:
                     {numValue}
                 </div>
                 <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">NPS</span>
-            </div>
-        )
-    }
-
-    // SOBRANTES
-    if (type === 'sobrante' && !Number.isNaN(numValue) && value !== null && value !== '') {
-        const isAlarm = numValue > 2
-        return (
-            <div
-                className={`inline-flex items-baseline gap-1.5 px-4 py-2 rounded-xl border font-bold text-base tabular-nums ${
-                    isAlarm
-                        ? 'border-red-400 bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300 dark:border-red-800'
-                        : 'border-emerald-200 bg-slate-50 text-slate-900 dark:bg-slate-800/60 dark:text-white dark:border-emerald-900/50'
-                }`}
-            >
-                <span>{displayValue}</span>
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Lbs</span>
             </div>
         )
     }
