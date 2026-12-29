@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.55.0',
-    versionNumber: '2.55.0',
+    version: 'v2.56.0',
+    versionNumber: '2.56.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.55.0',
-    labelEn: 'December 2026 • SM TEG v2.55.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.56.0',
+    labelEn: 'December 2026 • SM TEG v2.56.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-27'
+    lastUpdated: '2026-12-29'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.56.0',
+        date: '29-Dic-2026',
+        titleEs: 'TEG-KoreNative v1.6.38→v1.6.41 (Forensia 81 Carros, Drenaje 360ms, DSP Wideband 666.7Hz & Concordancia Español), Food Cost Consolidación Correo Único Carne Asada (50→48 Crons), Contabilidad Blindaje Concurrencia/Idempotencia QBO, Conciliar Delivery Fix Uber Eats Paginación, Planificador AM/PM & Ventas Pace Bar (194.4h)',
+        titleEn: 'TEG-KoreNative v1.6.38→v1.6.41 (81-Car Forensics, 360ms Drain, Wideband 666.7Hz DSP & Spanish Agreement), Food Cost Single Daily Carne Asada Email Consolidation (50→48 Crons), Accounting Race/Idempotent QBO Shield, Delivery Reconciliation Uber Eats Pagination Fix, Planner AM/PM & Sales Pace Bar (194.4h)',
+        highlightsEs: [
+            'TEG-KoreNative v1.6.38→v1.6.41 (4 commits 54ae1b7d..902da49f): eliminación del Closing-Turn Cliff (39.1%→0.0%) sobre 81 autos reales (v1.6.38), drenaje acústico 360 ms + escudo anti-auto-eco + blindaje Turno 1 español (v1.6.39), DSP wideband Clean Ear con filtro notch 666.7/2000/3333 Hz y compuerta dBFS para acercarse a pantalla (v1.6.40), y concordancia estricta de género/número en español con fix clipKey (v1.6.41)',
+            'Food Cost & Contabilidad (8f514ad2, 952858d8, efa597fc): guardia para puentes festivos y días cerrados con ventas $0 bloqueando envíos con medición cero, consolidación de todos los correos de Food Cost en el resumen diario de Carne Asada reduciendo crons de 50 a 48, y blindaje anti-sobreescritura concurrente + validación idempotente QBO en pólizas contables',
+            'Conciliar Delivery, Planificador & Ventas (032c7909, f502ef2a): reconocimiento de cursores literales "None"/"null"/"undefined" en Uber Eats eliminando falsas alertas amarillas de paginación con margen de madrugada ampliado a 6 páginas, ordenamiento unificado por rol dominante AM/PM + guardia Drag & Drop en Planificador, y barra de progreso Heritage en tarjetas móviles de Ventas',
+            'Consolidado Diciembre 2026 & Salud de Plataforma: Diciembre 2026 actualizado a 194.4h auditadas en 26 días activos (231/231 tablas públicas con RLS activo, 37 migraciones en Diciembre, 48 crons activos, Edge phone-live-bridge v44 ACTIVE)'
+        ],
+        highlightsEn: [
+            'TEG-KoreNative v1.6.38→v1.6.41 (4 commits 54ae1b7d..902da49f): eliminated Closing-Turn Cliff (39.1%→0.0%) from 81 real cars (v1.6.38), added 360 ms acoustic drain + self-echo shield + Turn-1 Spanish holds (v1.6.39), wideband Clean Ear DSP with 666.7/2000/3333 Hz notch & dBFS pull-closer gating (v1.6.40), and strict Spanish gender/number agreement + clipKey repair (v1.6.41)',
+            'Food Cost & Accounting (8f514ad2, 952858d8, efa597fc): holiday bridge & zero-sales day guards blocking zero-measured Asada digests, single daily Carne Asada email consolidation streamlining crons from 50 to 48, and concurrent overwrite protection + idempotent QuickBooks duplicate check on journal packets',
+            'Delivery Reconciliation, Planner & Sales (032c7909, f502ef2a): recognized literal "None"/"null"/"undefined" Uber Eats end-of-pagination cursors eliminating false yellow alerts with 6-page overnight margin, unified AM/PM dominant-role sorting + Drag & Drop guard in Planner, and Heritage pace progress bar on mobile Sales store cards',
+            'December 2026 Ledger & Platform Health: updated December 2026 to 194.4 audited hours across 26 active days (231/231 public RLS tables, 37 December migrations, 48 active crons, Edge phone-live-bridge v44 ACTIVE)'
+        ]
+    },
     {
         version: 'v2.55.0',
         date: '27-Dic-2026',

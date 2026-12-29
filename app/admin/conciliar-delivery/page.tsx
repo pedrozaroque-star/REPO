@@ -1352,6 +1352,7 @@ export default function ConciliarDeliveryPage() {
               details: uniqueErrs.slice(0, 2).join(' | '),
             })}`
           : ''
+      await Promise.all([fetchData(), fetchQbJournalRecords()])
       if (cancelSyncQueueRef.current) {
         setBannerMessage({
           type: 'warning',
@@ -1375,7 +1376,6 @@ export default function ConciliarDeliveryPage() {
           text: `${doneText}${warnSuffix}`,
         })
       }
-      await Promise.all([fetchData(), fetchQbJournalRecords()])
     } catch (err: any) {
       setBannerMessage({ type: 'error', text: err?.message || 'Error en cola de sincronización' })
     } finally {

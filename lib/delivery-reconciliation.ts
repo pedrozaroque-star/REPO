@@ -89,6 +89,7 @@
  *   * `filterAuthCookiesForPlatform`, `mergeSetCookieHeaders` y `computeRealSessionExpiryIso` limpian telemetría/bloat en Uber/DoorDash, fijan TTL reales (11d Uber `sid`, <=14d DoorDash, eliminando `2028` falso) y persisten cookies rotadas `Set-Cookie` con a lo sumo 1 escritura DB por corrida sin reiniciar el reloj `sessionCapturedAtByPlatform`.
  *   * `getGrubhubMerchantToken` deduplica `/auth/refresh` concurrentes vía `grubhubRefreshInFlight` y registra HTTP no-2xx explícitamente; `postUberNodeApi` acota reintentos `429` a `maxAttempts = 4`.
  *   * `sendDeliverySyncAlertEmail` envía alertas bilingües (ES/EN) vía `sendSystemEmail` (`noreply@tacosgavilan.com`) a `ap@tacosgavilan.com` y `carlos@tacosgavilan.com` con deduplicación 24h en `delivery_sync_status.lastAlertSentAtByPlatform`.
+ * - Fix 2026-12-28 (Uber Eats `getHistoricOrders` Sentinel `nextTable: "None"`): Uber devuelve el literal `"None"` en `paginationResult.nextTable` al terminar `historyOrders`; antes se trataba como tabla válida disparando una petición extra y falsas alertas `Límite técnico de paginación alcanzado` en `maxPages: 3`. Ahora se tratan `"None"`/`"null"`/`"undefined"` como fin de paginación y se amplía `maxPages` de rollover a `6`.
  */
 
 import crypto from 'crypto'
@@ -5065,7 +5066,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                   dateWindows.push({
                     sDt: `${nextMorningDate} 00:00:00`,
                     eDt: `${nextMorningDate} 06:00:00`,
-                    maxPages: 3,
+                    maxPages: 6,
                     startTable: startTableForRange,
                   })
                 } else if (allSettledNetSalesOk && coveredSettledEndIso && coveredSettledEndIso < endDate) {
@@ -5165,8 +5166,11 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                     return !(sc && seenUberOrderKeys.has(sc)) && !(wf && seenUberOrderKeys.has(wf))
                   })
                   const pr = j?.data?.paginationResult || {}
-                  const nextCursor = String(pr.nextCursor || '')
-                  const returnedNextTable = String(pr.nextTable || '')
+                  const nextCursor = String(pr.nextCursor || '').trim()
+                  const rawReturnedNextTable = String(pr.nextTable || '').trim()
+                  const returnedNextTable = /^(none|null|undefined)$/i.test(rawReturnedNextTable)
+                    ? ''
+                    : rawReturnedNextTable
 
                   if (batch.length > 0) {
                     const disputedInBatch = batch.filter(

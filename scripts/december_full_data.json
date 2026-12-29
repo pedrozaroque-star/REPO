@@ -1,5 +1,5 @@
 {
-  "totalHours": 182.5,
+  "totalHours": 194.4,
   "rows": [
     {
       "date": "01-Dec-2026",
@@ -340,60 +340,90 @@
     },
     {
       "date": "27-Dec-2026",
-      "time": "12:00 AM - 12:25 AM & 9:12 AM - 9:25 AM",
-      "hours": 0.5,
+      "time": "12:00 AM - 12:25 AM & 9:12 AM - 9:25 AM & 10:26 AM - 10:39 AM & 11:33 AM - 11:52 AM & 1:23 PM - 2:54 PM & 3:50 PM - 4:34 PM & 6:08 PM - 6:20 PM & 7:35 PM - 8:57 PM",
+      "hours": 4.9,
       "badges": [
-        "TEG-KoreNative v1.6.37 Auditoría SoundHound AI vs. Kore II (800e26f5): Modificadores por Cláusula, Type.INTEGER, Nachos Snapshot & Reverse Partial Split",
+        "TEG-KoreNative v1.6.37 → v1.6.39 (3 Commits 800e26f5, 54ae1b7d, b49e0f9b): Auditoría SoundHound II, Forensia 81 Carros, Drenaje 360ms & Escudo Auto-Eco",
+        "Planificador Ordenamiento Dominante AM/PM & Guardia Drag & Drop (032c7909)",
+        "Ventas Tarjetas Móviles Heritage con Barra de Progreso de Ritmo (f502ef2a)",
         "Consolidación Multi-Repo & Release SM TEG v2.55.0 (182.5h · 24 Días · 231/231 RLS · 37 Migraciones Dic · 50 Crons · Edge v44)",
         "IT en La Bodega"
       ],
-      "descEs": "• <strong><code>TEG-KoreNative v1.6.37</code> — Auditoría Competitiva <em>SoundHound AI vs. Kore II</em> (commit <code>800e26f5</code>)</strong>: Correcciones estructurales derivadas del comparativo técnico contra SoundHound AI: modificadores acotados estrictamente por cláusula para órdenes multi-artículo, esquema numérico estricto <code>Type.INTEGER</code>, <em>Nachos snapshot</em>, conversión multi-carne a platillo, <em>reverse partial split</em> y menú dinámico.<br>• <strong>Consolidación Multi-Repositorio &amp; Release <code>SM TEG v2.55.0</code></strong>: Auditoría integral de los 5 repositorios y 11 chats recientes (<code>24–27 Dic</code>), verificación en vivo de Supabase Producción (<code>231/231</code> RLS, <code>37</code> migraciones Dic, <code>phone-live-bridge v44 ACTIVE</code>) y cierre en <strong>182.5 hrs en 24 días activos (50 crons)</strong>.",
-      "descEn": "• <strong><code>TEG-KoreNative v1.6.37</code> — <em>SoundHound AI vs. Kore II</em> Competitive Audit Fixes (commit <code>800e26f5</code>)</strong>: Structural upgrades from the SoundHound AI benchmark: clause-scoped multi-item modifiers, strict <code>Type.INTEGER</code> schema, Nachos snapshot, multi-meat-to-dish mapping, reverse partial split &amp; dynamic menu.<br>• <strong>Multi-Repo Release Audit &amp; <code>SM TEG v2.55.0</code></strong>: Audited all 5 repos and 11 recent chats (<code>Dec 24–27</code>), verified live Supabase Production (<code>231/231</code> RLS, <code>37</code> Dec migrations, <code>phone-live-bridge v44 ACTIVE</code>) and consolidated December 2026 at <strong>182.5 hrs across 24 active days (50 crons)</strong>."
+      "descEs": "• <strong><code>TEG-KoreNative v1.6.37</code> — Auditoría Competitiva <em>SoundHound AI vs. Kore II</em> (commit <code>800e26f5</code>)</strong>: Correcciones estructurales derivadas del comparativo técnico contra SoundHound AI: modificadores acotados estrictamente por cláusula para órdenes multi-artículo, esquema numérico estricto <code>Type.INTEGER</code>, <em>Nachos snapshot</em>, conversión multi-carne a platillo, <em>reverse partial split</em> y menú dinámico.<br>• <strong>Consolidación Multi-Repositorio &amp; Release <code>SM TEG v2.55.0</code></strong>: Auditoría integral de los 5 repositorios y 11 chats recientes (<code>24–27 Dic</code>), verificación en vivo de Supabase Producción (<code>231/231</code> RLS, <code>37</code> migraciones Dic, <code>phone-live-bridge v44 ACTIVE</code>) y cierre en <strong>182.5 hrs en 24 días activos (50 crons)</strong>.<br>• <strong><code>TEG-KoreNative v1.6.38 → v1.6.39</code> — Auditoría Forense de <code>81</code> Autos Reales, Drenaje Acústico <code>360 ms</code> &amp; Escudo Anti-Auto-Eco (commits <code>54ae1b7d</code> y <code>b49e0f9b</code>)</strong>: Eliminación del <em>Closing-Turn Cliff</em> (<code>39.1% → 0.0%</code>) tras analizar <code>66</code> WAVs / <code>75</code> autos (<code>v1.6.38</code>); y en <code>v1.6.39</code> (corte 5:30 PM, <code>11</code> WAVs / <code>16</code> autos) drenaje acústico de <code>360 ms</code> + pre-roll limpio <code>200 ms</code>, escudo <code>stripRecentKoreSelfEchoFromTranscript</code>, blindaje de Turno 1 en español (<code>¿Me das</code>, <code>Sí.</code>, <code>Sorry,</code>, cantidades sueltas <code>2..12</code>) y rescate fonético <code>free → three</code> bajo pitidos HME.<br>• <strong>Planificador de Horarios — Ordenamiento Dominante AM/PM &amp; Guardia <em>Drag &amp; Drop</em> (commit <code>032c7909</code>)</strong>: Unificación del ordenamiento por rol dominante en turnos AM/PM y protección al arrastrar y soltar puestos de trabajo para evitar sobrescrituras o desajustes de rol.<br>• <strong>Módulo Ventas — Barra de Progreso de Ritmo Heritage en Tarjetas Móviles (commit <code>f502ef2a</code>)</strong>: Incorporación de barra visual de ritmo (<em>Heritage pace progress bar</em>) dentro de cada tarjeta móvil de sucursal en <code>/ventas</code>.",
+      "descEn": "• <strong><code>TEG-KoreNative v1.6.37</code> — <em>SoundHound AI vs. Kore II</em> Competitive Audit Fixes (commit <code>800e26f5</code>)</strong>: Structural upgrades from the SoundHound AI benchmark: clause-scoped multi-item modifiers, strict <code>Type.INTEGER</code> schema, Nachos snapshot, multi-meat-to-dish mapping, reverse partial split &amp; dynamic menu.<br>• <strong>Multi-Repo Release Audit &amp; <code>SM TEG v2.55.0</code></strong>: Audited all 5 repos and 11 recent chats (<code>Dec 24–27</code>), verified live Supabase Production (<code>231/231</code> RLS, <code>37</code> Dec migrations, <code>phone-live-bridge v44 ACTIVE</code>) and consolidated December 2026 at <strong>182.5 hrs across 24 active days (50 crons)</strong>.<br>• <strong><code>TEG-KoreNative v1.6.38 → v1.6.39</code> — <code>81</code>-Car Real-Audio Forensics, <code>360 ms</code> Acoustic Drain &amp; Self-Echo Shield (commits <code>54ae1b7d</code> &amp; <code>b49e0f9b</code>)</strong>: Eliminated the Closing-Turn Cliff (<code>39.1% → 0.0%</code>) from <code>66</code> real WAVs / <code>75</code> cars (<code>v1.6.38</code>); shipped <code>v1.6.39</code> (5:30 PM audit, <code>11</code> WAVs / <code>16</code> cars) adding <code>360 ms</code> acoustic drain + <code>200 ms</code> clean pre-roll, <code>stripRecentKoreSelfEchoFromTranscript</code>, Turn-1 Spanish holds &amp; phonetic <code>free → three</code> rescue under HME beeps.<br>• <strong>Schedule Planner — Unified Dominant-Role AM/PM Sorting &amp; Drag-and-Drop Guard (commit <code>032c7909</code>)</strong>: Unified AM/PM dominant-role sorting and hardened Drag &amp; Drop job assignment against accidental overwrites.<br>• <strong>Sales Module — Heritage Pace Progress Bar on Mobile Store Cards (commit <code>f502ef2a</code>)</strong>: Added visual Heritage pace progress bars to mobile store cards in <code>/ventas</code>."
+    },
+    {
+      "date": "28-Dec-2026",
+      "time": "9:02 AM - 9:28 AM & 11:32 AM - 12:46 PM & 1:18 PM - 1:36 PM & 2:09 PM - 4:18 PM & 6:33 PM - 9:23 PM & 10:41 PM - 10:42 PM",
+      "hours": 7.1,
+      "badges": [
+        "TEG-KoreNative v1.6.40 → v1.6.41 (5beb9876, 902da49f): DSP Clean Ear Wideband, Notch 666.7Hz, dBFS Pull-Closer & Concordancia Español Estricta",
+        "Food Cost Consolidación Única Correo Diario Carne Asada + Guardia Puentes/Días Cerrados (8f514ad2, 952858d8 — Crons 50→48)",
+        "Contabilidad Blindaje Anti-Sobreescritura Concurrente & Idempotencia QBO (efa597fc)",
+        "Conciliar Delivery Fix Fin de Paginación Uber Eats (\"None\"/\"null\") & Margen Madrugada 6 Páginas",
+        "Auditoría Maestra /swarm Kore Drive-Thru (536 Chats, 22 WAVs DSP, Benchmark SoundHound, Arquitectura Kore↔Toast + Auto-Aprendizaje) & Plan Hardware Torre 1 #6 LA Central",
+        "Diseño Etiquetas Salsa Verde 5 oz / Salsa Bar (Imprenta 1:1 Local)",
+        "IT en La Bodega"
+      ],
+      "descEs": "• <strong><code>TEG-KoreNative v1.6.40 → v1.6.41</code> — DSP <em>Wideband Clean Ear</em>, Filtro <code>666.7 Hz</code>, Compuerta <code>dBFS</code> &amp; Concordancia Estricta de Género/Número en Español (commits <code>5beb9876</code> y <code>902da49f</code>)</strong>: Normalización de frase completa con filtro triple notch <code>666.7/2000/3333 Hz</code>, supresión de <em>word-swaps</em>, compuerta acústica <code>dBFS</code> para pedir al cliente acercarse a la pantalla (<code>v1.6.40</code>), y concordancia estricta de género/número en español con fix de <code>clipKey</code> (<code>v1.6.41</code>).<br>• <strong>Food Cost — Guardia de Puentes/Días Cerrados &amp; Consolidación de Correos en un Único Digest Diario de Carne Asada (commits <code>8f514ad2</code> y <code>952858d8</code> — <code>50 → 48</code> crons)</strong>: Manejo de días festivos/puentes y cierres con ventas en <code>$0</code> bloqueando envíos con medición cero (<code>8f514ad2</code>); consolidación integral de todos los reportes por correo de Food Cost en el resumen diario de Carne Asada reduciendo los crons en <code>vercel.json</code> de <code>50</code> a <code>48</code> (<code>952858d8</code>).<br>• <strong>Contabilidad — Blindaje Anti-Sobreescritura Concurrente e Idempotencia QBO (commit <code>efa597fc</code>)</strong>: Escrituras condicionales atómicas y auto-curación de pólizas publicadas en <code>/api/cron/sync-accounting</code> y <code>POST /api/accounting/packets</code>, más verificación idempotente previa en QuickBooks Online para garantizar cero pólizas duplicadas.<br>• <strong>Conciliar Delivery — Fix Paginación Uber Eats &amp; Margen de Madrugada</strong>: Reconocimiento de cursores literales <code>&quot;None&quot;</code>/<code>&quot;null&quot;</code>/<code>&quot;undefined&quot;</code> en <code>getHistoricOrders</code> eliminando falsas alertas amarillas de límite de paginación, ampliación de seguridad de madrugada de <code>3</code> a <code>6</code> páginas y orden visual al recargar contadores (<code>lib/delivery-reconciliation.ts</code> y <code>app/admin/conciliar-delivery/page.tsx</code>).<br>• <strong>Auditoría Maestra <code>/swarm</code> de Kore Drive-Thru &amp; Plan Hardware Micrófono Torre 1 (<code>#6 LA Central</code>)</strong>: Escaneo completo de <code>536</code> carpetas de chats + Bóveda Local, análisis DSP forense de <code>22</code> WAVs reales, benchmark honesto frente a SoundHound (<code>5.68</code> vs <code>8.65 / 10</code>), diseño aditivo de reconciliación <code>Kore↔Toast</code> + <em>gated self-learning</em> y retiro de condimentos proactivos en preparación para <code>v1.6.43</code>; confirmación física del micrófono <code>HME DM5 Square</code> y borneras <code>J6/J14</code> con plan de upgrade (<em>High-Z Tap</em> + RFQs <strong>Andrea Electronics</strong> <code>DA-252 IP67</code> y <strong>Veovox</strong>) y artes de etiquetas de Salsa Verde 5 oz / Salsa Bar resguardados localmente.",
+      "descEn": "• <strong><code>TEG-KoreNative v1.6.40 → v1.6.41</code> — Wideband Clean Ear DSP, <code>666.7 Hz</code> Notch, <code>dBFS</code> Pull-Closer &amp; Strict Spanish Gender/Number Agreement (commits <code>5beb9876</code> &amp; <code>902da49f</code>)</strong>: Shipped wideband full-phrase normalization, triple <code>666.7/2000/3333 Hz</code> notch filter, word-swap fixes &amp; acoustic <code>dBFS</code> pull-closer gating (<code>v1.6.40</code>), plus strict Spanish gender/number agreement and <code>clipKey</code> repair (<code>v1.6.41</code>).<br>• <strong>Food Cost — Holiday/Zero-Sales Guard &amp; Single Daily Carne Asada Email Consolidation (commits <code>8f514ad2</code> &amp; <code>952858d8</code> — <code>50 → 48</code> crons)</strong>: Handled holiday bridges and closed zero-sales days while blocking zero-measured Asada digests (<code>8f514ad2</code>); consolidated all Food Cost email notifications into a single daily Carne Asada digest, reducing <code>vercel.json</code> crons from <code>50</code> to <code>48</code> (<code>952858d8</code>).<br>• <strong>Accounting — Concurrent Overwrite Race Shield &amp; Idempotent QBO Check (commit <code>efa597fc</code>)</strong>: Added atomic conditional writes and published-packet self-healing in <code>/api/cron/sync-accounting</code> and <code>POST /api/accounting/packets</code>, plus pre-publish QuickBooks Online idempotency checks to prevent duplicate journal entries.<br>• <strong>Delivery Reconciliation — Uber Eats Pagination Fix &amp; Overnight Margin</strong>: Recognized literal <code>&quot;None&quot;</code>/<code>&quot;null&quot;</code>/<code>&quot;undefined&quot;</code> end-of-pagination cursors in <code>getHistoricOrders</code> eliminating false yellow warning banners, increased overnight safety margin from <code>3</code> to <code>6</code> pages, and refined counter reload order (<code>lib/delivery-reconciliation.ts</code> &amp; <code>app/admin/conciliar-delivery/page.tsx</code>).<br>• <strong>Kore Drive-Thru Master <code>/swarm</code> Audit &amp; <code>#6 LA Central</code> Lane 1 Microphone Hardware Plan</strong>: Scanned <code>536</code> chat folders + Local Vault, ran DSP forensics across <code>22</code> real WAVs, completed honest SoundHound benchmark (<code>5.68</code> vs <code>8.65 / 10</code>), built additive <code>Kore↔Toast</code> contrast + gated self-learning modules and proactive condiment removal staged for <code>v1.6.43</code>; verified live <code>HME DM5 Square</code> &amp; <code>J6/J14</code> wiring with RFQs drafted for <strong>Andrea Electronics</strong> (<code>DA-252 IP67</code>) and <strong>Veovox</strong>, plus local 1:1 print artwork for 5 oz Salsa Verde / Salsa Bar labels."
+    },
+    {
+      "date": "29-Dec-2026",
+      "time": "11:37 AM - 12:00 PM",
+      "hours": 0.4,
+      "badges": [
+        "Despliegue Conciliar Delivery (Fix Uber Eats Paginación) & Limpieza Ramas Locales",
+        "Release SM TEG v2.56.0 (194.4h · 26 Días · 231/231 RLS · 37 Migraciones Dic · 48 Crons · Edge v44)",
+        "IT en La Bodega"
+      ],
+      "descEs": "• <strong>Verificación de Servidores Locales, Despliegue Limpio de Conciliar Delivery &amp; Release <code>SM TEG v2.56.0</code></strong>: Reinicio y verificación <code>HTTP 200</code> de los servidores locales de desarrollo, diagnóstico integral de pendientes de la semana (`22–29 Dic`), limpieza de <code>2</code> ramas locales vacías (<code>swarm-*</code>), publicación limpia en producción del fix de paginación Uber Eats en Conciliar Delivery y consolidación de Diciembre 2026 en <strong>194.4 hrs en 26 días activos (<code>231/231</code> RLS, <code>37</code> migraciones Dic, <code>48</code> crons, Edge <code>v44</code>)</strong> antes de iniciar la remediación P0/P1 de <code>TEG-KoreNative v1.6.43</code>.",
+      "descEn": "• <strong>Local Server Verification, Clean Delivery Reconciliation Deploy &amp; <code>SM TEG v2.56.0</code> Release</strong>: Restarted and verified <code>HTTP 200</code> across local dev servers, completed full weekly audit (`Dec 22–29`), removed <code>2</code> empty local branches (<code>swarm-*</code>), deployed the Uber Eats pagination fix in Delivery Reconciliation cleanly to production, and consolidated December 2026 at <strong>194.4 hrs across 26 active days (<code>231/231</code> RLS, <code>37</code> Dec migrations, <code>48</code> crons, Edge <code>v44</code>)</strong> ahead of <code>TEG-KoreNative v1.6.43</code> P0/P1 remediation."
     }
   ],
   "effort": [
     {
-      "name": "Kore Drive-Thru (TEG-KoreNative v1.1→v1.6.37: 80+ Commits, SoundHound II Audit, Turbo Agility, WSOLA RAM Cache, Dual-Ear, SSD Cache, Agotado DB, Alerta DT Delivery) & Control Remoto #46/#47",
-      "hours": 89.4,
-      "percent": 49
+      "name": "Kore Drive-Thru (TEG-KoreNative v1.1→v1.6.41: 85+ Commits, DSP Clean Ear/666.7Hz, Auditoría /swarm 22 WAVs, SoundHound Benchmark, Hardware Torre 1) & Control Remoto #46/#47",
+      "hours": 95.6,
+      "percent": 49.2
+    },
+    {
+      "name": "Food Cost (Consolidación Correo Diario Asada, Guardia Festivos/Cierres, Orden Diaria Dark Mode), Contabilidad Idempotencia QBO & Intelligence v3.2",
+      "hours": 26.9,
+      "percent": 13.8
     },
     {
       "name": "Gavilán POS/KDS/Edge Hub + Fiesta Platters Calibrados + Tabletas Cocina (Champurrado Timers 1/2/3 Bolsas + Anti-Merma + 3 Migraciones + Bodega Claro)",
       "hours": 19.8,
-      "percent": 10.8
+      "percent": 10.2
     },
     {
-      "name": "Food Cost (Cron #48 Diario Asada, Orden Diaria Split Cockpit Dark Mode), Modelo Intelligence v3.2 + Sunday Anchor Crons #49/#50 & Pronóstico Cierre 2026",
-      "hours": 24.3,
-      "percent": 13.3
+      "name": "Kore Contestadora Telefónica (Edge v39→v44 ACTIVE), Blindaje Delivery, Conciliar Delivery (Fix Uber Eats Paginación) & Guardia Festivos Multi-Plataforma",
+      "hours": 19.5,
+      "percent": 10
     },
     {
-      "name": "Kore Contestadora Telefónica (Edge v39→v44 ACTIVE: Detección Amenazas Armas, Auditoría Forense v43, Guardias Delivery), Blindaje Delivery & Guardia Festivos Multi-Plataforma (b3df22d4 Grubhub/DoorDash + 3 Repos)",
-      "hours": 18.4,
-      "percent": 10.1
+      "name": "Ventas Heritage 1992 (Pace Bar), Planificador AM/PM, Actividades 15 Tiendas, Letrero Pylon Azusa, Etiquetas Salsa Verde & Releases v2.40–v2.56",
+      "hours": 18.3,
+      "percent": 9.4
     },
     {
-      "name": "Ventas Heritage 1992, Actividades 15 Tiendas ALL, Basecamp/Planificador Push Fix, Diseño Letrero Pylon 12×6 ft Azusa & Releases v2.40–v2.55",
-      "hours": 16.3,
-      "percent": 8.9
-    },
-    {
-      "name": "App Clientes V2 (gavilan-app v2.1.3) & Sitio Web Público (tacosgavilan.com Gorrito Navideño Perpetuo Dic en Logo/CTAs/23 Tarjetas — 4 Commits + Ollas 6 Vasos 16oz)",
+      "name": "App Clientes V2 (gavilan-app v2.1.3) & Sitio Web Público (tacosgavilan.com Gorrito Navideño Perpetuo Dic en Logo/CTAs/23 Tarjetas)",
       "hours": 8.9,
-      "percent": 4.9
+      "percent": 4.6
     },
     {
       "name": "Inspecciones Supervisor & MilesIQ",
       "hours": 5.4,
-      "percent": 3
+      "percent": 2.8
     }
   ],
   "parallelActivities": [
     {
-      "title": "IT en La Bodega Central & Desarrollador del Sistema SM TEG (TEG-KoreNative v1.6.37 + Teléfono Edge v44 + Guardia Festivos Grubhub/DoorDash + Letrero Azusa + 231/231 RLS & 50 Crons)",
-      "hours": 150,
-      "descEs": "Operación continua en Diciembre 2026 de Carlos Velázquez como IT & Systems Manager en La Bodega Central y Desarrollador del Sistema SM TEG, liderando la evolución completa del motor nativo Windows TEG-KoreNative v1.1→v1.6.37 (80+ commits: WASAPI C#, 7 módulos acíclicos, turbo agilidad 650/950ms, WSOLA RAM cache, auditoría competitiva SoundHound AI vs. Kore II, Dual-Ear ASR, SSD menu-disk-cache, botón Agotado DB y alerta DT en tableta Delivery), Kore Contestadora Telefónica Edge v44 ACTIVE (detección de amenazas con armas, escalamiento post-recado y auditoría forense v43), guardia diaria/horaria de festivos Grubhub y DoorDash (b3df22d4), Intelligence v3.2 + Sunday Anchor Crons #49/#50, rediseños Ventas Heritage 1992 y Orden Diaria Split Cockpit Dark Mode, gorrito navideño perpetuo en tacosgavilan.com y espejo (4 commits), arte final vectorial del letrero pylon 12×6 ft de Azusa, infraestructura Supabase/Vercel (231/231 RLS, 37 migraciones Dic, 50 crons) y soporte a las 15 sucursales.",
-      "descEn": "Continuous December 2026 operation by Carlos Velázquez as IT & Systems Manager at La Bodega Central and SM TEG System Developer, leading full-cycle rollout of native Windows engine TEG-KoreNative v1.1→v1.6.37 (80+ commits: C# WASAPI, 7 acyclic modules, 650/950ms turbo agility, WSOLA RAM cache, SoundHound AI vs. Kore II audit fixes, Dual-Ear ASR, SSD menu-disk-cache, DB Out-of-Stock toggle & Delivery tablet DT alert), Kore AI Phone Agent Edge v44 ACTIVE (weapon threat detection, post-callback escalation & v43 forensic audit), daily/hourly Grubhub & DoorDash holiday/eve guard (b3df22d4), Intelligence v3.2 + real Sunday Anchor Crons #49/#50, Sales Heritage 1992 & Daily Order Split Cockpit Dark Mode redesigns, perpetual December Santa hat across tacosgavilan.com & internal mirror (4 commits), Azusa 12×6 ft pylon sign print-ready vector artwork, Supabase/Vercel infrastructure (231/231 RLS, 37 Dec migrations, 50 crons), and direct support across all 15 branches."
+      "title": "IT en La Bodega Central & Desarrollador del Sistema SM TEG (TEG-KoreNative v1.6.41 + Auditoría /swarm + Teléfono Edge v44 + Conciliar Delivery + 231/231 RLS & 48 Crons)",
+      "hours": 160,
+      "descEs": "Operación continua en Diciembre 2026 de Carlos Velázquez como IT & Systems Manager en La Bodega Central y Desarrollador del Sistema SM TEG, liderando la evolución completa del motor nativo Windows TEG-KoreNative v1.1→v1.6.41 (85+ commits: WASAPI C#, 7 módulos acíclicos, DSP wideband 666.7 Hz, drenaje 360 ms, escudo anti-auto-eco, concordancia español estricta, auditoría maestra /swarm sobre 536 chats y 22 WAVs reales, plan hardware micrófono Torre 1 #6 LA Central), Kore Contestadora Telefónica Edge v44 ACTIVE, guardia multi-plataforma Grubhub/DoorDash, blindaje de concurrencia e idempotencia QBO en Contabilidad, consolidación de correos Food Cost (50→48 crons), fix de paginación Uber Eats en Conciliar Delivery, rediseños Ventas Heritage 1992 y Orden Diaria Split Cockpit Dark Mode, gorrito navideño perpetuo en tacosgavilan.com y espejo, infraestructura Supabase/Vercel (231/231 RLS, 37 migraciones Dic, 48 crons) y soporte a las 15 sucursales.",
+      "descEn": "Continuous December 2026 operation by Carlos Velázquez as IT & Systems Manager at La Bodega Central and SM TEG System Developer, leading full-cycle rollout of native Windows engine TEG-KoreNative v1.1→v1.6.41 (85+ commits: C# WASAPI, 7 acyclic modules, wideband 666.7 Hz DSP, 360 ms drain, self-echo shield, strict Spanish agreement, /swarm master audit across 536 chats & 22 real WAVs, #6 LA Central Lane 1 hardware upgrade plan), Kore AI Phone Agent Edge v44 ACTIVE, Grubhub/DoorDash holiday guard, Accounting concurrent overwrite & QBO idempotency hardening, Food Cost single daily Carne Asada email consolidation (50→48 crons), Delivery Reconciliation Uber Eats pagination fix, Sales Heritage 1992 & Daily Order Split Cockpit Dark Mode redesigns, perpetual December Santa hat across tacosgavilan.com & internal mirror, Supabase/Vercel infrastructure (231/231 RLS, 37 Dec migrations, 48 crons), and direct support across all 15 branches."
     },
     {
       "title": "Monitoreo Automático de Food Cost (Cron #48 Diario Asada, Intelligence v3.2 Crons #49/#50, Pronóstico Cierre 2026 ~$72M), Crear Bills QBO/Viele 15 Tiendas & Conciliar Delivery",
