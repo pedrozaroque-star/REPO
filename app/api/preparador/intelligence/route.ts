@@ -25,6 +25,9 @@
  *     las 6 preparaciones de Cocina Trasera y evitando doble recorte junto con `closeShiftMin = 16:00`. También evita aplicar
  *     `-15%` legacy (`LOW`) en días con horario especial y expone `weather_factor`, `is_special_hours_day`, `raw_growth_factor`
  *     y `hourly_intensity_applied`.
+ *   - [2026-12-29] Respaldo climático servidor (`temp_f`, `weather_code`): consulta Open-Meteo desde backend
+ *     (caché RAM de 20 min por coordenadas redondeadas, `AbortSignal.timeout(4000)`) solo en `isToday && !isClosedDay`
+ *     para que la tableta de Cocina Trasera mantenga elasticidad climática real aun si pierde salida externa a Open-Meteo.
  *   - Protegido con `verifyStaffAuth`.
  */
 import { NextResponse } from 'next/server'
@@ -43,6 +46,9 @@ export const dynamic = 'force-dynamic'
 
 const STORE_EXT_ID_CACHE_TTL_MS = 15 * 60 * 1000
 const SALES_CACHE_MAX_AGE_MS = 20 * 60 * 1000
+const WEATHER_CACHE_TTL_MS = 20 * 60 * 1000
+const WEATHER_STALE_FALLBACK_MS = 2 * 60 * 60 * 1000
+const WEATHER_CACHE_MAX_ENTRIES = 40
 
 interface CachedStoreMeta {
     numericId: number | null
@@ -50,10 +56,74 @@ interface CachedStoreMeta {
     openingTime: string | null
     closingTime: string | null
     weeklyHours: unknown
+    latitude: number | null
+    longitude: number | null
+    cachedAt: number
+}
+
+interface CachedWeatherReading {
+    tempF: number
+    weatherCode: number | null
     cachedAt: number
 }
 
 const storeMetaCache = new Map<string, CachedStoreMeta>()
+const serverWeatherCache = new Map<string, CachedWeatherReading>()
+
+async function getServerWeatherCached(
+    lat: number | null,
+    lon: number | null
+): Promise<{ tempF: number | null; weatherCode: number | null }> {
+    if (
+        lat === null ||
+        lon === null ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lon) ||
+        lat === 0 ||
+        lon === 0
+    ) {
+        return { tempF: null, weatherCode: null }
+    }
+
+    const key = `${lat.toFixed(2)},${lon.toFixed(2)}`
+    const now = Date.now()
+    const hit = serverWeatherCache.get(key)
+    if (hit && now - hit.cachedAt < WEATHER_CACHE_TTL_MS) {
+        return { tempF: hit.tempF, weatherCode: hit.weatherCode }
+    }
+
+    try {
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&temperature_unit=fahrenheit&timezone=America%2FLos_Angeles`
+        const res = await fetch(url, {
+            signal: AbortSignal.timeout(4000),
+            cache: 'no-store',
+        })
+        if (res.ok) {
+            const json = await res.json()
+            const tempF = Number(json?.current?.temperature_2m)
+            const rawCode = json?.current?.weather_code
+            const weatherCode =
+                rawCode !== null && rawCode !== undefined && Number.isFinite(Number(rawCode))
+                    ? Math.round(Number(rawCode))
+                    : null
+            if (Number.isFinite(tempF)) {
+                if (serverWeatherCache.size >= WEATHER_CACHE_MAX_ENTRIES) {
+                    const oldestKey = serverWeatherCache.keys().next().value
+                    if (oldestKey) serverWeatherCache.delete(oldestKey)
+                }
+                serverWeatherCache.set(key, { tempF, weatherCode, cachedAt: now })
+                return { tempF, weatherCode }
+            }
+        }
+    } catch {
+        // Silencioso: si Open-Meteo tarda o falla, usar lectura reciente en caché (<= 2h) o null
+    }
+
+    if (hit && now - hit.cachedAt < WEATHER_STALE_FALLBACK_MS) {
+        return { tempF: hit.tempF, weatherCode: hit.weatherCode }
+    }
+    return { tempF: null, weatherCode: null }
+}
 
 async function getStoreMetaCached(
     supabase: Awaited<ReturnType<typeof getSupabaseAdminClient>>,
@@ -68,7 +138,7 @@ async function getStoreMetaCached(
 
     const { data: storeInfo, error: storeErr } = await supabase
         .from('stores')
-        .select('id, external_id, opening_time, closing_time, weekly_hours')
+        .select('id, external_id, opening_time, closing_time, weekly_hours, latitude, longitude')
         .eq('id', storeId)
         .single()
 
@@ -76,12 +146,17 @@ async function getStoreMetaCached(
         return null
     }
 
+    const latNum = storeInfo.latitude !== null && storeInfo.latitude !== undefined ? Number(storeInfo.latitude) : NaN
+    const lonNum = storeInfo.longitude !== null && storeInfo.longitude !== undefined ? Number(storeInfo.longitude) : NaN
+
     const entry: CachedStoreMeta = {
         numericId: Number.isFinite(Number(storeInfo.id)) ? Number(storeInfo.id) : null,
         externalId: String(storeInfo.external_id),
         openingTime: storeInfo.opening_time ? String(storeInfo.opening_time) : null,
         closingTime: storeInfo.closing_time ? String(storeInfo.closing_time) : null,
         weeklyHours: storeInfo.weekly_hours ?? null,
+        latitude: Number.isFinite(latNum) && latNum !== 0 ? latNum : null,
+        longitude: Number.isFinite(lonNum) && lonNum !== 0 ? lonNum : null,
         cachedAt: now,
     }
     storeMetaCache.set(key, entry)
@@ -326,6 +401,12 @@ export async function GET(request: Request) {
             ? 0
             : normalizedBaseGrowth * intradayAccelerator * holidayMultiplier
 
+        // Respaldo climático real desde servidor (solo hoy y tienda abierta; caché RAM 20 min, timeout 4s)
+        const serverWeather =
+            isToday && !isClosedDay
+                ? await getServerWeatherCached(storeMeta.latitude, storeMeta.longitude)
+                : { tempF: null, weatherCode: null }
+
         // Devolvemos los parámetros vitales para el Front-End del preparador (sin romper consumidores existentes)
         return NextResponse.json(
             {
@@ -341,6 +422,8 @@ export async function GET(request: Request) {
                     typeof forecast.weather_factor === 'number' && Number.isFinite(forecast.weather_factor)
                         ? forecast.weather_factor
                         : 1.0,
+                temp_f: serverWeather.tempF,
+                weather_code: serverWeather.weatherCode,
                 intraday_factor: intradayAccelerator // Debug info
             },
             {
