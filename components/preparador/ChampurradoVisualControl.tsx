@@ -202,12 +202,13 @@ export function ChampurradoPotSvg({
     100,
     Math.max(0, Math.round(Number(directive.potFillPercentVisual) || 0))
   )
-  const effectivePct = boiling ? Math.max(58, clampedVisualPct) : clampedVisualPct
+  // Mantener siempre el nivel líquido real de la olla (sin relleno fantasma de 58% cuando la primera tanda aún hierve en 0)
+  const effectivePct = clampedVisualPct
 
   const cavTop = 46
   const cavBottom = 212
   const cavH = cavBottom - cavTop // 166
-  const isVisuallyEmpty = !boiling && (directive.potLevel === 'EMPTY' || effectivePct <= 2)
+  const isVisuallyEmpty = directive.potLevel === 'EMPTY' || effectivePct <= 2
   const fillH = isVisuallyEmpty ? 0 : Math.max(18, Math.round((cavH * effectivePct) / 100))
   const fillTop = cavBottom - fillH
 

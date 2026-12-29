@@ -82,8 +82,8 @@ export const RAW_LBS_PER_BAG = 8.0
 /** Capacidad máxima estándar por preparación en olla comercial (3 Bolsas Mix + 3 Galones de Agua). */
 export const DEFAULT_POT_CAPACITY_BAGS = 3.0
 
-/** Base inicial matutina al abrir cada sucursal (al menos 1 Bolsa = 1 Galón Mix + 1 Galón Agua). */
-export const DEFAULT_OPENING_BASE_BAGS = 1.0
+/** Base inicial matutina al abrir cada sucursal: inicia en `0.0` (olla vacía hasta terminar la primera cocción o calibrar). */
+export const DEFAULT_OPENING_BASE_BAGS = 0.0
 
 /** Tiempo total real de reabasto (`~6m` preparación + `15m` hervor `T3` + `4m` traslado a línea + `5m` margen = `30 min`). */
 export const CHAMPURRADO_LEAD_TIME_MIN = 30
