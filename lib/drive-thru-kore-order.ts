@@ -6926,6 +6926,16 @@ function extractPromotableCondimentsFromNotes(
   // o conservar intacta la cláusula "aparte" sin dejar "aparte" huérfano (P0-04)
   if (/\b(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|separad[oa]s?|on\s+the\s+side|on\s+side)\b/i.test(rawNotes)) {
     const normCoffeeNote = normalizeKoreText(rawNotes)
+    // v1.6.44: "Cremas y azúcar aparte" / "Creamers and sugar on the side" sin conteo es una NOTA de empaque,
+    // jamás un extra (+1x Liquid Creamer, +1x Sugar in the Raw) encima de los modificadores ya contados.
+    const isBareCoffeeCondimentsSideNote =
+      Boolean(noteOpts?.isCoffeeItem) &&
+      /^(?:(?:las?\s+)?cremas?\s+y\s+(?:(?:el|la)\s+)?azucar(?:es)?|cream(?:ers?)?\s+(?:and|&)\s+sugars?)\s+(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side)$/.test(
+        normCoffeeNote
+      )
+    if (isBareCoffeeCondimentsSideNote) {
+      return { cleanedNotes: sanitizeNotes(rawNotes), extractedModifiers: [], needsSalsaChoice: false }
+    }
     const hasCoffeeSweetenerOrPair =
       /\b(?:azucares?|azucar|sugar|splenda|coffee\s*mate|liquid\s+creamer|creamers?)\b/.test(normCoffeeNote) ||
       (Boolean(noteOpts?.isCoffeeItem) &&

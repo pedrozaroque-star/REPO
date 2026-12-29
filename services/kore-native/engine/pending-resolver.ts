@@ -1538,7 +1538,13 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
     }
 
     // Si el cliente además de aclarar agrega otros platillos/bebidas -> delegar al LLM completo
-    if (EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
+    // v1.6.44 (ff580c36): en `coffee_type`, repetir "large coffee pero de olla" NO es un platillo extra.
+    const hasNonCoffeeItemInCoffeeReply =
+      p.kind === 'coffee_type' &&
+      !/\b(?:tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?|platos?|horchatas?|jamaicas?|tamarindos?|champurrados?|cocas?|cokes?|sprites?|fantas?|flan|cheesecake|huevos?|eggs?|chilaquiles|tamal|frijol|beans?|arroz|rice|guac|y\s+(?:un|una|dos|tres|\d+)|and\s+(?:a|an|two|three|\d+))\b/i.test(
+        norm
+      )
+    if (EXTRA_ITEM_IN_REPLY_RE.test(customerText) && !hasNonCoffeeItemInCoffeeReply) {
       return null
     }
     // Para aclaraciones que NO son `tier`, si incluye modificadores complejos delegar al LLM
@@ -1633,8 +1639,9 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
 
     // A3) Confirmación de tipo de café pendiente ("regular" / "de la olla") -> agrega el café en 0 ms para que el siguiente turno ("cuatro y cuatro") lo actualice!
     if (p.kind === 'coffee_type' || p.kind === 'coffee_type_and_condiments') {
-      const wantsOlla = /\b(?:de\s+la\s+olla|olla|cinnamon|canela)\b/i.test(norm)
+      const wantsOlla = /\b(?:de\s+(?:la\s+)?olla|olla|cinnamon|canela)\b/i.test(norm)
       const wantsReg = /\b(?:regular|normal|americano|black|negro)\b/i.test(norm)
+      const askedExplicitSize = /\b(?:large|larger|bigger|medium|med|small|smaller|grande|mediano|mediana|chico|chica)\b/i.test(norm)
       if (wantsOlla !== wantsReg) {
         const targetCoffee = wantsOlla ? 'Café de olla' : 'Coffee'
         const out = applyKoreTool(
@@ -1656,20 +1663,25 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           }
           toolsExecuted.push(`add_item(${p.quantity || 1}x ${targetCoffee})`)
           const ack = ctx.nextAck(ctx.lang)
+          const oneSizeNote = askedExplicitSize
+            ? ctx.lang === 'en'
+              ? 'our coffee comes in one size only — '
+              : 'nuestro café viene en un solo tamaño — '
+            : ''
           const reply =
             ctx.lang === 'en'
-              ? `${ack}, ${wantsOlla ? 'Café de Olla' : 'regular coffee'}. How many creamers and sugars would you like?`
-              : `${ack}, café ${wantsOlla ? 'de la olla' : 'regular'}. ¿Cuántas cremas y sobres de azúcar va a querer?`
+              ? `${ack}, ${oneSizeNote}${wantsOlla ? 'Café de Olla' : 'regular coffee'}. How many creamers and sugars would you like?`
+              : `${ack}, ${oneSizeNote}${wantsOlla ? 'café de la olla' : 'café regular'}. ¿Cuántas cremas y sobres de azúcar va a querer?`
           return { reply }
         }
       }
       return null
     }
 
-    // A4) Café negro / sin extras / "ya trae azúcar, está bien así" tras preguntar cremas y azúcar (#1401 + 785bee61) -> 0 ms!
+    // A4) Café negro / sin extras / "ya trae azúcar, está bien así" / "okay, está bien" tras preguntar cremas y azúcar (#1401 + 785bee61 + v1.6.44 ff580c36) -> 0 ms!
     if (p.kind === 'coffee_condiments') {
       const hasAddedCondimentCount =
-        /\b(?:\d+|un[ao]?|dos|tres|cuatro|cinco|one|two|three|four|five)\s+(?:cremas?|creamers?|az[uú]car(?:es)?|sugars?|sobres?|packets?)\b/i.test(
+        /\b(?:\d+|un[ao]?|dos|tres|cuatro|cinco|one|two|three|four|five)\s+(?:cremas?|creamers?|creams?|az[uú]car(?:es)?|sugars?|sobres?|packets?)\b/i.test(
           norm
         )
       const wantsBlackExact =
@@ -1678,9 +1690,12 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         )
       const wantsAsIsOrAlreadySweet =
         !hasAddedCondimentCount &&
-        /\b(?:ya\s+(?:trae|lleva|tiene)\s+az[uú]car|already\s+(?:has|comes?\s+with)\s+sugar|as[ií]\s+est[aá]\s+bien|est[aá]\s+bien\s+as[ií]|as[ií]\s+sin\s+(?:nada|extras?)|sin\s+extras?|no\s+extras?|that'?s\s+fine(?:\s+as\s+is|\s+like\s+that)?|it'?s\s+fine(?:\s+as\s+is|\s+like\s+that)?|leave\s+it\s+as\s+is|just\s+as\s+is)\b/i.test(
+        (/\b(?:ya\s+(?:trae|lleva|tiene)\s+az[uú]car|already\s+(?:has|comes?\s+with)\s+sugar|as[ií]\s+est[aá]\s+bien|est[aá]\s+bien\s+as[ií]|as[ií]\s+sin\s+(?:nada|extras?)|sin\s+extras?|no\s+extras?|that'?s\s+fine(?:\s+as\s+is|\s+like\s+that)?|it'?s\s+fine(?:\s+as\s+is|\s+like\s+that)?|leave\s+it\s+as\s+is|just\s+as\s+is)\b/i.test(
           norm
-        )
+        ) ||
+          /^(?:(?:ok|okay|okey|si|s[ií]|yes|yeah|ya|bueno|ah|oh)\s*,?\s*)*(?:est[aá]\s+bien|that'?s\s+fine|it'?s\s+fine|all\s+good|sounds\s+good)(?:\s*,?\s*(?:gracias|thanks|thank\s+you))?[.!?]*$/i.test(
+            norm
+          ))
       if (wantsBlackExact || wantsAsIsOrAlreadySweet) {
         ctx.pending = null
         const isOllaCoffee = /\bolla\b/i.test(p.rawDishName || '') || /\b(?:az[uú]car|sugar)\b/i.test(norm)

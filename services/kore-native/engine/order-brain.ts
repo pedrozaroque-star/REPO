@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.44` (2026-12-29, Auditoría forense WAV real `lane1_20261229_120528_112s.wav` / `ff580c36` — Café tamaño único, reemplazo sin duplicación y cremas/azúcares acotados): (1) si piden café con tamaño (`large/medium/small/grande/mediano/chico`) sin tipo (`regular` vs `de olla`) ni contenedor bulk, aclara en `0 ms` que el café viene en un solo tamaño (sin onzas salvo que pregunten) y pregunta Regular o de la Olla (`pending.kind = 'coffee_type'`, sin agregar `Coffee` silenciosamente); (2) `FAST-PATH #2c` permite reemplazar `Coffee <-> Café de olla` vía `update_item` incluso durante `pending.kind === 'coffee_condiments'` (`"Yeah, I want a large coffee pero de olla"` -> `update_item` en lugar de duplicar 2 cafés); (3) `"Sí, me da otro café"` sin tipo pregunta Regular vs de la Olla en `0 ms`; (4) `"Okay, está bien"` en `coffee_condiments` acepta el café tal cual (`pending = null`); (5) `pairMatch` soporta `"five creams, three sugars"` / `"5 cremas, 3 azúcares"` acotado a un solo `lineId` (jamás rocía a todos los cafés del carrito salvo `"cada uno/both/each/all"`), y guardia LLM `update_item:blocked_multi_coffee_spray` bloquea ráfagas multi-línea de cremas/azúcares.
  * - `v1.6.40` (2026-12-28, Auditoría Acústica Profunda 51 WAVs / 63 Autos — Oído Limpio Wideband & Cero Word-Swap): `A5b` resolución determinista `0 ms` de `pending.kind === 'salsa_color'` para `"Aparte, los dos."` / `"las dos aparte"` / `"both on the side"` / `"los dos"` / `"ambas"` (`Salsa Verde` + `Salsa Roja` aparte sin intercambio forzado a `"verde"`, `#208`) y re-pregunta determinista en `"Aparte."` / `"on the side"` sin color (`"Claro, aparte. ¿La prefiere salsa verde, salsa roja, o las dos?"`, conservando `pending.kind = 'salsa_color'`); compuerta acústica por `dBFS`/`SNR` (`turnOpts.acoustics`) que suprime `repeat_pull_screen` en voces fuertes/cercanas (`speechPeakDbFs >= -16 dBFS` -> repetición normal cortés, `#90`) y dispara `repeat_pull_screen` desde Turno 1 en voces tenues/lejanas (`speechP90DbFs < -35 dBFS` o `snrHp85Db < 14 dB`).
  * - `v1.6.39` (2026-12-27, Auditoría Forense Corte 5:30 PM — 11 WAVs / 16 Autos Reales #6 LA Central): `P0-2` pausa respiratoria `hold:open_filler_breath` con puntuación invertida inicial `¿` (`"¿Me das"`, `"¿Me puedes dar"`, `#585`), retención silenciosa de acuses/disculpas aisladas de Turno 1 con carrito vacío (`"Sí."`, `"Sorry,"`, `"Perdón"`, `"Disculpe"`, `#585`/`#610`, jamás con `pending` activo o líneas en carrito), y desambiguación determinista `0 ms` de cantidad suelta `2..12` con carrito vacío (`"tres"` -> `"Claro, ¿tres de qué platillo le gustaría: tacos, burritos, quesadillas o mulitas?"`, jamás `"ordenar de tres"` que TTS pronuncia `"de postre"`, preservando cantidad para `"super burritos de asada"` -> `3x Super Burrito Asada` `$35.07`); `P1-1` recorte de sufijo `"Hello?"`/`"¿Hola?"` en `pending` (`"Beef. Hello?"` -> `1x Super Burrito Asada` `$11.69` `<10 ms`, `#567`), reemplazo inmediato de familia recién agregada (`2x Super Burrito Asada` -> `"Pues... ¡Mulitas!"` -> `2x Super Mulita Asada` `$11.98`, `#580`) y rescate `"free <platillo>" -> "three <platillo>"` bajo beeps HME de Carril 2 (`#575`) con FAQ `0 ms` para preguntas reales `"Do you have free tacos?"`.
  * - `v1.6.38` (2026-12-27, Auditoría Forense 66 WAVs / 75 Autos Reales — Cero Regresión): `P0-3` guardia determinista `salsa_color` (`#85` re-pregunta verde/roja en `"extra"`/`"salsa"` y bloquea `Salsa Roja` inventada); `P1-1` aclaración envases separados `[1/1]` vs dos cuentas cuando dicen `"separate orders"`/`"por separado"` tras 1 línea `qty >= 2` (`#96`); `P1-2` prioridad `huevos modifiers`/`tortilla` antes de `meat` (excluyendo `half meat`) + preservación `Plato Asada [Half Pollo]` en `buildSafeReplyFromToolError` (`#166`); `P1-3` `guard:blocked_phantom_dedup` benigno al cerrar con ítem ya en carrito + cola `queuedFoodItem` / rescate multi-ítem en `drink_size` (`#1509`) + fast-path `0 ms` y filtro de stopwords en `register_driver_pickup` (`#1526`, `#1527`); `P1-4` FAQ `0 ms` de ingredientes para *Breakfast Burritos* (`#2`) y *Huevos a la Mexicana* (`#96`), re-saludo cálido en `"¿Cómo?"` con carrito vacío + `"¿Es un robot?"` (`#1450`), `"una quesadilla regular"` -> `Quesadilla Queso` sin heredar carne (`#213`), cantidad en `dish_for_meat` (`#156`), `"Poco arroz"` limpiando `[No Rice]` (`#243`) y filtro de `No <Ingredient>` no pedidos en `update_item` (`#282`); `P1-5` bloqueo de fast-close ante auto-corrección/artículo abierto (`"No, uh, a"`, `#1474`) o rechazo de platillo (`"No, not a..."`, `#9`).
@@ -1069,7 +1070,7 @@ export class KoreOrderBrain {
       '3. REGULAR vs SUPER (OPCIÓN 2 HÍBRIDA — CERO BUCLES Y CERO PREGUNTAS EN SIN CARNE): CERO preguntas Regular/Super en platillos SIN CARNE ("Burrito Rice/Beans", "Burrito Beans/Cheese", "Burrito Beans/Cheese/Rice" + "Sour Cream", "Burrito Vegetariano") ni en "quesadilla de solo queso" ("Quesadilla Queso") ni en "mulita de solo queso" ("Mulita Queso") ni en SKUs sin contraparte Super! En el 1.er Burrito/Quesadilla/Mulita CON CARNE sin especificar regular ni super, pregunta "¿Lo prefiere Regular o Super?" (máximo 1 vez). Si el cliente pregunta qué lleva el Super o el Regular ("El super, ¿qué es lo que le ponen?", "what comes on a super?") ANTES de decidir, responde brevemente los ingredientes exactos y vuelve a preguntar "¿Lo prefiere Regular o Super?" SIN agregarlo todavía. Si el cliente ya definió su tier en esta familia CON CARNE o enumera ingredientes específicos sin guacamole+crema juntos, agrega directo sin preguntar. Si el cliente pasa a otro platillo, SIEMPRE agrégalo sin bloquearlo.',
       '4. MODIFICACIONES, RECAPITULACIÓN, MEAT ONLY Y CORRECCIONES: actions[] SOLO debe incluir ítems NUEVOS — JAMÁS dupliques el carrito ni sobrescribas/cambies el platillo o la carne de una línea existente salvo que el cliente use explícitamente una palabra de cambio ("no", "instead", "change", "actually", "mejor", "en vez", "dije", "make it")! Si una línea tiene cantidad >= 2 (ej. "3x Torta Asada") y el cliente modifica SOLO una parte ("una sin cebolla", "dos normales y una sin lechuga", "one without onion"), SIEMPRE parte la línea preservando el total exacto: update_item(line_id, quantity: 2) SIN ese modificador + add_item("Torta Asada", quantity: 1, modifiers: ["No Onion"]) — JAMÁS reduzcas el total ni apliques el modificador a todas! Si el cliente dice otro platillo ("Super Quesadilla") o una carne suelta ("carnitas") sin palabra de cambio, JAMÁS borres ni cambies lo que ya pidió: agrega el platillo nuevo o pregunta qué platillo quiere de esa carne. Si el cliente RECAPITULA su orden ("O sea, un burrito regular, dos tacos y dos champurrados" o "burrito sin cebolla y dos tortas sin tomate, ¿correcto?"), NO uses add_item, NO copies notas de un platillo a otro (jamás pongas "Sin tomate" en un burrito!) ni cierres con confirm_order (sin "es todo"): solo ajusta cantidades distintas con update_item y pregunta "¿Algo más?". Si dicen "Never mind the horchata, give me jamaica instead" o "En vez de la horchata dame jamaica", usa SIEMPRE remove_item + add_item! Si dicen "deme las cuatro iguales al pastor" / "make them all pastor", actualiza la línea elegida al total y usa remove_item para quitar las otras carnes de esa misma familia! NUNCA agregues "Double Meat" salvo que el cliente diga explícitamente "doble carne", "carne extra" o "double/extra meat" (jamás por "carne" suelta!). Si solo agrega modificadores/extras ("con mucha extra carne", "with jack cheese", "avocado", "y cebolla asada", "grill that burrito"), usa update_item con add_modifiers[] explícito ("Double Meat", "Jack Cheese", "Guacamole", "Cebolla Asada", "Tortilla Dorada"). "grill that burrito"/"burrito dorado" = "Tortilla Dorada" (NUNCA "Carne Dorada", reservado solo a carne crujiente). En burritos, "only the meat"/"pura carne"/"solo la carne" = SKU "Meat Only Burrito <Carne>" (o "Meat Only Super Burrito <Carne>"), NO Burrito normal sin arroz ni frijol! "una orden de guacamole"/"side of guacamole" = add_item("Guacamole") independiente (Sides), NUNCA modificador en un taco. NUNCA borres una bebida existente (Champurrado/Horchata) al agregar comida salvo que el cliente pida explícitamente quitar esa bebida. Si dicen "Actually, never mind." aislado con carrito activo, NO canceles toda la orden. PROHIBIDO decir "Let\'s start over" / "Empecemos de nuevo" ni vaciar todo el carrito cuando piden quitar 1 ítem o responden confusos (ej. "No, what").',
       '5. SIN LÍMITE DE ARTÍCULOS: En Tacos Gavilan NO existe ningún límite de cantidad ni "límite rápido". Agrega directamente cualquier cantidad que pida el cliente (4, 15, 20, 50+) sin cuestionarla; PROHIBIDO decir que una cantidad excede un límite o pedir confirmación por cantidad.',
-      '6. CAFÉ (CERO DUPLICACIÓN): Si piden café sin especificar, pregunta "¿Lo prefiere Regular o de la Olla, y cuántas cremas y sobres de azúcar va a querer?". Si YA existe un Café en CARRITO ACTUAL y el cliente responde "regular", "de la olla" o "cuatro y cuatro al lado", usa SIEMPRE update_item — JAMÁS add_item!',
+      '6. CAFÉ (TAMAÑO ÚNICO Y CERO DUPLICACIÓN): Nuestro café (Regular y de la Olla) viene en un solo tamaño (no menciones onzas salvo que pregunten). Si piden café sin especificar tipo (ej. "large coffee", "café grande", "otro café"), NO agregues Coffee en silencio: aclara que viene en un solo tamaño si pidieron tamaño y pregunta "¿Lo prefiere Regular o de la Olla?". Si YA existe un Café en CARRITO ACTUAL y el cliente responde "regular", "de la olla", "pero de olla" o "cuatro y cuatro al lado", usa SIEMPRE update_item — JAMÁS add_item! Las cantidades de crema y azúcar van SOLO al café pendiente o al regular (JAMÁS las apliques a todos los cafés salvo que pidan "para cada uno/each/both/all").',
       '7. BEBIDAS Y CAJAS PARA LLEVAR: Usa nombres exactos con tamaño ("Medium Coke", "Medium Horchata", "Large Horchata", "Medium Jamaica", "Medium Piña", etc.). En aguas frescas/Sprite/Fanta/Lemonade/Iced Tea, "regular" equivale a Medium; en "Coca regular" SÍ pregunta "Mediana o Grande". Guarda preferencias de hielo ("Poco hielo", "Sin hielo") en notes. NUNCA menciones 16 oz, 22 oz, 32 oz ni 96 oz salvo que pregunten. CHAMPURRADO vaso es tamaño único; si piden "galón/caja/olla de champurrado", usa "Champurrado To-Go Box (96oz)" (JAMÁS "Gallon Agua Fresca"!). "un café de olla" / "dos cafés de olla" = vaso individual "Café de olla" ($3.79); SOLO usa "Olla Café de olla" ($25.39) cuando pidan explícitamente "olla de café de olla", "caja", "box", "96 oz" o "galón". POLÍTICA OFICIAL DE AGUA Y HIELO (DOS PRODUCTOS DISTINTOS — JAMÁS CONFUNDIRLOS): (a) "Bottled Water" ($1.19 USD) es la botella de agua de VENTA; (b) "Courtesy Water Bottle (Cortesía)" ($0.00) es la botellita chica gratuita. En DRIVE-THRU SÍ damos de cortesía ($0.00): "Water Cup (Cortesía)" (vaso con agua o agua con hielo, notes="Con hielo y agua"), "Ice Cup (Cortesía)" (vaso con hielo) y "Courtesy Water Bottle (Cortesía)" (botellita de agua gratis). Si piden "cup of water" / "vaso de agua" / "fountain cup" / "foam cup", agrega DIRECTO "Water Cup (Cortesía)" ($0.00) — PROHIBIDO meter "Bottled Water" ($1.19). Si preguntan por el DINING ROOM (comedor): únicamente damos botellitas de agua de cortesía — NO damos vasos ni hielo porque los clientes tienen acceso a la fuente de sodas y aguas frescas (por eso se venden los vasos con logotipo de Tacos Gavilan).',
       '8. SALSA / CEBOLLA / CILANTRO / CON TODO / YA PREPARADOS: Ningún platillo lleva verdura ni salsa adentro por defecto (van gratis aparte). Si piden "sin cebolla" o "sin cilantro" en un burrito o taco, aclara brevemente con calidez que de por sí no llevan cebolla ni cilantro adentro ("Claro, el burrito de por sí no lleva cebolla ni cilantro adentro, se lo dejo así. ¿Algo más?"). Si piden "con todo" / "with everything" sin indicar verde o roja, pasa "Con Todo" en modifiers[] (pone Onions & Cilantro adentro y luego preguntamos "¿Salsa verde o salsa roja?" 1 sola vez para toda la orden). Si dicen "ya preparados" / "dressed", va ADENTRO (add_modifiers=["Onions & Cilantro", ...], notes="Preparados"). Si piden "sobres de salsa verde/roja", agrégalos aparte ($0.00). Si piden salsa/cebolla/cilantro sin ubicación, pregunta "¿En su platillo o aparte?". "Cebolla guisada" = "Cebolla Asada" ($0.00). Los jalapeños asados / en grill / dorados / fritos / chiles dorados / chiles toreados / grilled jalapeños / grilled peppers vienen SIEMPRE juntos con la cebolla asada ("Cebolla Asada" $0.00); si el cliente pide separarlos, solo jalapeños asados (sin cebolla), o solo cebolla asada (sin jalapeños), SÍ se hace gratis ($0.00) usando "Cebolla Asada" con notes ("Jalapeño asado separado de la cebolla" | "Solo jalapeños asados (sin cebolla)" | "Solo cebolla asada (sin jalapeños)"). Aparte también manejamos en vinagre ("Pickled Jalapeños" $0.00). Los chiles asados, chiles serranos, jalapeños asados o en vinagre SIEMPRE van APARTE ($0.00) — JAMÁS preguntes "¿aparte o en su platillo?" ni llames update_item sobre los tacos; si solo dicen "chiles", pregunta breve "¿Chiles asados con cebolla o en vinagre?". "Hot carrots" / "pickled carrots" / "zanahorias en vinagre" = "Pickled Jalapeños". PROHIBIDO ofrecer o preguntar proactivamente por condimentos extras ("Ya lleva sus condimentos, ¿gusta algo extra?", "¿algún condimento extra?", "need anything extra?", "any extra condiments?"), ni al saludar, ni durante la orden, ni al cerrar con "es todo" / "that\'s it". Si el cliente pide explícitamente salsa verde/roja o cualquier condimento extra en cualquier momento sin nombrar un platillo, agrégalo aparte vía add_item con notes="EXTRA" para que resalte como EXTRA en la pantalla de cajera (PROHIBIDO meterlo adentro de un taco/burrito/torta/quesadilla con update_item). NUNCA afirmes que los frijoles o la cebolla asada vienen incluidos por defecto — solo se agregan si el cliente los pide. Si piden "free side beans", "free beans container", "the free ones" o "frijoles gratis/de cortesía", usa SIEMPRE item_name="Frijol de la Olla (Cortesía)" ($0.00), JAMÁS "Beans" ($2.49); si "Beans" ya estaba en el carrito y aclaran "the free ones", usa remove_item + add_item("Frijol de la Olla (Cortesía)").',
       '9. RECETAS 100%: Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. BURRITO DE FRIJOLES (SIN ARROZ NI QUESO — Orden #807): cuando pidan "burrito de frijoles", "burrito de puro frijol", "solamente frijoles" o "bean burrito" sin mencionar arroz ni queso, usa SIEMPRE item_name="Burrito Rice/Beans" + modifiers=["No Rice"] ($6.09), JAMÁS "Burrito Beans/Cheese/Rice" ($6.59)! NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". En Super Nachos pasa siempre "Queso on the chips" (o "Queso on the side" si dicen aparte) y recuerda que llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). En "mitad X y mitad Y" usa el SKU de la primera carne + modifier "Half <SegundaCarne>". Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa. POLÍTICAS OFICIALES DEL DUEÑO (v1.6.5): (a) Carne asada "well done" / "bien cocida" SÍ se acepta en notes ($0.00). (b) Super Burrito: crema y guacamole aparte = gratis ($0.00) en notes. (c) Quesadilla de queso con frijoles/arroz adentro: primero sugerir cambiar a burrito; si no quiere burrito, cobrar side SKU "Rice" ($2.49). (d) Super Nachos ya incluye queso amarillo (Nacho Cheese); si piden "add cheese" sin tipo, agregar "Side Order Nacho Cheese" ($2.39). (e) Ni el burrito ni la quesadilla regulares son "a la mexicana" (burrito regular = carne+arroz+frijol; quesadilla regular = carne+queso). (f) Torta solo con frijoles (sin carne): ofrecer "Pan Tostado con Fri/Que" ($3.39) o "Pan Tostado" ($2.59) + "Beans" ($2.49). (g) Refrescos "de lata": NO vendemos latas; ofrecer vaso (Medium/Large) o botella. (h) Si dicen "grande" al preguntar Regular o Super en quesadilla, confirmar "¿Se refiere a Super Quesadilla?" (y Regular para "chica"). (i) Si el cliente repite un platillo recién agregado, asumir que solo confirma la primera orden (NO duplicar). (j) Si dice "estaba hablando con un robot", transparencia cordial y ofrecer pasarle con un cajero en ventanilla si lo prefiere. (k) Propinas en Drive-Thru: indicar preguntar directamente en la ventanilla al pagar.',
@@ -2610,22 +2611,77 @@ export class KoreOrderBrain {
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
-    // ─── FAST-PATH #2c: Seguimiento de Café en carrito ("regular", "de la olla", "cuatro y cuatro al lado") -> update_item (cero duplicación de cafés, #10!) ───
-    const existingCoffeeLine = [...this.order.lines].reverse().find((l) => /\b(?:coffee|caf[eé](?:\s+de\s+olla)?)\b/i.test(l.name))
-    const mentionsNewCoffeeWord = /\b(?:otro\s+caf[eé]|another\s+coffee|m[aá]s\s+caf[eé]|more\s+coffee|\d+\s+caf[eé]s?|\d+\s+coffees?)\b/i.test(customerText)
+    // ─── FAST-PATH #2c: Café tamaño único, reemplazo sin duplicación y cremas/azúcares acotados (#10 + v1.6.44 ff580c36) ───
+    const isSingleCoffeeLineName = (name: string): boolean => {
+      const n = normalizeKoreText(name)
+      return /\b(?:coffee|cafe(?:\s+de\s+olla)?)\b/.test(n) && !/^olla\s+cafe\b/.test(n)
+    }
+    const existingCoffeeLine = [...this.order.lines].reverse().find((l) => isSingleCoffeeLineName(l.name))
+    const targetPendingCoffeeLine =
+      this.pending?.kind === 'coffee_condiments' && this.pending.lineId
+        ? this.order.lines.find((l) => l.lineId === this.pending?.lineId)
+        : undefined
+    const targetCoffeeLine =
+      targetPendingCoffeeLine ||
+      [...this.order.lines].reverse().find((l) => /^coffee$/i.test(l.name.trim())) ||
+      existingCoffeeLine
+    const mentionsNewCoffeeWord =
+      /\b(?:otr[oa]\s+cafe|another\s+coffee|one\s+more\s+coffee|mas\s+cafe|more\s+coffee|(?:\d+|dos|tres|cuatro|cinco|two|three|four|five)\s+cafes?|(?:\d+|dos|tres|cuatro|cinco|two|three|four|five)\s+coffees?)\b/i.test(
+        norm
+      )
+    const coffeeWordPresent = /\b(?:coffee|caf[eé])\b/i.test(norm)
+    const coffeeAskedExplicitSize = /\b(?:large|larger|bigger|medium|med|small|smaller|grande|mediano|mediana|chico|chica)\b/i.test(norm)
+    const coffeeExplicitOlla = /\b(?:de\s+(?:la\s+)?olla|olla|cinnamon|canela)\b/i.test(norm)
+    const coffeeExplicitReg = /\b(?:regular|normal|americano|black|negro)\b/i.test(norm)
+    const coffeeCondimentCountCue =
+      /\b(?:\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:cremas?|creamers?|creams?|liquid\s+creamers?|az[uú]car(?:es)?|sugars?|sobres?|packets?)\b/i.test(
+        norm
+      )
+    const hasNonCoffeeFoodInTurn = /\b(?:tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?|platos?|horchatas?|jamaicas?|tamarindos?|champurrados?|cocas?|cokes?|sprites?|fantas?|flan|cheesecake|huevos?|eggs?|chilaquiles|tamal|frijol|beans?|arroz|rice|guac)\b/i.test(
+      norm
+    )
+    const hasCoffeeReplaceCue = /\b(?:pero|instead|en\s+vez|actually|mejor|make\s+it|switch|change|cambia|cambiar)\b/i.test(norm)
+    // v1.6.44 (ff580c36): "large coffee" sin tipo ni bulk -> aclarar tamaño único y preguntar Regular vs Café de Olla (0 ms, cero add silencioso)
+    if (
+      coffeeWordPresent &&
+      !hasBulkDrinkContainer(customerText) &&
+      !hasNonCoffeeFoodInTurn &&
+      !coffeeCondimentCountCue &&
+      !coffeeExplicitOlla &&
+      !coffeeExplicitReg &&
+      !CUSTOMER_QUESTION_RE.test(customerText) &&
+      ((coffeeAskedExplicitSize && (!existingCoffeeLine || mentionsNewCoffeeWord)) ||
+        (Boolean(existingCoffeeLine) && mentionsNewCoffeeWord))
+    ) {
+      const qtyWordMatch = /\b(\d+|dos|tres|cuatro|cinco|seis|two|three|four|five|six)\s+(?:(?:large|medium|small|grande|mediano|mediana|chico|chica)\s+)?(?:caf[eé]s?|coffees?)\b/i.exec(norm)
+      const qCoffee = qtyWordMatch ? Math.max(1, NUMBER_WORD_MAP[qtyWordMatch[1].toLowerCase()] ?? (Number.parseInt(qtyWordMatch[1], 10) || 1)) : 1
+      this.pending = {
+        kind: 'coffee_type',
+        rawDishName: 'Coffee',
+        quantity: qCoffee,
+        askedAtMs: Date.now(),
+      }
+      toolsExecuted.push('coffee:clarify_single_size_type')
+      const oneSizeNote = coffeeAskedExplicitSize
+        ? this.lang === 'en'
+          ? 'Our coffee comes in one size only. '
+          : 'Nuestro café viene en un solo tamaño. '
+        : ''
+      const reply =
+        this.lang === 'en'
+          ? `${this.nextAck('en')}, ${oneSizeNote ? `${oneSizeNote.trim()} ` : ''}${mentionsNewCoffeeWord && qCoffee === 1 ? 'for your other coffee, would you like' : 'would you like'} regular coffee or Café de Olla?`
+          : `${this.nextAck('es')}, ${oneSizeNote ? `${oneSizeNote.trim()} ` : ''}${mentionsNewCoffeeWord && qCoffee === 1 ? 'para el otro café, ' : ''}${qCoffee > 1 ? '¿los prefiere regulares o de la olla?' : '¿lo prefiere regular o de la olla?'}`
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
     if (existingCoffeeLine && !mentionsNewCoffeeWord) {
-      const hasCoffeeCondimentCount =
-        /\b(?:\d+|un[ao]?|dos|tres|cuatro|cinco|one|two|three|four|five)\s+(?:cremas?|creamers?|az[uú]car(?:es)?|sugars?|sobres?|packets?)\b/i.test(
-          norm
-        )
       const wantsPlainCoffeeFollowup =
-        !hasCoffeeCondimentCount &&
+        !coffeeCondimentCountCue &&
         /^(?:(?:no|nada|solo|just|only|por\s+favor|please|gracias|thanks)\s*,?\s*)*(?:negro|black|plain|sin\s+nada|nada|sin\s+crema(?:\s+(?:ni|y)\s+az[uú]car)?|no\s+cream(?:\s+(?:or|and)\s+sugar)?|as[ií]\s+solo|as[ií]\s+est[aá]\s+bien|(?:(?:el|un|the)\s+)?(?:pur[oa]\s+)?(?:caf[eé](?:\s+de\s+(?:la\s+)?olla)?|coffee)(?:\s+only)?|solo\s+(?:el\s+)?(?:pur[oa]\s+)?caf[eé]|nom[aá]s\s+(?:el\s+)?caf[eé]|nada\s+m[aá]s\s+(?:el\s+)?caf[eé])(?:\s*,?\s*(?:solo|only|plain|negro|black|gracias|thanks|por\s+favor|please))*[.!?]*$/i.test(
           norm
         )
       if (wantsPlainCoffeeFollowup) {
         this.pending = null
-        const isOllaCoffee = /\bolla\b/i.test(existingCoffeeLine.name) || /\b(?:az[uú]car|sugar)\b/i.test(norm)
+        const isOllaCoffee = /\bolla\b/i.test((targetCoffeeLine || existingCoffeeLine).name) || /\b(?:az[uú]car|sugar)\b/i.test(norm)
         toolsExecuted.push('coffee_condiments:plain_fast')
         const reply = isOllaCoffee
           ? this.lang === 'en'
@@ -2637,50 +2693,78 @@ export class KoreOrderBrain {
         return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
     }
-    if (existingCoffeeLine && !mentionsNewCoffeeWord && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
-      const pairMatch =
-        /\b(\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(?:y|and)\s*(\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/i.exec(
-          norm
+    const coffeeAllCue = /\b(?:each|cada\s+uno|both|los\s+dos|las\s+dos|ambos|para\s+todos|for\s+all|en\s+todos|every\s+coffee)\b/i.test(norm)
+    const isBareCoffeePair = /^(?:(?:solo|just|y|and|por\s+favor|please)\s*,?\s*)*(?:\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:y|and)\s*(?:\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*,?\s*(?:aparte|al\s+lado|on\s+the\s+side|side|por\s+favor|please|gracias|thanks))*[.!?]*$/i.test(
+      norm
+    )
+    const hasAdditionalItemClause =
+      !coffeeCondimentCountCue &&
+      !isBareCoffeePair &&
+      /\b(?:y\s+(?:un|una|dos|tres|\d+)|and\s+(?:a|an|two|three|\d+))\b/i.test(norm)
+    if (targetCoffeeLine && !mentionsNewCoffeeWord && !hasNonCoffeeFoodInTurn && !coffeeAllCue && !hasAdditionalItemClause) {
+      const pairNumRe = /(\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)/i
+      const pairMatch = new RegExp(`\\b${pairNumRe.source}\\s*(?:y|and)\\s*${pairNumRe.source}\\b`, 'i').exec(norm)
+      const explicitCreamMatch = new RegExp(`\\b${pairNumRe.source}\\s+(?:liquid\\s+)?(?:cremas?|creamers?|creams?)\\b`, 'i').exec(norm)
+      const explicitSugarMatch = new RegExp(`\\b${pairNumRe.source}\\s+(?:(?:sobres?|packets?)\\s+(?:de\\s+)?)?(?:az[uú]car(?:es)?|sugars?)\\b`, 'i').exec(norm)
+      const parseNum = (raw?: string): number => (raw ? NUMBER_WORD_MAP[raw.toLowerCase()] ?? Number.parseInt(raw, 10) : 0)
+      const cNum = explicitCreamMatch ? parseNum(explicitCreamMatch[1]) : pairMatch ? parseNum(pairMatch[1]) : 0
+      const sNum = explicitSugarMatch ? parseNum(explicitSugarMatch[1]) : pairMatch && !explicitCreamMatch ? parseNum(pairMatch[2]) : 0
+      const isValidCoffeeCondCount =
+        ((cNum > 0 && cNum <= 15) || (sNum > 0 && sNum <= 15)) &&
+        (Boolean(explicitCreamMatch || explicitSugarMatch) || (cNum > 0 && sNum > 0 && Boolean(pairMatch)))
+      if (isValidCoffeeCondCount && (explicitCreamMatch || explicitSugarMatch || this.pending?.kind === 'coffee_condiments' || existingCoffeeLine)) {
+        const useLiquid = /\bliquid\s+creamers?|crema\s+l[ií]quida\b/i.test(norm)
+        const creamModName = useLiquid ? 'Liquid Creamer' : 'Coffee Mate'
+        const addMods: string[] = []
+        if (cNum > 0) addMods.push(`${cNum}x ${creamModName}`)
+        if (sNum > 0) addMods.push(`${sNum}x Sugar in the Raw`)
+        const onTheSide = /\b(?:al\s+lado|aparte|on\s+the\s+side|side)\b/i.test(norm)
+        const out = applyKoreTool(
+          this.order,
+          this.menu,
+          'update_item',
+          {
+            line_id: targetCoffeeLine.lineId,
+            add_modifiers: addMods,
+            ...(onTheSide ? { notes: 'Cremas y azúcar aparte' } : {}),
+          },
+          this.buildToolOpts(customerText)
         )
-      if (pairMatch) {
-        const cNum = NUMBER_WORD_MAP[pairMatch[1].toLowerCase()] ?? Number.parseInt(pairMatch[1], 10)
-        const sNum = NUMBER_WORD_MAP[pairMatch[2].toLowerCase()] ?? Number.parseInt(pairMatch[2], 10)
-        if (cNum > 0 && cNum <= 15 && sNum > 0 && sNum <= 15) {
-          const onTheSide = /\b(?:al\s+lado|aparte|on\s+the\s+side|side)\b/i.test(norm)
-          const out = applyKoreTool(
-            this.order,
-            this.menu,
-            'update_item',
-            {
-              line_id: existingCoffeeLine.lineId,
-              add_modifiers: [`${cNum}x Coffee Mate`, `${sNum}x Sugar`],
-              ...(onTheSide ? { notes: 'Cremas y azúcar aparte' } : {}),
-            },
-            this.buildToolOpts(customerText)
-          )
-          if (out.result.ok) {
-            this.order = out.state
-            this.pending = null
-            toolsExecuted.push(`update_item(${existingCoffeeLine.lineId}:${cNum}c/${sNum}s)`)
-            const ack = this.nextAck(this.lang)
-            const reply =
-              this.lang === 'en'
-                ? `${ack}, ${cNum} creamers and ${sNum} sugars${onTheSide ? ' on the side' : ''} for your coffee. Anything else?`
-                : `${ack}, ${cNum} cremas y ${sNum} azúcares${onTheSide ? ' aparte' : ''} para su café. ¿Algo más?`
-            return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
-          }
+        if (out.result.ok) {
+          this.order = out.state
+          this.pending = null
+          toolsExecuted.push(`update_item(${targetCoffeeLine.lineId}:${cNum}c/${sNum}s)`)
+          const ack = this.nextAck(this.lang)
+          const multiCoffees = this.order.lines.filter((l) => isSingleCoffeeLineName(l.name)).length > 1
+          const coffeeTargetLabelEn = /\bolla\b/i.test(targetCoffeeLine.name) ? 'your Café de Olla' : multiCoffees ? 'your regular coffee' : 'your coffee'
+          const coffeeTargetLabelEs = /\bolla\b/i.test(targetCoffeeLine.name) ? 'su café de la olla' : multiCoffees ? 'su café regular' : 'su café'
+          const partsEn = [cNum > 0 ? `${cNum} ${cNum === 1 ? 'creamer' : 'creamers'}` : '', sNum > 0 ? `${sNum} ${sNum === 1 ? 'sugar' : 'sugars'}` : ''].filter(Boolean).join(' and ')
+          const partsEs = [cNum > 0 ? `${cNum} ${cNum === 1 ? 'crema' : 'cremas'}` : '', sNum > 0 ? `${sNum} ${sNum === 1 ? 'azúcar' : 'azúcares'}` : ''].filter(Boolean).join(' y ')
+          const reply =
+            this.lang === 'en'
+              ? `${ack}, ${partsEn}${onTheSide ? ' on the side' : ''} for ${coffeeTargetLabelEn}. ${this.nextTailPrompt()}`
+              : `${ack}, ${partsEs}${onTheSide ? ' aparte' : ''} para ${coffeeTargetLabelEs}. ${this.nextTailPrompt()}`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
         }
       }
-      if (!this.pending || this.pending.kind === 'coffee_type' || this.pending.kind === 'coffee_type_and_condiments') {
-        const wantsOlla = /\b(?:de\s+la\s+olla|olla|cinnamon|canela)\b/i.test(norm)
-        const wantsRegularCoffee = /^(?:(?:un|el|si|sí|yes|ok|okay|por\s+favor|please)\s*,?\s*)*regular(?:\s*,?\s*(?:por\s+favor|please))?$/i.test(norm)
+      // v1.6.44: `coffee_type` significa que Kore preguntó el tipo para un café NUEVO (ej. "otro café") -> dejar pasar a `pending-resolver` A3 (`add_item`).
+      // `update_item` de reemplazo solo corre cuando NO hay `coffee_type` pendiente o cuando estamos en `coffee_condiments`.
+      const allowCoffeeTypeSwap =
+        !this.pending ||
+        this.pending.kind === 'coffee_condiments'
+      if (allowCoffeeTypeSwap && !coffeeCondimentCountCue) {
+        const wantsOlla = coffeeExplicitOlla && !/\bregular\b/i.test(norm)
+        const wantsRegularCoffee =
+          !coffeeExplicitOlla &&
+          (/^(?:(?:un|el|si|sí|yes|no|actually|mejor|pero|ok|okay|por\s+favor|please)\s*,?\s*)*regular(?:\s+coffee|\s+please|\s+por\s+favor)?$/i.test(norm) ||
+            (hasCoffeeReplaceCue && /\bregular\b/i.test(norm)))
         if (wantsOlla || wantsRegularCoffee) {
           const targetCoffee = wantsOlla ? 'Café de olla' : 'Coffee'
           const out = applyKoreTool(
             this.order,
             this.menu,
             'update_item',
-            { line_id: existingCoffeeLine.lineId, item_name: targetCoffee },
+            { line_id: targetCoffeeLine.lineId, item_name: targetCoffee },
             this.buildToolOpts(customerText)
           )
           if (out.result.ok) {
@@ -2688,15 +2772,17 @@ export class KoreOrderBrain {
             this.pending = {
               kind: 'coffee_condiments',
               rawDishName: targetCoffee,
-              quantity: existingCoffeeLine.quantity,
-              lineId: existingCoffeeLine.lineId,
+              quantity: targetCoffeeLine.quantity,
+              lineId: targetCoffeeLine.lineId,
               askedAtMs: Date.now(),
             }
-            toolsExecuted.push(`update_item(${existingCoffeeLine.lineId}:${targetCoffee})`)
+            toolsExecuted.push(`update_item(${targetCoffeeLine.lineId}:${targetCoffee})`)
+            const sizeCaveatEn = coffeeAskedExplicitSize ? 'our coffee comes in one size only, so I switched that to ' : ''
+            const sizeCaveatEs = coffeeAskedExplicitSize ? 'nuestro café viene en un solo tamaño, así que se lo cambié a ' : ''
             const reply =
               this.lang === 'en'
-                ? `${this.nextAck('en')}, ${wantsOlla ? 'Café de Olla' : 'regular coffee'}. How many creamers and sugars would you like?`
-                : `${this.nextAck('es')}, café ${wantsOlla ? 'de la olla' : 'regular'}. ¿Cuántas cremas y sobres de azúcar va a querer?`
+                ? `${this.nextAck('en')}, ${sizeCaveatEn}${wantsOlla ? 'Café de Olla' : 'regular coffee'}. How many creamers and sugars would you like?`
+                : `${this.nextAck('es')}, ${sizeCaveatEs}${wantsOlla ? 'café de la olla' : 'café regular'}. ¿Cuántas cremas y sobres de azúcar va a querer?`
             return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
           }
         }
@@ -5984,6 +6070,40 @@ export class KoreOrderBrain {
       }
     }
 
+    // v1.6.44 (ff580c36): impedir que el LLM rocíe cremas/azúcares a TODOS los cafés salvo que pidan "each/both/all/cada uno".
+    const coffeeAllCueLlm = /\b(?:each|cada\s+uno|both|los\s+dos|las\s+dos|ambos|para\s+todos|for\s+all|en\s+todos|every\s+coffee)\b/i.test(normTurnForGuards)
+    if (!coffeeAllCueLlm) {
+      const coffeeCondUpdIndices: number[] = []
+      for (let i = 0; i < flatActions.length; i++) {
+        const a = flatActions[i]
+        if (a.tool !== 'update_item') continue
+        const lid = String(a.args?.line_id || '')
+        const lineObj = this.order.lines.find((l) => l.lineId === lid)
+        if (!lineObj) continue
+        const lineNorm = normalizeKoreText(lineObj.name)
+        if (!/\b(?:coffee|cafe(?:\s+de\s+olla)?)\b/.test(lineNorm) || /^olla\s+cafe\b/.test(lineNorm)) continue
+        const mods = Array.isArray(a.args?.add_modifiers) ? a.args.add_modifiers.map(String) : []
+        if (mods.length > 0 && mods.every((m) => /\b(?:coffee\s+mate|liquid\s+creamer|sugar|splenda|crema|azucar)\b/.test(normalizeKoreText(m)))) {
+          coffeeCondUpdIndices.push(i)
+        }
+      }
+      if (coffeeCondUpdIndices.length >= 2) {
+        const preferredLineId =
+          (this.pending?.kind === 'coffee_condiments' && this.pending.lineId) ||
+          [...this.order.lines].reverse().find((l) => /^coffee$/i.test(l.name.trim()))?.lineId ||
+          [...this.order.lines].reverse().find((l) => /\b(?:coffee|cafe(?:\s+de\s+olla)?)\b/.test(normalizeKoreText(l.name)))?.lineId
+        const keepIdx =
+          coffeeCondUpdIndices.find((idx) => String(flatActions[idx].args?.line_id || '') === preferredLineId) ??
+          coffeeCondUpdIndices[coffeeCondUpdIndices.length - 1]
+        for (let i = coffeeCondUpdIndices.length - 1; i >= 0; i--) {
+          if (coffeeCondUpdIndices[i] !== keepIdx) {
+            flatActions.splice(coffeeCondUpdIndices[i], 1)
+          }
+        }
+        toolsExecuted.push('update_item:blocked_multi_coffee_spray')
+      }
+    }
+
     for (const rawAct of flatActions) {
       let toolName = rawAct.tool
       const rawArgs = (rawAct.args || {}) as Record<string, unknown>
@@ -6532,16 +6652,32 @@ export class KoreOrderBrain {
         }
         normalizeTacoPlateItemArgs(args, customerText)
 
-        // Bloquear alucinación de café extra si ya existe café en carrito y el turno solo hablaba de cremas/azúcar (#10)
+        // Bloquear alucinación o duplicado de café si ya existe café en carrito (#10 + v1.6.44 ff580c36)
+        const rawItemPreNorm = normalizeKoreText(String(args.item_name || args.name || ''))
         const rawItemPre = String(args.item_name || args.name || '')
-        const hasCoffeeInCart = this.order.lines.some((l) => /\b(?:coffee|caf[eé])\b/i.test(l.name))
-        if (
-          hasCoffeeInCart &&
-          /\b(?:coffee|caf[eé])\b/i.test(rawItemPre) &&
-          !/\b(?:caf[eé]|coffee|otro|another|m[aá]s|more)\b/i.test(customerText)
-        ) {
-          toolsExecuted.push('add_item:blocked_dup_coffee')
-          continue
+        const existingCoffeePre = [...this.order.lines]
+          .reverse()
+          .find((l) => {
+            const ln = normalizeKoreText(l.name)
+            return /\b(?:coffee|cafe)\b/.test(ln) && !/^olla\s+cafe\b/.test(ln)
+          })
+        const coffeeAdditiveTurn = /\b(?:otro|otra|another|mas|more|second|segund[ao]|also|tambien|(?:\d+|dos|tres|cuatro|cinco|two|three|four|five)\s+(?:cafes?|coffees?))\b/i.test(
+          normTurnForGuards
+        )
+        const coffeeReplaceTurn = /\b(?:pero|instead|en\s+vez|actually|mejor|make\s+it|switch|change|cambia|cambiar)\b/i.test(normTurnForGuards)
+        if (existingCoffeePre && /\b(?:coffee|cafe)\b/.test(rawItemPreNorm) && !/^olla\s+cafe\b/.test(rawItemPreNorm)) {
+          if (!/\b(?:cafe|coffee)\b/.test(normTurnForGuards) && !coffeeAdditiveTurn) {
+            toolsExecuted.push('add_item:blocked_dup_coffee')
+            continue
+          }
+          if (coffeeReplaceTurn && !coffeeAdditiveTurn) {
+            toolName = 'update_item'
+            args.line_id = (this.pending?.kind === 'coffee_condiments' && this.pending.lineId) || existingCoffeePre.lineId
+            args.item_name = rawItemPre
+            delete args.quantity
+            delete args.name
+            toolsExecuted.push(`add_item:rewrote_coffee_replace(${args.line_id}:${rawItemPre})`)
+          }
         }
 
         // Si Gemini colocó exclusiones en `remove_modifiers` en un add_item (#34 Turn 4), rescatarlas a `modifiers[]`

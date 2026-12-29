@@ -38,13 +38,14 @@ const STORAGE_BUCKET = 'order-ready-tts'
 const DEFAULT_MIN_DISK_GB = 5
 const DEFAULT_IDLE_WAIT_SEC = 90
 const DEFAULT_HEALTH_WAIT_SEC = 45
-const DEFAULT_CMD_TIMEOUT_MS = 210_000
+const DEFAULT_CMD_TIMEOUT_MS = 420_000
 const MAX_BACKUPS_TO_KEEP = 3
 
 interface DeployCliArgs {
   version: string
   bundlePath: string
   expectedSha256: string | null
+  audioIoExePath: string | null
   storeCode: string
   deviceId: string | null
   outputGain: number | null
@@ -59,6 +60,7 @@ function parseArgs(argv: string[]): DeployCliArgs {
   let version = ''
   let bundlePath = ''
   let expectedSha256: string | null = null
+  let audioIoExePath: string | null = null
   let storeCode = 'LACENTRAL'
   let deviceId: string | null = null
   let outputGain: number | null = null
@@ -78,6 +80,9 @@ function parseArgs(argv: string[]): DeployCliArgs {
         break
       case '--sha256':
         expectedSha256 = String(argv[++i] || '').trim().toUpperCase() || null
+        break
+      case '--audio-io-exe':
+        audioIoExePath = path.resolve(String(argv[++i] || '').trim()) || null
         break
       case '--store':
         storeCode = String(argv[++i] || 'LACENTRAL').trim().toUpperCase()
@@ -128,6 +133,9 @@ function parseArgs(argv: string[]): DeployCliArgs {
   if (!bundlePath || !fs.existsSync(bundlePath)) {
     throw new Error(`Required: --bundle <existing .cjs path> (got: '${bundlePath || '(empty)'}')`)
   }
+  if (audioIoExePath && !fs.existsSync(audioIoExePath)) {
+    throw new Error(`Invalid --audio-io-exe (file not found): '${audioIoExePath}'`)
+  }
   if (expectedSha256 && !/^[0-9A-F]{64}$/.test(expectedSha256)) {
     throw new Error(`Invalid --sha256 format (expected 64 hex chars): ${expectedSha256}`)
   }
@@ -136,6 +144,7 @@ function parseArgs(argv: string[]): DeployCliArgs {
     version,
     bundlePath,
     expectedSha256,
+    audioIoExePath,
     storeCode,
     deviceId,
     outputGain,
@@ -151,6 +160,8 @@ export function buildMiniPcDeployPowerShellScript(params: {
   version: string
   signedUrl: string
   expectedSha256: string
+  audioIoSignedUrl?: string | null
+  audioIoExpectedSha256?: string | null
   minDiskGb: number
   idleWaitSec: number
   force: boolean
@@ -160,6 +171,9 @@ export function buildMiniPcDeployPowerShellScript(params: {
   const safeVersion = params.version.replace(/[^0-9A-Za-z._-]/g, '')
   const safeUrl = params.signedUrl.replace(/'/g, "''")
   const safeSha = params.expectedSha256.toUpperCase().replace(/[^0-9A-F]/g, '')
+  const hasExe = Boolean(params.audioIoSignedUrl && params.audioIoExpectedSha256)
+  const safeExeUrl = hasExe ? String(params.audioIoSignedUrl).replace(/'/g, "''") : ''
+  const safeExeSha = hasExe ? String(params.audioIoExpectedSha256).toUpperCase().replace(/[^0-9A-F]/g, '') : ''
 
   return `
 $ErrorActionPreference = 'Stop'
@@ -169,6 +183,11 @@ $dst = Join-Path $base 'kore-native.bundle.cjs'
 $logsDir = Join-Path $base 'logs'
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
 $bak = Join-Path $base "kore-native.bundle.cjs.bak.$ts"
+$deployExe = $${hasExe ? 'true' : 'false'}
+$exeTmp = Join-Path $base 'TegKoreAudioIO-v${safeVersion}.tmp.exe'
+$exeDst = $null
+$exeBak = $null
+$expectedVersion = '${safeVersion}'
 $minDiskGb = ${params.minDiskGb}
 $idleWaitSec = ${params.force ? 0 : params.idleWaitSec}
 $healthWaitSec = ${healthWaitSec}
@@ -179,7 +198,7 @@ function Test-LaneIdle {
   $latest = Get-ChildItem -Path $LogsDir -Filter 'kore-native-*.log' -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if (-not $latest) { return $true }
-  $tail = Get-Content -Path $latest.FullName -Tail 80 -ErrorAction SilentlyContinue
+  $tail = Get-Content -Path $latest.FullName -Tail 400 -ErrorAction SilentlyContinue
   if (-not $tail) { return $true }
   $lastArr = -1
   $lastDep = -1
@@ -192,13 +211,15 @@ function Test-LaneIdle {
 }
 
 function Invoke-KoreRestartAndCheck {
-  param([string]$LogsDir, [int]$WaitSec)
+  param([string]$LogsDir, [int]$WaitSec, [string]$ExpectVer)
+  $startMarker = Get-Date
   Start-ScheduledTask -TaskName 'TEG-KoreNative'
   $deadline = (Get-Date).AddSeconds($WaitSec)
   $nodeCount = 0
   $audioCount = 0
   $relayOk = $false
   $fatalSeen = $false
+  $versionSeen = [string]::IsNullOrWhiteSpace($ExpectVer)
   $relayInfo = 'unreachable'
 
   while ((Get-Date) -lt $deadline) {
@@ -217,20 +238,24 @@ function Invoke-KoreRestartAndCheck {
     $latest = Get-ChildItem -Path $LogsDir -Filter 'kore-native-*.log' -ErrorAction SilentlyContinue |
       Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($latest) {
-      $recent = Get-Content -Path $latest.FullName -Tail 20 -ErrorAction SilentlyContinue
+      $recent = Get-Content -Path $latest.FullName -Tail 80 -ErrorAction SilentlyContinue
       $fatalSeen = [bool]($recent | Where-Object { $_ -match '\\[KoreNative\\] FATAL:|SyntaxError:|Cannot find module' })
+      if (-not $versionSeen -and -not [string]::IsNullOrWhiteSpace($ExpectVer)) {
+        $verEsc = [regex]::Escape("Starting TEG-KoreNative v$ExpectVer")
+        $versionSeen = [bool]($recent | Where-Object { $_ -match $verEsc })
+      }
     }
     if ($fatalSeen) { break }
-    if ($nodeCount -eq 1 -and $audioCount -eq 1 -and $relayOk) {
+    if ($nodeCount -eq 1 -and $audioCount -eq 1 -and $relayOk -and $versionSeen) {
       Start-Sleep -Seconds 3
       $nodeCount2 = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -EA SilentlyContinue |
         Where-Object { $_.CommandLine -match 'kore-native' }).Count
       if ($nodeCount2 -eq 1) {
-        return @{ ok = $true; node = $nodeCount2; audio = $audioCount; relayOk = $relayOk; relay = $relayInfo; fatal = $false }
+        return @{ ok = $true; node = $nodeCount2; audio = $audioCount; relayOk = $relayOk; relay = $relayInfo; fatal = $false; versionOk = $versionSeen }
       }
     }
   }
-  return @{ ok = $false; node = $nodeCount; audio = $audioCount; relayOk = $relayOk; relay = $relayInfo; fatal = $fatalSeen }
+  return @{ ok = $false; node = $nodeCount; audio = $audioCount; relayOk = $relayOk; relay = $relayInfo; fatal = $fatalSeen; versionOk = $versionSeen }
 }
 
 function Stop-KoreProcesses {
@@ -251,7 +276,7 @@ if ($freeGb -lt $minDiskGb) {
   throw "DISK_TOO_LOW: C: has $freeGb GB free (< $minDiskGb GB). Aborting before touching service."
 }
 
-# 2. Descargar bundle temporal y verificar SHA256 ANTES de detener nada
+# 2. Descargar bundle temporal (+ TegKoreAudioIO.exe opcional) y verificar SHA256 ANTES de detener nada
 & curl.exe -sSL --fail --retry 2 --max-time 60 -o $tmp '${safeUrl}'
 if ($LASTEXITCODE -ne 0 -or !(Test-Path $tmp)) {
   throw "DOWNLOAD_FAILED: curl.exe exit=$LASTEXITCODE"
@@ -263,12 +288,39 @@ if ($actualHash -ne '${safeSha}') {
 }
 Write-Output "SHA256_OK: $actualHash ($((Get-Item $tmp).Length) bytes)"
 
+if ($deployExe) {
+  $runningExe = (Get-Process -Name 'TegKoreAudioIO' -ErrorAction SilentlyContinue | Select-Object -First 1).Path
+  if ($runningExe -and (Test-Path $runningExe)) {
+    $exeDst = $runningExe
+  } elseif (Test-Path (Join-Path $base 'audio-io\\TegKoreAudioIO.exe')) {
+    $exeDst = Join-Path $base 'audio-io\\TegKoreAudioIO.exe'
+  } elseif (Test-Path (Join-Path $base 'TegKoreAudioIO.exe')) {
+    $exeDst = Join-Path $base 'TegKoreAudioIO.exe'
+  } else {
+    Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+    throw "AUDIO_IO_PATH_NOT_FOUND: could not locate existing TegKoreAudioIO.exe"
+  }
+  $exeBak = "$exeDst.bak.$ts"
+  Write-Output "AUDIO_IO_TARGET: $exeDst"
+  & curl.exe -sSL --fail --retry 2 --max-time 120 -o $exeTmp '${safeExeUrl}'
+  if ($LASTEXITCODE -ne 0 -or !(Test-Path $exeTmp)) {
+    Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+    throw "AUDIO_IO_DOWNLOAD_FAILED: curl.exe exit=$LASTEXITCODE"
+  }
+  $actualExeHash = (Get-FileHash -Algorithm SHA256 -Path $exeTmp).Hash.ToUpper()
+  if ($actualExeHash -ne '${safeExeSha}') {
+    Remove-Item -Force $tmp,$exeTmp -ErrorAction SilentlyContinue
+    throw "AUDIO_IO_SHA256_MISMATCH: expected=${safeExeSha} actual=$actualExeHash"
+  }
+  Write-Output "AUDIO_IO_SHA256_OK: $actualExeHash ($((Get-Item $exeTmp).Length) bytes)"
+}
+
 # 3. Esperar idle gate (sin auto activo) salvo --force
 if (-not $forceDeploy -and $idleWaitSec -gt 0) {
   $idleDeadline = (Get-Date).AddSeconds($idleWaitSec)
   while (-not (Test-LaneIdle -LogsDir $logsDir)) {
     if ((Get-Date) -ge $idleDeadline) {
-      Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+      Remove-Item -Force $tmp,$exeTmp -ErrorAction SilentlyContinue
       throw "IDLE_GATE_TIMEOUT: active vehicle still in lane after ${params.idleWaitSec}s (use --force only if emergency)."
     }
     Write-Output "IDLE_GATE_WAIT: active car detected, waiting 3s..."
@@ -292,11 +344,26 @@ if ($hadPrevBundle) {
 } else {
   Write-Output "BACKUP_SKIPPED: no previous bundle at $dst"
 }
+$hadPrevExe = $false
+if ($deployExe -and (Test-Path $exeDst)) {
+  $hadPrevExe = $true
+  Copy-Item -Path $exeDst -Destination $exeBak -Force
+  Write-Output "AUDIO_IO_BACKUP_OK: $exeBak"
+  $exeDir = Split-Path -Parent $exeDst
+  Get-ChildItem -Path $exeDir -Filter 'TegKoreAudioIO.exe.bak.*' -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -Skip ${MAX_BACKUPS_TO_KEEP} |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+}
 
-# 5. Promover bundle nuevo, arrancar y verificar salud real (auto-rollback si falla)
+# 5. Promover bundle nuevo (+ exe opcional), arrancar y verificar salud real + versión (auto-rollback si falla)
 Move-Item -Force $tmp $dst
-$health = Invoke-KoreRestartAndCheck -LogsDir $logsDir -WaitSec $healthWaitSec
-Write-Output "HEALTH: ok=$($health.ok) node=$($health.node) audioio=$($health.audio) relayOk=$($health.relayOk) fatal=$($health.fatal) relay=$($health.relay)"
+if ($deployExe) {
+  Move-Item -Force $exeTmp $exeDst
+  Write-Output "AUDIO_IO_REPLACED_OK: $exeDst"
+}
+$health = Invoke-KoreRestartAndCheck -LogsDir $logsDir -WaitSec $healthWaitSec -ExpectVer $expectedVersion
+Write-Output "HEALTH: ok=$($health.ok) node=$($health.node) audioio=$($health.audio) relayOk=$($health.relayOk) versionOk=$($health.versionOk) fatal=$($health.fatal) relay=$($health.relay)"
 
 $sr = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -EA SilentlyContinue | Where-Object { $_.CommandLine -match 'dt-shadow-recorder' }).Count
 $su = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -EA SilentlyContinue | Where-Object { $_.CommandLine -match 'dt-shadow-uploader' }).Count
@@ -304,14 +371,17 @@ $e = @(Get-Process -Name 'msedge' -ErrorAction SilentlyContinue).Count
 Write-Output "PROCS: node=$($health.node) audioio=$($health.audio) edge=$e shadow_rec=$sr shadow_up=$su"
 
 if (-not $health.ok) {
-  Write-Output "ROLLBACK_TRIGGERED: restoring previous bundle..."
+  Write-Output "ROLLBACK_TRIGGERED: restoring previous bundle/exe..."
+  Stop-KoreProcesses
   if ($hadPrevBundle -and (Test-Path $bak)) {
-    Stop-KoreProcesses
     Copy-Item -Path $bak -Destination $dst -Force
-    $rbHealth = Invoke-KoreRestartAndCheck -LogsDir $logsDir -WaitSec $healthWaitSec
-    Write-Output "ROLLBACK_RESULT: ok=$($rbHealth.ok) node=$($rbHealth.node) audioio=$($rbHealth.audio) relayOk=$($rbHealth.relayOk)"
   }
-  throw "DEPLOY_HEALTH_FAILED: node=$($health.node) audioio=$($health.audio) relayOk=$($health.relayOk) fatal=$($health.fatal)"
+  if ($deployExe -and $hadPrevExe -and (Test-Path $exeBak)) {
+    Copy-Item -Path $exeBak -Destination $exeDst -Force
+  }
+  $rbHealth = Invoke-KoreRestartAndCheck -LogsDir $logsDir -WaitSec $healthWaitSec -ExpectVer ''
+  Write-Output "ROLLBACK_RESULT: ok=$($rbHealth.ok) node=$($rbHealth.node) audioio=$($rbHealth.audio) relayOk=$($rbHealth.relayOk)"
+  throw "DEPLOY_HEALTH_FAILED: node=$($health.node) audioio=$($health.audio) relayOk=$($health.relayOk) versionOk=$($health.versionOk) fatal=$($health.fatal)"
 }
 
 $latestLog = Get-ChildItem -Path $logsDir -Filter 'kore-native-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -330,8 +400,13 @@ async function main(): Promise<void> {
     throw new Error(`Local bundle SHA256 mismatch: expected=${args.expectedSha256} actual=${sha}`)
   }
 
+  const exeBuf = args.audioIoExePath ? fs.readFileSync(args.audioIoExePath) : null
+  const exeSha = exeBuf ? crypto.createHash('sha256').update(exeBuf).digest('hex').toUpperCase() : null
+
   console.log(
-    `[Deploy v${args.version}] bundle=${path.basename(args.bundlePath)} (${(buf.length / 1024 / 1024).toFixed(2)} MB) sha256=${sha.slice(0, 16)}... store=${args.storeCode} dryRun=${args.dryRun}`
+    `[Deploy v${args.version}] bundle=${path.basename(args.bundlePath)} (${(buf.length / 1024 / 1024).toFixed(2)} MB) sha256=${sha.slice(0, 16)}...` +
+      (exeBuf && exeSha ? ` audioIo=${path.basename(args.audioIoExePath!)} (${(exeBuf.length / 1024 / 1024).toFixed(2)} MB) sha256=${exeSha.slice(0, 16)}...` : '') +
+      ` store=${args.storeCode} dryRun=${args.dryRun}`
   )
 
   if (args.dryRun) {
@@ -339,6 +414,8 @@ async function main(): Promise<void> {
       version: args.version,
       signedUrl: 'https://example.invalid/signed-bundle.cjs',
       expectedSha256: sha,
+      audioIoSignedUrl: exeSha ? 'https://example.invalid/signed-audioio.exe' : null,
+      audioIoExpectedSha256: exeSha,
       minDiskGb: args.minDiskGb,
       idleWaitSec: args.idleWaitSec,
       force: args.force,
@@ -353,7 +430,7 @@ async function main(): Promise<void> {
     throw new Error('Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY')
   }
 
-  const sb = createTimeoutSupabaseClient(supabaseUrl, supabaseServiceKey, 15_000)
+  const sb = createTimeoutSupabaseClient(supabaseUrl, supabaseServiceKey, 30_000)
 
   let devQuery = sb
     .from('remote_fleet_devices')
@@ -370,6 +447,7 @@ async function main(): Promise<void> {
   const hbAgeSec = dev.last_heartbeat_at ? Math.round((Date.now() - Date.parse(dev.last_heartbeat_at)) / 1000) : 9999
   console.log(`[1/5] Target: ${dev.display_name} (${dev.store_code}) | heartbeat ${hbAgeSec}s ago`)
 
+  const tmpKeys: string[] = []
   const storageKey = `deploy-tmp/kore-native-v${args.version}-${Date.now()}.bundle.cjs`
   console.log(`[2/5] Uploading temporary bundle to ${STORAGE_BUCKET}/${storageKey}...`)
   const up = await sb.storage.from(STORAGE_BUCKET).upload(storageKey, buf, {
@@ -377,9 +455,27 @@ async function main(): Promise<void> {
     upsert: true,
   })
   if (up.error) throw new Error(`Storage upload failed: ${up.error.message}`)
+  tmpKeys.push(storageKey)
 
   try {
-    const signed = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(storageKey, 600)
+    let audioIoSignedUrl: string | null = null
+    if (exeBuf && exeSha) {
+      const exeKey = `deploy-tmp/TegKoreAudioIO-v${args.version}-${Date.now()}.exe`
+      console.log(`[2b/5] Uploading temporary TegKoreAudioIO.exe to ${STORAGE_BUCKET}/${exeKey}...`)
+      const exeUp = await sb.storage.from(STORAGE_BUCKET).upload(exeKey, exeBuf, {
+        contentType: 'application/octet-stream',
+        upsert: true,
+      })
+      if (exeUp.error) throw new Error(`AudioIO Storage upload failed: ${exeUp.error.message}`)
+      tmpKeys.push(exeKey)
+      const exeSigned = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(exeKey, 900)
+      if (exeSigned.error || !exeSigned.data?.signedUrl) {
+        throw new Error(`AudioIO signed URL failed: ${exeSigned.error?.message || 'empty'}`)
+      }
+      audioIoSignedUrl = exeSigned.data.signedUrl
+    }
+
+    const signed = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(storageKey, 900)
     if (signed.error || !signed.data?.signedUrl) {
       throw new Error(`Signed URL failed: ${signed.error?.message || 'empty'}`)
     }
@@ -388,6 +484,8 @@ async function main(): Promise<void> {
       version: args.version,
       signedUrl: signed.data.signedUrl,
       expectedSha256: sha,
+      audioIoSignedUrl,
+      audioIoExpectedSha256: exeSha,
       minDiskGb: args.minDiskGb,
       idleWaitSec: args.idleWaitSec,
       force: args.force,
@@ -403,7 +501,7 @@ async function main(): Promise<void> {
         payload: { script: psScript },
         status: 'pending',
         requested_by_name: `TEG-KoreNative Safe Deploy v${args.version}`,
-        expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+        expires_at: new Date(Date.now() + 12 * 60 * 1000).toISOString(),
       })
       .select('id, status')
       .single()
@@ -451,6 +549,7 @@ async function main(): Promise<void> {
       kore_native_version: args.version,
       koreNativeUpdatedAt: nowIso,
       koreNativeUpdatedBy: `deploy-minipc.ts (v${args.version})`,
+      ...(exeSha ? { koreAudioIoSha256: exeSha, koreAudioIoUpdatedAt: nowIso } : {}),
       ...(args.mode ? { koreNativeMode: args.mode } : {}),
       ...(args.outputGain !== null ? { koreOutputGain: args.outputGain } : {}),
     }
@@ -465,8 +564,8 @@ async function main(): Promise<void> {
     }
     console.log(`[5/5] desired_config updated AFTER verified healthy boot (v${args.version}).`)
   } finally {
-    const rm = await sb.storage.from(STORAGE_BUCKET).remove([storageKey])
-    console.log(`Cleanup temp Storage (${storageKey}): ${rm.error ? rm.error.message : 'DELETED_OK'}`)
+    const rm = await sb.storage.from(STORAGE_BUCKET).remove(tmpKeys)
+    console.log(`Cleanup temp Storage (${tmpKeys.join(', ')}): ${rm.error ? rm.error.message : 'DELETED_OK'}`)
   }
 }
 

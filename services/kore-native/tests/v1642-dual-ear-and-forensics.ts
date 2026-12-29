@@ -86,10 +86,11 @@ function makePendingCtx(pending: PendingClarification, lang: 'es' | 'en' = 'es')
 }
 
 function run(): void {
-  // 0. Versión compatible >= 1.6.42 (v1.6.43+)
-  assert.ok(
-    KORE_NATIVE_ENGINE_VERSION === '1.6.42' || KORE_NATIVE_ENGINE_VERSION === '1.6.43',
-    `Engine version must be 1.6.42 or 1.6.43, got ${KORE_NATIVE_ENGINE_VERSION}`
+  // 0. Versión compatible >= 1.6.42
+  assert.match(
+    KORE_NATIVE_ENGINE_VERSION,
+    /^1\.6\.(?:4[2-9]|[5-9]\d)$/,
+    `Engine version must be >= 1.6.42, got ${KORE_NATIVE_ENGINE_VERSION}`
   )
 
   // 1. #824: pregunta sí/no de oferta puntual reconocida como estado de respuesta corta

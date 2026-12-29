@@ -326,6 +326,7 @@ export function buildKoreLiveBroadcastSnapshot(params: {
         vehiclePresent: params.vehiclePresent,
         koreSpeaking: params.koreSpeaking,
         cashierTakeoverActive: Boolean(params.cashierTakeoverActive),
+        ...(params.nativeMode ? { nativeMode: params.nativeMode } : {}),
         elapsedSec: Number.isFinite(params.elapsedSec) ? Math.max(0, Math.round(params.elapsedSec)) : 0,
         resetKey: params.resetKey,
         emittedAtMs: Date.now(),

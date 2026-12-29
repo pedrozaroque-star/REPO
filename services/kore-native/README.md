@@ -1,6 +1,13 @@
-# TEG-KoreNative v1.2 — Servicio Nativo Windows 11 Drive-Thru (Sin Navegador Edge)
+# TEG-KoreNative v1.6.44 — Servicio Nativo Windows 11 Drive-Thru (Sin Navegador Edge)
 
 Servicio de producción 24/7 para los Mini PCs de Drive-Thru de **Tacos Gavilan** (ej. `#6 LA Central` / `Los Ángeles (Central y Washington)`), reemplazando por completo al navegador Microsoft Edge.
+
+> **Versión actual del motor:** `v1.6.44` (`KORE_NATIVE_ENGINE_VERSION` en `engine/types.ts`). Incluye:
+> - Eliminación de oferta proactiva de condimentos extras (`v1.6.43`).
+> - DSP `Wideband Clean Ear`: `85 Hz` Butterworth HPF + notches quirúrgicos `60 / 180 / 445 / 666.7 / 2000 / 3333 Hz`.
+> - `FlushGeneration` en `TegKoreAudioIO.exe` (evita audio rezagado tras `FLUSH_OUT` / corte de cajera).
+> - Café tamaño único (aclara Regular vs Café de Olla, reemplazo sin duplicación y cremas/azúcares acotados a 1 línea, `v1.6.44`).
+> - Contraste Kore vs Toast POS y auto-aprendizaje con compuerta de regresión (`lib/kore-toast-contrast.ts`, `lib/kore-self-learning-pipeline.ts`).
 
 ## Arquitectura Desacoplada (3 Capas)
 
