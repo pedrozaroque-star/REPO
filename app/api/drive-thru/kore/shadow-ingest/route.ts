@@ -158,6 +158,44 @@ function sanitizeClipName(raw: string): string {
   return cleaned || `clip_${Date.now()}.wav`
 }
 
+/**
+ * Extrae el instante UTC real de inicio desde `laneX_YYYYMMDD_HHMMSS_NNs.wav` (hora local `America/Los_Angeles`).
+ * Evita desalinear `started_at` por la hora de subida/término del WAV y maneja PST/PDT de forma exacta.
+ */
+function parseShadowClipStartUtc(clipName: string): Date | null {
+  const m = /^lane[12]_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_\d+s\.wav$/i.exec(clipName.trim())
+  if (!m) return null
+  const [, yy, mo, dd, hh, mi, ss] = m
+  const wallUtcMs = Date.UTC(Number(yy), Number(mo) - 1, Number(dd), Number(hh), Number(mi), Number(ss))
+  if (!Number.isFinite(wallUtcMs)) return null
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  })
+  const getLaWallAsUtcMs = (utcMs: number) => {
+    const parts = fmt.formatToParts(new Date(utcMs))
+    const p: Record<string, number> = {}
+    for (const part of parts) {
+      if (part.type !== 'literal') p[part.type] = Number(part.value)
+    }
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour === 24 ? 0 : p.hour, p.minute, p.second)
+  }
+  // Dos pasadas convergen incluso en cruces de cambio de horario DST (PST <-> PDT).
+  let guessMs = wallUtcMs + 8 * 3600_000
+  for (let i = 0; i < 2; i++) {
+    const diff = getLaWallAsUtcMs(guessMs) - wallUtcMs
+    guessMs -= diff
+  }
+  const out = new Date(guessMs)
+  return Number.isFinite(out.getTime()) ? out : null
+}
+
 const STORE_DIRECTORY_TTL_MS = 5 * 60 * 1000
 
 interface StoreDirectoryRow {
@@ -389,8 +427,11 @@ export async function POST(request: Request) {
     const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.min(300, Math.round(rawDur)) : 15
 
     const teMode = (request.headers.get('x-teg-mode') || '').trim().toLowerCase()
-    const parsedDirectStart = rawStartedAt ? new Date(rawStartedAt) : new Date()
-    const safeDirectStart = Number.isFinite(parsedDirectStart.getTime()) ? parsedDirectStart : new Date()
+    const clipParsedStart = parseShadowClipStartUtc(clipName)
+    const parsedDirectStart = rawStartedAt ? new Date(rawStartedAt) : null
+    const safeDirectStart =
+      clipParsedStart ||
+      (parsedDirectStart && Number.isFinite(parsedDirectStart.getTime()) ? parsedDirectStart : new Date())
     const directDayYmd = getLaDateYmd(safeDirectStart)
     const directStoragePath = `dt-training/${storeCode}/${directDayYmd}/${clipName}`
 
@@ -561,8 +602,12 @@ export async function POST(request: Request) {
       ? Math.max(durationSec, Math.round((wavBytes.byteLength - 44) / 32000))
       : durationSec
     const now = new Date()
-    const parsedStart = rawStartedAt ? new Date(rawStartedAt) : new Date(now.getTime() - effectiveDurationSec * 1000)
-    const startedAt = Number.isFinite(parsedStart.getTime()) ? parsedStart : new Date(now.getTime() - effectiveDurationSec * 1000)
+    const parsedHeaderStart = rawStartedAt ? new Date(rawStartedAt) : null
+    const startedAt =
+      clipParsedStart ||
+      (parsedHeaderStart && Number.isFinite(parsedHeaderStart.getTime())
+        ? parsedHeaderStart
+        : new Date(now.getTime() - effectiveDurationSec * 1000))
     const endedAt = new Date(Math.max(startedAt.getTime() + 1000, startedAt.getTime() + effectiveDurationSec * 1000))
     const dayYmd = getLaDateYmd(startedAt)
 

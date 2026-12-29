@@ -22,6 +22,8 @@
  * @notes
  * - Atajos de teclado activos fuera de inputs: `Space` (play/pausa), `←/→` (`±5 s`), `↑/↓` (audio anterior/siguiente).
  * - Clic en cualquier línea de transcripción salta el audio directamente a ese segundo.
+ * - [2026-12-29] Pulido visual minimalista (cero exceso de colores/pastillas en Idioma/Voz, barra única de filtros,
+ *   auto-selección inicial del primer audio sin auto-reproducir, y tipografía tabular calmada).
  */
 'use client'
 
@@ -45,8 +47,6 @@ import {
   CheckCircle2,
   ArrowUp,
   ArrowDown,
-  User,
-  Globe,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
@@ -126,6 +126,7 @@ interface ToastTicketDetail {
 
 interface ActiveAudioPlayback {
   item: AudioVaultListItem
+  autoPlay: boolean
   signedUrl: string
   downloadUrl: string
   recordingStartedAt: string | null
@@ -329,6 +330,8 @@ export default function KorePrivateAudioVault() {
   const realLineRefs = useRef<Array<HTMLButtonElement | null>>([])
   const koreLineRefs = useRef<Array<HTMLButtonElement | null>>([])
   const listAbortRef = useRef<AbortController | null>(null)
+  const playAbortRef = useRef<AbortController | null>(null)
+  const autoSelectedKeyRef = useRef<string>('')
   const playerPanelRef = useRef<HTMLDivElement | null>(null)
 
   const getAuthHeaders = (): Record<string, string> => {
@@ -360,10 +363,17 @@ export default function KorePrivateAudioVault() {
     }
   }, [date, storeId, lane, t])
 
+  const currentListKey = `${date}|${storeId}|${lane}`
+
   useEffect(() => {
+    playAbortRef.current?.abort()
+    setActivePlayback(null)
     void fetchList()
-    return () => listAbortRef.current?.abort()
-  }, [fetchList])
+    return () => {
+      listAbortRef.current?.abort()
+      playAbortRef.current?.abort()
+    }
+  }, [fetchList, currentListKey])
 
   useEffect(() => {
     if (audioRef.current) {
@@ -407,7 +417,11 @@ export default function KorePrivateAudioVault() {
   }, [filteredItems, activePlayback])
 
   const handlePlayItem = useCallback(
-    async (item: AudioVaultListItem, opts?: { scrollMobile?: boolean }) => {
+    async (item: AudioVaultListItem, opts?: { scrollMobile?: boolean; autoPlay?: boolean }) => {
+      playAbortRef.current?.abort()
+      const ctrl = new AbortController()
+      playAbortRef.current = ctrl
+      const shouldAutoPlay = opts?.autoPlay ?? true
       setLoadingAudioPath(item.audioPath)
       setError(null)
       setCurrentTime(0)
@@ -424,6 +438,7 @@ export default function KorePrivateAudioVault() {
 
         const res = await fetch(`/api/drive-thru/kore/audio-vault?${params.toString()}`, {
           headers: getAuthHeaders(),
+          signal: ctrl.signal,
         })
         const data = await res.json().catch(() => ({}))
         if (!res.ok || !data?.signedUrl) {
@@ -431,6 +446,7 @@ export default function KorePrivateAudioVault() {
         }
         setActivePlayback({
           item,
+          autoPlay: shouldAutoPlay,
           signedUrl: data.signedUrl,
           downloadUrl: data.downloadUrl || data.signedUrl,
           recordingStartedAt: data.recording?.startedAt || item.recordedAtUtc || null,
@@ -451,13 +467,22 @@ export default function KorePrivateAudioVault() {
           playerPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
         }
       } catch (err: any) {
+        if (err?.name === 'AbortError') return
         setError(err?.message || t('drive_thru.audios_play_error'))
       } finally {
-        setLoadingAudioPath(null)
+        if (!ctrl.signal.aborted) setLoadingAudioPath(null)
       }
     },
     [storeId, t]
   )
+
+  // Auto-seleccionar el primer audio al cargar o cambiar fecha/tienda/torre (sin auto-reproducir)
+  useEffect(() => {
+    if (loading || items.length === 0) return
+    if (autoSelectedKeyRef.current === currentListKey) return
+    autoSelectedKeyRef.current = currentListKey
+    void handlePlayItem(items[0], { autoPlay: false })
+  }, [loading, items, currentListKey, handlePlayItem])
 
   const handleSelectRelative = useCallback(
     (delta: number) => {
@@ -578,77 +603,44 @@ export default function KorePrivateAudioVault() {
     if (el.paused) void el.play().catch(() => undefined)
   }
 
-  const outcomeBadge = (outcome: string | null) => {
-    if (!outcome) return <span className="text-[11px] text-slate-400">—</span>
+  const outcomeLabel = (outcome: string | null) => {
+    if (!outcome) return null
     if (outcome === 'confirmed') {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
           {t('drive_thru.audios_status_confirmed')}
         </span>
       )
     }
     if (outcome === 'abandoned') {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
           {t('drive_thru.audios_status_abandoned')}
         </span>
       )
     }
     return (
-      <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
+      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+        <span className="w-1.5 h-1.5 rounded-full bg-slate-300 shrink-0" />
         {outcome}
       </span>
     )
   }
 
-  const genderBadge = (g: AudioVaultListItem['customerGender']) => {
-    if (g === 'male') {
-      return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800">
-          <User size={10} />
-          {t('drive_thru.audios_gender_male')}
-        </span>
-      )
-    }
-    if (g === 'female') {
-      return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800">
-          <User size={10} />
-          {t('drive_thru.audios_gender_female')}
-        </span>
-      )
-    }
-    if (g === 'mixed') {
-      return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 border border-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800">
-          <User size={10} />
-          {t('drive_thru.audios_gender_mixed')}
-        </span>
-      )
-    }
-    return <span className="text-[11px] text-slate-400">{t('drive_thru.audios_gender_unknown')}</span>
+  const genderText = (g: AudioVaultListItem['customerGender']) => {
+    if (g === 'male') return t('drive_thru.audios_gender_male')
+    if (g === 'female') return t('drive_thru.audios_gender_female')
+    if (g === 'mixed') return t('drive_thru.audios_gender_mixed')
+    return t('drive_thru.audios_gender_unknown')
   }
 
-  const langBadge = (l: AudioVaultListItem['customerLang']) => {
-    if (!l) return <span className="text-[11px] text-slate-400">—</span>
-    const label =
-      l === 'en'
-        ? t('drive_thru.audios_lang_en')
-        : l === 'mixed'
-          ? t('drive_thru.audios_lang_mixed')
-          : t('drive_thru.audios_lang_es')
-    const cls =
-      l === 'en'
-        ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
-        : l === 'mixed'
-          ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
-          : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-    return (
-      <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${cls}`}>
-        <Globe size={9} />
-        {label}
-      </span>
-    )
+  const langText = (l: AudioVaultListItem['customerLang']) => {
+    if (l === 'en') return t('drive_thru.audios_lang_en')
+    if (l === 'mixed') return t('drive_thru.audios_lang_mixed')
+    if (l === 'es') return t('drive_thru.audios_lang_es')
+    return '—'
   }
 
   const toastVsKoreDiff = useMemo(() => {
@@ -660,143 +652,125 @@ export default function KorePrivateAudioVault() {
   }, [activePlayback])
 
   return (
-    <div className="space-y-4">
-      {/* Cabecera limpia estilo nativo SM TEG */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-start gap-3">
-            <div className="bg-red-50 dark:bg-red-950/40 text-red-600 border border-red-200 dark:border-red-900/60 rounded-xl p-2.5 shrink-0">
-              <Headphones size={20} />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                  {t('drive_thru.audios_vault_title')}
-                </h2>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-50 text-red-700 border border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900">
-                  <Lock size={11} />
-                  {t('drive_thru.audios_private_badge')}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {t('drive_thru.audios_vault_subtitle')}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="hidden xl:inline text-[11px] text-slate-400">{t('drive_thru.audios_shortcuts_hint')}</span>
-            <button
-              type="button"
-              onClick={() => void fetchList()}
-              disabled={loading}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-              <span>{t('drive_thru.audios_refresh')}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Filtros claros, naturales y sin amontonarse */}
-        <div className="flex flex-wrap items-center gap-2.5 pt-3.5">
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setDate((d) => shiftIsoDate(d, -1))}
-              className="p-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer"
-              aria-label={t('drive_thru.audios_prev_day')}
-            >
-              <ChevronLeft size={14} />
-            </button>
-            <div className="relative w-[152px]">
-              <Calendar size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => e.target.value && setDate(e.target.value)}
-                className="w-full pl-8 pr-2 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setDate((d) => shiftIsoDate(d, 1))}
-              className="p-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer"
-              aria-label={t('drive_thru.audios_next_day')}
-            >
-              <ChevronRight size={14} />
-            </button>
-          </div>
-
-          <select
-            value={storeId}
-            onChange={(e) => setStoreId(Number(e.target.value))}
-            className="px-3 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 min-w-[160px]"
+    <div className="space-y-3">
+      {/* Barra única de filtros limpia y espaciosa (sin doble cabecera ni bordes anidados) */}
+      <div className="flex flex-wrap items-center gap-2 py-1">
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setDate((d) => shiftIsoDate(d, -1))}
+            className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            aria-label={t('drive_thru.audios_prev_day')}
           >
-            {DT_STORE_OPTIONS.map((st) => (
-              <option key={st.id} value={st.id}>
-                {st.label}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex rounded-xl border border-slate-300 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-950 p-0.5 shrink-0">
-            {(['1', '2', 'all'] as const).map((opt) => {
-              const active = lane === opt
-              const label =
-                opt === '1'
-                  ? t('drive_thru.audios_lane_1')
-                  : opt === '2'
-                    ? t('drive_thru.audios_lane_2')
-                    : t('drive_thru.audios_lane_all')
-              return (
-                <button
-                  key={opt}
-                  type="button"
-                  onClick={() => setLane(opt)}
-                  className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-red-600 text-white shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {label}
-                </button>
-              )
-            })}
-          </div>
-
-          <select
-            value={langFilter}
-            onChange={(e) => setLangFilter(e.target.value as 'all' | 'es' | 'en' | 'mixed')}
-            className="px-3 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 min-w-[140px]"
-          >
-            <option value="all">{t('drive_thru.audios_lang_all')}</option>
-            <option value="es">{t('drive_thru.audios_lang_es')}</option>
-            <option value="en">{t('drive_thru.audios_lang_en')}</option>
-            <option value="mixed">{t('drive_thru.audios_lang_mixed')}</option>
-          </select>
-
-          <select
-            value={genderFilter}
-            onChange={(e) => setGenderFilter(e.target.value as 'all' | 'male' | 'female' | 'mixed')}
-            className="px-3 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 min-w-[145px]"
-          >
-            <option value="all">{t('drive_thru.audios_gender_all')}</option>
-            <option value="male">{t('drive_thru.audios_gender_male')}</option>
-            <option value="female">{t('drive_thru.audios_gender_female')}</option>
-            <option value="mixed">{t('drive_thru.audios_gender_mixed')}</option>
-          </select>
-
-          <div className="relative flex-1 min-w-[210px]">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <ChevronLeft size={14} />
+          </button>
+          <div className="relative w-[144px]">
+            <Calendar size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('drive_thru.audios_search_placeholder')}
-              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+              type="date"
+              value={date}
+              onChange={(e) => e.target.value && setDate(e.target.value)}
+              className="w-full pl-8 pr-2 py-1.5 text-xs font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setDate((d) => shiftIsoDate(d, 1))}
+            className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            aria-label={t('drive_thru.audios_next_day')}
+          >
+            <ChevronRight size={14} />
+          </button>
+        </div>
+
+        <select
+          value={storeId}
+          onChange={(e) => setStoreId(Number(e.target.value))}
+          className="px-3 py-1.5 text-xs font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 min-w-[146px]"
+        >
+          {DT_STORE_OPTIONS.map((st) => (
+            <option key={st.id} value={st.id}>
+              {st.label}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 shrink-0">
+          {(['1', '2', 'all'] as const).map((opt) => {
+            const active = lane === opt
+            const label =
+              opt === '1'
+                ? t('drive_thru.audios_lane_1')
+                : opt === '2'
+                  ? t('drive_thru.audios_lane_2')
+                  : t('drive_thru.audios_lane_all')
+            return (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => setLane(opt)}
+                className={`px-3 py-1 text-xs font-medium rounded-md transition-all cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
+
+        <select
+          value={langFilter}
+          onChange={(e) => setLangFilter(e.target.value as 'all' | 'es' | 'en' | 'mixed')}
+          className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 min-w-[128px]"
+        >
+          <option value="all">{t('drive_thru.audios_lang_all')}</option>
+          <option value="es">{t('drive_thru.audios_lang_es')}</option>
+          <option value="en">{t('drive_thru.audios_lang_en')}</option>
+          <option value="mixed">{t('drive_thru.audios_lang_mixed')}</option>
+        </select>
+
+        <select
+          value={genderFilter}
+          onChange={(e) => setGenderFilter(e.target.value as 'all' | 'male' | 'female' | 'mixed')}
+          className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 min-w-[132px]"
+        >
+          <option value="all">{t('drive_thru.audios_gender_all')}</option>
+          <option value="male">{t('drive_thru.audios_gender_male')}</option>
+          <option value="female">{t('drive_thru.audios_gender_female')}</option>
+          <option value="mixed">{t('drive_thru.audios_gender_mixed')}</option>
+        </select>
+
+        <div className="relative flex-1 min-w-[200px]">
+          <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t('drive_thru.audios_search_placeholder')}
+            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+          />
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 ml-auto">
+          <span
+            title={t('drive_thru.audios_vault_subtitle')}
+            className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium text-slate-400"
+          >
+            <Lock size={11} />
+            {t('drive_thru.audios_private_badge')}
+          </span>
+          <button
+            type="button"
+            onClick={() => void fetchList()}
+            disabled={loading}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+            <span>{t('drive_thru.audios_refresh')}</span>
+          </button>
         </div>
       </div>
 
@@ -807,15 +781,15 @@ export default function KorePrivateAudioVault() {
         </div>
       )}
 
-      {/* Diseño Master-Detail amplio: Lista compacta izquierda + Reproductor Studio FIJO (sticky) derecha */}
-      <div className="grid grid-cols-1 lg:grid-cols-[420px_minmax(0,1fr)] xl:grid-cols-[470px_minmax(0,1fr)] gap-4 items-start">
-        {/* COLUMNA IZQUIERDA: Tabla limpia y espaciosa con Idioma, Voz y Toast # */}
+      {/* Diseño Master-Detail limpio y espacioso: Lista sobria izquierda + Reproductor FIJO (sticky) derecha */}
+      <div className="grid grid-cols-1 lg:grid-cols-[430px_minmax(0,1fr)] xl:grid-cols-[460px_minmax(0,1fr)] gap-5 items-start">
+        {/* COLUMNA IZQUIERDA: Tabla sobria y legible sin exceso de colores */}
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs">
-          <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-900 dark:text-white">
+          <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
               {t('drive_thru.audios_count_label', { count: filteredItems.length })}
             </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] text-slate-400">
               {t('drive_thru.audios_business_day_hint')}
             </span>
           </div>
@@ -829,14 +803,20 @@ export default function KorePrivateAudioVault() {
               {t('drive_thru.audios_empty')}
             </div>
           ) : (
-            <div className="max-h-[calc(100dvh-210px)] overflow-y-auto">
-              <table className="w-full text-left border-collapse">
-                <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            <div className="max-h-[calc(100dvh-230px)] overflow-y-auto">
+              <table className="w-full text-left border-collapse table-fixed">
+                <colgroup>
+                  <col className="w-[152px]" />
+                  <col className="w-[58px]" />
+                  <col className="w-[68px]" />
+                  <col />
+                </colgroup>
+                <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                   <tr>
-                    <th className="py-2.5 pl-3.5 pr-2">{t('drive_thru.audios_col_time')}</th>
-                    <th className="py-2.5 px-2 text-center">{t('drive_thru.audios_col_lang')}</th>
-                    <th className="py-2.5 px-2 text-center">{t('drive_thru.audios_col_gender')}</th>
-                    <th className="py-2.5 pl-2 pr-3.5 text-right">{t('drive_thru.audios_col_orders')}</th>
+                    <th className="py-2 pl-4 pr-2">{t('drive_thru.audios_col_time')}</th>
+                    <th className="py-2 px-1 text-center">{t('drive_thru.audios_col_lang')}</th>
+                    <th className="py-2 px-1 text-center">{t('drive_thru.audios_col_gender')}</th>
+                    <th className="py-2 pl-2 pr-4 text-right">{t('drive_thru.audios_col_orders')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -848,30 +828,30 @@ export default function KorePrivateAudioVault() {
                       <tr
                         key={item.audioPath}
                         title={item.fileName}
-                        onClick={() => void handlePlayItem(item, { scrollMobile: true })}
+                        onClick={() => void handlePlayItem(item, { scrollMobile: true, autoPlay: true })}
                         className={`group cursor-pointer transition-colors ${
                           isSelected
-                            ? 'bg-red-50/90 dark:bg-red-950/30 border-l-4 border-l-red-600'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 border-l-4 border-l-transparent'
+                            ? 'bg-red-50/70 dark:bg-red-950/25 border-l-2 border-l-red-600'
+                            : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40 border-l-2 border-l-transparent'
                         }`}
                       >
-                        <td className="py-2.5 pl-2.5 pr-2 align-middle">
+                        <td className="py-3 pl-3.5 pr-2 align-middle">
                           <div className="flex items-center gap-2.5 min-w-0">
                             <span
-                              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl shrink-0 transition-colors ${
+                              className={`inline-flex items-center justify-center w-7 h-7 rounded-full shrink-0 transition-colors ${
                                 isSelected
-                                  ? 'bg-red-600 text-white shadow-2xs'
-                                  : 'bg-red-50 dark:bg-red-950/40 text-red-600 border border-red-200 dark:border-red-900 group-hover:bg-red-600 group-hover:text-white'
+                                  ? 'bg-red-600 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 group-hover:bg-slate-200 dark:group-hover:bg-slate-700'
                               }`}
                             >
-                              {isBusy ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} className="ml-0.5" />}
+                              {isBusy ? <Loader2 size={12} className="animate-spin" /> : <Play size={11} className="ml-0.5" />}
                             </span>
                             <div className="min-w-0">
-                              <div className="text-[13px] font-bold text-slate-900 dark:text-white whitespace-nowrap leading-tight">
+                              <div className="text-[13px] font-semibold text-slate-900 dark:text-white whitespace-nowrap leading-tight tabular-nums">
                                 {item.timeLabelPt}
                               </div>
-                              <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-medium text-slate-500">
-                                <span>
+                              <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-400">
+                                <span className="tabular-nums">
                                   T{item.lane === 2 ? '2' : '1'}
                                   {item.durationSec !== null ? ` · ${item.durationSec}s` : ''}
                                 </span>
@@ -883,7 +863,9 @@ export default function KorePrivateAudioVault() {
                                   }}
                                   disabled={isDownloading}
                                   title={t('drive_thru.audios_download_wav')}
-                                  className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-0.5 transition-colors"
+                                  className={`text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 transition-opacity ${
+                                    isSelected || isDownloading ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                  }`}
                                 >
                                   {isDownloading ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
                                 </button>
@@ -891,39 +873,30 @@ export default function KorePrivateAudioVault() {
                             </div>
                           </div>
                         </td>
-                        <td className="py-2.5 px-1.5 text-center align-middle whitespace-nowrap">
-                          {langBadge(item.customerLang)}
+                        <td className="py-3 px-1 text-center align-middle whitespace-nowrap text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                          {langText(item.customerLang)}
                         </td>
-                        <td className="py-2.5 px-1.5 text-center align-middle whitespace-nowrap">
-                          {genderBadge(item.customerGender)}
+                        <td className="py-3 px-1 text-center align-middle whitespace-nowrap text-xs text-slate-600 dark:text-slate-300">
+                          {genderText(item.customerGender)}
                         </td>
-                        <td className="py-2.5 pl-2 pr-3.5 text-right align-middle">
-                          <div className="flex flex-col items-end gap-1">
-                            {item.pairedKoreId ? (
-                              <div className="flex items-center gap-1.5 whitespace-nowrap">
-                                {outcomeBadge(item.pairedKoreOutcome)}
-                                {item.pairedKoreTotalCents !== null && (
-                                  <span className="text-xs font-mono font-bold text-slate-900 dark:text-slate-100">
-                                    {formatCentsUsd(item.pairedKoreTotalCents)}
-                                  </span>
-                                )}
-                              </div>
-                            ) : item.shadowTotalCents !== null ? (
-                              <span className="text-xs font-mono font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                                {formatCentsUsd(item.shadowTotalCents)}
+                        <td className="py-3 pl-2 pr-4 text-right align-middle">
+                          <div className="flex flex-col items-end gap-0.5">
+                            <div className="flex items-center gap-2 whitespace-nowrap">
+                              {item.pairedKoreId ? outcomeLabel(item.pairedKoreOutcome) : null}
+                              <span className="text-xs font-semibold font-mono text-slate-900 dark:text-slate-100 tabular-nums">
+                                {item.pairedKoreId && item.pairedKoreTotalCents !== null
+                                  ? formatCentsUsd(item.pairedKoreTotalCents)
+                                  : item.shadowTotalCents !== null
+                                    ? formatCentsUsd(item.shadowTotalCents)
+                                    : '—'}
                               </span>
-                            ) : null}
+                            </div>
                             {item.toastMatch && (
                               <span
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold whitespace-nowrap ${
-                                  item.toastMatch.matchConfidence === 'exact'
-                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                    : item.toastMatch.matchConfidence === 'probable'
-                                      ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
-                                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                                }`}
+                                title={item.toastMatch.matchConfidence}
+                                className="text-[11px] font-mono text-slate-400 dark:text-slate-500 whitespace-nowrap tabular-nums"
                               >
-                                <Receipt size={10} />#{item.toastMatch.orderNumber || '?'} ${item.toastMatch.netSales.toFixed(2)}
+                                #{item.toastMatch.orderNumber || '?'} · ${item.toastMatch.netSales.toFixed(2)}
                               </span>
                             )}
                           </div>
@@ -955,33 +928,37 @@ export default function KorePrivateAudioVault() {
               <p className="text-xs text-slate-400">{t('drive_thru.audios_shortcuts_hint')}</p>
             </div>
           ) : (
-            <div className="relative bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600 p-4 shadow-2xs space-y-3">
+            <div className="relative bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-2xs space-y-4">
               {loadingAudioPath && (
                 <div className="absolute inset-0 z-20 rounded-2xl overflow-hidden">
                   <SurpriseLoader overlay size="sm" message={t('drive_thru.audios_loading_short')} />
                 </div>
               )}
 
-              {/* Encabezado reproductor + controles de navegación en 1 sola línea limpia */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
+              {/* Encabezado reproductor sobrio en 1 línea */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <Volume2 size={18} className="text-red-600 shrink-0" />
-                    <span className="text-base font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                    <Volume2 size={16} className="text-slate-500 shrink-0" />
+                    <span className="text-base font-bold text-slate-900 dark:text-white whitespace-nowrap tabular-nums">
                       {activePlayback.item.timeLabelPt}
                     </span>
-                    <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                    <span className="text-xs text-slate-400">·</span>
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
                       {activePlayback.item.lane === 2 ? t('drive_thru.audios_lane_2') : t('drive_thru.audios_lane_1')}
                     </span>
-                    {langBadge(activePlayback.item.customerLang)}
-                    {genderBadge(activePlayback.item.customerGender)}
-                    <span className="text-xs font-mono font-semibold text-slate-500 whitespace-nowrap">
+                    <span className="text-xs text-slate-400">·</span>
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      {langText(activePlayback.item.customerLang)}
+                    </span>
+                    <span className="text-xs text-slate-400">·</span>
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      {genderText(activePlayback.item.customerGender)}
+                    </span>
+                    <span className="text-xs font-mono text-slate-400 whitespace-nowrap ml-1 tabular-nums">
                       {formatSecBadge(currentTime)} / {formatSecBadge(effectiveDuration)}
                     </span>
                   </div>
-                  <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
-                    {activePlayback.item.fileName}
-                  </p>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
@@ -989,7 +966,7 @@ export default function KorePrivateAudioVault() {
                     type="button"
                     onClick={() => handleSelectRelative(-1)}
                     disabled={activeIndex <= 0}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 disabled:opacity-35 cursor-pointer"
                   >
                     <ArrowUp size={12} />
                     {t('drive_thru.audios_prev_audio')}
@@ -998,31 +975,33 @@ export default function KorePrivateAudioVault() {
                     type="button"
                     onClick={() => handleSelectRelative(1)}
                     disabled={activeIndex < 0 || activeIndex >= filteredItems.length - 1}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 disabled:opacity-35 cursor-pointer"
                   >
                     <ArrowDown size={12} />
                     {t('drive_thru.audios_next_audio')}
                   </button>
-                  <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 hidden sm:block" />
-                  {[1, 1.25, 1.5, 2].map((spd) => (
-                    <button
-                      key={spd}
-                      type="button"
-                      onClick={() => setPlaybackRate(spd)}
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors whitespace-nowrap ${
-                        playbackRate === spd
-                          ? 'bg-red-600 text-white border-red-600'
-                          : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {spd}×
-                    </button>
-                  ))}
+                  <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
+                    {[1, 1.25, 1.5, 2].map((spd) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        onClick={() => setPlaybackRate(spd)}
+                        className={`px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-all whitespace-nowrap tabular-nums ${
+                          playbackRate === spd
+                            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs font-semibold'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {spd}×
+                      </button>
+                    ))}
+                  </div>
                   <a
                     href={activePlayback.downloadUrl}
                     download={activePlayback.item.fileName}
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50"
+                    title={activePlayback.item.fileName}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50"
                   >
                     <Download size={12} />
                     WAV
@@ -1035,7 +1014,7 @@ export default function KorePrivateAudioVault() {
                 key={activePlayback.signedUrl}
                 src={activePlayback.signedUrl}
                 controls
-                autoPlay
+                autoPlay={activePlayback.autoPlay}
                 onLoadedMetadata={(e) => {
                   const el = e.currentTarget
                   el.playbackRate = playbackRate
@@ -1049,23 +1028,25 @@ export default function KorePrivateAudioVault() {
                 onEnded={() => {
                   setIsPlaying(false)
                   if (autoPlayNext && activeIndex >= 0 && activeIndex < filteredItems.length - 1) {
-                    void handlePlayItem(filteredItems[activeIndex + 1])
+                    void handlePlayItem(filteredItems[activeIndex + 1], { autoPlay: true })
                   }
                 }}
                 className="w-full h-10"
               />
 
-              {/* Controles de sincronización karaoke */}
-              <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-500">
-                <span>{t('drive_thru.audios_seek_hint')}</span>
-                <div className="flex items-center gap-2">
+              {/* Controles discretos de sincronización karaoke */}
+              <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-400">
+                <span className="truncate" title={activePlayback.item.fileName}>
+                  {t('drive_thru.audios_seek_hint')} · <span className="font-mono">{activePlayback.item.fileName}</span>
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setAutoScroll((v) => !v)}
-                    className={`px-2 py-0.5 rounded-full font-bold border cursor-pointer ${
+                    className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
                       autoScroll
-                        ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
-                        : 'bg-white text-slate-500 border-slate-300 dark:bg-slate-950 dark:border-slate-700'
+                        ? 'bg-slate-100 text-slate-800 border-slate-300 dark:bg-slate-800 dark:text-slate-100 dark:border-slate-600'
+                        : 'bg-transparent text-slate-400 border-slate-200 dark:border-slate-700'
                     }`}
                   >
                     {t('drive_thru.audios_autoscroll')}: {autoScroll ? 'ON' : 'OFF'}
@@ -1073,10 +1054,10 @@ export default function KorePrivateAudioVault() {
                   <button
                     type="button"
                     onClick={() => setAutoPlayNext((v) => !v)}
-                    className={`px-2 py-0.5 rounded-full font-bold border cursor-pointer ${
+                    className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
                       autoPlayNext
-                        ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
-                        : 'bg-white text-slate-500 border-slate-300 dark:bg-slate-950 dark:border-slate-700'
+                        ? 'bg-slate-100 text-slate-800 border-slate-300 dark:bg-slate-800 dark:text-slate-100 dark:border-slate-600'
+                        : 'bg-transparent text-slate-400 border-slate-200 dark:border-slate-700'
                     }`}
                   >
                     {t('drive_thru.audios_autoplay')}: {autoPlayNext ? 'ON' : 'OFF'}
@@ -1085,15 +1066,15 @@ export default function KorePrivateAudioVault() {
               </div>
 
               {/* Transcripciones sincronizadas lado a lado (karaoke + auto-scroll interno) */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Audio Real en Bocina */}
-                <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 p-2.5">
-                  <div className="flex items-center justify-between gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 mb-2 px-1">
+                <div className="bg-slate-50/70 dark:bg-slate-800/40 rounded-xl border border-slate-200/80 dark:border-slate-700 p-3">
+                  <div className="flex items-center justify-between gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2.5 px-1">
                     <span className="inline-flex items-center gap-1.5">
-                      <Mic size={13} className="text-red-600" />
+                      <Mic size={13} className="text-slate-500" />
                       {t('drive_thru.audios_real_transcript_title')}
                     </span>
-                    <span className="text-[10px] font-normal text-slate-400">
+                    <span className="text-[10px] font-normal text-slate-400 tabular-nums">
                       {activePlayback.recordingTranscript.length}
                     </span>
                   </div>
@@ -1102,7 +1083,7 @@ export default function KorePrivateAudioVault() {
                   ) : (
                     <div
                       ref={realBoxRef}
-                      className="space-y-1 max-h-[300px] overflow-y-auto pr-1.5 text-[13px] scroll-smooth"
+                      className="space-y-1 max-h-[340px] overflow-y-auto pr-1.5 text-[13px] scroll-smooth"
                     >
                       {activePlayback.recordingTranscript.map((line, idx) => {
                         const isActive = idx === activeRealIdx
@@ -1115,20 +1096,20 @@ export default function KorePrivateAudioVault() {
                             }}
                             type="button"
                             onClick={() => cue && seekTo(cue.startSec)}
-                            className={`w-full text-left px-2 py-1 rounded-lg transition-colors cursor-pointer leading-snug ${
+                            className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer leading-snug ${
                               isActive
-                                ? 'bg-red-100/90 dark:bg-red-950/60 border-l-4 border-l-red-600 font-semibold text-slate-900 dark:text-white shadow-2xs'
-                                : 'hover:bg-white/80 dark:hover:bg-slate-700/40 text-slate-700 dark:text-slate-300 border-l-4 border-l-transparent'
+                                ? 'bg-red-50 dark:bg-red-950/45 border-l-2 border-l-red-600 font-medium text-slate-900 dark:text-white'
+                                : 'hover:bg-white dark:hover:bg-slate-700/40 text-slate-600 dark:text-slate-300 border-l-2 border-l-transparent'
                             }`}
                           >
-                            <span className="text-[10px] font-mono text-slate-400 mr-1.5">
+                            <span className="text-[10px] font-mono text-slate-400 mr-1.5 tabular-nums">
                               {cue ? formatSecBadge(cue.startSec) : ''}
                             </span>
                             <span
-                              className={`font-bold mr-1 ${
+                              className={`font-semibold mr-1 ${
                                 line.role === 'customer'
-                                  ? 'text-blue-700 dark:text-blue-300'
-                                  : 'text-red-700 dark:text-red-300'
+                                  ? 'text-slate-800 dark:text-slate-100'
+                                  : 'text-red-700 dark:text-red-400'
                               }`}
                             >
                               {line.role === 'customer' ? t('drive_thru.audios_role_customer') : t('drive_thru.audios_role_speaker')}:
@@ -1142,13 +1123,13 @@ export default function KorePrivateAudioVault() {
                 </div>
 
                 {/* Lo que escuchó Kore IA */}
-                <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 p-2.5">
-                  <div className="flex items-center justify-between gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 mb-2 px-1">
+                <div className="bg-slate-50/70 dark:bg-slate-800/40 rounded-xl border border-slate-200/80 dark:border-slate-700 p-3">
+                  <div className="flex items-center justify-between gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2.5 px-1">
                     <span className="inline-flex items-center gap-1.5">
-                      <Bot size={13} className="text-red-600" />
+                      <Bot size={13} className="text-slate-500" />
                       {t('drive_thru.audios_kore_transcript_title')}
                     </span>
-                    <span className="text-[10px] font-normal text-slate-400">
+                    <span className="text-[10px] font-normal text-slate-400 tabular-nums">
                       {activePlayback.koreTranscript.length}
                     </span>
                   </div>
@@ -1157,7 +1138,7 @@ export default function KorePrivateAudioVault() {
                   ) : (
                     <div
                       ref={koreBoxRef}
-                      className="space-y-1 max-h-[300px] overflow-y-auto pr-1.5 text-[13px] scroll-smooth"
+                      className="space-y-1 max-h-[340px] overflow-y-auto pr-1.5 text-[13px] scroll-smooth"
                     >
                       {activePlayback.koreTranscript.map((line, idx) => {
                         const isActive = idx === activeKoreIdx
@@ -1170,24 +1151,22 @@ export default function KorePrivateAudioVault() {
                             }}
                             type="button"
                             onClick={() => cue && seekTo(cue.startSec)}
-                            className={`w-full text-left px-2 py-1 rounded-lg transition-colors cursor-pointer leading-snug ${
+                            className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer leading-snug ${
                               isActive
-                                ? 'bg-red-100/90 dark:bg-red-950/60 border-l-4 border-l-red-600 font-semibold text-slate-900 dark:text-white shadow-2xs'
-                                : 'hover:bg-white/80 dark:hover:bg-slate-700/40 text-slate-700 dark:text-slate-300 border-l-4 border-l-transparent'
+                                ? 'bg-red-50 dark:bg-red-950/45 border-l-2 border-l-red-600 font-medium text-slate-900 dark:text-white'
+                                : 'hover:bg-white dark:hover:bg-slate-700/40 text-slate-600 dark:text-slate-300 border-l-2 border-l-transparent'
                             }`}
                           >
-                            <span className="text-[10px] font-mono text-slate-400 mr-1.5">
+                            <span className="text-[10px] font-mono text-slate-400 mr-1.5 tabular-nums">
                               {cue ? formatSecBadge(cue.startSec) : ''}
                             </span>
                             <span
-                              className={`font-bold mr-1 ${
+                              className={`font-semibold mr-1 ${
                                 line.role === 'customer'
-                                  ? 'text-blue-700 dark:text-blue-300'
-                                  : line.role === 'tool'
-                                    ? 'text-emerald-700 dark:text-emerald-300'
-                                    : line.role === 'kore'
-                                      ? 'text-red-700 dark:text-red-300'
-                                      : 'text-slate-500'
+                                  ? 'text-slate-800 dark:text-slate-100'
+                                  : line.role === 'kore'
+                                    ? 'text-red-700 dark:text-red-400'
+                                    : 'text-slate-500'
                               }`}
                             >
                               {line.role}:
@@ -1206,20 +1185,12 @@ export default function KorePrivateAudioVault() {
                 {/* Ticket Real Toast POS */}
                 <div className="bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-700 p-3">
                   <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100 dark:border-slate-800">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                      <Receipt size={14} className="text-red-600" />
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <Receipt size={14} className="text-slate-500" />
                       <span>{t('drive_thru.audios_toast_title')}</span>
                     </div>
                     {activePlayback.item.toastMatch && (
-                      <span
-                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                          activePlayback.item.toastMatch.matchConfidence === 'exact'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                            : activePlayback.item.toastMatch.matchConfidence === 'probable'
-                              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
-                              : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
-                        }`}
-                      >
+                      <span className="text-[11px] font-medium text-slate-400">
                         {activePlayback.item.toastMatch.matchConfidence === 'exact'
                           ? t('drive_thru.audios_toast_match_exact')
                           : activePlayback.item.toastMatch.matchConfidence === 'probable'
@@ -1318,11 +1289,11 @@ export default function KorePrivateAudioVault() {
                 {/* Carrito Kore IA */}
                 <div className="bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-700 p-3">
                   <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100 dark:border-slate-800">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                      <Bot size={14} className="text-red-600" />
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <Bot size={14} className="text-slate-500" />
                       <span>{t('drive_thru.audios_kore_cart_title')}</span>
                     </div>
-                    {activePlayback.item.pairedKoreOutcome && outcomeBadge(activePlayback.item.pairedKoreOutcome)}
+                    {activePlayback.item.pairedKoreOutcome && outcomeLabel(activePlayback.item.pairedKoreOutcome)}
                   </div>
 
                   {activePlayback.koreLines.length === 0 ? (
@@ -1378,6 +1349,10 @@ export default function KorePrivateAudioVault() {
                     </div>
                   )}
                 </div>
+              </div>
+
+              <div className="text-[11px] text-slate-400 text-right pt-1">
+                {t('drive_thru.audios_shortcuts_hint')}
               </div>
             </div>
           )}

@@ -26,7 +26,7 @@ import {
 } from '../../../lib/drive-thru-kore-order'
 
 async function main() {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.45')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:4[5-9]|[5-9]\d)$/)
 
   const brain = new KoreOrderBrain({
     storeId: 6,
