@@ -74,7 +74,7 @@ export const CHECKLIST_TRANSLATIONS: Record<string, { en: string }> = {
     "1679": { en: "Trash does not overflow dumpsters" },
 
     // DAILY CHECKLIST - KITCHEN
-    "1716": { en: "Equipment reaches proper temp (cold 34°F / hot 160°F)" },
+    "1716": { en: "Equipment reaches proper temp (cold ≤40°F / hot ≥140°F)" },
     "1717": { en: "All lights working and in good condition" },
     "1718": { en: "All stainless steel clean and polished" },
     "1719": { en: "Red sanitizer bucket under line at 200ppm" },
@@ -134,12 +134,32 @@ export const CHECKLIST_TRANSLATIONS: Record<string, { en: string }> = {
     "1690": { en: "WHOLE BEANS" },
 
     // TEMPERATURAS
+    "1799": { en: "PAPERS (MAYO)" },
     "1691": { en: "PAPERS (NO MAYO)" },
     "1692": { en: "QUESADILLAS, HAM, SAUSAGE" },
-    "1693": { en: "RAW MEATS" },
+    "1693": { en: "RAW MEATS TO COOK" },
     "1694": { en: "ASADA, CHICKEN, PASTOR" },
     "1695": { en: "MONTERREY CHEESE, TOMATO" },
     "1696": { en: "COTIJA CHEESE, MIXED" },
+    "1697": { en: "RED, GREEN & MIXED SALSA" },
+    "1698": { en: "CHILES, LIMES" },
+    "1699": { en: "RED, GREEN & MIXED SALSA" },
+    "1700": { en: "CHILES, LIMES" },
+    "1701": { en: "WALK-IN COOLER" },
+    "1702": { en: "BEEF HEAD (CABEZA)" },
+    "1703": { en: "BEEF TONGUE (LENGUA)" },
+    "1704": { en: "CARNE ASADA" },
+    "1705": { en: "AL PASTOR" },
+    "1706": { en: "CHORIZO" },
+    "1707": { en: "HUEVO RANCHERO SALSA" },
+    "1708": { en: "CHICKEN (POLLO)" },
+    "1709": { en: "BUCHE, CARNITAS" },
+    "1710": { en: "RICE" },
+    "1711": { en: "REFRIED BEANS" },
+    "1712": { en: "CARNE ASADA" },
+    "1713": { en: "AL PASTOR" },
+    "1714": { en: "ROASTED CHILES" },
+    "1715": { en: "WHOLE BEANS" },
 
     // STAFF EVALUATION (1609-1633)
     "1609": { en: "Communicates clearly?" },
@@ -198,6 +218,15 @@ export const SECTION_TRANSLATIONS: Record<string, { en: string }> = {
     "158": { en: "REFRIGERATOR 2" },
     "159": { en: "REFRIGERATOR 3" },
     "160": { en: "REFRIGERATOR 4" },
+    "161": { en: "REFRIGERATOR 5" },
+    "162": { en: "WALK-IN COOLER" },
+    "163": { en: "STEAMER 1" },
+    "164": { en: "STEAMER 2" },
+    "165": { en: "STEAMER 3" },
+    "166": { en: "STEAMER 4" },
+    "167": { en: "STEAMER 5" },
+    "168": { en: "STEAMER 6" },
+    "169": { en: "STEAMER 7" },
 
     // STAFF EVALUATION SECTIONS
     "145": { en: "Teamwork" },

@@ -2,421 +2,283 @@
 
 /**
  * @module app/checklists/crear/temperaturas/page
- * @description Pantalla para la captura interactiva del control de temperaturas de equipos y alimentos.
+ * @description Página principal de la Bitácora de Temperaturas de Tacos Gavilan con 2 pestañas unificadas:
+ *              `Captura` (`TemperatureLogForm`) y `Hoja Semanal` (`WeeklyTempLogView` imprimible en Letter Landscape).
  * @businessRules
- * - Validación en tiempo real de rangos normativos (°F) para refrigeración (34-41°F), congelación (<=32°F) y mantenimiento caliente (>=140°F).
- * - Registra hora de inicio y fin de captura y turno laboral respectivo.
+ * - Soporta navegación directa por query string (`?view=weekly&store=<id>&date=<YYYY-MM-DD>`).
+ * - Filtra sucursales permitidas para asistentes (`store_scope`), muestra nombres limpios sin `#` y ordena A–Z.
+ * - Comparte plantilla `temperaturas_v1` y catálogo de sucursales entre ambas vistas sin re-consultar innecesariamente.
+ * - Respeta identidad Gavilán Heritage 1992 y usa `<SurpriseLoader />` durante cargas de datos.
  * @dataFlow
- * - Carga plantilla 'temperaturas_v1' -> Valida e inserta en 'assistant_checklists'.
+ * - `useDynamicChecklist('temperaturas_v1')` + `stores` -> `<TemperatureLogForm />` / `<WeeklyTempLogView />`.
+ * @notes
+ * - [2026-12-29] Reescrita para montar el nuevo `TemperatureLogForm` y la `WeeklyTempLogView` dentro de `<Suspense>`.
  */
 
-import React, { useState, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
-import { motion } from 'framer-motion'
-import { ChevronLeft, Thermometer, Snowflake, Flame, MoreHorizontal } from 'lucide-react'
-import SurpriseLoader from '@/components/SurpriseLoader'
+import React, { Suspense, useCallback, useEffect, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { ChevronLeft } from 'lucide-react'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
-import '@/app/checklists/checklists.css'
 import { getSupabaseClient } from '@/lib/supabase'
+import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import { useDynamicChecklist } from '@/hooks/useDynamicChecklist'
-import { getBusinessDateISO, getCurrentShift } from '@/lib/checklistPermissions'
-import { getTempValidation } from '@/lib/checklistValidators'
+import SurpriseLoader from '@/components/SurpriseLoader'
+import TemperatureLogForm, { type TempStoreOption } from '@/components/checklists/TemperatureLogForm'
+import WeeklyTempLogView from '@/components/checklists/WeeklyTempLogView'
 
-const hasValidTemp = (val: unknown): val is number =>
-  val !== '' && val !== null && val !== undefined && !Number.isNaN(Number(val))
+type TempTab = 'capture' | 'weekly'
 
-interface Store {
-  id: string
-  name: string
-  code?: string
+const filterAndAutoSelectStores = (
+    loaded: TempStoreOption[],
+    user: any
+): { list: TempStoreOption[]; defaultStoreId: string } => {
+    const role = String(user?.role || '').toLowerCase().trim()
+    const rawScope = user?.store_scope
+    const normalizedScope = new Set<string>()
+    if (Array.isArray(rawScope)) {
+        for (const v of rawScope) {
+            const raw = String(v || '').trim().toLowerCase()
+            if (raw) normalizedScope.add(raw)
+            const stripped = formatStoreDisplayName(String(v || '')).trim().toLowerCase()
+            if (stripped) normalizedScope.add(stripped)
+        }
+    }
+
+    const matchesScope = (s: TempStoreOption) => {
+        const code = String(s.code || '').trim().toLowerCase()
+        const name = String(s.name || '').trim().toLowerCase()
+        const clean = formatStoreDisplayName(s.name).trim().toLowerCase()
+        return (
+            normalizedScope.has(code) ||
+            normalizedScope.has(name) ||
+            normalizedScope.has(clean) ||
+            normalizedScope.has(String(s.id))
+        )
+    }
+
+    let list = loaded
+    if ((role === 'asistente' || role === 'assistant') && normalizedScope.size > 0) {
+        const filtered = loaded.filter(matchesScope)
+        if (filtered.length > 0) list = filtered
+    }
+
+    let defaultStoreId = ''
+    if (list.length === 1) {
+        defaultStoreId = String(list[0].id)
+    } else if (normalizedScope.size > 0) {
+        const scopeMatches = list.filter(matchesScope)
+        if (scopeMatches.length === 1) defaultStoreId = String(scopeMatches[0].id)
+    }
+    if (!defaultStoreId && user?.store_id !== null && user?.store_id !== undefined && String(user.store_id) !== '') {
+        const match = list.find(s => String(s.id) === String(user.store_id))
+        if (match) defaultStoreId = String(match.id)
+    }
+
+    return { list, defaultStoreId }
 }
 
-function TemperaturasContent() {
-  const router = useRouter()
-  const { user } = useAuth()
-  const [stores, setStores] = useState<Store[]>([])
-  const [loading, setLoading] = useState(false)
-  const [showThanks, setShowThanks] = useState(false)
+function TemperaturasPageContent() {
+    const router = useRouter()
+    const searchParams = useSearchParams()
+    const { user } = useAuth()
+    const { t } = useLanguage()
 
-  const [formData, setFormData] = useState({
-    store_id: '',
-    checklist_date: getBusinessDateISO(),
-    shift: getCurrentShift(),
-    comments: ''
-  })
+    const initialView = searchParams?.get('view') === 'weekly' ? 'weekly' : 'capture'
+    const paramStore = searchParams?.get('store') || ''
+    const paramDate = searchParams?.get('date') || ''
 
-  // Track start time for duration calculation
-  const [startTime] = useState(() => new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }))
+    const [activeTab, setActiveTab] = useState<TempTab>(initialView)
+    const [stores, setStores] = useState<TempStoreOption[]>([])
+    const [storesLoading, setStoresLoading] = useState<boolean>(true)
+    const [selectedStoreId, setSelectedStoreId] = useState<string>(paramStore)
+    const [weeklyAnchorDate, setWeeklyAnchorDate] = useState<string | undefined>(paramDate || undefined)
 
-  // Dynamic Hooks
-  const { data: template, loading: checklistLoading, error: checklistError, isCached } = useDynamicChecklist('temperaturas_v1')
+    const { data: template, loading: templateLoading, error: templateError, isCached, refresh } =
+        useDynamicChecklist('temperaturas_v1')
 
-  // Flatten and Derive Logic
-  const temperatureItems = template?.sections.flatMap((s: any) =>
-    s.questions.map((q: any) => {
-      const { isFreezer, isRefrig } = getTempValidation(q.text, 0, s.title)
-      return {
-        ...q,
-        sectionTitle: s.title,
-        type: (isFreezer ? 'freezer' : isRefrig ? 'cold' : 'hot') as 'freezer' | 'cold' | 'hot'
-      }
-    })
-  ) || []
+    useEffect(() => {
+        if (!user) return
+        let cancelled = false
+        const fetchStores = async () => {
+            setStoresLoading(true)
+            try {
+                const supabase = await getSupabaseClient()
+                const { data, error } = await supabase
+                    .from('stores')
+                    .select('id, name, code')
+                    .order('name', { ascending: true })
+                if (error) throw error
+                if (cancelled) return
 
-  const [temperatures, setTemperatures] = useState<{ [key: string]: number }>({})
-
-  useEffect(() => {
-    if (user) {
-      fetchStores()
-    }
-  }, [user])
-
-  const fetchStores = async () => {
-    try {
-      const supabase = await getSupabaseClient()
-      const { data, error } = await supabase
-        .from('stores')
-        .select('id,name,code')
-        .order('name', { ascending: true })
-
-      if (error) throw error
-      const loadedStores = sortStoresAlphabetically((data as any[]) || [], (s: any) => s.name)
-
-      const userScope = (user as any)?.store_scope
-      if (user?.role === 'asistente' && Array.isArray(userScope) && userScope.length > 0) {
-        const filtered = loadedStores.filter(s => userScope.includes(s.code) || userScope.includes(s.name))
-        setStores(filtered)
-        if (filtered.length > 0) {
-          setFormData(prev => ({ ...prev, store_id: filtered[0].id.toString() }))
+                const sorted = sortStoresAlphabetically(
+                    ((data as any[]) || []).map(s => ({
+                        id: String(s.id),
+                        name: s.name,
+                        code: s.code,
+                    })),
+                    s => s.name
+                )
+                const { list, defaultStoreId } = filterAndAutoSelectStores(sorted, user)
+                setStores(list)
+                setSelectedStoreId(prev => {
+                    if (prev && list.some(s => String(s.id) === String(prev))) return prev
+                    return defaultStoreId
+                })
+            } catch (err) {
+                if (!cancelled) console.error('[TemperaturasPage] Error loading stores:', err)
+            } finally {
+                if (!cancelled) setStoresLoading(false)
+            }
         }
-      } else {
-        setStores(loadedStores)
-      }
-    } catch (err) {
-      console.error('Error:', err)
-    }
-  }
+        fetchStores()
+        return () => {
+            cancelled = true
+        }
+    }, [user])
 
-  const adjustTemp = (id: string, delta: number) => {
-    setTemperatures(prev => {
-      const current = hasValidTemp(prev[id]) ? Number(prev[id]) : 0
-      const newValue = Math.round((current + delta) * 10) / 10
-      return { ...prev, [id]: newValue }
-    })
-  }
+    const handleTabChange = useCallback((nextTab: TempTab) => {
+        setActiveTab(nextTab)
+        if (typeof window !== 'undefined') {
+            window.scrollTo({ top: 0, behavior: 'smooth' })
+        }
+    }, [])
 
-  const setQuickTemp = (id: string, value: number) => {
-    setTemperatures(prev => ({ ...prev, [id]: value }))
-  }
+    const handleSwitchToWeekly = useCallback((dateISO?: string, storeId?: string) => {
+        if (storeId) setSelectedStoreId(storeId)
+        if (dateISO) setWeeklyAnchorDate(dateISO)
+        setActiveTab('weekly')
+        if (typeof window !== 'undefined') {
+            window.scrollTo({ top: 0, behavior: 'smooth' })
+        }
+    }, [])
 
-  const handleManualInput = (id: string, value: string) => {
-    if (value === '') {
-      setTemperatures(prev => {
-        const next = { ...prev }
-        delete next[id]
-        return next
-      })
-      return
-    }
-    const num = parseFloat(value)
-    if (!Number.isNaN(num)) {
-      setTemperatures(prev => ({ ...prev, [id]: num }))
-    }
-  }
-
-  const isValidTemp = (temp: number, type: 'freezer' | 'cold' | 'hot'): boolean => {
-    if (type === 'freezer') {
-      return temp <= 32
-    } else if (type === 'cold') {
-      return temp <= 40
-    } else {
-      return temp >= 140
-    }
-  }
-
-  const getTempStatus = (id: string): 'good' | 'bad' | 'none' => {
-    const value = temperatures[id]
-    if (!hasValidTemp(value)) return 'none'
-
-    const item = temperatureItems.find((i: any) => i.id === id)
-    if (!item) return 'none'
-
-    return isValidTemp(Number(value), item.type) ? 'good' : 'bad'
-  }
-
-  const calculateScore = (): number => {
-    let validCount = 0
-    let totalCount = 0
-
-    temperatureItems.forEach((item: any) => {
-      const value = temperatures[item.id]
-      if (!hasValidTemp(value)) return
-      totalCount++
-      if (isValidTemp(Number(value), item.type)) {
-        validCount++
-      }
-    })
-
-    if (totalCount === 0) return 100
-    return Math.round((validCount / totalCount) * 100)
-  }
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-
-    if (!user) return alert('Sesión expirada')
-
-    if (!formData.store_id) return alert('Selecciona una sucursal')
-
-    const capturedTotal = temperatureItems.filter((item: any) => hasValidTemp(temperatures[item.id])).length
-    if (capturedTotal < temperatureItems.length) {
-      alert(`⚠️ Falta capturar ${temperatureItems.length - capturedTotal} temperaturas.`)
-      return
-    }
-
-    setLoading(true)
-
-    try {
-      const supabase = await getSupabaseClient()
-      const formattedAnswers: { [key: string]: any } = {}
-      temperatureItems.forEach(item => {
-        formattedAnswers[item.text] = temperatures[item.id]
-      })
-
-      // Get current local time for submit (end_time)
-      const endTime = new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
-
-      const payload = {
-        store_id: parseInt(formData.store_id),
-        user_id: user.id,
-        user_name: user.name || user.email,
-        checklist_type: 'temperaturas',
-        checklist_date: formData.checklist_date,
-        shift: formData.shift,
-        answers: formattedAnswers,
-        score: calculateScore(),
-        comments: formData.comments || null,
-        start_time: startTime,
-        end_time: endTime
-      }
-
-      const { error } = await supabase.from('assistant_checklists').insert([payload])
-
-      if (!error) {
-        setShowThanks(true)
-      } else {
-        alert('Error: ' + error.message)
-      }
-    } catch (err: any) {
-      alert('Error inesperado: ' + err.message)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  if (!user) return null
-  if (checklistLoading) return <SurpriseLoader />
-  if (checklistError) return <div className="min-h-screen grid place-items-center text-red-600 font-bold">Error: {checklistError}</div>
-
-  if (showThanks) {
-    return (
-      <div className="min-h-screen bg-transparent grid place-items-center animate-in zoom-in duration-500">
-        <div className="text-center p-8 bg-white rounded-3xl shadow-2xl border border-gray-100 max-w-sm mx-auto">
-          <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} className="text-8xl mb-6">🌡️</motion.div>
-          <h1 className="text-4xl font-black text-gray-900 mb-2">¡Completado!</h1>
-          <p className="text-gray-500 font-medium mb-8">El registro de temperaturas ha sido guardado exitosamente.</p>
-          <button onClick={() => router.push('/dashboard')} className="w-full py-4 bg-red-600 text-white font-bold rounded-2xl shadow-lg shadow-red-100 transition-transform active:scale-95">
-            Volver al Inicio
-          </button>
-        </div>
-      </div>
+    const tabSwitcher = (
+        <nav
+            aria-label={t('temperatures.title')}
+            className="inline-flex items-center rounded-xl p-1 bg-[#F2EDE4] dark:bg-stone-950 border border-[#E7E2D8] dark:border-stone-800"
+        >
+            <button
+                type="button"
+                onClick={() => handleTabChange('capture')}
+                aria-current={activeTab === 'capture' ? 'page' : undefined}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                    activeTab === 'capture'
+                        ? 'bg-[#B91C1C] text-white shadow-xs'
+                        : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-stone-100 hover:bg-white/60 dark:hover:bg-stone-800/60'
+                }`}
+            >
+                {t('temperatures.tab_capture')}
+            </button>
+            <button
+                type="button"
+                onClick={() => handleTabChange('weekly')}
+                aria-current={activeTab === 'weekly' ? 'page' : undefined}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                    activeTab === 'weekly'
+                        ? 'bg-[#B91C1C] text-white shadow-xs'
+                        : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-stone-100 hover:bg-white/60 dark:hover:bg-stone-800/60'
+                }`}
+            >
+                {t('temperatures.tab_weekly')}
+            </button>
+        </nav>
     )
-  }
 
-  const score = calculateScore()
-  const capturedCount = temperatureItems.filter((item: any) => hasValidTemp(temperatures[item.id])).length
+    if (!user) return null
+    if (templateLoading && !template) {
+        return <SurpriseLoader fullScreen message={t('temperatures.loading_template')} />
+    }
 
-  return (
-    <div className="min-h-screen bg-transparent dark:bg-neutral-900 pb-20 font-sans relative overflow-hidden">
-      <div className="absolute inset-0 opacity-10 dark:opacity-40 pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/cubes.png')]"></div>
+    return (
+        <div className="min-h-screen bg-[#FAF8F4] dark:bg-[#141210] print:bg-white -mx-4 -my-4 px-3 py-3 sm:mx-0 sm:my-0 sm:px-0 sm:py-0">
+            {activeTab === 'capture' ? (
+                <TemperatureLogForm
+                    mode="create"
+                    template={template}
+                    templateLoading={templateLoading}
+                    templateError={templateError}
+                    isCached={isCached}
+                    onRetryTemplate={refresh}
+                    stores={stores}
+                    selectedStoreId={selectedStoreId}
+                    onStoreChange={setSelectedStoreId}
+                    onSwitchToWeekly={handleSwitchToWeekly}
+                    headerTabs={tabSwitcher}
+                    onBack={() => router.back()}
+                />
+            ) : (
+                <div className="max-w-7xl mx-auto space-y-4 pb-16 print:max-w-none print:pb-0">
+                    {/* Heritage 1992 Header (hidden when printing — WeeklyTempLogView prints official header) */}
+                    <header className="print:hidden relative overflow-hidden rounded-2xl border border-[#E7E2D8] dark:border-stone-800 bg-white dark:bg-stone-900 shadow-xs">
+                        <div
+                            aria-hidden="true"
+                            className="h-1 w-full bg-gradient-to-r from-[#B91C1C] via-[#C98A1A] to-[#B91C1C]"
+                        />
+                        <div className="px-3.5 py-3 sm:px-5 sm:py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                                <button
+                                    type="button"
+                                    onClick={() => router.back()}
+                                    aria-label={t('temperatures.back')}
+                                    className="w-9 h-9 rounded-xl border border-[#E7E2D8] dark:border-stone-700 bg-[#FAF8F4] dark:bg-stone-950 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-center text-stone-700 dark:text-stone-200 shrink-0 transition-colors cursor-pointer"
+                                >
+                                    <ChevronLeft size={19} />
+                                </button>
+                                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-white border-2 border-[#B91C1C] p-1 shadow-xs shrink-0 flex items-center justify-center">
+                                    <img
+                                        src="/logo.png"
+                                        alt="Tacos Gavilan"
+                                        className="w-full h-full object-contain"
+                                    />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                    <span className="text-[10px] font-black uppercase tracking-[0.16em] text-[#B91C1C] dark:text-red-400">
+                                        {t('temperatures.brand_eyebrow')}
+                                    </span>
+                                    <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#1C1917] dark:text-stone-100 truncate">
+                                        {t('temperatures.weekly_title')}
+                                    </h1>
+                                    <p className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 truncate">
+                                        {t('temperatures.weekly_subtitle')}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="shrink-0">{tabSwitcher}</div>
+                        </div>
+                    </header>
 
-      <header className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-slate-800 sticky top-0 z-40 shadow-sm shrink-0 transition-all">
-        <div className="max-w-4xl mx-auto px-4 py-4 flex items-center justify-between">
-          <div className="flex items-center space-x-3">
-            <button onClick={() => router.back()} className="w-10 h-10 flex items-center justify-center hover:bg-gray-100 rounded-xl transition-colors text-gray-600">
-              <ChevronLeft size={24} />
-            </button>
-            <div>
-              <h1 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
-                {template?.title || 'Control de Temperaturas'}
-                {isCached && (
-                  <span className="bg-yellow-500/10 text-yellow-600 text-[10px] px-2 py-0.5 rounded-full border border-yellow-400/20 font-bold uppercase tracking-widest">
-                    Offline
-                  </span>
-                )}
-              </h1>
-              <div className="text-[10px] font-black text-red-600 uppercase tracking-widest">{user.name || user.email}</div>
-            </div>
-          </div>
-          <div className="bg-red-600 text-white px-4 py-2 rounded-2xl shadow-lg shadow-red-100 flex flex-col items-center min-w-[80px]">
-            <div className="text-xl font-black leading-none">{capturedCount}/{temperatureItems.length}</div>
-            <div className="text-[10px] font-bold uppercase opacity-80 mt-1">CAPTURADOS</div>
-          </div>
+                    {storesLoading && stores.length === 0 ? (
+                        <div className="py-12">
+                            <SurpriseLoader size="sm" message={t('temperatures.loading_weekly')} />
+                        </div>
+                    ) : (
+                        <WeeklyTempLogView
+                            sections={template?.sections || []}
+                            stores={stores}
+                            selectedStoreId={selectedStoreId}
+                            onStoreChange={setSelectedStoreId}
+                            initialDateISO={weeklyAnchorDate}
+                            onSwitchToCapture={() => handleTabChange('capture')}
+                        />
+                    )}
+                </div>
+            )}
         </div>
-      </header>
+    )
+}
 
-      <div className="max-w-4xl mx-auto px-4 py-8 pb-32 w-full">
-        <form onSubmit={handleSubmit} className="space-y-8">
-          <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm rounded-3xl shadow-sm p-6 border border-gray-100 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="space-y-2">
-              <label className="text-[10px] font-black text-gray-400 dark:text-slate-500 uppercase tracking-widest">Sucursal *</label>
-              <select required value={formData.store_id} onChange={(e) => setFormData({ ...formData, store_id: e.target.value })}
-                className="w-full p-3 bg-gray-50 dark:bg-slate-800 border-gray-100 dark:border-slate-700 rounded-xl font-bold text-gray-700 dark:text-white outline-none focus:ring-2 focus:ring-red-100 dark:focus:ring-red-900/20 transition-all">
-                <option value="">Selecciona...</option>
-                {stores.map(store => <option key={store.id} value={store.id}>{formatStoreDisplayName(store.name)}</option>)}
-              </select>
-            </div>
-            <div className="space-y-2">
-              <label className="text-[10px] font-black text-gray-400 dark:text-slate-500 uppercase tracking-widest">Fecha *</label>
-              <input type="date" required value={formData.checklist_date}
-                onChange={(e) => setFormData({ ...formData, checklist_date: e.target.value })}
-                className="w-full p-3 bg-gray-50 dark:bg-slate-800 border-gray-100 dark:border-slate-700 rounded-xl font-bold text-gray-700 dark:text-white outline-none focus:ring-2 focus:ring-red-100 dark:focus:ring-red-900/20 transition-all" />
-            </div>
-            <div className="space-y-2">
-              <label className="text-[10px] font-black text-gray-400 dark:text-slate-500 uppercase tracking-widest">Turno *</label>
-              <select value={formData.shift} onChange={(e) => setFormData({ ...formData, shift: e.target.value as 'AM' | 'PM' })}
-                className="w-full p-3 bg-gray-50 dark:bg-slate-800 border-gray-100 dark:border-slate-700 rounded-xl font-bold text-gray-700 dark:text-white outline-none focus:ring-2 focus:ring-red-100 dark:focus:ring-red-900/20 transition-all">
-                <option value="AM">AM (Mañana)</option>
-                <option value="PM">PM (Tarde)</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="space-y-12">
-            {template?.sections.map((section: any) => (
-              <div key={section.id} className="space-y-6">
-                <div className="flex items-center gap-4 px-2">
-                  <div className="h-[2px] flex-1 bg-gray-100" />
-                  <h3 className="text-[10px] font-black text-red-600 uppercase tracking-[0.3em]">{section.title}</h3>
-                  <div className="h-[2px] flex-1 bg-gray-100" />
-                </div>
-
-                <div className="grid grid-cols-1 gap-4">
-                  {section.questions.map((item: any) => {
-                    const status = getTempStatus(item.id)
-                    const rawTemp = temperatures[item.id]
-                    const displayTemp = hasValidTemp(rawTemp) ? rawTemp : ''
-                    const { isFreezer, isRefrig } = getTempValidation(item.text, 0, section.title)
-                    const itemType: 'freezer' | 'cold' | 'hot' = isFreezer ? 'freezer' : isRefrig ? 'cold' : 'hot'
-                    const isColdLike = itemType === 'cold' || itemType === 'freezer'
-
-                    return (
-                      <motion.div
-                        layout
-                        key={item.id}
-                        className={`bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm rounded-3xl shadow-sm p-6 border transition-all ${status === 'good' ? 'border-green-200 dark:border-green-800 bg-green-50/30 dark:bg-green-900/10' :
-                          status === 'bad' ? 'border-red-200 dark:border-red-800 bg-red-50/30 dark:bg-red-900/10' :
-                            'border-gray-100 dark:border-slate-800'
-                          }`}
-                      >
-                        <div className="flex items-center justify-between mb-4">
-                          <div className="flex items-center gap-3">
-                            <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${isColdLike ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400' : 'bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400'
-                              }`}>
-                              {isColdLike ? <Snowflake size={20} /> : <Flame size={20} />}
-                            </div>
-                            <div>
-                              <h4 className="font-bold text-gray-900 dark:text-white">{item.text}</h4>
-                              <span className="text-[10px] font-black uppercase tracking-widest opacity-40">
-                                {itemType === 'freezer' ? 'Rango: ≤32°F' : itemType === 'cold' ? 'Rango: ≤40°F' : 'Rango: ≥140°F'}
-                              </span>
-                            </div>
-                          </div>
-                          {status !== 'none' && (
-                            <div className={`text-xs font-black uppercase px-3 py-1 rounded-full ${status === 'good' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
-                              }`}>
-                              {status === 'good' ? 'Correcto' : 'Alerta'}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex flex-col md:flex-row gap-4 items-center">
-                          <div className="flex gap-2 w-full md:w-auto">
-                            {itemType === 'freezer' ? (
-                              [-5, 0, 20].map(v => (
-                                <button key={v} type="button" onClick={() => setQuickTemp(item.id, v)}
-                                  className="flex-1 md:w-16 h-10 bg-gray-100 dark:bg-slate-800 hover:bg-blue-600 dark:hover:bg-blue-500 hover:text-white rounded-xl font-bold text-xs transition-colors text-gray-600 dark:text-slate-400">
-                                  {v}°F
-                                </button>
-                              ))
-                            ) : itemType === 'cold' ? (
-                              [35, 38, 40].map(v => (
-                                <button key={v} type="button" onClick={() => setQuickTemp(item.id, v)}
-                                  className="flex-1 md:w-16 h-10 bg-gray-100 dark:bg-slate-800 hover:bg-blue-600 dark:hover:bg-blue-500 hover:text-white rounded-xl font-bold text-xs transition-colors text-gray-600 dark:text-slate-400">
-                                  {v}°F
-                                </button>
-                              ))
-                            ) : (
-                              [165, 175, 185].map(v => (
-                                <button key={v} type="button" onClick={() => setQuickTemp(item.id, v)}
-                                  className="flex-1 md:w-16 h-10 bg-gray-100 dark:bg-slate-800 hover:bg-orange-600 dark:hover:bg-orange-500 hover:text-white rounded-xl font-bold text-xs transition-colors text-gray-600 dark:text-slate-400">
-                                  {v}°F
-                                </button>
-                              ))
-                            )}
-                          </div>
-
-                          <div className="flex-1 flex items-center gap-2 w-full">
-                            <button type="button" onClick={() => adjustTemp(item.id, -1)}
-                              className="w-12 h-12 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 rounded-xl font-black text-xl flex items-center justify-center transition-colors text-gray-600 dark:text-white">
-                              -
-                            </button>
-                            <div className="flex-1 relative">
-                              <input type="number" step="0.1"
-                                value={displayTemp}
-                                onChange={(e) => handleManualInput(item.id, e.target.value)}
-                                placeholder="--"
-                                className="w-full h-12 bg-gray-50 dark:bg-slate-800 border-none rounded-xl text-center font-black text-2xl text-gray-900 dark:text-white focus:ring-2 focus:ring-red-100 dark:focus:ring-red-900/20" />
-                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-black text-gray-400 dark:text-slate-500">°F</span>
-                            </div>
-                            <button type="button" onClick={() => adjustTemp(item.id, 1)}
-                              className="w-12 h-12 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 rounded-xl font-black text-xl flex items-center justify-center transition-colors text-gray-600 dark:text-white">
-                              +
-                            </button>
-                          </div>
-                        </div>
-                      </motion.div>
-                    )
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm rounded-3xl shadow-sm p-6 border border-gray-100 dark:border-slate-800 space-y-3">
-            <label className="text-[10px] font-black text-gray-400 dark:text-slate-500 uppercase tracking-widest">Observaciones Adicionales</label>
-            <textarea value={formData.comments} onChange={(e) => setFormData({ ...formData, comments: e.target.value })} rows={3}
-              className="w-full p-4 bg-gray-50 dark:bg-slate-800/50 border-gray-100 dark:border-slate-700 rounded-2xl font-medium text-gray-700 dark:text-white outline-none focus:ring-2 focus:ring-red-100 dark:focus:ring-red-900/20 transition-all resize-none shadow-inner"
-              placeholder="Escribe aquí si hubo algún equipo fuera de rango..." />
-          </div>
-
-          <div className="pt-4">
-            <button type="submit" disabled={loading}
-              className="w-full bg-gradient-to-r from-red-600 to-red-800 hover:from-red-700 hover:to-red-900 text-white font-black text-lg py-5 rounded-3xl shadow-xl shadow-red-100 transition-all active:scale-[0.98] disabled:opacity-50 flex items-center justify-center gap-3">
-              {loading ? <div className="w-6 h-6 border-4 border-white border-t-transparent rounded-full animate-spin" /> : 'Finalizar Registro'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
+function TemperaturasFallback() {
+    const { t } = useLanguage()
+    return <SurpriseLoader fullScreen message={t('temperatures.loading_template')} />
 }
 
 export default function TemperaturasPage() {
-  return (
-    <ProtectedRoute>
-      <TemperaturasContent />
-    </ProtectedRoute>
-  )
+    return (
+        <ProtectedRoute>
+            <Suspense fallback={<TemperaturasFallback />}>
+                <TemperaturasPageContent />
+            </Suspense>
+        </ProtectedRoute>
+    )
 }

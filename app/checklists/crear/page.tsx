@@ -45,7 +45,7 @@ function CreateChecklistContent() {
       key: 'temperaturas' as ChecklistType,
       title: t('checklists.descriptions.temperaturas_title') || 'Control de Temperaturas',
       icon: '🌡️',
-      description: t('checklists.descriptions.temperaturas') || '21 lecturas de temperatura',
+      description: t('checklists.descriptions.temperaturas') || '26 lecturas · 13 equipos',
       badgeColor: 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400 border-red-100 dark:border-red-800/40',
       accentColor: 'text-red-600 dark:text-red-400',
       hoverBorder: 'hover:border-red-200 dark:hover:border-red-800/50',

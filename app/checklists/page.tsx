@@ -13,8 +13,9 @@
  */
 
 import { useEffect, useState, useMemo, useRef, Suspense } from 'react'
+import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { FileText, Plus, Filter } from 'lucide-react'
+import { CalendarDays, FileText, Plus, Filter } from 'lucide-react'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
 import ChecklistReviewModal from '@/components/ChecklistReviewModal'
 import { canEditChecklist, getStatusColor, getStatusLabel, formatDateLA, isOverdue } from '@/lib/checklistPermissions'
@@ -129,7 +130,7 @@ function ChecklistsContent() {
   const fetchStores = async () => {
     try {
       const supabase = await getSupabaseClient()
-      const res = await supabase.from('stores').select('*')
+      const res = await supabase.from('stores').select('id, name, code')
       const data = res.data
       let loadedStores = Array.isArray(data) ? data : []
 
@@ -343,6 +344,18 @@ function ChecklistsContent() {
                 </select>
               </div>
 
+              <Link
+                href="/checklists/crear/temperaturas?view=weekly"
+                className={`hidden md:inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-full bg-white dark:bg-slate-900 border text-xs font-bold whitespace-nowrap transition-colors ${
+                  typeFilter === 'temperaturas'
+                    ? 'border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30'
+                    : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <CalendarDays size={15} className="shrink-0" />
+                <span>{t('checklists.weekly_log')}</span>
+              </Link>
+
               <button
                 onClick={() => router.push('/checklists/crear')}
                 className="w-10 h-10 md:w-auto md:h-auto md:px-4 md:py-1.5 rounded-full bg-blue-600 dark:bg-slate-100 text-white dark:text-slate-900 flex items-center justify-center gap-2 hover:bg-blue-700 dark:hover:bg-white transition-transform active:scale-95 shadow-lg shadow-blue-200 dark:shadow-none"
@@ -359,20 +372,33 @@ function ChecklistsContent() {
 
           {/* Mobile Filters */}
           <div className="md:hidden -mt-1 mb-6 space-y-2.5">
-            <div className="relative group shadow-lg shadow-gray-200/50 dark:shadow-none rounded-full">
-              <select
-                value={storeFilter}
-                onChange={(e) => setStoreFilter(e.target.value)}
-                className="w-full pl-4 pr-10 py-3 rounded-full bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 outline-none focus:border-indigo-300 dark:focus:border-indigo-800 text-base font-bold text-gray-900 dark:text-white appearance-none transition-all"
-              >
-                <option value="all">{t('checklists.all_stores')}</option>
-                {stores.map(store => (
-                  <option key={store.id} value={store.id}>{formatStoreName(store.name)}</option>
-                ))}
-              </select>
-              <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-gray-500 dark:text-slate-400">
-                <Filter size={16} />
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 group shadow-lg shadow-gray-200/50 dark:shadow-none rounded-full">
+                <select
+                  value={storeFilter}
+                  onChange={(e) => setStoreFilter(e.target.value)}
+                  className="w-full pl-4 pr-10 py-3 rounded-full bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 outline-none focus:border-indigo-300 dark:focus:border-indigo-800 text-base font-bold text-gray-900 dark:text-white appearance-none transition-all"
+                >
+                  <option value="all">{t('checklists.all_stores')}</option>
+                  {stores.map(store => (
+                    <option key={store.id} value={store.id}>{formatStoreName(store.name)}</option>
+                  ))}
+                </select>
+                <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-gray-500 dark:text-slate-400">
+                  <Filter size={16} />
+                </div>
               </div>
+              <Link
+                href="/checklists/crear/temperaturas?view=weekly"
+                className={`shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[48px] px-3.5 py-2.5 rounded-full bg-white dark:bg-slate-900 border text-xs font-bold whitespace-nowrap transition-colors ${
+                  typeFilter === 'temperaturas'
+                    ? 'border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30'
+                    : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <CalendarDays size={15} className="shrink-0" />
+                <span>{t('checklists.weekly_log')}</span>
+              </Link>
             </div>
 
             <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">

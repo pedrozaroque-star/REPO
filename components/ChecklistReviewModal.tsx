@@ -27,6 +27,9 @@
  *   + safe-area top, 3ª pestaña nativa `Chat (N)` en `< sm` (ocultando FAB y drawer flotante en móvil para evitar colisiones
  *   con el footer y el teclado), skeleton de carga en secciones para evitar flash de `N/A`, `grid-cols-2` legible en resumen
  *   de 8 secciones, impresión accesible en móvil, inputs `text-base sm:text-sm` (cero auto-zoom iOS) y botón eliminar foto `w-7 h-7` sin recorte.
+ * - [2026-12-29] Temperaturas v2: resolución prioritaria con `resolveTemperatureReading` (cero colisión Refri 4/5 y Vaporera 2/6,
+ *   compatibilidad legacy v1 y aliases), `isFinding` estricto solo en `status === 'alert'`, `finalScore` vía `computeTemperatureStats`
+ *   excluyendo `N/A`, badges de umbral en encabezados, pill `checked_at` (12h LA), notas (`__equipment_notes`) y fotos (`__question_photos`) por equipo.
  */
 
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react'
@@ -64,7 +67,15 @@ import { getSupabaseClient, formatStoreName } from '@/lib/supabase'
 import { useDynamicChecklist } from '@/hooks/useDynamicChecklist'
 import { useLanguage } from '@/lib/i18n'
 import { calculateInspectionScore, getNumericValue, getRawNumericValue } from '@/lib/scoreCalculator'
-import { getTempValidation } from '@/lib/checklistValidators'
+import { type TemperatureZoneType } from '@/lib/checklistValidators'
+import {
+  computeTemperatureStats,
+  formatTempTime12h,
+  resolveEquipmentNotesMap,
+  resolveEquipmentPhotosMap,
+  resolveTemperatureReading,
+  type TempReadingStatus,
+} from '@/lib/temperature-helpers'
 import { AnswerDisplay } from '@/components/checklists/AnswerDisplay'
 import { ImageViewer } from '@/components/checklists/ImageViewer'
 import SurpriseLoader from '@/components/SurpriseLoader'
@@ -118,6 +129,8 @@ interface RenderedSectionItem {
   photos: string[]
   isFinding: boolean
   isNA: boolean
+  checkedAt?: string | null
+  tempStatus?: TempReadingStatus
 }
 
 interface RenderedSectionGroup {
@@ -125,6 +138,9 @@ interface RenderedSectionGroup {
   items: RenderedSectionItem[]
   sectionAvg: number | null
   findingsInSection: number
+  tempZones?: TemperatureZoneType[]
+  equipmentNote?: string
+  equipmentPhotos?: string[]
 }
 
 const TYPE_THEMES: Record<string, { icon: any; labelEs: string; labelEn: string }> = {
@@ -499,19 +515,67 @@ export default function ChecklistReviewModal({
   )
 
   // Compute section rows & findings cleanly using extractQuestionCommentAndPhotos (100% bilingual ES<->EN!)
+  // For `temperaturas`, resolves via `resolveTemperatureReading` FIRST (zero collision on Refri 4/5 & Vaporera 2/6, full v1 fallback).
   const renderedSections = useMemo<RenderedSectionGroup[]>(() => {
     if (!template?.sections) return []
+    const isTemp = type === 'temperaturas'
+    const equipmentNotesMap = isTemp ? resolveEquipmentNotesMap(answersData) : {}
+    const equipmentPhotosMap = isTemp ? resolveEquipmentPhotosMap(answersData) : {}
 
     return template.sections.map((section: any): RenderedSectionGroup => {
       let sSum = 0
       let sCount = 0
       let findingsInSection = 0
 
+      if (isTemp) {
+        const secId = String(section.id)
+        const equipmentNote = equipmentNotesMap[secId] || ''
+        const equipmentPhotos = equipmentPhotosMap[secId] || []
+        const zoneSet = new Set<TemperatureZoneType>()
+
+        const items: RenderedSectionItem[] = (section.questions || []).map((q: any, qIdx: number): RenderedSectionItem => {
+          const reading = resolveTemperatureReading(answersData, q, section)
+          zoneSet.add(reading.zone)
+          const extracted = extractQuestionCommentAndPhotos(answersData, section, q, qIdx)
+          const value = reading.value !== null ? reading.value : undefined
+          const isFinding = reading.status === 'alert'
+          if (reading.status === 'ok') {
+            sSum += 100
+            sCount++
+          } else if (reading.status === 'alert') {
+            sCount++
+          }
+          if (isFinding) findingsInSection++
+
+          return {
+            question: q,
+            qIdx,
+            value,
+            comment: extracted.comment,
+            photos: extracted.photos.filter(u => !equipmentPhotos.includes(u)),
+            isFinding,
+            isNA: reading.status === 'na',
+            checkedAt: reading.checkedAt,
+            tempStatus: reading.status,
+          }
+        })
+
+        return {
+          section,
+          items,
+          sectionAvg: sCount > 0 ? Math.round(sSum / sCount) : null,
+          findingsInSection,
+          tempZones: Array.from(zoneSet),
+          equipmentNote,
+          equipmentPhotos,
+        }
+      }
+
       const items: RenderedSectionItem[] = (section.questions || []).map((q: any, qIdx: number): RenderedSectionItem => {
         const extracted = extractQuestionCommentAndPhotos(answersData, section, q, qIdx)
         let value = extracted.value
 
-        // Fallback for legacy flat assistant/manager checklists (e.g. sobrante / temperaturas)
+        // Fallback for legacy flat assistant/manager checklists (e.g. sobrante)
         if (!isSupervisor && (value === undefined || value === null)) {
           value = resolveLegacyAnswerValue(q)
         }
@@ -524,11 +588,9 @@ export default function ChecklistReviewModal({
 
         const isFinding = isSupervisor
           ? (numVal !== null && numVal < 100) || Boolean(extracted.comment.trim())
-          : type === 'temperaturas' && numVal !== null
-            ? !getTempValidation(q.text, numVal, section.title).isValid
-            : type === 'sobrante' && numVal !== null
-              ? numVal > 2
-              : String(value || '').toUpperCase() === 'NO' || numVal === 0 || numVal === 60
+          : type === 'sobrante' && numVal !== null
+            ? numVal > 2
+            : String(value || '').toUpperCase() === 'NO' || numVal === 0 || numVal === 60
 
         if (isFinding) findingsInSection++
 
@@ -558,7 +620,24 @@ export default function ChecklistReviewModal({
     [renderedSections]
   )
 
-  // Final Score Calculation (preserves historical score; uses getRawNumericValue for temperaturas/sobrante!)
+  const tempSummary = useMemo(() => {
+    if (type !== 'temperaturas' || renderedSections.length === 0) return null
+    let ok = 0
+    let alert = 0
+    let na = 0
+    let total = 0
+    for (const grp of renderedSections) {
+      for (const item of grp.items) {
+        total++
+        if (item.tempStatus === 'ok') ok++
+        else if (item.tempStatus === 'alert') alert++
+        else if (item.tempStatus === 'na') na++
+      }
+    }
+    return { ok, alert, na, captured: ok + alert + na, total }
+  }, [type, renderedSections])
+
+  // Final Score Calculation (preserves historical score; uses computeTemperatureStats for temperaturas excluding N/A!)
   const finalScore: number | null = useMemo(() => {
     if (!activeRecord) return null
     if (isSupervisor) {
@@ -575,9 +654,22 @@ export default function ChecklistReviewModal({
       return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Math.round(Number(raw)) : 0
     }
 
-    if (!template) {
+    if (!template?.sections || template.sections.length === 0) {
       const raw = activeRecord.score ?? activeRecord.overall_score
       return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Math.round(Number(raw)) : 0
+    }
+
+    if (type === 'temperaturas') {
+      const valuesByQId: Record<string, number | 'NA'> = {}
+      for (const section of template.sections) {
+        for (const q of section.questions || []) {
+          const reading = resolveTemperatureReading(answersData, q, section)
+          if (reading.value !== null) {
+            valuesByQId[String(q.id)] = reading.value
+          }
+        }
+      }
+      return computeTemperatureStats(template.sections, valuesByQId).score
     }
 
     const allQs = template.sections.flatMap((s: any) =>
@@ -586,27 +678,18 @@ export default function ChecklistReviewModal({
     if (allQs.length === 0) return 0
 
     let validCount = 0
-    let capturedCount = 0
     allQs.forEach((q: any) => {
       const value = resolveLegacyAnswerValue(q)
       const numVal = getRawNumericValue(value)
       if (numVal !== null) {
-        capturedCount++
-        if (type === 'sobrante') {
-          if (numVal <= 2) validCount++
-        } else if (type === 'temperaturas') {
-          if (getTempValidation(q.text, numVal, q.sectionTitle).isValid) validCount++
-        }
-      } else if (type === 'sobrante') {
+        if (numVal <= 2) validCount++
+      } else {
         validCount++
       }
     })
 
-    if (type === 'temperaturas') {
-      return capturedCount === 0 ? 100 : Math.round((validCount / capturedCount) * 100)
-    }
     return Math.round((validCount / allQs.length) * 100)
-  }, [activeRecord, isSupervisor, template, type, resolveLegacyAnswerValue])
+  }, [activeRecord, isSupervisor, template, type, resolveLegacyAnswerValue, answersData])
 
   const scoreStyles = useMemo(() => getInspectionScoreStyles(finalScore), [finalScore])
 
@@ -1284,6 +1367,30 @@ export default function ChecklistReviewModal({
                     })}
                   </div>
                 )}
+
+              {/* Compact Temperature Summary Strip */}
+              {type === 'temperaturas' && tempSummary && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs font-semibold tabular-nums">
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                    {t('temperatures.captured_label')}: {tempSummary.captured}/{tempSummary.total}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
+                    {t('temperatures.ok_label')}: {tempSummary.ok}
+                  </span>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg border ${
+                      tempSummary.alert > 0
+                        ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {t('temperatures.alert_label')}: {tempSummary.alert}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                    {t('temperatures.na_label')}: {tempSummary.na}
+                  </span>
+                </div>
+              )}
             </section>
 
             {/* INLINE REJECTION REASON BOX (Checklists de Asistentes y Managers únicamente) */}
@@ -1329,10 +1436,13 @@ export default function ChecklistReviewModal({
                 {templateLoading || (isSupervisor && loadingDetail && !detailInspection) ? (
                   <SurpriseLoader size="md" />
                 ) : (
-                  renderedSections.map(({ section, items, sectionAvg }, sIdx) => {
+                  renderedSections.map(({ section, items, sectionAvg, findingsInSection, tempZones, equipmentNote, equipmentPhotos }, sIdx) => {
                     const visibleItems = showFindingsOnly ? items.filter(i => i.isFinding) : items
                     if (showFindingsOnly && visibleItems.length === 0) return null
                     const secStyle = getInspectionScoreStyles(sectionAvg)
+                    const hasTempEquipmentExtras =
+                      type === 'temperaturas' &&
+                      (Boolean(equipmentNote) || (Array.isArray(equipmentPhotos) && equipmentPhotos.length > 0))
 
                     return (
                       <section
@@ -1357,49 +1467,97 @@ export default function ChecklistReviewModal({
                               {sectionAvg !== null ? `${sectionAvg}%` : t('inspections.form.dynamic.na')}
                             </span>
                           )}
+
+                          {type === 'temperaturas' && (
+                            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                              {(tempZones || []).map(zone => (
+                                <span
+                                  key={zone}
+                                  className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold tabular-nums ${
+                                    zone === 'freezer'
+                                      ? 'bg-cyan-50 dark:bg-cyan-950/40 text-cyan-800 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800'
+                                      : zone === 'cold'
+                                        ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 border-sky-200 dark:border-sky-800'
+                                        : 'bg-orange-50 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300 border-orange-200 dark:border-orange-800'
+                                  }`}
+                                >
+                                  {zone === 'freezer'
+                                    ? t('temperatures.range_freezer')
+                                    : zone === 'cold'
+                                      ? t('temperatures.range_cold')
+                                      : t('temperatures.range_hot')}
+                                </span>
+                              ))}
+                              {findingsInSection > 0 && (
+                                <span className="px-2 py-0.5 rounded-lg border text-[11px] font-bold tabular-nums bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800">
+                                  {findingsInSection} {t('temperatures.alert_label')}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         <div className="p-3 sm:p-5 space-y-3">
-                          {visibleItems.map(({ question: q, qIdx, value, comment, photos: qPhotos, isFinding }) => (
-                            <div
-                              key={`q-${sIdx}-${qIdx}`}
-                              className={`rounded-xl p-3.5 sm:p-4 border transition-colors ${
-                                isFinding
-                                  ? 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-200 dark:border-amber-800/70'
-                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                              }`}
-                            >
-                              <div className="flex gap-3 items-start">
-                                <span
-                                  className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 tabular-nums ${
-                                    isFinding
-                                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                                      : value !== undefined
-                                        ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                                  }`}
-                                >
-                                  {qIdx + 1}
-                                </span>
+                          {visibleItems.map(({ question: q, qIdx, value, comment, photos: qPhotos, isFinding, checkedAt, tempStatus }) => {
+                            const formattedCheckedAt =
+                              type === 'temperaturas' && checkedAt ? formatTempTime12h(checkedAt) : ''
+                            const showCheckedAt = Boolean(formattedCheckedAt && formattedCheckedAt !== '—')
 
-                                <div className="flex-1 min-w-0 space-y-2.5">
-                                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug">
-                                    {q.text}
-                                    {isNewQuestion(q.created_at) && (
-                                      <span className="inline-flex items-center ml-2 px-1.5 py-0.5 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[10px] font-semibold rounded-full border border-blue-200 dark:border-blue-800 align-middle">
-                                        {t('inspections.form.dynamic.new_badge')}
-                                      </span>
-                                    )}
-                                  </h4>
+                            return (
+                              <div
+                                key={`q-${sIdx}-${qIdx}`}
+                                className={`rounded-xl p-3.5 sm:p-4 border transition-colors ${
+                                  isFinding
+                                    ? type === 'temperaturas'
+                                      ? 'bg-red-50/40 dark:bg-red-950/15 border-red-200 dark:border-red-800/70'
+                                      : 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-200 dark:border-amber-800/70'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                                }`}
+                              >
+                                <div className="flex gap-3 items-start">
+                                  <span
+                                    className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 tabular-nums ${
+                                      isFinding
+                                        ? type === 'temperaturas'
+                                          ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                                          : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                        : type === 'temperaturas' && tempStatus === 'na'
+                                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                          : value !== undefined
+                                            ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {qIdx + 1}
+                                  </span>
 
-                                  <div>
-                                    <AnswerDisplay
-                                      question={q}
-                                      value={value}
-                                      type={type}
-                                      sectionTitle={section.title}
-                                    />
-                                  </div>
+                                  <div className="flex-1 min-w-0 space-y-2.5">
+                                    <h4 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug">
+                                      {q.text}
+                                      {isNewQuestion(q.created_at) && (
+                                        <span className="inline-flex items-center ml-2 px-1.5 py-0.5 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[10px] font-semibold rounded-full border border-blue-200 dark:border-blue-800 align-middle">
+                                          {t('inspections.form.dynamic.new_badge')}
+                                        </span>
+                                      )}
+                                    </h4>
+
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <AnswerDisplay
+                                        question={q}
+                                        value={value}
+                                        type={type}
+                                        sectionTitle={section.original_title || section.title}
+                                      />
+                                      {showCheckedAt && (
+                                        <span
+                                          title={t('temperatures.time_taken_label')}
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums"
+                                        >
+                                          <Clock size={12} className="shrink-0 text-slate-400 dark:text-slate-500" />
+                                          <span>{formattedCheckedAt}</span>
+                                        </span>
+                                      )}
+                                    </div>
 
                                   {comment && (
                                     <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-start gap-2">
@@ -1449,7 +1607,56 @@ export default function ChecklistReviewModal({
                                 </div>
                               </div>
                             </div>
-                          ))}
+                            )
+                          })}
+
+                          {/* Per-equipment NOTAS & Photos for Temperaturas v2 */}
+                          {hasTempEquipmentExtras && (
+                            <div className="rounded-xl p-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                                <MessageSquare size={13} className="shrink-0 text-slate-400 dark:text-slate-500" />
+                                <span>{t('temperatures.notes_title')}</span>
+                              </div>
+                              {equipmentNote && (
+                                <p className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
+                                  {equipmentNote}
+                                </p>
+                              )}
+                              {equipmentPhotos && equipmentPhotos.length > 0 && (
+                                <div className="flex items-center gap-2 overflow-x-auto pt-1">
+                                  {equipmentPhotos.map((url, pIdx) => {
+                                    const finalUrl = getEmbeddableImageUrl(url)
+                                    const vid = isVideoUrl(finalUrl)
+                                    return (
+                                      <button
+                                        key={`sec-${section.id}-ep-${pIdx}`}
+                                        type="button"
+                                        onClick={() => openViewer(pIdx, equipmentPhotos)}
+                                        aria-label={t('inspections.form.dynamic.preview_media')}
+                                        className="shrink-0 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 hover:opacity-90 cursor-pointer"
+                                      >
+                                        {vid ? (
+                                          <video
+                                            src={finalUrl}
+                                            className="w-16 h-16 object-cover bg-black"
+                                            muted
+                                            playsInline
+                                          />
+                                        ) : (
+                                          <img
+                                            src={finalUrl}
+                                            alt={t('temperatures.notes_title')}
+                                            className="w-16 h-16 object-cover"
+                                            referrerPolicy="no-referrer"
+                                          />
+                                        )}
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </section>
                     )

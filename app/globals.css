@@ -377,3 +377,50 @@ a,
         -webkit-print-color-adjust: exact;
     }
 }
+
+/* Hoja Semanal de Temperaturas (Tacos Gavilan) — Letter Landscape (1 página) sin afectar otras impresiones */
+@page temp-weekly-sheet {
+    size: letter landscape;
+    margin: 0.25in;
+}
+
+@media print {
+    .tg-weekly-temp-root {
+        page: temp-weekly-sheet;
+        print-color-adjust: exact !important;
+        -webkit-print-color-adjust: exact !important;
+        gap: 0.25rem !important;
+    }
+
+    .tg-weekly-temp-root > * {
+        margin-top: 0 !important;
+        margin-bottom: 0.25rem !important;
+    }
+
+    .tg-weekly-temp-root table {
+        width: 100% !important;
+        table-layout: fixed;
+        border-collapse: collapse;
+        font-size: 7.5px !important;
+        line-height: 1.05 !important;
+    }
+
+    .tg-weekly-temp-root th,
+    .tg-weekly-temp-root td {
+        padding: 1px 2px !important;
+        line-height: 1.05 !important;
+        height: auto !important;
+    }
+
+    .tg-weekly-temp-root td button {
+        padding: 0 1px !important;
+        font-size: 7.5px !important;
+        line-height: 1.05 !important;
+        min-height: 0 !important;
+    }
+
+    .tg-weekly-temp-root tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+}
