@@ -3,7 +3,7 @@
  * @description Motor de voz híbrido 100% verbatim `Kore` v1.5.1 (una instancia aislada por carril) con **Bóveda Local NVMe + *Sync* Bidireccional Silencioso**:
  *   1. **Clips instantáneos en RAM (`0–1 ms`)**: saludo bilingüe oficial, `50` preguntas/acuses pre-calentados (`kore38b_*.pcm24k`)
  *      y hasta **`1,000` clips calientes en RAM** (`~120 MB`).
- *   2. **Bóveda Local en SSD NVMe (`< 2 ms`, cero nube durante autos)**: hasta **`5,000` clips permanentes** (`~600 MB`) en
+ *   2. **Bóveda Local en SSD NVMe (`< 2 ms`, cero nube durante autos)**: hasta **`15,000` clips permanentes** con **LRU real (`mtime` actualizado en lecturas >1 h)** en
  *      `cache/clips/vault/{es,en}/<md5>.pcm24k` con el **mismo *hash* MD5 canónico (`phone_kore38_v6:Kore:...`)** que Supabase Storage
  *      (`order-ready-tts/phone_v6/Kore/`).
  *   3. ***Background Vault Sync* Bidireccional (solo cuando NO hay auto activo)**: descarga secuencialmente (`1` archivo a la vez)
@@ -172,6 +172,33 @@ export const PREWARMED_CLIPS: Record<string, string> = {
   // v1.6.38 — Confirmación suave 1-shot cuando el cierre suena ininteligible (<240 ms) en vez de 12 s de silencio (#1542)
   ask_complete_today_es: '¿Sería todo por hoy?',
   ask_complete_today_en: 'Will that complete your order?',
+  // v1.6.47 — Top 26 respuestas reales más frecuentes de #6 LA Central (auditoría 2026-12-23..29 live, cero condimentos proactivos)
+  ask_tier_bur_asada_es: '¿Su burrito de asada lo prefiere Regular o Super?',
+  ask_tier_bur_asada_plural_es: '¿Sus burritos de asada los prefiere Regular o Super?',
+  ask_tier_ques_asada_es: '¿Su quesadilla de asada la prefiere Regular o Super?',
+  ask_tier_mul_asada_es: '¿Su mulita de asada la prefiere Regular o Super?',
+  ask_tier_bur_pollo_es: '¿Su burrito de pollo lo prefiere Regular o Super?',
+  ask_tier_bur_cabeza_es: '¿Su burrito de cabeza lo prefiere Regular o Super?',
+  ask_tier_mul_pollo_plural_es: '¿Sus mulitas de pollo las prefiere Regular o Super?',
+  ask_meat_super_burrito_es: '¿De qué carne le gustaría su super burrito?',
+  ask_meat_two_tacos_es: '¿De qué carne le gustaría sus dos tacos?',
+  ask_what_else_order_es: '¿Qué más le gustaría ordenar?',
+  ask_which_drinks_es: '¿Qué bebidas le gustaría?',
+  repeat_item_es: 'Disculpe, ¿me repite su platillo por favor?',
+  ask_split_order_2_es: 'Claro, ¿qué le gustaría para la segunda orden?',
+  ask_clarify_meat_dish_es: '¿Me podría aclarar exactamente de qué carne o qué platillo le gustaría?',
+  ask_dish_asada_es: '¿Qué platillo le gustaría de asada: tacos, sope, burrito o quesadilla?',
+  ask_tier_bur_asada_en: 'Would you like your asada burrito Regular or Super?',
+  ask_tier_bur_pollo_en: 'Would you like your chicken burrito Regular or Super?',
+  ask_tier_ques_asada_en: 'Would you like your asada quesadilla Regular or Super?',
+  ask_tier_mul_asada_en: 'Would you like your asada mulita Regular or Super?',
+  ask_tier_bur_chorizo_en: 'Would you like your chorizo burrito Regular or Super?',
+  ask_what_else_en: 'What else would you like?',
+  ask_what_extra_en: 'What extra would you like?',
+  repeat_item_en: 'Sorry, could you repeat that item please?',
+  repeat_tier_plural_en: 'Sorry, did you want those Regular or Super?',
+  ask_split_order_2_en: 'Sure! What would you like for your second order?',
+  got_it_anything_else_en: 'Got it. Anything else?',
 }
 
 const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
@@ -300,6 +327,32 @@ const PREWARMED_CLIP_LANG: Record<string, KoreLang> = {
   repeat_pull_screen_en: 'en',
   ask_complete_today_es: 'es',
   ask_complete_today_en: 'en',
+  ask_tier_bur_asada_es: 'es',
+  ask_tier_bur_asada_plural_es: 'es',
+  ask_tier_ques_asada_es: 'es',
+  ask_tier_mul_asada_es: 'es',
+  ask_tier_bur_pollo_es: 'es',
+  ask_tier_bur_cabeza_es: 'es',
+  ask_tier_mul_pollo_plural_es: 'es',
+  ask_meat_super_burrito_es: 'es',
+  ask_meat_two_tacos_es: 'es',
+  ask_what_else_order_es: 'es',
+  ask_which_drinks_es: 'es',
+  repeat_item_es: 'es',
+  ask_split_order_2_es: 'es',
+  ask_clarify_meat_dish_es: 'es',
+  ask_dish_asada_es: 'es',
+  ask_tier_bur_asada_en: 'en',
+  ask_tier_bur_pollo_en: 'en',
+  ask_tier_ques_asada_en: 'en',
+  ask_tier_mul_asada_en: 'en',
+  ask_tier_bur_chorizo_en: 'en',
+  ask_what_else_en: 'en',
+  ask_what_extra_en: 'en',
+  repeat_item_en: 'en',
+  repeat_tier_plural_en: 'en',
+  ask_split_order_2_en: 'en',
+  got_it_anything_else_en: 'en',
 }
 
 const PREWARMED_KEY_BY_LOWER_TEXT = new Map<string, string>(
@@ -352,6 +405,24 @@ const STITCHABLE_TAIL_CLIP_KEYS = [
   'ask_coffee_cond_en',
   'ask_driver_es',
   'ask_driver_en',
+  'ask_what_else_order_es',
+  'ask_what_else_en',
+  'ask_which_drinks_es',
+  'ask_what_extra_en',
+  'ask_tier_bur_asada_es',
+  'ask_tier_bur_asada_plural_es',
+  'ask_tier_ques_asada_es',
+  'ask_tier_mul_asada_es',
+  'ask_tier_bur_pollo_es',
+  'ask_tier_bur_cabeza_es',
+  'ask_tier_mul_pollo_plural_es',
+  'ask_tier_bur_asada_en',
+  'ask_tier_bur_pollo_en',
+  'ask_tier_ques_asada_en',
+  'ask_tier_mul_asada_en',
+  'ask_tier_bur_chorizo_en',
+  'ask_meat_super_burrito_es',
+  'ask_meat_two_tacos_es',
 ] as const
 
 const STITCH_TAIL_ENTRIES = STITCHABLE_TAIL_CLIP_KEYS
@@ -1286,6 +1357,20 @@ export class KoreVoiceSynth {
     return path.join(this.vaultLangDir(lang), `${hash}.pcm24k`)
   }
 
+  /** Actualiza `mtime` en la bóveda SSD (máx. 1 vez/hora por archivo) para que el tope `15,000` y el precargado `hotRAM` usen LRU real. */
+  private touchVaultClipMtime(diskPath: string): void {
+    try {
+      const nowMs = Date.now()
+      const st = fs.statSync(diskPath)
+      if (nowMs - st.mtimeMs > 3_600_000) {
+        const nowDate = new Date(nowMs)
+        fs.utimesSync(diskPath, nowDate, nowDate)
+      }
+    } catch {
+      // noop
+    }
+  }
+
   private vaultKey(lang: KoreLang, hash: string): string {
     return `${lang}/${hash}`
   }
@@ -1462,7 +1547,10 @@ export class KoreVoiceSynth {
       const vPath = this.vaultClipPath(pLang, computePhoneVaultHash(PREWARMED_CLIPS[key], pLang, this.voiceName))
       if (fs.existsSync(vPath)) {
         const buf = fs.readFileSync(vPath)
-        if (buf.length >= MIN_VALID_CLIP_BYTES) this.ramClips.set(key, buf)
+        if (buf.length >= MIN_VALID_CLIP_BYTES) {
+          this.touchVaultClipMtime(vPath)
+          this.ramClips.set(key, buf)
+        }
       }
     }
 
@@ -1884,8 +1972,10 @@ export class KoreVoiceSynth {
     }
     if (this.vaultDiskIndex.has(vKey)) {
       try {
-        const diskBuf = fs.readFileSync(this.vaultClipPath(lang, vHash))
+        const diskPath = this.vaultClipPath(lang, vHash)
+        const diskBuf = fs.readFileSync(diskPath)
         if (diskBuf.length >= MIN_VALID_CLIP_BYTES) {
+          this.touchVaultClipMtime(diskPath)
           this.promoteToDynamicRam(vKey, diskBuf)
           return { pcm: diskBuf, source: 'ssd_vault' }
         }
