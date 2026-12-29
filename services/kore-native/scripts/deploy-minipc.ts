@@ -162,6 +162,7 @@ export function buildMiniPcDeployPowerShellScript(params: {
   expectedSha256: string
   audioIoSignedUrl?: string | null
   audioIoExpectedSha256?: string | null
+  audioIoIsZip?: boolean
   minDiskGb: number
   idleWaitSec: number
   force: boolean
@@ -172,6 +173,7 @@ export function buildMiniPcDeployPowerShellScript(params: {
   const safeUrl = params.signedUrl.replace(/'/g, "''")
   const safeSha = params.expectedSha256.toUpperCase().replace(/[^0-9A-F]/g, '')
   const hasExe = Boolean(params.audioIoSignedUrl && params.audioIoExpectedSha256)
+  const isExeZip = Boolean(params.audioIoIsZip)
   const safeExeUrl = hasExe ? String(params.audioIoSignedUrl).replace(/'/g, "''") : ''
   const safeExeSha = hasExe ? String(params.audioIoExpectedSha256).toUpperCase().replace(/[^0-9A-F]/g, '') : ''
 
@@ -184,6 +186,9 @@ $logsDir = Join-Path $base 'logs'
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
 $bak = Join-Path $base "kore-native.bundle.cjs.bak.$ts"
 $deployExe = $${hasExe ? 'true' : 'false'}
+$exeIsZip = $${isExeZip ? 'true' : 'false'}
+$exeDownloadTmp = Join-Path $base '${isExeZip ? `TegKoreAudioIO-v${safeVersion}.tmp.zip` : `TegKoreAudioIO-v${safeVersion}.tmp.exe`}'
+$exeExtractDir = Join-Path $base 'audioio-extract-v${safeVersion}'
 $exeTmp = Join-Path $base 'TegKoreAudioIO-v${safeVersion}.tmp.exe'
 $exeDst = $null
 $exeBak = $null
@@ -302,17 +307,31 @@ if ($deployExe) {
   }
   $exeBak = "$exeDst.bak.$ts"
   Write-Output "AUDIO_IO_TARGET: $exeDst"
-  & curl.exe -sSL --fail --retry 2 --max-time 120 -o $exeTmp '${safeExeUrl}'
-  if ($LASTEXITCODE -ne 0 -or !(Test-Path $exeTmp)) {
+  & curl.exe -sSL --fail --retry 2 --max-time 120 -o $exeDownloadTmp '${safeExeUrl}'
+  if ($LASTEXITCODE -ne 0 -or !(Test-Path $exeDownloadTmp)) {
     Remove-Item -Force $tmp -ErrorAction SilentlyContinue
     throw "AUDIO_IO_DOWNLOAD_FAILED: curl.exe exit=$LASTEXITCODE"
   }
-  $actualExeHash = (Get-FileHash -Algorithm SHA256 -Path $exeTmp).Hash.ToUpper()
+  $actualExeHash = (Get-FileHash -Algorithm SHA256 -Path $exeDownloadTmp).Hash.ToUpper()
   if ($actualExeHash -ne '${safeExeSha}') {
-    Remove-Item -Force $tmp,$exeTmp -ErrorAction SilentlyContinue
+    Remove-Item -Force $tmp,$exeDownloadTmp -ErrorAction SilentlyContinue
     throw "AUDIO_IO_SHA256_MISMATCH: expected=${safeExeSha} actual=$actualExeHash"
   }
-  Write-Output "AUDIO_IO_SHA256_OK: $actualExeHash ($((Get-Item $exeTmp).Length) bytes)"
+  Write-Output "AUDIO_IO_SHA256_OK: $actualExeHash ($((Get-Item $exeDownloadTmp).Length) bytes)"
+  if ($exeIsZip) {
+    if (Test-Path $exeExtractDir) { Remove-Item -Recurse -Force $exeExtractDir -ErrorAction SilentlyContinue }
+    Expand-Archive -Path $exeDownloadTmp -DestinationPath $exeExtractDir -Force
+    $extractedExe = Get-ChildItem -Path $exeExtractDir -Filter 'TegKoreAudioIO.exe' -Recurse | Select-Object -First 1
+    if (-not $extractedExe) {
+      Remove-Item -Force $tmp,$exeDownloadTmp -ErrorAction SilentlyContinue
+      Remove-Item -Recurse -Force $exeExtractDir -ErrorAction SilentlyContinue
+      throw "AUDIO_IO_ZIP_MISSING_EXE: TegKoreAudioIO.exe not found inside archive"
+    }
+    Move-Item -Force $extractedExe.FullName $exeTmp
+    Remove-Item -Force $exeDownloadTmp -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $exeExtractDir -ErrorAction SilentlyContinue
+    Write-Output "AUDIO_IO_EXTRACTED_OK: $((Get-Item $exeTmp).Length) bytes"
+  }
 }
 
 # 3. Esperar idle gate (sin auto activo) salvo --force
@@ -402,6 +421,7 @@ async function main(): Promise<void> {
 
   const exeBuf = args.audioIoExePath ? fs.readFileSync(args.audioIoExePath) : null
   const exeSha = exeBuf ? crypto.createHash('sha256').update(exeBuf).digest('hex').toUpperCase() : null
+  const exeIsZip = Boolean(args.audioIoExePath && /\.zip$/i.test(args.audioIoExePath))
 
   console.log(
     `[Deploy v${args.version}] bundle=${path.basename(args.bundlePath)} (${(buf.length / 1024 / 1024).toFixed(2)} MB) sha256=${sha.slice(0, 16)}...` +
@@ -416,6 +436,7 @@ async function main(): Promise<void> {
       expectedSha256: sha,
       audioIoSignedUrl: exeSha ? 'https://example.invalid/signed-audioio.exe' : null,
       audioIoExpectedSha256: exeSha,
+      audioIoIsZip: exeIsZip,
       minDiskGb: args.minDiskGb,
       idleWaitSec: args.idleWaitSec,
       force: args.force,
@@ -460,10 +481,10 @@ async function main(): Promise<void> {
   try {
     let audioIoSignedUrl: string | null = null
     if (exeBuf && exeSha) {
-      const exeKey = `deploy-tmp/TegKoreAudioIO-v${args.version}-${Date.now()}.exe`
-      console.log(`[2b/5] Uploading temporary TegKoreAudioIO.exe to ${STORAGE_BUCKET}/${exeKey}...`)
+      const exeKey = `deploy-tmp/TegKoreAudioIO-v${args.version}-${Date.now()}.${exeIsZip ? 'zip' : 'exe'}`
+      console.log(`[2b/5] Uploading temporary ${exeIsZip ? 'TegKoreAudioIO.zip' : 'TegKoreAudioIO.exe'} to ${STORAGE_BUCKET}/${exeKey}...`)
       const exeUp = await sb.storage.from(STORAGE_BUCKET).upload(exeKey, exeBuf, {
-        contentType: 'application/octet-stream',
+        contentType: exeIsZip ? 'application/zip' : 'application/octet-stream',
         upsert: true,
       })
       if (exeUp.error) throw new Error(`AudioIO Storage upload failed: ${exeUp.error.message}`)
@@ -486,6 +507,7 @@ async function main(): Promise<void> {
       expectedSha256: sha,
       audioIoSignedUrl,
       audioIoExpectedSha256: exeSha,
+      audioIoIsZip: exeIsZip,
       minDiskGb: args.minDiskGb,
       idleWaitSec: args.idleWaitSec,
       force: args.force,
