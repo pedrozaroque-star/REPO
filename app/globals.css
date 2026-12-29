@@ -424,3 +424,35 @@ a,
         page-break-inside: avoid;
     }
 }
+
+/* Reporte de Supervisión de Checklists (Tacos Gavilan) — Letter Landscape sin afectar otras impresiones */
+@page checklists-report-sheet {
+    size: letter landscape;
+    margin: 0.25in;
+}
+
+@media print {
+    .tg-checklists-report-root {
+        page: checklists-report-sheet;
+        print-color-adjust: exact !important;
+        -webkit-print-color-adjust: exact !important;
+    }
+
+    .tg-checklists-report-root table {
+        width: 100% !important;
+        border-collapse: collapse;
+        font-size: 8.5px !important;
+        line-height: 1.15 !important;
+    }
+
+    .tg-checklists-report-root th,
+    .tg-checklists-report-root td {
+        padding: 3px 4px !important;
+        line-height: 1.15 !important;
+    }
+
+    .tg-checklists-report-root tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+}

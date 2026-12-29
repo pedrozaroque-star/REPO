@@ -15,7 +15,7 @@
 import { useEffect, useState, useMemo, useRef, Suspense } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { CalendarDays, FileText, Plus, Filter } from 'lucide-react'
+import { BarChart3, CalendarDays, FileText, Plus, Filter } from 'lucide-react'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
 import ChecklistReviewModal from '@/components/ChecklistReviewModal'
 import { canEditChecklist, getStatusColor, getStatusLabel, formatDateLA, isOverdue } from '@/lib/checklistPermissions'
@@ -345,6 +345,14 @@ function ChecklistsContent() {
               </div>
 
               <Link
+                href="/checklists/reportes"
+                className="hidden md:inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold whitespace-nowrap transition-colors"
+              >
+                <BarChart3 size={15} className="shrink-0" />
+                <span>{t('checklists.reports_btn')}</span>
+              </Link>
+
+              <Link
                 href="/checklists/crear/temperaturas?view=weekly"
                 className={`hidden md:inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-full bg-white dark:bg-slate-900 border text-xs font-bold whitespace-nowrap transition-colors ${
                   typeFilter === 'temperaturas'
@@ -400,6 +408,14 @@ function ChecklistsContent() {
                 <span>{t('checklists.weekly_log')}</span>
               </Link>
             </div>
+
+            <Link
+              href="/checklists/reportes"
+              className="w-full inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 rounded-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold whitespace-nowrap transition-colors"
+            >
+              <BarChart3 size={15} className="shrink-0" />
+              <span>{t('checklists.reports_btn')}</span>
+            </Link>
 
             <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
               {['all', 'pendiente', 'aprobado', 'rechazado', 'cerrado'].map(status => (
