@@ -50,13 +50,13 @@ const STRIP_INLINE_NOISE_TAG_RE =
   /\s*(?:\[(?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind|siren|ambulance|horn|honk|traffic|screaming|beep)\]|\((?:noise|music|silence|inaudible|unintelligible|static|cough|laughter|applause|background\s+noise|engine|wind|siren|ambulance|horn|honk|traffic|screaming|beep)\))\s*/gi
 
 const SHORT_TERMINAL_INTERIM_RE =
-  /^(?:(?:y|and|so|si|sí|no|ah|eh|bueno|okay|ok|okey|yeah|yep|nope)\s*,?\s*)*(?:no|nope|si|sí|yes|yeah|yep|ok|okay|okey|ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|solamente|nada\s+m[aá]s|nada\s+gracias|est[aá]\s+bien|as[ií]\s+est[aá]\s+bien|no\s+gracias|no\s+thank\s+you|that'?s\s+(?:it|all)|it'?s\s+all|that(?:'ll|\s+will|\s+would)\s+be\s+(?:it|all|everything)|all\s+set|nothing\s+else|doordash|door\s*dash|uber\s*eats?|grubhub|grub\s*hub|regular|super|mediana|grande|medium|large|salsa\s+verde|salsa\s+roja|green\s+(?:salsa|sauce)|red\s+(?:salsa|sauce)|las\s+dos|ambas|both|ma[ií]z|harina|corn|flour|aparte|on\s+the\s+side|(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana)|solo\s+queso|puro\s+queso|(?:solo\s+)?arroz\s+y\s+frijol(?:es)?|(?:con\s+)?poco\s+hielo|sin\s+hielo|light\s+ice|no\s+ice|burrito|gracias|muchas\s+gracias|thank\s+you|thanks)(?:\s*,?\s*(?:por\s+favor|please|gracias|thank\s+you|thanks))*[.!?]*$/i
+  /^(?:(?:y|and|so|si|sí|no|ah|eh|bueno|okay|ok|okey|yeah|yep|nope)\s*,?\s*)*(?:no|nope|si|sí|yes|yeah|yep|ok|okay|okey|ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+(?:es\s+)?todo|solamente|nada\s+m[aá]s|nada\s+gracias|solo|no[.,\s]+solo|est[aá]\s+bien|as[ií]\s+est[aá]\s+bien|no\s+gracias|no\s+thank\s+you|that'?s\s+(?:it|all)|it'?s\s+all|that(?:'ll|\s+will|\s+would)\s+be\s+(?:it|all|everything)|all\s+set|nothing\s+else|doordash|door\s*dash|uber\s*eats?|grubhub|grub\s*hub|regular|super|mediana|grande|medium|large|salsa\s+verde|salsa\s+roja|green\s+(?:salsa|sauce)|red\s+(?:salsa|sauce)|las\s+dos|ambas|both|ma[ií]z|harina|corn|flour|aparte|on\s+the\s+side|(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana)|solo\s+queso|puro\s+queso|(?:solo\s+)?arroz\s+y\s+frijol(?:es)?|(?:con\s+)?poco\s+hielo|sin\s+hielo|light\s+ice|no\s+ice|burrito|gracias|muchas\s+gracias|thank\s+you|thanks)(?:\s*,?\s*(?:por\s+favor|please|gracias|thank\s+you|thanks))*[.!?]*$/i
 
 const DANGLING_CLAUSE_END_RE =
   /\b(?:a|an|the|and|or|with|without|no|for|of|to|some|uh|um|uhh|umm|do|get|have|want|need|gonna|like|take|order|give|make|one|two|three|four|five|six|seven|eight|nine|ten|medium|large|mediana|mediano|grande|y|o|e|de|del|con|sin|para|un|una|unos|unas|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|el|la|los|las|me|da|dar|darme|dame|puede|puedes|podr[ií]a|podr[ií]as|ponme|regala|agarrar|quiero|quisiera|puedo|este|eh|mmm|tambi[eé]n|pero)\s*[,….]*$/i
 
 const OPEN_STARTER_ONLY_RE =
-  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and|then|and\s+then)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:also\s+)?(?:get|have|do)(?:\s+(?:a|an|some))?|let\s+me\s+(?:get|do)(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:also\s+)?(?:have|like|take|get|do)(?:\s+(?:a|an|some))?|i\s+(?:want|need)(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|(?:me\s+)?(?:puede|puedes|podr[ií]a|podr[ií]as|da|das|regala)\s*(?:dar|darme)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))?\s*[,….]*$/i
+  /^(?:(?:oh\s+)?(?:yes|yeah|si|sí|ok|okay|okey|um|uh|well|so|y|and|then|and\s+then)\s*,?\s*)*(?:(?:can|could)\s+i\s+(?:also\s+)?(?:get|have|do)(?:\s+(?:a|an|some))?|let\s+me\s+(?:get|do)(?:\s+(?:a|an|some))?|i(?:'ll|'d)\s+(?:also\s+)?(?:have|like|take|get|do)(?:\s+(?:a|an|some))?|i\s+(?:want|need)(?:\s+(?:a|an|some))?|give\s+me(?:\s+(?:a|an|some))?|(?:me\s+)?(?:puede|puedes|podr[ií]a|podr[ií]as|da|das|regala)\s*(?:dar|darme)?(?:\s+(?:un|una|unos|unas))?|quiero(?:\s+(?:un|una|unos|unas))?|quisiera(?:\s+(?:un|una|unos|unas))?|y\s+(?:un|una|unos|unas|dos|tres))\s*[,….]*$/i
 
 /** Detecta un `FINAL` prematuro cortado a media frase en preposición/arranque ("I'll get a torta de", "And then I'll do", "Can I also do a taco the", "I need", "No, no, no. I want", "¿Puede dar"). */
 const COMPLETE_SIZE_OR_QTY_REPLY_RE =
@@ -116,7 +116,7 @@ export function computeAdaptiveSilenceFlushMs(
     }
     return Math.min(baseFlushMs, shortFlushCap)
   }
-  if (DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)) {
+  if (!COMPLETE_SIZE_OR_QTY_REPLY_RE.test(clean) && (DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean))) {
     return Math.max(baseFlushMs, 1_550)
   }
   const wordCount = clean.split(/\s+/).filter(Boolean).length
@@ -159,7 +159,7 @@ const WARM_RESTING_GAIN = 2.2 // v1.6.40 (A2): +6.8 dB reposo tibio anti-aplasta
 const STREAM_TARGET_RMS = 0.085 // v1.6.40 (A2): -21.4 dBFS objetivo lineal sin bombeo silábico
 const STREAM_MAX_GAIN = 6.0 // v1.6.40 (A2): tope suave en streaming vivo
 const RESCUE_TARGET_RMS = 0.088 // v1.6.40 (A2): -21.1 dBFS objetivo limpio para ventana continua Dual-Ear
-const RESCUE_MAX_GAIN = 8.5 // v1.6.40 (A2): tope lineal + soft-knee tanh para rescate de cierres suaves
+const RESCUE_MAX_GAIN = 6.0 // v1.6.54: baja de 8.5x (+18.6dB) a 6.0x (+15.6dB) para evitar inflar ruido de motor/eco
 const MAX_AMBIENT_FLOOR_RMS = 0.038
 const CLEAR_SPEECH_RMS_FLOOR = 0.042
 const COMFORT_NOISE_AMP_PCM16 = 22 // ~ -60 dB / -63 dB inaudible comfort noise & anti-Noise-Gate dither
@@ -234,7 +234,12 @@ export function isStaleCarryoverInterim(
     return true
   }
   const prevNorm = normalizeForStaleInterimCheck(prevFinalText)
-  if (prevNorm.length > 0 && (prevNorm === candNorm || prevNorm.endsWith(` ${candNorm}`))) {
+  const isRepeatableShortReply = /^(?:regular|super|mediana|grande|medium|large|si|yes|no|solo|verde|roja|green|red|corn|flour|maiz|harina|dos|tres|one|two|three)$/.test(candNorm)
+  if (
+    prevNorm.length > 0 &&
+    !(isRepeatableShortReply && voiceEnergyBlocksInTurn >= 2) &&
+    (prevNorm === candNorm || prevNorm.endsWith(` ${candNorm}`))
+  ) {
     return true
   }
   if (voiceEnergyBlocksInTurn <= 0 && !opts?.allowZeroVoiceBlocksWhenLexicallyDistinct) {
@@ -270,7 +275,7 @@ export function shouldSkipPrimedStateList(
 ): boolean {
   if (!stateLabel) return true
   // Solo omitir la lista larga en `drink_or_dessert` (incl. durationMs >= 1_400); preservar hints cortos en tortilla/close_condiments/salsa_color/drink_size.
-  return stateLabel === 'drink_or_dessert' && durationMs >= 0
+  return stateLabel === 'drink_or_dessert' && durationMs >= 1_200
 }
 
 export function normalizeContextualEarCandidate(candidate: string): string {
@@ -306,7 +311,7 @@ export function shouldBlockBareYesRewriteToMenuItem(
 }
 
 const DUAL_EAR_RESCUE_PROMPT_BASE =
-  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber for Tacos Gavilan listening to an outdoor drive-thru speaker post microphone (voices may sound distant, soft, or slightly muffled). Transcribe ONLY the exact words spoken by the human customer, keeping their exact language. Official Tacos Gavilan meats are: asada (carne asada), pastor (al pastor), pollo (chicken), carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or meatless/veggie ("No meat", "Sin carne", "Veggie", "Solo frijol y queso") — we do NOT serve barbacoa, birria, suadero, or tripa, so NEVER guess generic taqueria phrases like "tres tacos de barbacoa con cebolla y cilantro" from distant audio. Pay careful attention to both full menu orders (tacos, burritos, tortas, quesadillas, mulitas, sopes, nachos, huevos a la mexicana, huevos rancheros, aguas frescas, horchata, jamaica — including English-accented "har-my-ka" / "hibiscus" — tamarindo, piña, champurrado, Coke, Diet Coke, Coke Zero, Sprite, Fanta, Lemonade, Iced Tea, Water, Café de olla, frijoles, cebolla, chiles) and brief replies ("No", "Sí", "Yes", "Regular", "Super", "Es todo", "Nomás eso", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Solo la comida", "Gracias", "That's all", "That's it", "Nothing else").`
+  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor speaker microphone (voices may sound distant or soft). Transcribe ONLY exact words clearly spoken by the human customer, keeping their exact language. NEVER substitute "super" when the customer said "regular", NEVER guess "pastor" when the customer said "asada", and NEVER invent menu items, "Flan", "Horchata", "Hola", or restaurant names from noise/engine/beeps. Valid meats include: asada, pastor, pollo, carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or veggie/no meat (never barbacoa, birria, suadero, or tripa). If uncertain or mostly noise, output [NO_SPEECH]. Pay equal attention to "regular" and "super", "mediana"/"medium" and "grande"/"large", "maíz"/"corn" and "harina"/"flour", "no"/"sí"/"yes"/"solo", and closings ("es todo", "that's it", "that's all", "nothing else").`
 
 function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
   const header = Buffer.alloc(44)
@@ -1491,6 +1496,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.lastInterimTurnSeq = -1
     this.unmutedFramesInCurrentTurn = 0
     this.lastTurnFinalText = ''
+    this.lastAssistantPrompt = ''
+    this.lastAssistantPromptAtMs = 0
     this.closingUnheardCountInCar = 0
     this.flushScheduled = false
     const s = this.session
@@ -1734,25 +1741,18 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.activeExpectation,
       this.lastAssistantPrompt
     )
-    // v1.6.40 (A4): Compuerta post-HPF -43.7 dBFS (peakVoiceRms >= 0.0065, >= 2 bloques = 80 ms) en respuestas cortas / cierres
+    // v1.6.54: compuerta Dual-Ear más estricta + control de SNR (evita 29 rescates/mañana sobre susurros/ruido y alucinaciones "Pastor"/"super"/"arriba"/"Hola")
+    const rescueSnrOk = !turnAcousticsSnap || turnAcousticsSnap.snrHp85Db >= 5.0
     const passesDualEarGate = Boolean(
       rescuedPcm &&
+        rescueSnrOk &&
         ((isShortAnswerState &&
-          voiceBlocks >= 2 &&
-          peakVoiceRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS &&
-          rescuedPcm.length >= 2_560) ||
-          (voiceBlocks >= 4 && peakVoiceRms >= 0.022 && rescuedPcm.length >= 6_400) ||
-          (voiceBlocks >= 5 && peakVoiceRms >= 0.040 && rescuedPcm.length >= 8_000) ||
-          (voiceBlocks >= 6 && peakVoiceRms >= 0.014 && rescuedPcm.length >= 9_600) ||
-          (voiceBlocks >= 10 && peakVoiceRms >= 0.012 && rescuedPcm.length >= 12_800) ||
-          (Date.now() - this.lastUnmutedAtMs <= 5_500 &&
-            voiceBlocks >= 4 &&
-            peakVoiceRms >= 0.014 &&
-            rescuedPcm.length >= 6_400) ||
-          (Date.now() - this.lastUnmutedAtMs <= 5_500 &&
-            voiceBlocks >= 3 &&
-            peakVoiceRms >= 0.018 &&
-            rescuedPcm.length >= 4_800))
+          voiceBlocks >= 3 &&
+          peakVoiceRms >= Math.max(SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS, 0.014) &&
+          rescuedPcm.length >= 4_800) ||
+          (voiceBlocks >= 5 && peakVoiceRms >= 0.028 && rescuedPcm.length >= 8_000) ||
+          (voiceBlocks >= 7 && peakVoiceRms >= 0.022 && rescuedPcm.length >= 11_200) ||
+          (voiceBlocks >= 12 && peakVoiceRms >= 0.018 && rescuedPcm.length >= 15_360))
     )
 
     const trueDurationMs = Math.max(voiceBlocks * 40, spanFrames * 40)
@@ -1762,7 +1762,10 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.postFlushFallbackTimer = null
         if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
         if (this.turnSeq !== flushTurnSeq) return
-        if (this.lastInterim.trim().length > 0 || this.speechOpen) return
+        if (this.lastInterim.trim().length > 0 || this.speechOpen) {
+          this.flushScheduled = false
+          return
+        }
         if (
           isStaleCarryoverInterim(
             snapshotInterim,
@@ -1800,7 +1803,10 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.unheardTurnTimer = setTimeout(() => {
           this.unheardTurnTimer = null
           if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
-          if (this.lastInterim.trim().length > 0 || this.speechOpen) return
+          if (this.lastInterim.trim().length > 0 || this.speechOpen) {
+          this.flushScheduled = false
+          return
+        }
           const seq = ++this.rescueSeq
           void this.runMultimodalRescue(
             expectedEpoch,
@@ -1813,10 +1819,13 @@ export class KoreNativeTranscriber extends EventEmitter {
           )
         }, 520)
       }
-    } else if (rescuedPcm && voiceBlocks >= 2 && peakVoiceRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS) {
-      this.opts.onLog?.(
-        `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${trueDurationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}, bytes=${rescuedPcm.length})`
-      )
+    } else {
+      this.flushScheduled = false
+      if (rescuedPcm && voiceBlocks >= 2 && peakVoiceRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS) {
+        this.opts.onLog?.(
+          `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${trueDurationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}, snr=${turnAcousticsSnap?.snrHp85Db?.toFixed(1) ?? 'n/a'}dB, bytes=${rescuedPcm.length})`
+        )
+      }
     }
   }
 
@@ -1868,7 +1877,7 @@ export class KoreNativeTranscriber extends EventEmitter {
             .replace(/\s{2,}/g, ' ')
             .trim()
       const stateContextLine = cleanStateHint
-        ? ` Current conversation context: ${cleanStateHint} NEVER output [OTHER] — if the customer spoke any real Spanish or English words (including "A la mexicana", "rancheros", "Make that two", "No meat", or another menu item/question), transcribe their exact spoken words verbatim.`
+        ? ` Current conversation context: ${cleanStateHint} If the customer clearly spoke real words, transcribe them verbatim. If the audio is ambiguous, distant noise, or you would have to guess between "regular" vs "super" or between meats, return [NO_SPEECH] instead of guessing.`
         : activeSpec?.stateLabel === 'drink_or_dessert'
           ? ' Keep the speaker exact language (English if spoken in English, Spanish if spoken in Spanish). Do NOT guess or substitute a drink from memory — transcribe only what you clearly hear.'
           : ''
@@ -1876,7 +1885,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} Pay careful attention to short replies ("Mediana", "Grande", "Medium", "Large", "No", "Sí", "Yes", "Regular", "Super", "Sería todo", "Es todo", "Gracias", "Make that two") as well as numbers before dishes ("cuatro tacos", "dos mulitas", "tres burritos"). NEVER invent words that were not spoken. No timestamps, quotes, or commentary. Return [NO_SPEECH] ONLY if the entire clip is pure silence/engine/traffic with zero human words. Return [UNINTELLIGIBLE] only if a human voice is genuinely unintelligible.`,
+          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} Pay equal attention to "regular" vs "super", "asada" vs "pastor", "no"/"sí"/"yes"/"solo", sizes, and numbers before dishes. NEVER invent words that were not clearly spoken. No timestamps, quotes, or commentary. Return [NO_SPEECH] whenever audio is silence, engine, traffic, beep, horn, or too faint/ambiguous to be sure. Return [UNINTELLIGIBLE] if a human voice cannot be deciphered reliably.`,
         ],
         config: {
           temperature: 0,
@@ -1982,7 +1991,16 @@ export class KoreNativeTranscriber extends EventEmitter {
         durationMs >= 400 &&
         rescueWordCount >= 6 &&
         rescueWordsPerSec > 6.0
-      if (faintUnavailableMeatHallucination || impossibleDistantBurst) {
+      const faintGreetingOrBrandHallucination =
+        peakVoiceRms < 0.032 &&
+        /^(?:gavilan|tacos\s+gavilan|hola|hola\s+buenas|hello|arriba)[.!?]*$/i.test(cleaned.trim())
+      const ultraLowTierOrMenuGuess =
+        !isKnownShortClosing &&
+        peakVoiceRms < 0.025 &&
+        durationMs < 400 &&
+        rescueWordCount <= 2 &&
+        /^(?:(?:de\s+)?(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)|super|flan|horchata)[.!?]*$/i.test(cleaned.trim())
+      if (faintUnavailableMeatHallucination || impossibleDistantBurst || faintGreetingOrBrandHallucination || ultraLowTierOrMenuGuess) {
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, words=${rescueWordCount}, wps=${rescueWordsPerSec.toFixed(1)}, peakRms=${peakVoiceRms.toFixed(4)}): distant hallucination "${cleaned.slice(0, 60)}" -> emitting speech_unheard`
         )
@@ -2194,6 +2212,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     voiceBlocks: number,
     receivedAtMs: number
   ): Promise<void> {
+    const reverifyTurnSeq = this.turnSeq
     this.reverifyInFlight = true
     const t0 = Date.now()
     const ac = new AbortController()
@@ -2209,7 +2228,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         ],
         config: { temperature: 0, maxOutputTokens: 120, abortSignal: ac.signal },
       })
-      if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
+      if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
       const candidate = cleanTranscriptFragment(
         String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
       )
@@ -2233,7 +2252,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       clearTimeout(timer)
       this.reverifyInFlight = false
     }
-    if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
+    if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
     this.emitFinalTranscript(originalText, lang, receivedAtMs)
   }
 
@@ -2255,6 +2274,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.emitFinalTranscript(originalText, lang, receivedAtMs)
       return
     }
+    const reverifyTurnSeq = this.turnSeq
     this.reverifyInFlight = true
     const t0 = Date.now()
     const ac = new AbortController()
@@ -2276,7 +2296,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         ],
         config: { temperature: 0, maxOutputTokens: useCleanUnprimedPrompt ? 48 : 28, abortSignal: ac.signal },
       })
-      if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
+      if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
       const candidate = cleanTranscriptFragment(
         String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
       )
@@ -2287,8 +2307,14 @@ export class KoreNativeTranscriber extends EventEmitter {
         spec.stateLabel,
         candNorm
       )
+      const origNormCmp = normalizeContextualEarCandidate(originalText)
+      const blocksTierOppositeSwap =
+        spec.stateLabel === 'tier' &&
+        ((/\b(?:reg|ular|gular|egular)\b/.test(origNormCmp) && /\bsuper|supreme\b/.test(candNorm)) ||
+          (/\b(?:sup|uper|super)\b/.test(origNormCmp) && /\bregular|normal|sencill/.test(candNorm)))
       if (
         !blocksBareYesToMenuItem &&
+        !blocksTierOppositeSwap &&
         candidate &&
         !/\[OTHER\]|\[NO_SPEECH\]|\[UNINTELLIGIBLE\]/i.test(candidate) &&
         spec.matchesChoice(candNorm)
@@ -2305,7 +2331,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       clearTimeout(timer)
       this.reverifyInFlight = false
     }
-    if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
+    if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
     this.emitFinalTranscript(originalText, lang, receivedAtMs)
   }
 }

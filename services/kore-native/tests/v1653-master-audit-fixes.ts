@@ -72,8 +72,8 @@ async function run() {
   const now = new Date('2026-12-30T07:55:00Z') // Tue 2026-12-29 23:55:00 PST
 
   console.log('=== [T1] VERSION ===')
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.53')
-  console.log('PASS T1: version = 1.6.53')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:5[3-9]|[6-9]\d)$/)
+  console.log(`PASS T1: version = ${KORE_NATIVE_ENGINE_VERSION} (>= 1.6.53)`)
 
   console.log('=== [T2] s5#9 #707: BEANS & LARD OFFICIAL POLICY (0 ms) ===')
   {

@@ -5091,8 +5091,9 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
       .replace(halfNoteMatch ? /\b(?:mitad\s+y\s+mitad|half\s+and\s+half|50\s*\/\s*50)\b/gi : /$^/, '')
       .replace(/\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/gi, '')
       .replace(/\bCaf[eé]\s+de\s+(?:la\s+)?olla\b/gi, '')
-      // v1.6.51 (Auto #8 d9659eea + #879 diag): nunca leer "Cortesía" ni meta-notas internas ("Cambio a burrito regular") en el resumen hablado
+      // v1.6.51/v1.6.54 (#4): nunca leer "Cortesía", "Preparados" ni meta-notas internas en el resumen hablado
       .replace(/\bCortes[ií]a\b/gi, '')
+      .replace(/\bPreparad[oa]s?\b/gi, '')
       .replace(/\bcambio\s+a\s+(?:un[oa]?\s+)?(?:(?:burrito|quesadilla|mulita)\s+)?(?:regular|s[uú]per|supreme)\b/gi, '')
       .replace(isStandaloneCebollaLine ? /Solo\s+jalape[nñ]os\s+asados\s*\(sin\s+cebolla\)|Solo\s+cebolla\s+asada\s*\(sin\s+jalape[nñ]os\)|Jalape[nñ]o\s+asado\s+separado\s+de\s+la\s+cebolla/gi : /$^/, '')
       .replace(/(?:\s*[—;,-]\s*){2,}/g, ' — ')
@@ -5173,7 +5174,8 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           if (/solo\s+jalapenos?\s+asados?/.test(plainNorm)) return lang === 'en' ? 'grilled jalapeños only, no onions' : 'solo jalapeños asados, sin cebolla'
           if (/solo\s+cebolla\s+asada/.test(plainNorm)) return lang === 'en' ? 'grilled onions only, no jalapeños' : 'solo cebolla asada, sin jalapeños'
           if (/jalapeno\s+asado\s+separado/.test(plainNorm)) return lang === 'en' ? 'grilled jalapeños separated from the onions' : 'jalapeño asado separado de la cebolla'
-          if (/^a\s+la\s+mexicana$/.test(plainNorm)) return lang === 'en' ? 'a la mexicana' : 'a la mexicana'
+          if (/^a\s+la\s+mexicana$/.test(plainNorm)) return 'a la mexicana'
+          if (/^condimentos\s+y\s+salsa\s+aparte$/.test(plainNorm)) return lang === 'en' ? 'condiments and salsa on the side' : 'condimentos y salsa aparte'
           return rawSeg.trim()
         }
         const subjRaw = mPlaced[1].trim()
@@ -5210,6 +5212,8 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           localizedSubj = 'salsa'
         } else if (/^(?:todo|con\s+todo|everything)$/.test(subjNorm)) {
           localizedSubj = lang === 'en' ? 'everything' : 'todo'
+        } else if (/^(?:condimentos\s+y\s+salsa|condiments\s+and\s+salsa)$/.test(subjNorm)) {
+          localizedSubj = lang === 'en' ? 'condiments and salsa' : 'condimentos y salsa'
         } else if (/^(?:hielo|ice)$/.test(subjNorm)) {
           localizedSubj = lang === 'en' ? 'ice' : 'hielo'
         } else if (/^frijol(?:es)?\s+de\s+la\s+olla$/.test(subjNorm)) {
@@ -5333,7 +5337,7 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
       const rawNoteSegments = cleanedCustomNote.split(/\s*[;—]\s*/).filter(Boolean)
       const noteSegments: string[] = []
       for (const rawSeg of rawNoteSegments) {
-        if (/^\d{1,3}x\s+/i.test(rawSeg.trim()) && rawSeg.includes(',')) {
+        if (rawSeg.includes(',')) {
           for (const sub of rawSeg.split(/\s*,\s*/).filter(Boolean)) {
             noteSegments.push(sub)
           }
@@ -5385,7 +5389,7 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
         ) {
           continue
         }
-        if (/^(?:plain|sin\s+condimentos(?:\s+plain)?)$/i.test(segNormForCleanup)) {
+        if (/^(?:plain|solo|sin\s+condimentos(?:\s+plain)?)$/i.test(segNormForCleanup)) {
           const lbl = lang === 'en' ? 'plain' : 'sin condimentos'
           if (!prepTrailingParts.includes(lang === 'en' ? 'plain' : 'solo carne')) {
             pushUnique(prepTrailingParts, lbl)
@@ -5617,14 +5621,31 @@ export function formatKoreSpokenOrderReadback(
   const fastSendoff = opts?.fastSendoff === true
   const consolidatedState = consolidateIdenticalOrderLines(state)
   const lineReadbacks = (consolidatedState.lines || []).map((l) => formatKoreSpokenLineReadback(l, lang))
+  let groupedReadbacks = lineReadbacks
+  let sharedSuffix = ''
+  if (lineReadbacks.length >= 2) {
+    const sharedCandidates = lang === 'en'
+      ? ['with condiments and salsa on the side', 'with Condimentos y salsa aparte', 'on the side']
+      : ['con condimentos y salsa aparte', 'con Condimentos y salsa aparte', 'con todo aparte', 'aparte']
+    for (const cand of sharedCandidates) {
+      const rx = new RegExp(`\\s+${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
+      if (lineReadbacks.every((rb) => rx.test(rb))) {
+        groupedReadbacks = lineReadbacks.map((rb) => rb.replace(rx, '').trim())
+        sharedSuffix = lang === 'en'
+          ? `, all ${cand.replace(/^with\s+/i, 'with ')}`
+          : `, todo ${cand.replace(/^con\s+/i, 'con ')}`
+        break
+      }
+    }
+  }
   const itemsReadback =
-    lineReadbacks.length === 0
+    groupedReadbacks.length === 0
       ? ''
-      : lineReadbacks.length === 1
-        ? lineReadbacks[0]
+      : groupedReadbacks.length === 1
+        ? `${groupedReadbacks[0]}${sharedSuffix}`
         : lang === 'en'
-          ? `${lineReadbacks.slice(0, -1).join('; ')}; and ${lineReadbacks[lineReadbacks.length - 1]}`
-          : `${lineReadbacks.slice(0, -1).join('; ')}; ${/^(?:i|hi(?![aeo]))/i.test(lineReadbacks[lineReadbacks.length - 1]) ? 'e' : 'y'} ${lineReadbacks[lineReadbacks.length - 1]}`
+          ? `${groupedReadbacks.slice(0, -1).join('; ')}; and ${groupedReadbacks[groupedReadbacks.length - 1]}${sharedSuffix}`
+          : `${groupedReadbacks.slice(0, -1).join('; ')}; ${/^(?:i|hi(?![aeo]))/i.test(groupedReadbacks[groupedReadbacks.length - 1]) ? 'e' : 'y'} ${groupedReadbacks[groupedReadbacks.length - 1]}${sharedSuffix}`
   const hasTax = opts?.taxRatePct !== undefined && opts?.taxRatePct !== null
   const totals = computeKoreTotals(
     state,
@@ -12083,7 +12104,9 @@ const CASHIER_VERBAL_TAKEOVER_PATTERNS: readonly RegExp[] = [
   /\b(?:this\s+is\s+(?:the\s+)?cashier|cashier\s+here|im\s+the\s+cashier|i\s+am\s+the\s+cashier|speaking\s+from\s+the\s+window)\b/,
   /\b(?:pull|come|drive)\s+(?:up|forward)\s+to\s+the\s+(?:first|1st|second|2nd)?\s*window\b.*\b(?:ill|i\s+will|we\s+will|well|let\s+me)\s+(?:help|assist|take\s+care)\b/,
   /\b(?:one\s+moment|just\s+a\s+moment|hold\s+on)\s+(?:please\s+)?(?:ill|i\s+will|let\s+me)\s+help\s+you\s+at\s+the\s+(?:first\s+)?window\b/,
-  /\b(?:ill|i\s+will|let\s+me)\s+take\s+your\s+order\s+(?:from\s+here|myself|at\s+the\s+window)\b/
+  /\b(?:ill|i\s+will|let\s+me)\s+take\s+your\s+order\s+(?:from\s+here|myself|at\s+the\s+window)\b/,
+  /^(?:i\s+got\s+it|i\s+have\s+it|go\s+ahead\s+im\s+listening|okay\s+ya\s+se\s+la\s+tomo|ya\s+se\s+la\s+tomo|yo\s+se\s+la\s+tomo)$/,
+  /^(?:okay|ok|okey|si|bueno)\s+tiene\s+(?:un|una|dos|tres|cuatro|\d+)\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|champurrados?)\b/
 ]
 
 const CASHIER_VERBAL_TAKEOVER_QUESTION_PATTERNS: readonly RegExp[] = [

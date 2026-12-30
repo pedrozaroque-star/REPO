@@ -18,11 +18,8 @@ import type { KoreMenuItem } from '../../../lib/drive-thru-kore-order'
 
 /** Lista base curada (100/100 términos reales óptimos) calibrada con audios HME de #6 LA Central. */
 export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
-  'Tacos Gavilan',
-  // Proteínas oficiales (8 carnes + milanesa + desayuno; cero Tripa)
+  // Proteínas oficiales (8 carnes + milanesa + desayuno; cero Tripa; cero 'Tacos Gavilan' en slot #1 para evitar eco "Gavilan")
   'asada',
-  'carne asada',
-  'al pastor',
   'pastor',
   'pollo',
   'carnitas',
@@ -33,20 +30,24 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'milanesa',
   'jamón',
   'salchicha',
-  // Números críticos en bocina exterior ("dos" vs "200", "four" vs "for", "two" vs "to")
+  // Números críticos ES/EN en bocina exterior
+  'uno',
+  'una',
   'dos',
   'tres',
+  'cuatro',
   'cinco',
+  'one',
   'two',
+  'three',
   'four',
-  // Platillos principales (énfasis en homófonos HME, sin carne y desayunos)
+  'five',
+  // Platillos principales (balance estricto Regular vs Super)
   'tacos',
-  'Taco Plate',
   'plato',
   'burrito',
+  'Regular Burrito',
   'Super Burrito',
-  'burrito de arroz y frijol',
-  'burrito pura carne',
   'pura carne',
   'no meat',
   'breakfast burrito',
@@ -54,16 +55,13 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'a la mexicana',
   'quesadilla',
   'hibiscus',
-  'quesadilla de queso',
   'solo queso',
   'mulita',
   'har-my-ka',
   'sope',
   'tortas',
   'Torta Cubana',
-  'torta de milanesa',
   'Super Nachos',
-  'agua de jamaica',
   // Bebidas reales y postres
   'champurrado',
   'café de olla',
@@ -73,42 +71,35 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'agua de piña',
   'Coca-Cola',
   'Diet Coke',
+  'Coke Zero',
   'Sprite',
   'Fanta',
   'Lemonade',
   'Iced Tea',
   'flan',
   'cheesecake',
-  // Modificadores, hielo (#1 nota real), salsas y acompañamientos
-  'frijoles de la olla',
+  // Modificadores, hielo, salsas y acompañamientos
   'arroz',
+  'frijoles',
   'sin hielo',
   'poco hielo',
   'light ice',
   'no ice',
   'cebolla asada',
   'chiles jalapeños',
-  'pickled jalapeños',
   'salsa verde',
   'salsa roja',
-  'cebolla y cilantro',
   'onions and cilantro',
   'con todo',
-  'agua de horchata',
   'guacamole',
-  'crema',
   'sour cream',
   'no tomato',
-  'no onion',
-  'no mayo',
   'sin crema',
   'sin frijoles',
   'sin arroz',
   'limes',
-  'lemons',
-  'limones',
   'partido en dos',
-  // Tamaños, tortillas ES/EN (fix 09:32 AM "horn" -> "corn"), exclusiones y cierre
+  // Tamaños, tortillas ES/EN, exclusiones y cierres (balance Regular/Super)
   'regular',
   'super',
   'mediana',
@@ -119,9 +110,14 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'flour',
   'aparte',
   'extra carne',
+  'sí',
+  'yes',
+  'no',
   'es todo',
   'sería todo',
   "that's it",
+  "that's all",
+  'nothing else',
   'DoorDash',
   'Uber Eats',
 ]
@@ -142,7 +138,7 @@ export function buildTacosGavilanCustomVocabulary(menu: readonly KoreMenuItem[] 
     if (!clean) return
     const key = clean.toLowerCase()
     if (seen.has(key)) return
-    if (/\btripas?\b|separator|papelito|test/i.test(clean)) return
+    if (/\btripas?\b|separator|papelito|\btest\b/i.test(clean)) return
     seen.add(key)
     out.push(clean)
   }

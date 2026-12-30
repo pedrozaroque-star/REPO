@@ -192,6 +192,9 @@ export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): strin
     .replace(/\bburrita\b/gi, 'mulita')
     .replace(/\bcon\s+le\s+partid([oa]s?)\b/gi, 'partid$1')
     .replace(/\ble\s+partid([oa]s?)\b/gi, 'partid$1')
+    .replace(/\s*\b(?:y|and|con|with)\s+Preparad[oa]s?\b/gi, '')
+    .replace(/\bPreparad[oa]s?\s*,\s*/gi, '')
+    .replace(/\b(?:con|with)\s+Solo\b(?=\s*[.;,!?]|$)/gi, lang === 'en' ? 'plain' : 'sin condimentos')
   if (lang === 'es') {
     out = out
       .replace(/\bcon\s+On\s+the\s+side\b/gi, 'aparte')

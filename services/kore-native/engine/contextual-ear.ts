@@ -45,7 +45,7 @@ const GLOBAL_NEVER_INTERCEPT_RE =
   /\b(?:cancel|cancelar|manager|gerente|supervisor|representative|representante|somebody|anybody|anyone|alguien|person|persona|cashier|cajer[ao]|human|humano|wait|moment|momento|segundo|hold\s+on|es\s+todo|ser[ií]a\s+todo|eso\s+es\s+todo|that'?s\s+(?:it|all)|all\s+set|nothing\s+else|nada\s+m[aá]s|what|why|how|cu[aá]nto|cuesta|precio|price|how\s+much|lleva|trae|tiene|do\s+you\s+have|tienen|doordash|uber\s*eats|grubhub|pick\s*up|recoger)\b/i
 
 const DISH_SWITCH_RE =
-  /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|vampiros?|huevos?|eggs?|mexicana|rancheros?|champurrado|caf[eé]|horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|jamyka|tamarindo|pi[ñn]a|sprite|fanta|coke|coca|diet\s+coke|lemonade|iced\s+tea|flan|cheesecake|water|agua)\b/i
+  /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|vampiros?|huevos?|eggs?|mexicana|rancheros?|breakfast|desayuno|champurrado|caf[eé]|coffee|horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|jamyka|tamarindo|pi[ñn]a|sprite|fanta|coke|coca|diet\s+coke|coke\s+zero|lemonade|limonada|iced\s+tea|tea|t[eé]|flan|cheesecake|water|agua)\b/i
 
 const TORTILLA_OK_RE =
   /\b(?:corn|maiz|mais|flour|harina|both|ambas|las\s+dos|los\s+dos|half|mitad|none|ninguna|no\s+tortillas?|sin\s+tortillas?)\b/i
@@ -63,7 +63,7 @@ const DRINK_FLAVOR_OK_RE =
   /\b(?:horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|ha[\s-]*my[\s-]*ka|jamyka|tamarindo|tamarind|pina|pineapple|coca|coke|diet\s+coke|pepsi|sprite|fanta|jarritos?|sidral|sangria|lemonade|limonada|iced\s+tea|tea|agua|water|champurrado|cafe|coffee|de\s+la\s+olla|ninguna|none|no)\b/i
 
 const SALSA_COLOR_OK_RE =
-  /\b(?:verdes?|green|roj[oa]s?|red|both|ambas|ambos|las\s+dos|los\s+dos|de\s+las\s+dos|de\s+los\s+dos|mix|mixed|mitad\s+y\s+mitad|aparte|on\s+the\s+side|on\s+side|al\s+lado|a\s+un\s+lado|por\s+separado|separad[oa]s?|adentro|dentro|inside|encima|on\s+top|none|ningun[oa]|neither|nada|nothing|no\s+salsas?|sin\s+salsas?|mild|hot|spicy|picos[oa]|no|sin)\b/i
+  /\b(?:verdes?|green|roj[oa]s?|red|both|ambas|ambos|las\s+dos|los\s+dos|de\s+las\s+dos|de\s+los\s+dos|mix|mixed|mitad\s+y\s+mitad|aparte|on\s+the\s+side|on\s+side|al\s+lado|a\s+un\s+lado|por\s+separado|separad[oa]s?|adentro|dentro|inside|encima|on\s+top|none|ningun[oa]|neither|nada|nothing|no\s+salsas?|sin\s+salsas?|mild|hot|spicy|picos[oa]|yes|si|no|sin)\b/i
 
 const CLEAR_CROSS_STATE_ORDER_TOKEN_RE =
   /\b(?:regular|super|supreme|aparte|on\s+the\s+side|al\s+lado|adentro|inside|encima|on\s+top|con\s+todo|extra|doble|double)\b/i
@@ -74,7 +74,7 @@ const TIER_OR_SIZE_CLIPPED_FRAGMENT_RE =
 
 /** Preguntas abiertas donde un `"Yes."`/`"Sí."` aislado sigue siendo ambiguo (ej. `131428`: `"Anything else?"` + `"That's it."`). */
 const AMBIGUOUS_ANYTHING_ELSE_PROMPT_RE =
-  /(?:¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?|¿\s*qu[eé]\s+m[aá]s\s+le\s+(?:pongo|agrego)|anything\s+else(?:\s+for\s+(?:you|your\s+order))?|what\s+else(?:\s+can\s+i\s+get\s+you)?)\s*\?\s*$/i
+  /(?:¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?|¿\s*qu[eé]\s+m[aá]s\s+le\s+(?:pongo|agrego)|anything\s+else(?:\s+(?:for\s+(?:you|your\s+order)|i\s+can\s+get\s+you))?|what\s+else(?:\s+can\s+i\s+get\s+you)?)\s*\?\s*$/i
 
 /**
  * Verdadero únicamente cuando un `"Sí."`/`"Yes."` aislado en cierre es realmente ambiguo (tras `"Anything else?"` / `"¿Algo más?"`),
@@ -86,7 +86,7 @@ export function shouldReverifyBareYesOnClosing(
 ): boolean {
   if (!isStrictClosingBareYesExpectation(exp, fallbackPrompt)) return false
   const promptText = (exp?.lastKoreText || fallbackPrompt || '').trim()
-  if (!promptText) return true
+  if (!promptText) return false
   return AMBIGUOUS_ANYTHING_ELSE_PROMPT_RE.test(promptText)
 }
 
@@ -97,19 +97,19 @@ const EGG_STYLE_OK_RE =
   /\b(?:over\s+easy|sunny\s+side|scrambled|revueltos?|medium\s+well|well\s+done|no\s+yolk|sin\s+yema|aparte|separate|encima|on\s+top|normal|regular|asada|pollo|chorizo|jamon|ham|salchicha|sausage|a\s+la\s+mexicana|mexicana|rancheros?|queso)\b/i
 
 const PLACEMENT_OK_RE =
-  /\b(?:inside|adentro|dentro|en\s+su\s+platillo|on\s+top|encima|arriba|on\s+the\s+chips|todo\s+encima|side|aparte|al\s+lado|a\s+un\s+lado|separad[oa]|both|todo|all|everything|yes|si|no|igual|same|crema|sour\s*cream|cream|guac|guacamole|aguacate|avocado|queso|cheese|nacho\s+cheese|salsa|cebolla|onion|cilantro|normal|regular|no\s+crema|no\s+guac|sin\s+crema|sin\s+guacamole|sin\s+queso)\b/i
+  /\b(?:inside|adentro|dentro|en\s+su\s+platillo|on\s+top|encima|arriba|on\s+the\s+chips|todo\s+encima|side|aparte|al\s+lado|a\s+un\s+lado|separad[oa]|separate|both|todo|all|everything|yes|si|no|igual|same|crema|sour\s*cream|cream|guac|guacamole|aguacate|avocado|queso|cheese|nacho\s+cheese|salsa|cebolla|onion|cilantro|normal|regular|no\s+crema|no\s+guac|sin\s+crema|sin\s+guacamole|sin\s+queso)\b/i
 
 const COFFEE_TYPE_OK_RE =
-  /\b(?:regular|normal|de\s+la\s+olla|olla|black|negro|solo|crema|creamer|azucar|sugar|splenda|side|aparte|al\s+lado|none|ningun[ao]|no|zero|cero)\b/i
+  /\b(?:regular|normal|de\s+la\s+olla|olla|black|negro|solo|crema|creamer|azucar|sugar|splenda|coffee|cafe|side|aparte|al\s+lado|none|ningun[ao]|nothing|nada|no|zero|cero)\b/i
 
 const CONFIRM_YESNO_OK_RE =
   /\b(?:si|yes|yeah|yep|yup|claro|sure|correcto|correct|ok|okay|okey|no|nope|nah|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|solo|solamente|nada)\b/i
 
 const CLOSE_EXTRA_OK_RE =
-  /\b(?:no|nope|nah|si|yes|yeah|yep|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|that'?s\s+(?:it|all|everything)|extra|salsa|verde|roja|green|red|frijol(?:es)?|beans?|cebolla|onions?|cilantro|jalapeno|chiles?|limon(?:es)?|limes?|lemons?|vinagre|pickled|crema|guac|aguacate|queso|cheese|arroz|rice|tortilla|chips|nada|nothing|ningun[ao]|solo|solamente|nomas|no\s+mas)\b/i
+  /\b(?:no|nope|nah|si|yes|yeah|yep|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|that'?s\s+(?:it|all|everything)|extra|salsas?|verde|roja|green|red|frijol(?:es)?|beans?|cebolla|onions?|cilantro|jalape[ñn]os?|chiles?|limon(?:es)?|limes?|lemons?|vinagre|pickled|crema|guac(?:amole)?|aguacate|queso|cheese|arroz|rice|tortillas?|chips|nada|nothing|ningun[ao]|solo|solamente|nomas|no\s+mas)\b/i
 
 const DRINK_OR_DESSERT_OK_RE =
-  /\b(?:no|nope|nah|si|yes|yeah|yep|yup|claro|sure|ok|okay|okey|gracias|thanks|thank\s+you|todo|eso|nomas|no\s+mas|nada|nothing|none|ningun[ao]?|all|set|good|fine|bien|solo|solamente|just|only|comida|food|orden|order|horchatas?|jamaicas?|hibiscus|har[\s-]*my[\s-]*ka|harmyka|ha[\s-]*my[\s-]*ka|jamyka|tamarindos?|tamarind|pina|pineapple|cocas?|cokes?|diet|zero|pepsi|sprite|fanta|jarritos?|sidral|sangria|lemonade|limonada|iced\s+tea|tea|te|aguas?|fresca|water|botella|bottle|bottled|vaso|cup|champurrados?|cafes?|coffee|de\s+la\s+olla|olla|bebida|drinks?|sodas?|refresco|flan|cheesecake|postres?|desserts?|mediana|mediano|medium|med|grande|large|lg|regular|chica|chico|small|hielo|ice|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|vampiros?|huevos?|eggs?|mexicana|rancheros?|breakfast|desayuno|asada|steak|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|jamon|ham|salchicha|sausage|milanesa|cubana|veggie|vegetarian[oa]?|no\s+meat|sin\s+carne|frijol(?:es)?|beans?|arroz|rice|queso|cheese|crema|cream|guac(?:amole)?|aguacate|salsa|verde|roja|green|red|cebolla|onions?|cilantro|chiles?|jalapenos?|limon(?:es)?|limes?|lemons?|tortillas?|maiz|harina|corn|flour|chips|aparte|side|extra)\b/i
+  /\b(?:no|nope|nah|si|yes|yeah|yep|yup|claro|sure|ok|okay|okey|gracias|thanks|thank\s+you|todo|eso|nomas|no\s+mas|nada|nothing|none|ningun[ao]?|all|set|good|fine|bien|solo|solamente|just|only|comida|food|orden|order|horchatas?|jamaicas?|hibiscus|har[\s-]*my[\s-]*ka|harmyka|ha[\s-]*my[\s-]*ka|jamyka|tamarindos?|tamarind|pina|pineapple|cocas?|cokes?|diet|zero|pepsis?|sprites?|fantas?|jarritos?|sidral|sangrias?|lemonades?|limonadas?|iced\s+teas?|teas?|te|aguas?|fresca|water|botella|bottle|bottled|vaso|cup|champurrados?|cafes?|coffees?|de\s+la\s+olla|olla|bebidas?|drinks?|sodas?|refrescos?|flans?|flanes|cheesecakes?|postres?|desserts?|mediana|mediano|medium|med|grande|large|lg|regular|chica|chico|small|hielo|ice|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|vampiros?|huevos?|eggs?|mexicana|rancheros?|breakfast|desayuno|asada|steak|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|jamon|ham|salchicha|sausage|milanesa|cubana|veggie|vegetarian[oa]?|no\s+meat|sin\s+carne|frijol(?:es)?|beans?|arroz|rice|queso|cheese|crema|cream|guac(?:amole)?|aguacate|salsas?|verde|roja|green|red|cebolla|onions?|cilantro|chiles?|jalape[ñn]os?|limon(?:es)?|limes?|lemons?|tortillas?|maiz|harina|corn|flour|chips|aparte|side|extra)\b/i
 
 export const CLOSING_FOLLOWUP_PROMPT_RE =
   /(?:¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?|¿\s*qu[eé]\s+m[aá]s\s+le\s+(?:pongo|agrego)|¿\s*(?:le\s+gustar[ií]a\s+agregar\s+algo\s+m[aá]s\s+o\s+)?(?:eso\s+)?ser[ií]a\s+todo(?:\s+por\s+hoy)?|¿\s*es\s+todo|anything\s+else(?:\s+for\s+(?:you|your\s+order))?|what\s+else(?:\s+can\s+i\s+get\s+you)?|is\s+that\s+(?:it|all|everything)|would\s+you\s+like\s+to\s+add\s+anything\s+else[^?]*|will\s+that\s+complete\s+your\s+order)\s*\?\s*$/i
@@ -261,7 +261,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
       return {
         stateLabel: exp.kind,
         promptHint: `Context: The customer was just asked about coffee type (Regular or Café de olla) and how many creamers/sugars they want. ${STRICT_VERBATIM_EAR_RULE}`,
-        matchesChoice: (n) => COFFEE_TYPE_OK_RE.test(n) || /\d|one|two|three|four|five|un[ao]?|dos|tres|cuatro|cinco/.test(n),
+        matchesChoice: (n) => COFFEE_TYPE_OK_RE.test(n) || /\b(?:\d+|one|two|three|four|five|un[ao]?|dos|tres|cuatro|cinco)\b/.test(n),
       }
     case 'high_qty':
     case 'sopes_confirm':
@@ -269,7 +269,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
       return {
         stateLabel: exp.kind,
         promptHint: `Context: The customer was just asked a quick yes/no confirmation question ("yes", "sí", "correct", "no", or a corrected quantity/item). ${STRICT_VERBATIM_EAR_RULE}`,
-        matchesChoice: (n) => CONFIRM_YESNO_OK_RE.test(n) || /\d|one|two|three|four|five|un[ao]?|dos|tres|cuatro|cinco/.test(n),
+        matchesChoice: (n) => CONFIRM_YESNO_OK_RE.test(n) || /\b(?:\d+|one|two|three|four|five|un[ao]?|dos|tres|cuatro|cinco)\b/.test(n),
       }
     case 'dish_for_meat':
     case 'dish':
@@ -315,9 +315,13 @@ export function isOutOfContextForActiveState(text: string, exp: ActiveEarExpecta
   if (exp.kind !== 'tortilla' && (DISH_SWITCH_RE.test(norm) || CLEAR_CROSS_STATE_ORDER_TOKEN_RE.test(norm))) {
     return false
   }
-  // v1.6.51 (Auto #4 c1be2657): jamás permitir que "ular"/"gular"/"uper" se reescriba como carne ("De pollo")
+  // v1.6.51 (Auto #4 c1be2657) + v1.6.54 (#15/#16): jamás permitir que "ular"/"gular"/"uper" se reescriba como carne NI que en `tier`/`drink_size` se intercambie a "super"
   if (
-    (exp.kind === 'meat' || exp.kind === 'meat_and_tier' || exp.kind === 'breakfast_burrito') &&
+    (exp.kind === 'meat' ||
+      exp.kind === 'meat_and_tier' ||
+      exp.kind === 'breakfast_burrito' ||
+      exp.kind === 'tier' ||
+      exp.kind === 'drink_size') &&
     TIER_OR_SIZE_CLIPPED_FRAGMENT_RE.test(norm)
   ) {
     return false
@@ -345,7 +349,7 @@ export function detectCustomerTurnLang(
   ).length
   const esScore = (
     text.match(
-      /[¿¡ñáéíóú]|\b(?:quiero|quisiera|dame|me\s+das?|me\s+puedes|por\s+favor|gracias|es\s+todo|ser[ií]a\s+todo|mediana|grande|sin\s+hielo|poco\s+hielo|aparte|encima|pollo|buenas|hola|perd[oó]n|tienen|pueden|una\s+torta|un\s+burrito|unos\s+tacos|una\s+quesadilla|una\s+mulita|un\s+sope|un\s+plato|unos\s+nachos)\b/gi
+      /[¿¡ñáéíóú]|\b(?:quiero|quisiera|dame|me\s+das?|me\s+puedes|por\s+favor|gracias|es\s+todo|ser[ií]a\s+todo|mediana|grande|sin\s+hielo|poco\s+hielo|aparte|encima|pollo|asada|pastor|horchata|jamaica|salsa|ma[ií]z|harina|uno|una|dos|tres|cuatro|cinco|seis|buenas|hola|perd[oó]n|tienen|pueden|una\s+torta|un\s+burrito|unos\s+tacos|una\s+quesadilla|una\s+mulita|un\s+sope|un\s+plato|unos\s+nachos)\b/gi
     ) || []
   ).length
   if (enScore > esScore) return 'en'

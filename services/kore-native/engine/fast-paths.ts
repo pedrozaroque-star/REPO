@@ -535,7 +535,13 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         !stripSplitTag(candidatePrevLine.notes || '') &&
         !isAdditiveCue
       ) {
-        if (qty === candidatePrevLine.quantity) {
+        const hasExplicitQtyInTurn =
+          /\b(?:\d+|un[ao]?|one|dos|two|tres|three|cuatro|four|cinco|five|seis|six|siete|seven|ocho|eight|nueve|nine|diez|ten|once|eleven|doce|twelve|a\s+single|only\s+one|just\s+one|solo\s+un[ao]?)\b/i.test(
+            norm
+          )
+        // v1.6.54 (#12 10:21 AM): "los tacos de pollo" plural sin número explícito tras 1x Taco Pollo NO debe reafirmar "ya tenemos 1 taco" — delegar al LLM/aclarar!
+        const isUnnumberedPluralMismatch = qty === 1 && !hasExplicitQtyInTurn && /\b(?:los|las|unos|unas|the|tacos|burritos|sopes|mulitas|tortas|quesadillas)\b/i.test(norm) && /\b(?:tacos|burritos|sopes|mulitas|tortas|quesadillas)\b/i.test(norm)
+        if (qty === candidatePrevLine.quantity && !isUnnumberedPluralMismatch) {
           ctx.lastAddedAtMs = Date.now()
           toolsExecuted.push(`add_item:fast_reaffirm_same_qty(${candidatePrevLine.lineId}:${qty}x ${itemName})`)
           const spoken = formatKoreSpokenOrderReadback(
@@ -548,10 +554,6 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
               : `Sí, ya tenemos anotado ${spoken}. ${ctx.nextTailPrompt()}`
           return { reply }
         }
-        const hasExplicitQtyInTurn =
-          /\b(?:\d+|un[ao]?|one|dos|two|tres|three|cuatro|four|cinco|five|seis|six|siete|seven|ocho|eight|nueve|nine|diez|ten|once|eleven|doce|twelve|a\s+single|only\s+one|just\s+one|solo\s+un[ao]?)\b/i.test(
-            norm
-          )
         // v1.6.48 (150155 / a526c20d): JAMÁS bajar cantidad (ej. 4 -> 1 taco) cuando el cliente repitió solo el nombre
         // del platillo sin decir un número explícito ("Asada tacos?").
         if (qty < candidatePrevLine.quantity && !hasExplicitQtyInTurn) {

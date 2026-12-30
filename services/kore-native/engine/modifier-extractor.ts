@@ -288,7 +288,16 @@ export function inferBurritoTierFromRecipe(
   const asksCream = /\b(?:sour\s*cream|crema)\b/i.test(combined) && !/\b(?:no|sin|without)\s+(?:sour\s*cream|crema)\b/i.test(combined)
   const asksCheese = /\b(?:cheese|queso)\b/i.test(combined) && !/\b(?:no|sin|without)\s+(?:cheese|queso)\b/i.test(combined)
 
+  const askedSuperExplicit = /\b(?:super|supreme|suprem[ao])\b/i.test(combined)
+  const askedRegularExplicit = /\b(?:regular|normal|sencill[ao])\b/i.test(combined) && !askedSuperExplicit
+
+  // v1.6.54 (#15/#16): jamás promover a Super si el cliente dijo explícitamente "Regular" / "normal" / "sencillo"
   if (asksGuac && asksCream) {
+    if (askedRegularExplicit) {
+      const regExtras: string[] = ['Guacamole', 'Sour Cream']
+      if (asksCheese && !alreadyHasCheese) regExtras.push('Jack Cheese')
+      return { tier: 'regular', extraMods: regExtras }
+    }
     return { tier: 'super', extraMods: [] }
   }
 
@@ -302,8 +311,6 @@ export function inferBurritoTierFromRecipe(
     /\b(?:rice\s*\/?\s*beans?|beans?\s*\/?\s*(?:cheese\s*\/?\s*)?rice|beans?\s*\/?\s*cheese|vegetariano|veggie)\b/i.test(
       normName
     ) && !/\b(?:asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.test(normName)
-  const askedSuperExplicit = /\b(?:super|supreme|suprem[ao])\b/i.test(combined)
-
   // Orden #724: burrito sin carne (o >=2 ingredientes explícitos) + SOLO 1 extra pagado (crema O guac, NO ambos y NO super)
   // Ej. "arroz, frijol, queso y crema" -> Burrito Beans/Cheese/Rice ($6.59) + Sour Cream ($1.99) = $8.58 (ahorra $0.91 vs Super $9.49)
   if (!askedSuperExplicit && (isMeatlessBurrito || explicitFillingCount >= 2) && asksCream !== asksGuac) {

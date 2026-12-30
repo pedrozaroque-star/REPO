@@ -1061,7 +1061,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         { re: /\bsopes?\b/i, canonical: 'Sope' },
         { re: /\btortas?\b/i, canonical: 'Torta' },
         { re: /\bnachos?\b/i, canonical: 'Super Nachos' },
-        { re: /\bburritos?\b/i, canonical: 'Burrito', family: 'burrito' },
+        { re: /\bburr(?:it)?os?\b/i, canonical: 'Burrito', family: 'burrito' },
         { re: /\bquesadillas?\b/i, canonical: 'Quesadilla', family: 'quesadilla' },
         { re: /\bmulitas?\b/i, canonical: 'Mulita', family: 'mulita' },
       ]
@@ -1149,7 +1149,8 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               ? 1
               : Math.max(1, p.quantity || 1)
         const explicitTurnMeats = extractCanonicalMeats(customerText)
-        const resolvedMeat = explicitTurnMeats.length === 1 ? explicitTurnMeats[0] : p.meat
+        const pendingFallbackMeat = extractCanonicalMeats(p.rawDishName)[0]
+        const resolvedMeat = explicitTurnMeats.length === 1 ? explicitTurnMeats[0] : (p.meat || pendingFallbackMeat)
         if (!resolvedMeat) return null
         const baseName = `${d.canonical} ${resolvedMeat}`
         if (d.family && !hasSuper && !hasReg && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(baseName)) {
@@ -1159,7 +1160,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               kind: 'tier',
               rawDishName: baseName,
               quantity: q,
-              meat: p.meat,
+              meat: resolvedMeat,
               tierAskCount: 1,
               askedAtMs: Date.now(),
             }
@@ -1726,11 +1727,24 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       let extraMods: string[] = []
       if (MODIFIER_IN_REPLY_RE.test(tierTextForModCheck)) {
         const extracted = extractExplicitModifiers(tierTextForModCheck)
+        // v1.6.54 (08:41 AM): si el cliente dio modificadores ("con queso adentro y cilantro y cebolla") sin decir Regular/Super,
+        // guardar los modificadores en ctx.pending para no perderlos aunque se delegue al LLM o se vuelva a preguntar!
+        const inlineCheese =
+          /\b(?:con|with)\s+(?:jack\s+)?(?:queso|cheese)\b|\b(?:queso|cheese)\s+(?:adentro|inside)\b/i.test(tierTextForModCheck) &&
+          !/\b(?:sin|no|without)\s+(?:jack\s+)?(?:queso|cheese)\b/i.test(tierTextForModCheck)
+        const partialMods = inlineCheese && !extracted.mods.includes('Jack Cheese') ? [...extracted.mods, 'Jack Cheese'] : extracted.mods
+        if (partialMods.length > 0 && !/\b(?:super|supreme|suprem[ao]|regular|normal|sencill[ao]|chico|chica|small|grande|large)\b/i.test(norm)) {
+          ctx.pending = {
+            ...p,
+            modifiers: mergeModifiersUnique(p.modifiers || [], partialMods),
+            askedAtMs: Date.now(),
+          }
+        }
         // Si hay modificadores complejos no reconocidos (ej. "tortilla dorada", "mitad pastor", "aparte"), delegar al LLM
         if (extracted.mods.length === 0 || extracted.remaining.length > 0) {
           return null
         }
-        extraMods = extracted.mods
+        extraMods = partialMods
       }
       let resolvedTierNotes = p.notes || ''
       if (wantsLightRiceTier) resolvedTierNotes = appendNoteUnique(resolvedTierNotes, 'Poco arroz')

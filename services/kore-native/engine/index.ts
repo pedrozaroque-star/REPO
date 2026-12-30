@@ -963,6 +963,7 @@ export class KoreLaneRunner {
   private remoteTakeover = false
   private autoFallbackTakeover = false
   private consecutiveUnheardCount = 0
+  private bargeInCount = 0
   private lastUnheardReplyAtMs = 0
   private lastKoreSpeakEndedMs = 0
   private lastKoreSpokenText = ''
@@ -1037,7 +1038,7 @@ export class KoreLaneRunner {
         // Mantener transcripción pasiva visible en tableta y BD para aprendizaje continuo sin hablar ni llamar al cerebro
         this.brain.history.push({
           id: `t-${Date.now()}-${this.brain.history.length}`,
-          role: this.hardwareTakeover ? 'cashier' : 'customer',
+          role: this.hardwareTakeover || this.remoteTakeover ? 'cashier' : 'customer',
           text,
           final: true,
           at: new Date().toISOString(),
@@ -1238,6 +1239,7 @@ export class KoreLaneRunner {
           const uttId = this.nextUtteranceId(isHandoff ? 'unheard-handoff' : 'unheard-repeat')
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(replyText))
           this.lastKoreSpokenText = replyText
+          this.transcriber?.setLastAssistantPrompt(replyText)
           this.brain.history.push({
             id: `k-unheard-${Date.now()}`,
             role: 'kore',
@@ -1423,6 +1425,7 @@ export class KoreLaneRunner {
           const uttId = this.nextUtteranceId('pending-nudge')
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(reprompt))
           this.lastKoreSpokenText = reprompt
+          this.transcriber?.setLastAssistantPrompt(reprompt)
           this.brain.history.push({
             id: `k-pnudge-${Date.now()}`,
             role: 'kore',
@@ -1529,6 +1532,7 @@ export class KoreLaneRunner {
           const uttId = this.nextUtteranceId(isSecondPrompt ? 'nudge' : 'nudge-final')
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(ib.text))
           this.lastKoreSpokenText = ib.text
+          this.transcriber?.setLastAssistantPrompt(ib.text)
           this.brain.history.push({
             id: `k-nudge-${Date.now()}`,
             role: 'kore',
@@ -1662,6 +1666,7 @@ export class KoreLaneRunner {
           const uttId = this.nextUtteranceId(`idle-${ib.stage}`)
           this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(ib.text))
           this.lastKoreSpokenText = ib.text
+          this.transcriber?.setLastAssistantPrompt(ib.text)
           this.brain.history.push({
             id: `k-cidle-${Date.now()}`,
             role: 'kore',
@@ -1763,6 +1768,7 @@ export class KoreLaneRunner {
       const uttId = this.nextUtteranceId('barge-sorry')
       this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(text))
       this.lastKoreSpokenText = text
+      this.transcriber?.setLastAssistantPrompt(text)
       log(`[Lane ${this.lane}] Barge-in had no transcript within 2.4s -> "${text}"`)
       void this.voice
         .speak(this.lane, text, { clipKey, utteranceId: uttId, lang })
@@ -1998,6 +2004,7 @@ export class KoreLaneRunner {
           log(
             `[Lane ${this.lane}] [BargeIn LIVE] INTERRUPTED Kore mic=${m.micRms.toFixed(4)} ref=${m.refRms.toFixed(4)} res=${m.residualRms.toFixed(4)} erle=${m.erleDb.toFixed(1)}dB lag=${m.lagMs}ms a=${m.alpha.toFixed(2)} preRoll=${bi.preRollChunks.length}`
           )
+          this.bargeInCount += 1
           this.voice?.cancelCurrent()
           this.audioIo?.flushOut(this.lane)
           this.clearSpeakingAndUnmute('barge_in')
@@ -2049,13 +2056,35 @@ export class KoreLaneRunner {
       }
     }
     log(`[Lane ${this.lane}] PLAYBACK_ABORTED utt=${ev.utteranceId || '-'} reason=${ev.reason} playedMs=${ev.playedMs ?? -1}`)
+    this.voice?.cancelCurrent()
     this.clearSpeakingAndUnmute(`playback_aborted:${ev.reason}`)
     this.emitSnapshot()
+    this.maybeScheduleDeferredClose(this.sessionEpoch, ev.utteranceId)
+    if (
+      ev.reason !== 'flush' &&
+      ev.reason !== 'device_reset' &&
+      this.sessionActive &&
+      !this.pendingClose &&
+      !this.orderConfirmedAwaitingDeparture &&
+      !this.isCashierTakeoverActive()
+    ) {
+      if (this.brain.pending) {
+        this.armPendingSilenceNudge(this.sessionEpoch)
+      } else if (
+        !this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') &&
+        this.brain.order.lines.length === 0
+      ) {
+        this.armSilenceNudge(this.sessionEpoch)
+      } else {
+        this.armCartIdleNudge(this.sessionEpoch)
+      }
+    }
   }
 
   public async onCarArrived(): Promise<void> {
     this.clearPendingGreetingTimer()
     this.clearSilenceNudge()
+    this.bargeInCount = 0
     this.silenceNudgeCount = 0
     this.silenceNudgeSkipRetries = 0
     this.cartIdleNudgeSent = false
@@ -2143,7 +2172,10 @@ export class KoreLaneRunner {
           this.sessionEpoch !== myEpoch ||
           this.isCashierTakeoverActive() ||
           this.koreSpeaking ||
-          this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+          this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') ||
+          this.interimText.trim().length > 0 ||
+          Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
+          Boolean(this.transcriber?.isRescueInFlight())
         ) {
           return
         }
@@ -2163,7 +2195,10 @@ export class KoreLaneRunner {
       this.sessionEpoch !== expectedEpoch ||
       this.isCashierTakeoverActive() ||
       !this.voice ||
-      this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+      this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') ||
+      this.interimText.trim().length > 0 ||
+      Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
+      Boolean(this.transcriber?.isRescueInFlight())
     ) {
       return
     }
@@ -2675,6 +2710,7 @@ export class KoreLaneRunner {
         transcript: this.brain.history,
         avgLatencyMs: avgMs,
         p95LatencyMs: p95Ms,
+        bargeInCount: this.bargeInCount,
         cashierIntervention: this.cashierIntervention,
         autoConfirmedOnDeparture,
         shadowOnly: this.cfg.mode === 'shadow-only',
