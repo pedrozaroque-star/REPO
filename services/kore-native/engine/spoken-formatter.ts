@@ -327,6 +327,22 @@ export function sanitizeKoreSpokenReply(
   text = text.replace(/\bpapelitos?\b/gi, lang === 'en' ? 'lettuce' : 'lechuga')
   text = text.replace(/\bautoservicio\b/gi, 'Drive-Thru')
   text = text.replace(/\bpesos\b/gi, lang === 'en' ? 'dollars' : 'dólares')
+  // v1.6.52 (16:21:03 PT): jamás pronunciar "2.29 centavos" / "$2.29 centavos" -> "2 dólares con 29 centavos"
+  text = text
+    .replace(/\$?\b(\d+)[.,](\d{2})\s+centavos?\b/gi, (_m, dStr: string, cStr: string) => {
+      const d = Number.parseInt(dStr, 10)
+      const c = Number.parseInt(cStr, 10)
+      if (!Number.isFinite(d) || !Number.isFinite(c)) return _m
+      const dUnit = d === 1 ? 'dólar' : 'dólares'
+      return c === 0 ? `${d} ${dUnit}` : `${d} ${dUnit} con ${c} ${c === 1 ? 'centavo' : 'centavos'}`
+    })
+    .replace(/\$?\b(\d+)\.(\d{2})\s+cents?\b/gi, (_m, dStr: string, cStr: string) => {
+      const d = Number.parseInt(dStr, 10)
+      const c = Number.parseInt(cStr, 10)
+      if (!Number.isFinite(d) || !Number.isFinite(c)) return _m
+      const dUnit = d === 1 ? 'dollar' : 'dollars'
+      return c === 0 ? `${d} ${dUnit}` : `${d} ${dUnit} and ${c} ${c === 1 ? 'cent' : 'cents'}`
+    })
 
   // Eliminar onzas en bebidas y cajas para llevar sin dejar puntos huérfanos ("96 onzas", "16 oz.", "32 oz.")
   if (!opts.customerAskedOunces) {

@@ -73,8 +73,8 @@ async function runDeterministicTests() {
   const tuesdayAt = new Date('2026-12-30T04:31:17Z')
 
   console.log('=== [1] VERSION CHECK ===')
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.51')
-  console.log('PASS 1: KORE_NATIVE_ENGINE_VERSION = 1.6.51')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:5[1-9]|[6-9]\d)$/)
+  console.log(`PASS 1: KORE_NATIVE_ENGINE_VERSION = ${KORE_NATIVE_ENGINE_VERSION} (>= 1.6.51)`)
 
   console.log('=== [2] P2 #8 (d9659eea): NO "Cortesía" LITERAL IN READBACK ===')
   let st8 = createKoreOrderState()
