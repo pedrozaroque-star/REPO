@@ -30,6 +30,8 @@
  *   y solo envía `CALIBRATE_LEVEL` (`LOW`/`EMPTY`) cuando `preparador_requests` confirma éxito (evita desincronizar si falla el insert).
  * - FEAT (2026-12-29): Botonera directa "PEDIR AL PARRILLERO · DRIVE-THRU" (`ASADA`, `POLLO`, `PASTOR`) en la parte superior
  *   de `INSUMOS` (scroll-safe `touchAction: 'pan-y'`, `bindForgivingTap`, confirmación real `¡Enviado!` / `¡Ya va en camino!`).
+ * - FEAT (2026-12-29, 2 botones INSUMOS): Separa `INSUMOS` (Línea Principal, ámbar) e `INSUMOS DRIVE-THRU` (azul),
+ *   con banner informativo azul y botón `Enviar · Drive-Thru` manteniendo `activeTab: 'alimentos' | 'ordenes'` e `items` limpios.
  */
 
 'use client'
@@ -49,6 +51,7 @@ import {
   Loader2,
   RefreshCw,
   ShoppingBag,
+  Truck,
   Utensils,
   UtensilsCrossed,
   Volume2,
@@ -191,6 +194,8 @@ export interface PreparadorOrdersAndSuppliesProps {
   dtMeatSentState?: Record<string, 'sent' | 'ack' | null>
   dtMeatError?: string | null
   stationRole?: 'main_line' | 'drivethru'
+  insumosOrigin?: 'line' | 'drivethru'
+  onSelectInsumosOrigin?: (origin: 'line' | 'drivethru') => void
 }
 
 const TOTAL_FOOD_ITEMS_COUNT = FOOD_STATION_GROUPS.reduce((sum, g) => sum + g.items.length, 0)
@@ -262,6 +267,8 @@ export default function PreparadorOrdersAndSupplies({
   dtMeatSentState,
   dtMeatError,
   stationRole = 'main_line',
+  insumosOrigin = 'line',
+  onSelectInsumosOrigin,
 }: PreparadorOrdersAndSuppliesProps) {
   const { t } = useLanguage()
   const { user } = useAuth()
@@ -802,16 +809,16 @@ export default function PreparadorOrdersAndSupplies({
         mobileTab === 'insumos' ? 'flex flex-1' : 'hidden lg:flex'
       }`}
     >
-      {/* BARRA DE PESTAÑAS `ÓRDENES | INSUMOS` (`52px`, alta legibilidad en Tableta) */}
+      {/* BARRA DE PESTAÑAS `ÓRDENES | INSUMOS | INSUMOS DRIVE-THRU` (`52px`, alta legibilidad en Tableta) */}
       {!hideCookingPanel && (
         <div
           data-no-proximity="true"
-          className={`h-[52px] px-3 pl-4 border-b flex items-center gap-2 shrink-0 ${borderHair}`}
+          className={`h-[52px] px-2 pl-3 sm:px-3 sm:pl-4 border-b flex items-center gap-1.5 sm:gap-2 shrink-0 ${borderHair}`}
         >
           <button
             type="button"
             {...bindInstantTap('tab:ordenes', () => onSelectTab('ordenes'))}
-            className={`flex-1 h-[42px] rounded-xl text-sm xl:text-base font-black uppercase tracking-wide flex items-center justify-center gap-2 cursor-pointer transition-colors touch-manipulation ${
+            className={`flex-1 min-w-0 h-[42px] px-1.5 sm:px-2.5 rounded-xl text-[11px] sm:text-xs xl:text-sm font-black uppercase tracking-tight sm:tracking-wide flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer transition-colors touch-manipulation whitespace-nowrap overflow-hidden ${
               activeTab === 'ordenes'
                 ? isDark
                   ? 'bg-[#122E1F] text-[#86EFAC] border-2 border-[#22C55E]'
@@ -821,10 +828,10 @@ export default function PreparadorOrdersAndSupplies({
                   : 'bg-[#E8E2D6] text-[#5C574F] border border-[#D8D0C2]'
             }`}
           >
-            <BellRing className="w-5 h-5 shrink-0" />
-            <span>{t('prep.ordersTab')}</span>
+            <BellRing className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
+            <span className="truncate">{t('prep.ordersTab')}</span>
             {orderCount > 0 && (
-              <span className="px-2.5 py-0.5 rounded-md bg-[#15803D] text-white text-xs xl:text-sm font-black tabular-nums">
+              <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-[#15803D] text-white text-[10px] sm:text-xs font-black tabular-nums shrink-0">
                 {orderCount}
               </span>
             )}
@@ -832,9 +839,12 @@ export default function PreparadorOrdersAndSupplies({
 
           <button
             type="button"
-            {...bindInstantTap('tab:alimentos', () => onSelectTab('alimentos'))}
-            className={`flex-1 h-[42px] rounded-xl text-sm xl:text-base font-black uppercase tracking-wide flex items-center justify-center gap-2 cursor-pointer transition-colors touch-manipulation ${
-              activeTab === 'alimentos'
+            {...bindInstantTap('tab:alimentos', () => {
+              onSelectInsumosOrigin?.('line')
+              onSelectTab('alimentos')
+            })}
+            className={`flex-1 min-w-0 h-[42px] px-1.5 sm:px-2.5 rounded-xl text-[11px] sm:text-xs xl:text-sm font-black uppercase tracking-tight sm:tracking-wide flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer transition-colors touch-manipulation whitespace-nowrap overflow-hidden ${
+              activeTab === 'alimentos' && insumosOrigin !== 'drivethru'
                 ? isDark
                   ? 'bg-[#33230B] text-[#FCD34D] border-2 border-[#F59E0B]'
                   : 'bg-[#FEF3C7] text-[#92400E] border-2 border-[#B45309]'
@@ -843,10 +853,36 @@ export default function PreparadorOrdersAndSupplies({
                   : 'bg-[#E8E2D6] text-[#5C574F] border border-[#D8D0C2]'
             }`}
           >
-            <UtensilsCrossed className="w-5 h-5 shrink-0" />
-            <span>{t('prep.insumos')}</span>
-            {cartTotalQty > 0 && (
-              <span className="px-2.5 py-0.5 rounded-md bg-[#C8371A] text-white text-xs xl:text-sm font-black tabular-nums">
+            <UtensilsCrossed className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
+            <span className="truncate">{t('prep.insumos')}</span>
+            {cartTotalQty > 0 && insumosOrigin !== 'drivethru' && (
+              <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-[#C8371A] text-white text-[10px] sm:text-xs font-black tabular-nums shrink-0">
+                {cartTotalQty}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            {...bindInstantTap('tab:alimentos-dt', () => {
+              onSelectInsumosOrigin?.('drivethru')
+              onSelectTab('alimentos')
+            })}
+            className={`flex-[1.35] min-w-0 h-[42px] px-1.5 sm:px-2.5 rounded-xl text-[11px] sm:text-xs xl:text-sm font-black uppercase tracking-tight sm:tracking-wide flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer transition-colors touch-manipulation whitespace-nowrap overflow-hidden ${
+              activeTab === 'alimentos' && insumosOrigin === 'drivethru'
+                ? isDark
+                  ? 'bg-[#172554] text-[#93C5FD] border-2 border-[#3B82F6]'
+                  : 'bg-[#EFF6FF] text-[#1D4ED8] border-2 border-[#1D4ED8]'
+                : isDark
+                  ? 'bg-[#1B1D21] text-[#93C5FD] border border-[#1E3A8A]'
+                  : 'bg-[#EFF6FF] text-[#1E3A8A] border border-[#BFDBFE]'
+            }`}
+          >
+            <Truck className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
+            <span className="sm:hidden truncate">{t('prep.insumosDriveThruShort')}</span>
+            <span className="hidden sm:inline truncate">{t('prep.insumosDriveThruTab')}</span>
+            {cartTotalQty > 0 && insumosOrigin === 'drivethru' && (
+              <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-[#1D4ED8] text-white text-[10px] sm:text-xs font-black tabular-nums shrink-0">
                 {cartTotalQty}
               </span>
             )}
@@ -1050,6 +1086,21 @@ export default function PreparadorOrdersAndSupplies({
               {t('prep.tapToAddSupplies')}
             </span>
           </div>
+
+          {/* Banner azul inequívoco cuando se pide desde INSUMOS DRIVE-THRU */}
+          {insumosOrigin === 'drivethru' && (
+            <div
+              data-no-proximity="true"
+              className={`mx-3 mt-2 px-3 py-2 rounded-xl border text-xs font-black uppercase tracking-wide flex items-center gap-2 shrink-0 ${
+                isDark
+                  ? 'bg-[#142442] border-[#1D4ED8] text-[#93C5FD]'
+                  : 'bg-[#E8F0FE] border-[#93C5FD] text-[#1E3A8A]'
+              }`}
+            >
+              <Truck className="w-4 h-4 shrink-0" />
+              <span>{t('prep.insumosDriveThruBanner')}</span>
+            </div>
+          )}
 
           {/* Feedback visual real al enviar pedido a Cocina Trasera */}
           {supplyFeedback && (
@@ -1387,15 +1438,21 @@ export default function PreparadorOrdersAndSupplies({
                   handleSendRequestWithChampSync()
                 }}
                 onContextMenu={(e) => e.preventDefault()}
-                className="h-12 px-5 rounded-xl bg-[#C8371A] hover:bg-[#A82D15] border-b-[3px] border-[#7F1D1D] active:translate-y-[1px] text-white text-sm xl:text-base font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 touch-manipulation select-none"
+                className={`h-12 px-5 rounded-xl border-b-[3px] active:translate-y-[1px] text-white text-sm xl:text-base font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 touch-manipulation select-none ${
+                  insumosOrigin === 'drivethru'
+                    ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] border-[#1E3A8A]'
+                    : 'bg-[#C8371A] hover:bg-[#A82D15] border-[#7F1D1D]'
+                }`}
               >
                 {sending ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
+                ) : insumosOrigin === 'drivethru' ? (
+                  <Truck className="w-4 h-4 shrink-0" />
                 ) : (
                   <RefreshCw className="w-4 h-4 hidden" />
                 )}
                 <span>
-                  {t('prep.sendToBackKitchen')} ({cartTotalQty})
+                  {insumosOrigin === 'drivethru' ? t('prep.sendToBackKitchenDt') : t('prep.sendToBackKitchen')} ({cartTotalQty})
                 </span>
               </button>
             </div>

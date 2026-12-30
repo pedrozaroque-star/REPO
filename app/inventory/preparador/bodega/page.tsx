@@ -57,6 +57,8 @@
  *   repitiendo cada `25s` en urgencia/`EXPIRED_6H` y cada `60s` en `PREP_AMBER` (sin sirena cuando `isHardCloseBrake` pide solo tirar),
  *   con botón inteligente `Silenciar 5 min` (se limpia al escalar gravedad o al iniciar hervor), sin colisión con alarma de olla lista,
  *   y sincronía visual pulsante en `ChampurradoMasterPanel`, tarjeta `#3 T3` y corona superior.
+ * - FEAT (2026-12-29, Tarjeta azul Drive-Thru): Distingue pedidos `preparador_requests` provenientes de
+ *   `INSUMOS DRIVE-THRU` (`DRIVE-THRU` en `sender_name` o `items`) con tarjeta azul `#1D4ED8` y badge amarillo `PARA DRIVE-THRU`.
  */
 'use client'
 
@@ -80,6 +82,7 @@ import {
   RefreshCw,
   Store,
   Sun,
+  Truck,
   Volume2,
   VolumeX,
   X,
@@ -3059,15 +3062,27 @@ export default function BodegaPWA() {
           {/* COLUMNA IZQUIERDA (52%): Alertas de Línea Activas O Pestañas [ 6 PREPARACIONES | ☕ CHAMPURRADO ] */}
           {hasAlert && !isTimerMaximized && (
             <div className="w-full lg:w-[52%] lg:h-full flex flex-col gap-2.5 min-h-0 overflow-y-auto pr-0.5 shrink-0 lg:shrink">
-              {allAlerts.map((req, idx) => (
+              {allAlerts.map((req, idx) => {
+                const isDriveThruReq =
+                  /^DRIVE[- ]?THRU/i.test(String(req.sender_name || '')) ||
+                  (Array.isArray(req.items) && req.items.some((it: string) => /drive[- ]?thru/i.test(String(it))))
+                return (
                 <div
                   key={`line-alert-${req.id}`}
-                  className={`rounded-2xl border-2 flex flex-col xl:flex-row overflow-hidden shadow-2xl shrink-0 bg-[#C8371A] border-[#FCA5A5] ${
-                    idx === 0 ? 'ring-4 ring-white/30' : ''
-                  }`}
+                  className={`rounded-2xl border-2 flex flex-col xl:flex-row overflow-hidden shadow-2xl shrink-0 ${
+                    isDriveThruReq
+                      ? 'bg-[#1D4ED8] border-[#93C5FD]'
+                      : 'bg-[#C8371A] border-[#FCA5A5]'
+                  } ${idx === 0 ? 'ring-4 ring-white/30' : ''}`}
                 >
                   <div className="flex-1 p-5 sm:p-6 flex flex-col justify-center text-white">
                     <div className="flex flex-wrap items-center gap-2 mb-3">
+                      {isDriveThruReq && (
+                        <span className="inline-flex items-center gap-1.5 bg-[#FDE047] text-[#171614] font-black text-sm sm:text-base px-3 py-1 rounded-lg uppercase tracking-wide shadow-sm">
+                          <Truck className="w-4 h-4 shrink-0" strokeWidth={2.8} />
+                          <span>{t('prep.bodegaDriveThruBadge')}</span>
+                        </span>
+                      )}
                       <span className="text-xs sm:text-sm font-black tracking-widest uppercase px-2.5 py-1 rounded-md bg-black/30">
                         {t('prep.missingOnLine')}
                       </span>
@@ -3113,7 +3128,8 @@ export default function BodegaPWA() {
                     </button>
                   </div>
                 </div>
-              ))}
+                )
+              })}
             </div>
           )}
 

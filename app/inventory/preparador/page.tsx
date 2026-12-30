@@ -111,6 +111,8 @@
  *     DSP `3.4x` + voz femenina oficial `Kore` `2.8x` con guardia anti-carrera `dtSirenBurstGenRef`, repetición cada
  *     `20s` (`visibilityState` y `isPrepTabLeader`), banner rojo pulsante con `teg-champ-alarm-ring-urgent` y botón
  *     `¡YA VA! / LISTO` con actualización optimista + reversión ante error.
+ *   - 2 BOTONES INSUMOS (2026-12-29): `insumosOrigin` (`'line' | 'drivethru'`, auto-`'drivethru'` cuando el rol
+ *     de tableta es `drivethru`) etiqueta `sender_name` como `DRIVE-THRU · <nombre>` dejando `items` y `status: 'PENDING'` intactos.
  */
 'use client'
 
@@ -3324,16 +3326,28 @@ export default function PreparadorPage() {
         setCart(prev => prev.filter(p => p.name !== item))
     }
 
+    const [insumosOrigin, setInsumosOrigin] = useState<'line' | 'drivethru'>('line')
+    const insumosOriginRef = useRef<'line' | 'drivethru'>('line')
+    insumosOriginRef.current = insumosOrigin
+
+    const handleSelectInsumosOrigin = (nextOrigin: 'line' | 'drivethru') => {
+        insumosOriginRef.current = nextOrigin
+        setInsumosOrigin(nextOrigin)
+    }
+
     const sendRequest = async () => {
         if (cart.length === 0 || !storeId) return
         setSending(true)
         setSupplyFeedback(null)
 
         const stringifiedItems = cart.map(c => c.qty > 1 ? `${c.qty}x ${c.name}` : c.name)
+        const senderName = insumosOriginRef.current === 'drivethru'
+            ? `DRIVE-THRU · ${user?.name || 'Cocina'}`
+            : (user?.name || 'Linea')
 
         const { error } = await supabase.from('preparador_requests').insert({
             store_id: storeId,
-            sender_name: user?.name || 'Linea',
+            sender_name: senderName,
             items: stringifiedItems,
             status: 'PENDING'
         })
@@ -3630,17 +3644,20 @@ export default function PreparadorPage() {
             const est = (params.get('estacion') || '').trim().toLowerCase()
             if (est === 'drivethru' || est === 'dt') {
                 setStationRole('drivethru')
+                handleSelectInsumosOrigin('drivethru')
                 safeLocalStorageSet(DT_STATION_ROLE_KEY, 'drivethru')
                 return
             }
             if (est === 'main' || est === 'main_line') {
                 setStationRole('main_line')
+                handleSelectInsumosOrigin('line')
                 safeLocalStorageSet(DT_STATION_ROLE_KEY, 'main_line')
                 return
             }
             const saved = localStorage.getItem(DT_STATION_ROLE_KEY)
             if (saved === 'drivethru') {
                 setStationRole('drivethru')
+                handleSelectInsumosOrigin('drivethru')
             }
         } catch {}
     }, [])
@@ -3650,6 +3667,9 @@ export default function PreparadorPage() {
         safeLocalStorageSet(DT_STATION_ROLE_KEY, nextRole)
         if (nextRole === 'drivethru') {
             stopDtActiveAlertAudio()
+            handleSelectInsumosOrigin('drivethru')
+        } else {
+            handleSelectInsumosOrigin('line')
         }
     }
 
@@ -4710,6 +4730,8 @@ export default function PreparadorPage() {
                     dtMeatSentState={dtMeatSentState}
                     dtMeatError={dtMeatError}
                     stationRole={stationRole}
+                    insumosOrigin={insumosOrigin}
+                    onSelectInsumosOrigin={handleSelectInsumosOrigin}
                 />
 
                 {/* VISTA MÓVIL RESUMEN (< lg cuando mobileTab === 'resumen') */}
