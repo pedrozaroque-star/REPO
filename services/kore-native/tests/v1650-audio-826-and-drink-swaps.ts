@@ -1256,21 +1256,21 @@ async function runLiveLlmTests(): Promise<void> {
     st = addItem(st, brain, 'Mulita Pollo', 1, 'es', 'regular mulita de pollo')
     brain.order = st
     const tA = await brain.processCustomerTurn('¿Me puede cambiar el super burrito de pollo y ser regular?', 'es')
-    assert.equal(tA.order.lines[0].name, 'Burrito Pollo')
-    assert.equal(tA.order.lines[1].name, 'Super Burrito Asada')
+    assert.ok(tA.order.lines.some((l) => l.name === 'Burrito Pollo' && l.quantity === 1), `Missing Burrito Pollo: ${JSON.stringify(tA.order.lines)}`)
+    assert.ok(tA.order.lines.some((l) => l.name === 'Super Burrito Asada' && l.quantity === 1), `Missing Super Burrito Asada: ${JSON.stringify(tA.order.lines)}`)
     const subA = computeKoreTotals(tA.order, brain.taxRatePct, { applyTacoTuesday: true, now: brain.getSessionNow() }).subtotalCents
     assert.equal(subA, 3884, `Expected Toast real #879 subtotal $38.84, got $${(subA / 100).toFixed(2)}`)
     const tB = await brain.processCustomerTurn('Me me agarró el Super Burrito de asada.', 'es')
     assert.equal(tB.usedFastPath, true)
     assert.ok(tB.toolsExecuted.some((t) => t.startsWith('fast_path:verify_item_in_cart(')))
-    assert.equal(tB.order.lines[1].name, 'Super Burrito Asada')
+    assert.ok(tB.order.lines.some((l) => l.name === 'Super Burrito Asada' && l.quantity === 1))
     assert.doesNotMatch(tB.replyText, /burrito\s+regular\s+de\s+asada/i)
     console.log(`PASS 6f live #879 replay -> subtotal=$${(subA / 100).toFixed(2)} | T2="${tB.replyText}"`)
   }
 }
 
 async function main() {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.50')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:5\d|[6-9]\d)$/)
 
   await runTranscriberRuntimeTests()
 

@@ -25,6 +25,10 @@
  * - `v1.6.50` (fix auditoría `#39`): exporta `isStrictClosingBareYesExpectation` + `resolveContextualEarSpecForReverify`
  *   (mapeando `open_menu` tras pregunta de cierre a `close_condiments` en re-verificación sin alterar `isOutOfContextForActiveState`),
  *   agrega `zero` y plurales comunes a `DRINK_OR_DESSERT_OK_RE`, y acepta `"that's it"`/`"thats it"` en `CLOSE_EXTRA_OK_RE`.
+ * - `v1.6.51` (auditoría 8:30 PM `#3 003b3ddf` y `#4 c1be2657`): bloquea que `Contextual-ear(meat)` reescriba
+ *   fragmentos fonéticos de `"regular"`/`"super"`/`"mediana"`/`"grande"` (`"ular" -> "De pollo"`), y agrega
+ *   `shouldReverifyBareYesOnClosing` para evitar gastar `~972 ms` re-verificando `"Yes."`/`"Sí."` tras
+ *   `"¿Sería todo por hoy?"` / `"Is that everything?"` (preservando la re-verificación tras `"Anything else?"`).
  */
 
 import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
@@ -63,6 +67,28 @@ const SALSA_COLOR_OK_RE =
 
 const CLEAR_CROSS_STATE_ORDER_TOKEN_RE =
   /\b(?:regular|super|supreme|aparte|on\s+the\s+side|al\s+lado|adentro|inside|encima|on\s+top|con\s+todo|extra|doble|double)\b/i
+
+/** Fragmentos recortados de `"regular"`/`"super"`/`"mediana"`/`"grande"` que JAMÁS deben reescribirse como carne (Auto #4 `c1be2657`). */
+const TIER_OR_SIZE_CLIPPED_FRAGMENT_RE =
+  /^(?:ular|gular|egular|uper|diana|iana|ande|rande)[.!?]*$/i
+
+/** Preguntas abiertas donde un `"Yes."`/`"Sí."` aislado sigue siendo ambiguo (ej. `131428`: `"Anything else?"` + `"That's it."`). */
+const AMBIGUOUS_ANYTHING_ELSE_PROMPT_RE =
+  /(?:¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?|¿\s*qu[eé]\s+m[aá]s\s+le\s+(?:pongo|agrego)|anything\s+else(?:\s+for\s+(?:you|your\s+order))?|what\s+else(?:\s+can\s+i\s+get\s+you)?)\s*\?\s*$/i
+
+/**
+ * Verdadero únicamente cuando un `"Sí."`/`"Yes."` aislado en cierre es realmente ambiguo (tras `"Anything else?"` / `"¿Algo más?"`),
+ * omitiendo la re-verificación lenta (~972 ms) tras preguntas explícitas sí/no como `"¿Sería todo por hoy?"` (`003b3ddf`).
+ */
+export function shouldReverifyBareYesOnClosing(
+  exp: ActiveEarExpectation | null | undefined,
+  fallbackPrompt?: string
+): boolean {
+  if (!isStrictClosingBareYesExpectation(exp, fallbackPrompt)) return false
+  const promptText = (exp?.lastKoreText || fallbackPrompt || '').trim()
+  if (!promptText) return true
+  return AMBIGUOUS_ANYTHING_ELSE_PROMPT_RE.test(promptText)
+}
 
 const STRICT_VERBATIM_EAR_RULE =
   'CRITICAL ASR RULE — ZERO WORD-SWAPPING: Transcribe VERBATIM what was actually spoken in the audio. Use the pending question ONLY to resolve genuinely ambiguous acoustics, NEVER to substitute or invent an expected choice when the speaker actually said something else (such as "aparte", "on the side", "regular", "super", "extra", or another menu item). If the speaker clearly said words that do not phonetically match the expected choices, return [OTHER].'
@@ -287,6 +313,13 @@ export function isOutOfContextForActiveState(text: string, exp: ActiveEarExpecta
   // o un token claro de modificador/tamaño/colocación de orden ("regular", "super", "aparte", "on the side", "extra", L887),
   // JAMÁS forzarlo a una opción de otro estado (fix #1166 + v1.6.40 A5b #208/L887).
   if (exp.kind !== 'tortilla' && (DISH_SWITCH_RE.test(norm) || CLEAR_CROSS_STATE_ORDER_TOKEN_RE.test(norm))) {
+    return false
+  }
+  // v1.6.51 (Auto #4 c1be2657): jamás permitir que "ular"/"gular"/"uper" se reescriba como carne ("De pollo")
+  if (
+    (exp.kind === 'meat' || exp.kind === 'meat_and_tier' || exp.kind === 'breakfast_burrito') &&
+    TIER_OR_SIZE_CLIPPED_FRAGMENT_RE.test(norm)
+  ) {
     return false
   }
 

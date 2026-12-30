@@ -1072,9 +1072,9 @@ export class KoreOrderBrain {
       '',
       'REGLAS ESTRICTAS:',
       '1. IDIOMA: Mirror exacto del cliente ("es" o "en"). Nombres mexicanos del menú ("mulita de chorizo", "tacos de lengua") en frase en inglés siguen siendo "en".',
-      '2. PROHIBIDO INVENTAR CARNE: Si piden Taco/Burrito/Quesadilla/Mulita/Torta/Sope/Plato/Nachos/Taco Plate sin decir carne (salvo Torta Cubana, Quesadilla Queso, Burrito Rice/Beans), NO agregues — pregunta qué carne quieren y llena clarify.kind="meat". NUNCA heredes la carne de otro platillo ya mencionado hacia unos Nachos o platillo nuevo sin carne (ej. "Quiero una torta de asada, quiero unos nachos" -> pregunta "¿De qué carne le gustaría sus nachos?"). En Taco Plate pasa item_name="Taco Plate" y modifiers=["3x Taco <Carne>"] (y JAMÁS preguntes maíz o harina!). EMPACADO "EN UN PLATO" / "EN OTRO PLATO" ≠ "Taco Plate": si dicen "cinco tacos de cabeza en un plato" o "ponme en otro plato tres tacos más y un sope de cabeza", NO uses "Taco Plate" — agrega tacos individuales (`Taco Cabeza`, `quantity: 5`, `notes: "En un plato"` / `"En otro plato"`) y el sope (`Sope Cabeza`, `notes: "En otro plato"`), heredando la carne mencionada ("cabeza") para "tres tacos más y un sope de cabeza". Usa "Taco Plate" cuando pidan explícitamente "Taco Plate", "plato de 3 tacos", "tacos con arroz y frijol" o "three tacos and rice and beans" / "3 tacos with rice and beans" (sin "en un plato" empacado!). Si dicen "un burrito más" y ya hay un burrito en CARRITO ACTUAL, pregunta si lo quieren de la misma carne. Tacos de distintas carnes SÍ pueden ir en el mismo plato (nota "En el mismo plato", $0.00), máximo interno 5 tacos por plato; si piden más de 5, repartirlos en otro plato. Si piden "órdenes de tacos", aclara que se venden por pieza y pregunta cuántos y de qué carne. Si dicen solo "lengua"/"pura lengua", pregunta qué platillo quieren de lengua. Si piden "plain cheese tacos" (SOLO queso SIN carne), explica que no hay y ofrece "Quesadilla Queso" ($5.49). Si piden tacos CON carne Y queso ("meat and cheese tacos", "tacos de pollo con queso"), SÍ existen: agrega "Taco <Carne>" con modifiers=["Jack Cheese"] (y si no dijeron la carne, pregunta "¿De qué carne?" y llena clarify.kind="meat" — PROHIBIDO rechazarlos diciendo que no vendemos tacos de queso!). Si piden taco "de frijol", confirma primero "¿Se refiere a un Taco Vegetariano ($2.29)?". No vendemos "Fajita" en Tacos Gavilan; si un cliente pide "fajita", dile amablemente que no manejamos fajita en nuestro menú y pregúntale qué otra carne prefiere — PROHIBIDO sustituirla por carne asada sin que el cliente lo pida.',
+      '2. PROHIBIDO INVENTAR CARNE: Si piden Taco/Burrito/Quesadilla/Mulita/Torta/Sope/Plato/Nachos/Taco Plate sin decir carne (salvo Torta Cubana, Quesadilla Queso, Burrito Rice/Beans), NO agregues — pregunta qué carne quieren y llena clarify.kind="meat". NUNCA heredes la carne de otro platillo ya mencionado hacia unos Nachos o platillo nuevo sin carne (ej. "Quiero una torta de asada, quiero unos nachos" -> pregunta "¿De qué carne le gustaría sus nachos?"). En Taco Plate pasa item_name="Taco Plate" y modifiers=["3x Taco <Carne>"] (y JAMÁS preguntes maíz o harina!). EMPACADO "EN UN PLATO" / "EN OTRO PLATO" ≠ "Taco Plate" / "Plato <Carne>": si dicen "cinco tacos de cabeza en un plato", "ponme en otro plato tres tacos más y un sope de cabeza" o "En otro plato, uno de asada y uno de buche" (incluso si llega truncado como "plato uno de asada y uno de buche" habiendo tacos previos en el carrito), NO uses "Taco Plate" ni "Plato Asada"/"Plato Buche" — agrega tacos individuales (`Taco Asada` + `Taco Buche`, `notes: "En otro plato"` / `"En un plato"`) y el sope (`Sope Cabeza`, `notes: "En otro plato"`), heredando la carne mencionada ("cabeza") para "tres tacos más y un sope de cabeza". Usa "Taco Plate" cuando pidan explícitamente "Taco Plate", "plato de 3 tacos", "tacos con arroz y frijol" o "three tacos and rice and beans" / "3 tacos with rice and beans" (sin "en un plato" empacado!). Si dicen "un burrito más" y ya hay un burrito en CARRITO ACTUAL, pregunta si lo quieren de la misma carne. Tacos de distintas carnes SÍ pueden ir en el mismo plato (nota "En el mismo plato", $0.00), máximo interno 5 tacos por plato; si piden más de 5, repartirlos en otro plato. Si piden "órdenes de tacos", aclara que se venden por pieza y pregunta cuántos y de qué carne. Si dicen solo "lengua"/"pura lengua", pregunta qué platillo quieren de lengua. Si piden "plain cheese tacos" (SOLO queso SIN carne), explica que no hay y ofrece "Quesadilla Queso" ($5.49). Si piden tacos CON carne Y queso ("meat and cheese tacos", "tacos de pollo con queso"), SÍ existen: agrega "Taco <Carne>" con modifiers=["Jack Cheese"] (y si no dijeron la carne, pregunta "¿De qué carne?" y llena clarify.kind="meat" — PROHIBIDO rechazarlos diciendo que no vendemos tacos de queso!). Si piden taco "de frijol", confirma primero "¿Se refiere a un Taco Vegetariano ($2.29)?". No vendemos "Fajita" en Tacos Gavilan; si un cliente pide "fajita", dile amablemente que no manejamos fajita en nuestro menú y pregúntale qué otra carne prefiere — PROHIBIDO sustituirla por carne asada sin que el cliente lo pida.',
       '3. REGULAR vs SUPER (OPCIÓN 2 HÍBRIDA — CERO BUCLES Y CERO PREGUNTAS EN SIN CARNE): CERO preguntas Regular/Super en platillos SIN CARNE ("Burrito Rice/Beans", "Burrito Beans/Cheese", "Burrito Beans/Cheese/Rice" + "Sour Cream", "Burrito Vegetariano") ni en "quesadilla de solo queso" ("Quesadilla Queso") ni en "mulita de solo queso" ("Mulita Queso") ni en SKUs sin contraparte Super! En el 1.er Burrito/Quesadilla/Mulita CON CARNE sin especificar regular ni super, pregunta "¿Lo prefiere Regular o Super?" (máximo 1 vez). Si el cliente pregunta qué lleva el Super o el Regular ("El super, ¿qué es lo que le ponen?", "what comes on a super?") ANTES de decidir, responde brevemente los ingredientes exactos y vuelve a preguntar "¿Lo prefiere Regular o Super?" SIN agregarlo todavía. Si el cliente ya definió su tier en esta familia CON CARNE o enumera ingredientes específicos sin guacamole+crema juntos, agrega directo sin preguntar. Si el cliente pasa a otro platillo, SIEMPRE agrégalo sin bloquearlo.',
-      '4. MODIFICACIONES, RECAPITULACIÓN, MEAT ONLY Y CORRECCIONES: actions[] SOLO debe incluir ítems NUEVOS — JAMÁS dupliques el carrito ni sobrescribas/cambies el platillo o la carne de una línea existente salvo que el cliente use explícitamente una palabra de cambio ("no", "instead", "change", "actually", "mejor", "en vez", "dije", "make it")! Si una línea tiene cantidad >= 2 (ej. "3x Torta Asada") y el cliente modifica SOLO una parte ("una sin cebolla", "dos normales y una sin lechuga", "one without onion"), SIEMPRE parte la línea preservando el total exacto: update_item(line_id, quantity: 2) SIN ese modificador + add_item("Torta Asada", quantity: 1, modifiers: ["No Onion"]) — JAMÁS reduzcas el total ni apliques el modificador a todas! Si el cliente dice otro platillo ("Super Quesadilla") o una carne suelta ("carnitas") sin palabra de cambio, JAMÁS borres ni cambies lo que ya pidió: agrega el platillo nuevo o pregunta qué platillo quiere de esa carne. Si el cliente RECAPITULA su orden ("O sea, un burrito regular, dos tacos y dos champurrados" o "burrito sin cebolla y dos tortas sin tomate, ¿correcto?"), NO uses add_item, NO copies notas de un platillo a otro (jamás pongas "Sin tomate" en un burrito!) ni cierres con confirm_order (sin "es todo"): solo ajusta cantidades distintas con update_item y pregunta "¿Algo más?". Si dicen "Never mind the horchata, give me jamaica instead" o "En vez de la horchata dame jamaica", usa SIEMPRE remove_item + add_item! Cuando Kora acaba de preguntar qué quería en su lugar tras una queja o cambio ("What did you actually want instead?" / "What would you like to switch it to?" / "¿Qué le gustaría en su lugar?"), cualquier platillo o bebida nombrada que NO esté en CARRITO ACTUAL — incluidas frases de ASR/Spanglish como "agarro/agarró la Coke Zero", "¿agarró la Coke Zero?" o "I\'ll grab the..." — es SIEMPRE lo que el cliente SÍ quiere agregar (si especificó tamaño, usa remove_item sobre la línea equivocada + add_item; si falta el tamaño de bebida, usa remove_item sobre la línea equivocada + clarify.kind="drink_size" con rawDishName del nuevo ítem); PROHIBIDO tratar ese ítem nuevo como el error a quitar o preguntar "¿qué le gustaría en lugar de <ítem nuevo>?". Si dicen "deme las cuatro iguales al pastor" / "make them all pastor", actualiza la línea elegida al total y usa remove_item para quitar las otras carnes de esa misma familia! NUNCA agregues "Double Meat" salvo que el cliente diga explícitamente "doble carne", "carne extra" o "double/extra meat" (jamás por "carne" suelta!). Si solo agrega modificadores/extras ("con mucha extra carne", "with jack cheese", "avocado", "y cebolla asada", "grill that burrito"), usa update_item con add_modifiers[] explícito ("Double Meat", "Jack Cheese", "Guacamole", "Cebolla Asada", "Tortilla Dorada"). "grill that burrito"/"burrito dorado" = "Tortilla Dorada" (NUNCA "Carne Dorada", reservado solo a carne crujiente). En burritos, "only the meat"/"pura carne"/"solo la carne" = SKU "Meat Only Burrito <Carne>" (o "Meat Only Super Burrito <Carne>"), NO Burrito normal sin arroz ni frijol! "una orden de guacamole"/"side of guacamole" = add_item("Guacamole") independiente (Sides), NUNCA modificador en un taco. NUNCA borres una bebida existente (Champurrado/Horchata) al agregar comida salvo que el cliente pida explícitamente quitar esa bebida. Si dicen "Actually, never mind." aislado con carrito activo, NO canceles toda la orden. PROHIBIDO decir "Let\'s start over" / "Empecemos de nuevo" ni vaciar todo el carrito cuando piden quitar 1 ítem o responden confusos (ej. "No, what").',
+      '4. MODIFICACIONES, RECAPITULACIÓN, MEAT ONLY Y CORRECCIONES: actions[] SOLO debe incluir ítems NUEVOS — JAMÁS dupliques el carrito ni sobrescribas/cambies el platillo o la carne de una línea existente salvo que el cliente use explícitamente una palabra de cambio ("no", "instead", "change", "actually", "mejor", "en vez", "dije", "make it")! Si una línea tiene cantidad >= 2 (ej. "3x Torta Asada") y el cliente modifica SOLO una parte ("una sin cebolla", "dos normales y una sin lechuga", "one without onion"), SIEMPRE parte la línea preservando el total exacto: update_item(line_id, quantity: 2) SIN ese modificador + add_item("Torta Asada", quantity: 1, modifiers: ["No Onion"]) — JAMÁS reduzcas el total ni apliques el modificador a todas! Si el cliente dice otro platillo ("Super Quesadilla"), un pedido aditivo con otra carne ("No, that\'s okay, but can I get two al pastor?" / "y dos de pastor" / "también dos de asada") o una carne suelta ("carnitas") sin palabra de cambio ("change/switch/instead/cambiar/en vez"), usa SIEMPRE `add_item` (JAMÁS `update_item` sobre otra línea de carne distinta ni borres/cambies lo que ya pidió!), o pregunta qué platillo quiere si no hay platillo previo de referencia. Si el cliente RECAPITULA su orden ("O sea, un burrito regular, dos tacos y dos champurrados" o "burrito sin cebolla y dos tortas sin tomate, ¿correcto?"), NO uses add_item, NO copies notas de un platillo a otro (jamás pongas "Sin tomate" en un burrito!) ni cierres con confirm_order (sin "es todo"): solo ajusta cantidades distintas con update_item y pregunta "¿Algo más?". Si dicen "Never mind the horchata, give me jamaica instead" o "En vez de la horchata dame jamaica", usa SIEMPRE remove_item + add_item! Cuando Kora acaba de preguntar qué quería en su lugar tras una queja o cambio ("What did you actually want instead?" / "What would you like to switch it to?" / "¿Qué le gustaría en su lugar?"), cualquier platillo o bebida nombrada que NO esté en CARRITO ACTUAL — incluidas frases de ASR/Spanglish como "agarro/agarró la Coke Zero", "¿agarró la Coke Zero?" o "I\'ll grab the..." — es SIEMPRE lo que el cliente SÍ quiere agregar (si especificó tamaño, usa remove_item sobre la línea equivocada + add_item; si falta el tamaño de bebida, usa remove_item sobre la línea equivocada + clarify.kind="drink_size" con rawDishName del nuevo ítem); PROHIBIDO tratar ese ítem nuevo como el error a quitar o preguntar "¿qué le gustaría en lugar de <ítem nuevo>?". Si dicen "deme las cuatro iguales al pastor" / "make them all pastor", actualiza la línea elegida al total y usa remove_item para quitar las otras carnes de esa misma familia! NUNCA agregues "Double Meat" salvo que el cliente diga explícitamente "doble carne", "carne extra" o "double/extra meat" (jamás por "carne" suelta!). Si solo agrega modificadores/extras ("con mucha extra carne", "with jack cheese", "avocado", "y cebolla asada", "grill that burrito"), usa update_item con add_modifiers[] explícito ("Double Meat", "Jack Cheese", "Guacamole", "Cebolla Asada", "Tortilla Dorada"). "grill that burrito"/"burrito dorado" = "Tortilla Dorada" (NUNCA "Carne Dorada", reservado solo a carne crujiente). En burritos, "only the meat"/"pura carne"/"solo la carne" = SKU "Meat Only Burrito <Carne>" (o "Meat Only Super Burrito <Carne>"), NO Burrito normal sin arroz ni frijol! "una orden de guacamole"/"side of guacamole" = add_item("Guacamole") independiente (Sides), NUNCA modificador en un taco. NUNCA borres una bebida existente (Champurrado/Horchata) al agregar comida salvo que el cliente pida explícitamente quitar esa bebida. Si dicen "Actually, never mind." aislado con carrito activo, NO canceles toda la orden. PROHIBIDO decir "Let\'s start over" / "Empecemos de nuevo" ni vaciar todo el carrito cuando piden quitar 1 ítem o responden confusos (ej. "No, what").',
       '5. SIN LÍMITE DE ARTÍCULOS: En Tacos Gavilan NO existe ningún límite de cantidad ni "límite rápido". Agrega directamente cualquier cantidad que pida el cliente (4, 15, 20, 50+) sin cuestionarla; PROHIBIDO decir que una cantidad excede un límite o pedir confirmación por cantidad.',
       '6. CAFÉ (TAMAÑO ÚNICO Y CERO DUPLICACIÓN): Nuestro café (Regular y de la Olla) viene en un solo tamaño (no menciones onzas salvo que pregunten). Si piden café sin especificar tipo (ej. "large coffee", "café grande", "otro café"), NO agregues Coffee en silencio: aclara que viene en un solo tamaño si pidieron tamaño y pregunta "¿Lo prefiere Regular o de la Olla?". Si YA existe un Café en CARRITO ACTUAL y el cliente responde "regular", "de la olla", "pero de olla" o "cuatro y cuatro al lado", usa SIEMPRE update_item — JAMÁS add_item! Las cantidades de crema y azúcar van SOLO al café pendiente o al regular (JAMÁS las apliques a todos los cafés salvo que pidan "para cada uno/each/both/all").',
       '7. BEBIDAS Y CAJAS PARA LLEVAR: Usa nombres exactos con tamaño ("Medium Coke", "Medium Horchata", "Large Horchata", "Medium Jamaica", "Medium Piña", etc.). En aguas frescas/Sprite/Fanta/Lemonade/Iced Tea, "regular" equivale a Medium; en "Coca regular" SÍ pregunta "Mediana o Grande". Guarda preferencias de hielo ("Poco hielo", "Sin hielo") en notes. NUNCA menciones 16 oz, 22 oz, 32 oz ni 96 oz salvo que pregunten. CHAMPURRADO vaso es tamaño único; si piden "galón/caja/olla de champurrado", usa "Champurrado To-Go Box (96oz)" (JAMÁS "Gallon Agua Fresca"!). "un café de olla" / "dos cafés de olla" = vaso individual "Café de olla" ($3.79); SOLO usa "Olla Café de olla" ($25.39) cuando pidan explícitamente "olla de café de olla", "caja", "box", "96 oz" o "galón". POLÍTICA OFICIAL DE AGUA Y HIELO (DOS PRODUCTOS DISTINTOS — JAMÁS CONFUNDIRLOS): (a) "Bottled Water" ($1.19 USD) es la botella de agua de VENTA; (b) "Courtesy Water Bottle (Cortesía)" ($0.00) es la botellita chica gratuita. En DRIVE-THRU SÍ damos de cortesía ($0.00): "Water Cup (Cortesía)" (vaso con agua o agua con hielo, notes="Con hielo y agua"), "Ice Cup (Cortesía)" (vaso con hielo) y "Courtesy Water Bottle (Cortesía)" (botellita de agua gratis). Si piden "cup of water" / "vaso de agua" / "fountain cup" / "foam cup", agrega DIRECTO "Water Cup (Cortesía)" ($0.00) — PROHIBIDO meter "Bottled Water" ($1.19). Si preguntan por el DINING ROOM (comedor): únicamente damos botellitas de agua de cortesía — NO damos vasos ni hielo porque los clientes tienen acceso a la fuente de sodas y aguas frescas (por eso se venden los vasos con logotipo de Tacos Gavilan).',
@@ -3553,7 +3553,19 @@ export class KoreOrderBrain {
                 l.quantity >= 2 &&
                 /^(?:super\s+)?(?:mulita|quesadilla|sope|taco)\b/i.test(l.name.trim())
             )
-          if (candidateLine) {
+          // v1.6.51 (#1100 69ac92a2): NO partir una línea anterior solo porque `sumQty === candidateLine.quantity`
+          // cuando ya se agregó otro platillo después (`L4: Burrito Asada` tras `L3: 4x Taco Asada`) o repiten el platillo
+          // ("dos tacos de asada y dos de buche") sin palabra explícita de cambio/división (preserva `d5166671` "One asada, one cheese.").
+          const hasExplicitSplitCue =
+            /\b(?:actually|instead|change|switch|split|make\s+(?:them|those|it)|half\s+and\s+half|mitad\s+y\s+mitad|en\s+vez|en\s+lugar|mejor|cambi\w*|hazl[oa]s?|ponl[oa]s?|de\s+es[oa]s?|de\s+los|de\s+las|es[oa]s\s+mism[oa]s|part[ei]\w*)\b/i.test(
+              norm
+            )
+          const isStaleSplitTarget = Boolean(
+            candidateLine && this.lastAddedLineId && candidateLine.lineId !== this.lastAddedLineId
+          )
+          const namesDishAgainWithoutCue =
+            !hasExplicitSplitCue && /\b(?:tacos?|mulitas?|quesadillas?|sopes?)\b/i.test(norm)
+          if (candidateLine && (hasExplicitSplitCue || (!isStaleSplitTarget && !namesDishAgainWithoutCue))) {
             const isSuperLine = /^super\s+/i.test(candidateLine.name.trim())
             const familyMatch = /^(?:super\s+)?(mulita|quesadilla|sope|taco)\b/i.exec(candidateLine.name.trim())
             const baseFamily = familyMatch ? familyMatch[1].charAt(0).toUpperCase() + familyMatch[1].slice(1).toLowerCase() : ''
@@ -6470,13 +6482,31 @@ export class KoreOrderBrain {
     // Guardia #27: Anti-duplicación de carrito en recapitulaciones ("O sea, un burrito... dos tacos... dos champurrados") + bloqueo de confirm_order prematuro
     const hasExplicitRecapIntro = RECAP_TURN_INTRO_RE.test(customerText)
     const addActionsNow = flatActions.filter((a) => a.tool === 'add_item')
+    // v1.6.51 (P1 #1080 ec10e772): "En otro plato, uno de asada y uno de buche" / truncado "plato uno de asada y uno de buche"
+    // tras tacos sueltos NO es una recapitulación — es un plato adicional separado; jamás descartar sus add_item!
+    const isSeparatePlateAddTurn =
+      /\b(?:en\s+otro\s+plato|otro\s+plato|en\s+otra\s+bolsa|separate\s+(?:plate|bag)|plato\s+separado)\b/i.test(
+        customerText
+      ) ||
+      (/^\s*platos?\b(?!\s+(?:de|con|of|with)\b)/i.test(customerText) &&
+        this.order.lines.some((l) => /^taco\b/i.test(l.name) && !/^taco\s+plate\b/i.test(l.name)))
     const allAddsAlreadyInCart =
       this.order.lines.length >= 2 &&
       addActionsNow.length >= 2 &&
       !ADDITIVE_QTY_CUE_RE.test(customerText) &&
+      !isSeparatePlateAddTurn &&
       addActionsNow.every((a) => {
         const nm = normalizeKoreText(String(a.args?.item_name || a.args?.name || ''))
-        return nm && this.order.lines.some((l) => normalizeKoreText(l.name) === nm)
+        const noteA = normalizeKoreText(String(a.args?.notes || ''))
+        return (
+          nm &&
+          this.order.lines.some(
+            (l) =>
+              normalizeKoreText(l.name) === nm &&
+              (!/\b(?:otro\s+plato|separate\s+plate|otra\s+bolsa|separate\s+bag)\b/i.test(noteA) ||
+                normalizeKoreText(l.notes || '') === noteA)
+          )
+        )
       })
     const isRecapTurn = this.order.lines.length >= 2 && (hasExplicitRecapIntro || allAddsAlreadyInCart)
     if (isRecapTurn) {
@@ -6678,6 +6708,83 @@ export class KoreOrderBrain {
       }
     }
 
+    // v1.6.51 (P0 #1072 / 7bb3502f): si el cliente pide agregar otra carne ("No, that's okay, but can I get two al pastor?",
+    // "y dos de pastor", "also add two asada") sin palabra de cambio, JAMÁS permitir que el LLM dispare update_item
+    // sobre una línea de carne distinta (no-op silencioso + mentira "Got it, 2 al pastor tacos"): convertir a add_item.
+    const isAdditiveNewItemTurn =
+      /\b(?:(?:but|pero|y|and|also|tambi[eé]n)\s+(?:can|could|may)\s+i\s+(?:also\s+)?(?:get|have)|(?:can|could)\s+i\s+also\s+(?:get|have)|i(?:'ll|\s+would)\s+also\s+(?:like|have|get)|also\s+(?:get|give\s+me|add)|adem[aá]s|tambi[eé]n\s+(?:quiero|me\s+da(?:s)?|ponme|agrega)|y\s+(?:aparte|otr[oa]s?|unas?|unos?|me\s+da(?:s)?|quiero|ponme|agrega))\b/i.test(
+        customerText
+      ) &&
+      !/\b(?:change|switch|swap|replace|instead|make\s+(?:it|that|them)|actually|never\s*mind|cambi\w*|reemplaz\w*|en\s+vez|en\s+lugar|mejor|qu[ií]ta\w*|ponl[oa]\s+de)\b/i.test(
+        customerText
+      )
+    if (isAdditiveNewItemTurn && !this.pending && this.order.lines.length > 0) {
+      const turnMeatsAdditive = extractCanonicalMeats(customerText)
+      if (turnMeatsAdditive.length === 1) {
+        const wantedMeat = turnMeatsAdditive[0]
+        const wantedMeatNorm = normalizeKoreText(wantedMeat)
+        for (let i = 0; i < flatActions.length; i++) {
+          const act = flatActions[i]
+          if (act.tool !== 'update_item') continue
+          const updLineId = String(act.args?.line_id || '')
+          const existingLineObj = this.order.lines.find((l) => l.lineId === updLineId)
+          if (!existingLineObj || /^side\s+order\s+carne$/i.test(existingLineObj.name)) continue
+          const existingMeats = extractCanonicalMeats(existingLineObj.name)
+          if (existingMeats.length !== 1 || existingMeats[0] === wantedMeat) continue
+          const explicitItemArg = String(act.args?.item_name || act.args?.replace_item_name || '').trim()
+          let targetAddName = ''
+          if (
+            explicitItemArg &&
+            extractCanonicalMeats(explicitItemArg).includes(wantedMeat) &&
+            this.findMenuItem(explicitItemArg)
+          ) {
+            targetAddName = explicitItemArg
+          } else {
+            const baseNoTier = existingLineObj.name
+              .replace(/^Super\s+/i, '')
+              .replace(new RegExp(`\\s+${existingMeats[0]}\\s*$`, 'i'), '')
+              .trim()
+            const superPrefix = /\bsuper\b/i.test(customerText) ? 'Super ' : ''
+            const candidate = `${superPrefix}${baseNoTier} ${wantedMeat}`.trim()
+            if (this.findMenuItem(candidate)) {
+              targetAddName = candidate
+            }
+          }
+          if (!targetAddName) continue
+          const numMatch = new RegExp(
+            `\\b(\\d+|un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\\s+(?:(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?)\\s+)?(?:(?:de|al)\\s+)?(?:al\\s+)?(?:carne\\s+)?${wantedMeatNorm === 'pollo' ? '(?:pollo|chicken)' : wantedMeatNorm === 'asada' ? '(?:asada|steak|beef)' : wantedMeatNorm}\\b`,
+            'i'
+          ).exec(normTurnForGuards)
+          const parsedTurnQty = numMatch
+            ? NUMBER_WORD_MAP[numMatch[1].toLowerCase()] ?? Number.parseInt(numMatch[1], 10)
+            : 0
+          const rawActQty = Number(act.args?.quantity)
+          const derivedQty = Math.max(
+            1,
+            Number.isFinite(parsedTurnQty) && parsedTurnQty >= 1
+              ? parsedTurnQty
+              : Number.isFinite(rawActQty) && rawActQty >= 1
+                ? Math.trunc(rawActQty)
+                : 1
+          )
+          const carryMods = Array.isArray(act.args?.add_modifiers)
+            ? act.args.add_modifiers.map(String)
+            : Array.isArray(act.args?.modifiers)
+              ? act.args.modifiers.map(String)
+              : []
+          flatActions[i] = {
+            tool: 'add_item',
+            args: {
+              item_name: targetAddName,
+              quantity: derivedQty,
+              modifiers: carryMods,
+            },
+          }
+          toolsExecuted.push(`guard:additive_update_to_add(${existingLineObj.lineId}->${derivedQty}x ${targetAddName})`)
+        }
+      }
+    }
+
     // v1.6.44 (ff580c36): impedir que el LLM rocíe cremas/azúcares a TODOS los cafés salvo que pidan "each/both/all/cada uno".
     const coffeeAllCueLlm = /\b(?:each|cada\s+uno|both|los\s+dos|las\s+dos|ambos|para\s+todos|for\s+all|en\s+todos|every\s+coffee)\b/i.test(normTurnForGuards)
     if (!coffeeAllCueLlm) {
@@ -6779,7 +6886,7 @@ export class KoreOrderBrain {
             customerText
           )) ||
         (isCourtesyCondimentSku && !hasInsideDishCue && (flatActions.length >= 2 || /\b(?:aparte|on\s+the\s+side|condimentos?|frijol(?:es|itos)?|vasitos?|frasquitos?|extra)\b/i.test(customerText)))
-      if (toolName === 'add_item' && modifierOnlyTurn && !isStandaloneSideAdd && this.order.lines.length > 0) {
+      if (toolName === 'add_item' && modifierOnlyTurn && !isStandaloneSideAdd && !isAdditiveNewItemTurn && this.order.lines.length > 0) {
         const targetLine =
           [...this.order.lines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name)) ||
           this.order.lines[this.order.lines.length - 1]
@@ -7227,7 +7334,8 @@ export class KoreOrderBrain {
           // Notas operativas reales de #6 LA Central (En un plato / En otro plato 13x, Tacos plain 23x, Split-Order 31x)
           if (
             !ANY_DRINK_LINE_RE.test(itemNameStr) &&
-            /\b(?:en\s+otro\s+plato|en\s+otra\s+bolsa|separate\s+(?:plate|bag))\b/i.test(customerText)
+            (/\b(?:en\s+otro\s+plato|en\s+otra\s+bolsa|separate\s+(?:plate|bag))\b/i.test(customerText) ||
+              isSeparatePlateAddTurn)
           ) {
             args.notes = appendNoteUnique(args.notes, 'En otro plato')
           } else if (
@@ -7247,25 +7355,95 @@ export class KoreOrderBrain {
           }
           // v1.6.0: line.subOrder se estampa automáticamente dentro de toolAddItem desde state.activeSubOrder (cero [Orden N] en notes).
         }
-        // Guardia Orden #672: "cinco tacos de cabeza en un plato" / "en otro plato tres tacos más" = empacado de tacos sueltos, JAMÁS combo Taco Plate ($9.69)!
+        // Guardia Orden #672 + v1.6.51 (#1080 ec10e772): "cinco tacos de cabeza en un plato", "en otro plato tres tacos más"
+        // o ASR truncado "plato uno de asada y uno de buche" tras tacos sueltos = tacos sueltos empacados, JAMÁS Taco Plate ni Plato <Carne>!
         const rawPreTp = String(args.item_name || args.name || '').trim()
+        const isPlateComboCandidate =
+          /^(?:taco\s+plate|plato\s+(?:de\s+)?(?:asada|pollo|pastor|buche|cabeza|lengua|carnitas|chorizo|milanesa|jam[oó]n))$/i.test(
+            rawPreTp
+          )
+        const cartHasLooseTacos = this.order.lines.some(
+          (l) => /^taco\b/i.test(l.name) && !/^taco\s+plate\b/i.test(l.name)
+        )
+        const isTruncatedLeadingPlatePackaging =
+          cartHasLooseTacos &&
+          /^\s*platos?\b(?!\s+(?:de|con|of|with)\b)/i.test(customerText) &&
+          extractCanonicalMeats(customerText).length >= 1
         const isPackagingPlateTurn =
           /\b(?:en\s+(?:un|el|otro|un\s+solo|el\s+mismo)\s+plato|en\s+platos?\s+separados?|puestos?\s+en\s+(?:un|otro)\s+plato|on\s+(?:a|one|the\s+same|a\s+separate)\s+plate)\b/i.test(
             customerText
-          )
+          ) || isTruncatedLeadingPlatePackaging
         const explicitlyAskedTacoPlate =
-          /\b(?:taco\s+plate|plato\s+de\s+(?:tres\s+|3\s+)?tacos|con\s+arroz\s+y\s+frijol|with\s+rice\s+and\s+beans)\b/i.test(customerText)
-        if (/^taco\s+plate$/i.test(rawPreTp) && isPackagingPlateTurn && !explicitlyAskedTacoPlate) {
+          /\b(?:taco\s+plate|plato\s+de\s+(?:tres\s+|3\s+)?(?:tacos?|asada|pollo|pastor|buche|cabeza|lengua|carnitas|chorizo|milanesa|jam[oó]n)|con\s+arroz\s+y\s+frijol|with\s+rice\s+and\s+beans|combo)\b/i.test(
+            customerText
+          )
+        if (isPlateComboCandidate && isPackagingPlateTurn && !explicitlyAskedTacoPlate) {
           const modsArr = Array.isArray(args.modifiers) ? args.modifiers.map(String) : []
-          const detectedMeats = extractCanonicalMeats(`${customerText} ${modsArr.join(' ')}`)
+          const skuMeats = /^taco\s+plate$/i.test(rawPreTp) ? [] : extractCanonicalMeats(rawPreTp)
+          const detectedMeats =
+            skuMeats.length === 1 ? skuMeats : extractCanonicalMeats(`${customerText} ${modsArr.join(' ')}`)
+          const customerAskedTortilla = /\b(?:ma[ií]z|corn|harina|flour|mitad\s+y\s+mitad|half)\b/i.test(customerText)
+          const cleanModsForLooseTaco = (rawMods: string[]) =>
+            rawMods.filter(
+              (m) =>
+                !/\btaco\b/i.test(m) &&
+                (customerAskedTortilla || !/\b(?:corn|flour)\s+tortillas?\b|\bhalf\s+flour\/corn\b|\bno\s+tortillas?\b/i.test(m))
+            )
+          const extractScopedMeatQty = (meatLabel: string): number => {
+            const mn = normalizeKoreText(meatLabel)
+            const mp =
+              mn === 'pollo'
+                ? '(?:pollo|chicken)'
+                : mn === 'asada'
+                  ? '(?:carne\\s+asada|asada|steak|beef)'
+                  : mn === 'pastor'
+                    ? '(?:al\\s+pastor|pastor)'
+                    : mn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            const sm = new RegExp(
+              `\\b(\\d+|un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\\s+(?:tacos?\\s+)?(?:(?:de|al)\\s+)?${mp}\\b`,
+              'i'
+            ).exec(normTurnForGuards)
+            if (!sm) return 0
+            const q = NUMBER_WORD_MAP[sm[1].toLowerCase()] ?? Number.parseInt(sm[1], 10)
+            return Number.isFinite(q) && q >= 1 ? q : 0
+          }
+          const packNote =
+            /\b(?:en\s+otro\s+plato|separate\s+plate)\b/i.test(customerText) || isTruncatedLeadingPlatePackaging
+              ? 'En otro plato'
+              : 'En un plato'
           if (detectedMeats.length === 1) {
-            args.item_name = `Taco ${detectedMeats[0]}`
-            const rescuedTacoQty = extractExplicitQuantityNearDish(customerText, 'Taco')
-            if (rescuedTacoQty >= 2) args.quantity = rescuedTacoQty
-            args.modifiers = modsArr.filter((m) => !/\btaco\b/i.test(m))
-            const packNote = /\b(?:en\s+otro\s+plato|separate\s+plate)\b/i.test(customerText) ? 'En otro plato' : 'En un plato'
+            const targetMeat = detectedMeats[0]
+            args.item_name = `Taco ${targetMeat}`
+            const scopedQty = extractScopedMeatQty(targetMeat)
+            const rescuedTacoQty = scopedQty >= 1 ? scopedQty : extractExplicitQuantityNearDish(customerText, 'Taco')
+            args.quantity = Math.max(1, rescuedTacoQty >= 1 ? rescuedTacoQty : Number(args.quantity) || 1)
+            args.modifiers = cleanModsForLooseTaco(modsArr)
             args.notes = appendNoteUnique(args.notes, packNote)
             toolsExecuted.push(`guard:packaging_plate_to_taco(${args.quantity}x ${args.item_name})`)
+          } else if (detectedMeats.length >= 2 && /^taco\s+plate$/i.test(rawPreTp)) {
+            const firstMeat = detectedMeats[0]
+            const firstQty = Math.max(1, extractScopedMeatQty(firstMeat) || 1)
+            args.item_name = `Taco ${firstMeat}`
+            args.quantity = firstQty
+            args.modifiers = cleanModsForLooseTaco(modsArr)
+            args.notes = appendNoteUnique(args.notes, packNote)
+            toolsExecuted.push(`guard:packaging_plate_to_taco(${firstQty}x ${args.item_name})`)
+            for (const extraMeat of detectedMeats.slice(1)) {
+              const extraQty = Math.max(1, extractScopedMeatQty(extraMeat) || 1)
+              const extraRes = applyKoreTool(
+                this.order,
+                this.menu,
+                'add_item',
+                { item_name: `Taco ${extraMeat}`, quantity: extraQty, modifiers: [], notes: packNote },
+                actionOpts
+              )
+              if ((extraRes.result as Record<string, unknown>).ok === true) {
+                this.order = extraRes.state
+                hadSuccessfulMutation = true
+                hadNonRemoveSuccess = true
+                toolsExecuted.push(`guard:packaging_plate_to_taco(${extraQty}x Taco ${extraMeat})`)
+              }
+            }
           }
         }
         normalizeTacoPlateItemArgs(args, customerText)
@@ -7552,7 +7730,8 @@ export class KoreOrderBrain {
           !args.notes &&
           !prevLastAddedLine.notes &&
           (qty >= prevLastAddedLine.quantity || isSameQtyReaffirm) &&
-          !isAdditiveMultiTurn
+          !isAdditiveMultiTurn &&
+          !isSeparatePlateAddTurn
         ) {
           if (isSameQtyReaffirm) {
             // Fix v1.6.11 (872b83cf "luchador"): exigir mención del platillo/carne o reafirmación real antes de fingir éxito sobre ruido!
@@ -8836,6 +9015,33 @@ export class KoreOrderBrain {
           totalCartPieces(this.order.lines) >= totalCartPieces(orderBeforeTurn.lines)
         ) {
           universalTraitMissing = 'remove_item_noop'
+        }
+        // v1.6.51 (P0 #1072 / 7bb3502f): impedir confirmar un platillo con carne ("Got it, 2 al pastor tacos") si NO existe en el carrito
+        if (
+          !universalTraitMissing &&
+          !/\b(?:quit[eé]|quito|removed|took\s+off|instead\s+of|en\s+vez\s+de|no\s+tenemos|no\s+manejamos|ya\s+ten[ií]a)\b/i.test(
+            declarativeOnly
+          )
+        ) {
+          const claimedMeatDishRe =
+            /\b(?:(tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?)\s+(?:(?:regular(?:es)?|super|supreme)\s+)?(?:de|al)\s+(?:la\s+)?(asada|carne\s+asada|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|milanesa|cubana|jam[oó]n|salchicha)|(asada|carne\s+asada|al\s+pastor|pastor|chicken|pollo|carnitas|cabeza|lengua|buche|chorizo|milanesa|cubana|ham|jam[oó]n|sausage|salchicha)\s+(tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?))\b/gi
+          let cm: RegExpExecArray | null
+          while ((cm = claimedMeatDishRe.exec(declarativeOnly)) !== null) {
+            const rawDish = (cm[1] || cm[4] || '').toLowerCase().replace(/s$/, '')
+            const rawMeat = (cm[2] || cm[3] || '').toLowerCase()
+            const meatsFound = extractCanonicalMeats(rawMeat)
+            if (!rawDish || meatsFound.length !== 1) continue
+            const targetMeatNorm = normalizeKoreText(meatsFound[0])
+            const existsInCart = this.order.lines.some((l) => {
+              const ln = normalizeKoreText(l.name)
+              if (rawDish === 'taco' && /^taco\s+plate\b/.test(ln)) return false
+              return ln.includes(rawDish) && ln.includes(targetMeatNorm)
+            })
+            if (!existsInCart) {
+              universalTraitMissing = `missing_claimed_item(${meatsFound[0]}_${rawDish})`
+              break
+            }
+          }
         }
       }
       const hasTierChangeClaimVerb =

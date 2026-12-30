@@ -121,7 +121,7 @@ export const DISH_OR_DRINK_NOUN_RE =
   /\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|plates?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|pinas?|cocas?|cokes?|sprites?|fantas?|lemonades?|iced\s*teas?|teas?|aguas?|waters?|sodas?|drinks?|champurrados?|caf[eé]s?|cafes?|coffees?|flans?|cheesecakes?|chips|fries|otro|otra|another|more|m[aá]s)\b/i
 
 export const MODIFIER_FOLLOWUP_SIGNAL_RE =
-  /\b(?:salsa|sauce|onions?|cebollas?|cebollitas?|cilantro|crema|sour\s*cream|cream|cheese|queso|guacamole|guac|aguacate|avocado|inside|adentro|on\s+the\s+side|aparte|al\s+lado|a\s+un\s+lado|por\s+separado|side|limes?|limon(?:es)?|jalape[ñn]os?|carrots?|zanahorias?|chiles?|tomate|tomato|lechuga|lettuce|mayo|mayonesa|hielo|ice|dorad[ao]s?|grill(?:ed)?|toast(?:ed)?|preparad[oa]s?|sin\s+grasa|no\s+grasa|extra\s+carne|doble\s+carne|double\s+meat|frijol(?:es)?\s+de\s+(?:la\s+)?olla|(?:poc[oa]s?|poquit[oa]s?|menos|light|easy|less)\s+(?:de\s+)?(?:arroz|rice|frijol(?:es)?|beans?|queso|cheese|crema|sour\s*cream|guacamole|guac|aguacate|avocado|hielo|ice)|sin\s+\w+|no\s+\w+|without\s+\w+|extra\s+\w+)\b/i
+  /\b(?:salsa|sauce|onions?|cebollas?|cebollitas?|cilantro|crema|sour\s*cream|cream|cheese|queso|guacamole|guac|aguacate|avocado|inside|adentro|on\s+the\s+side|aparte|al\s+lado|a\s+un\s+lado|por\s+separado|side|limes?|limon(?:es)?|jalape[ñn]os?|carrots?|zanahorias?|chiles?|tomate|tomato|lechuga|lettuce|mayo|mayonesa|hielo|ice|dorad[ao]s?|grill(?:ed)?|toast(?:ed)?|preparad[oa]s?|sin\s+grasa|no\s+grasa|extra\s+carne|doble\s+carne|double\s+meat|frijol(?:es)?\s+de\s+(?:la\s+)?olla|(?:poc[oa]s?|poquit[oa]s?|menos|light|easy|less)\s+(?:de\s+)?(?:arroz|rice|frijol(?:es)?|beans?|queso|cheese|crema|sour\s*cream|guacamole|guac|aguacate|avocado|hielo|ice)|sin\s+(?!embargo\b|nada\b)\w+|no\s+(?!(?:thanks?|thank\s+you|that|its?|it'?s|i'?m|we'?re|drink|drinks|dessert|soda|nada|gracias|esta\s+bien|eso|es\s+todo|pero|but|solo|solamente|just|only|ya|mejor|mas|m[aá]s)\b)\w+|without\s+\w+|extra\s+\w+)\b/i
 
 /** Detecta turnos que SOLO agregan/ajustan modificadores al último platillo (ej. "onions and cilantro inside, please.", "avocado.", "y cebolla asada"). */
 export function isModifierOnlyTurn(customerText: string): boolean {
@@ -129,6 +129,17 @@ export function isModifierOnlyTurn(customerText: string): boolean {
   if (!norm) return false
   if (/\b(?:side\s+(?:of|de)|orden\s+de|un\s+side|una\s+orden|un\s+guacamole|una\s+guacamole)\b/i.test(norm)) return false
   if (DISH_OR_DRINK_NOUN_RE.test(norm)) return false
+  // v1.6.51 (P0 #1072 / 7bb3502f): "No, that's okay, but can I get two al pastor?" / "y dos de asada" jamás es solo modificador
+  if (
+    /\b(?:(?:can|could|may)\s+i\s+(?:also\s+)?(?:get|have)|give\s+me|let\s+me\s+(?:get|have)|i(?:'ll|\s+would)\s+(?:like|have|get)|me\s+da(?:s)?|quiero|ponme|dame)\b/i.test(
+      norm
+    ) &&
+    /\b(?:asada|carne\s+asada|steak|pastor|al\s+pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|milanesa|cubana|jamon|ham|salchicha|sausage)\b/i.test(
+      norm
+    )
+  ) {
+    return false
+  }
   return MODIFIER_FOLLOWUP_SIGNAL_RE.test(norm)
 }
 

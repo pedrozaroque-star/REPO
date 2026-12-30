@@ -39,7 +39,7 @@ import {
   isClosingTurnExpectation,
   isOutOfContextForActiveState,
   isShortAnswerOrClosingExpectation,
-  isStrictClosingBareYesExpectation,
+  shouldReverifyBareYesOnClosing,
   resolveContextualEarSpecForReverify,
 } from './contextual-ear'
 import type { ActiveEarExpectation, KoreLang, SpeechUnheardEvent, TurnAcousticMetrics } from './types'
@@ -2153,14 +2153,10 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.emitFinalTranscript(mergedText, mergedLang, now)
       return
     }
-    // v1.6.45 (131428) + v1.6.50 (#826): tras "Anything else?" / "¿Algo más?" (cierre estricto, NO "Any drink or dessert?"),
-    // un "Yes" / "Sí" aislado suele ser "That's it." / "Es todo." mutilado; re-verificar 1x contra el audio real en RAM.
-    const isStrictClosingForBareYes = isStrictClosingBareYesExpectation(
-      this.activeExpectation,
-      this.lastAssistantPrompt
-    )
+    // v1.6.45 (131428) + v1.6.50 (#826) + v1.6.51 (#3 003b3ddf): solo re-verificar "Yes."/"Sí." aislado cuando el prompt previo
+    // fue abierto ("Anything else?" / "¿Algo más?"), omitiendo preguntas sí/no explícitas ("¿Sería todo por hoy?" / "Is that everything?").
     const suspiciousBareYesOnClosing =
-      isStrictClosingForBareYes &&
+      shouldReverifyBareYesOnClosing(this.activeExpectation, this.lastAssistantPrompt) &&
       /^(?:yes|yeah|yep|s[ií])[.!?]*$/i.test(mergedText.trim())
     if (
       rawSnap &&

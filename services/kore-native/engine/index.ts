@@ -2381,11 +2381,27 @@ export class KoreLaneRunner {
       /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
         res.replyText
       )
+    // v1.6.51 (Auto #4 c1be2657): si Kore preguntó explícitamente "Regular o Super?" o "Mediana o Grande?",
+    // no dejar `activeExpectation.kind` estancado en `'meat'` / `'open_menu'` si el LLM omitió actualizar `pending`.
+    const askedTierNow = /(?:regular\s+(?:o|or)\s+s[uú]per|s[uú]per\s+(?:o|or)\s+regular)\s*\?\s*$/i.test(res.replyText)
+    const askedDrinkSizeNow =
+      /(?:mediana?\s+o\s+grande|grande\s+o\s+mediana?|medium\s+or\s+large|large\s+or\s+medium)\s*\?\s*$/i.test(
+        res.replyText
+      )
+    const resolvedExpectationKind = askedTierNow
+      ? !this.brain.pending || this.brain.pending.kind === 'meat' || this.brain.pending.kind === 'meat_and_tier'
+        ? 'tier'
+        : this.brain.pending.kind
+      : askedDrinkSizeNow
+        ? !this.brain.pending || this.brain.pending.kind === 'meat' || this.brain.pending.kind === 'drink_flavor'
+          ? 'drink_size'
+          : this.brain.pending.kind
+        : this.brain.pending?.kind
     this.transcriber.setActiveExpectation(
-      this.brain.pending
+      resolvedExpectationKind
         ? {
-            kind: this.brain.pending.kind,
-            rawDishName: this.brain.pending.rawDishName,
+            kind: resolvedExpectationKind,
+            rawDishName: this.brain.pending?.rawDishName,
             lastKoreText: res.replyText,
             lang: res.lang,
           }

@@ -5091,6 +5091,9 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
       .replace(halfNoteMatch ? /\b(?:mitad\s+y\s+mitad|half\s+and\s+half|50\s*\/\s*50)\b/gi : /$^/, '')
       .replace(/\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/gi, '')
       .replace(/\bCaf[eé]\s+de\s+(?:la\s+)?olla\b/gi, '')
+      // v1.6.51 (Auto #8 d9659eea + #879 diag): nunca leer "Cortesía" ni meta-notas internas ("Cambio a burrito regular") en el resumen hablado
+      .replace(/\bCortes[ií]a\b/gi, '')
+      .replace(/\bcambio\s+a\s+(?:un[oa]?\s+)?(?:(?:burrito|quesadilla|mulita)\s+)?(?:regular|s[uú]per|supreme)\b/gi, '')
       .replace(isStandaloneCebollaLine ? /Solo\s+jalape[nñ]os\s+asados\s*\(sin\s+cebolla\)|Solo\s+cebolla\s+asada\s*\(sin\s+jalape[nñ]os\)|Jalape[nñ]o\s+asado\s+separado\s+de\s+la\s+cebolla/gi : /$^/, '')
       .replace(/(?:\s*[—;,-]\s*){2,}/g, ' — ')
       .replace(/^[\s—;,-]+|[\s—;,-]+$/g, '')
