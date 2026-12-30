@@ -79,7 +79,7 @@ async function makeBrain(llm?: () => { lang?: 'es' | 'en'; actions?: Array<{ too
 
 async function run() {
   console.log('=== [T1] VERSION & VOCAB.TS ===')
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.54')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:5[4-9]|[6-9]\d)$/)
   assert.ok(CORE_TACOS_GAVILAN_VOCABULARY.length <= 100)
   assert.ok(!CORE_TACOS_GAVILAN_VOCABULARY.includes('Tacos Gavilan'), 'Tacos Gavilan must not bias customVocab')
   assert.ok(CORE_TACOS_GAVILAN_VOCABULARY.includes('Regular Burrito'))

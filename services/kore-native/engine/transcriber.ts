@@ -311,7 +311,7 @@ export function shouldBlockBareYesRewriteToMenuItem(
 }
 
 const DUAL_EAR_RESCUE_PROMPT_BASE =
-  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor speaker microphone (voices may sound distant or soft). Transcribe ONLY exact words clearly spoken by the human customer, keeping their exact language. NEVER substitute "super" when the customer said "regular", NEVER guess "pastor" when the customer said "asada", and NEVER invent menu items, "Flan", "Horchata", "Hola", or restaurant names from noise/engine/beeps. Valid meats include: asada, pastor, pollo, carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or veggie/no meat (never barbacoa, birria, suadero, or tripa). If uncertain or mostly noise, output [NO_SPEECH]. Pay equal attention to "regular" and "super", "mediana"/"medium" and "grande"/"large", "maíz"/"corn" and "harina"/"flour", "no"/"sí"/"yes"/"solo", and closings ("es todo", "that's it", "that's all", "nothing else").`
+  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor speaker microphone (voices may sound distant or soft). Transcribe ONLY exact words spoken by the human customer, keeping their exact language. NEVER substitute "super" when the customer said "regular", NEVER swap "flour"/"harina" with "corn"/"maíz", NEVER guess "pastor" when the customer said "asada", and NEVER invent menu items, "Flan", "Horchata", "Hola", or restaurant names from pure noise/engine/beeps. Valid meats include: asada, pastor, pollo, carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or veggie/no meat (never barbacoa, birria, suadero, or tripa). Only output [NO_SPEECH] if there is NO intelligible human speech (pure silence, engine, beep, horn, or wind). Pay equal attention to "regular" and "super", "mediana"/"medium" and "grande"/"large", "maíz"/"corn" and "harina"/"flour", "no"/"sí"/"yes"/"solo", and closings ("es todo", "that's it", "that's all", "nothing else").`
 
 function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
   const header = Buffer.alloc(44)
@@ -1741,17 +1741,25 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.activeExpectation,
       this.lastAssistantPrompt
     )
-    // v1.6.54: compuerta Dual-Ear más estricta + control de SNR (evita 29 rescates/mañana sobre susurros/ruido y alucinaciones "Pastor"/"super"/"arriba"/"Hola")
+    // v1.6.55 (#4/#10): mantener piso SNR >= 5 dB contra ruido puro, pero abrir paso por SNR limpio (>= 12 dB)
+    // para voces suaves reales (ej. #4 "regular" peakRms=0.0137 a snr=20.1dB!) sin dejar pasar susurros de fondo (< 0.008).
     const rescueSnrOk = !turnAcousticsSnap || turnAcousticsSnap.snrHp85Db >= 5.0
+    const cleanShortSnrPass = Boolean(
+      turnAcousticsSnap && turnAcousticsSnap.snrHp85Db >= 12.0 && peakVoiceRms >= 0.008
+    )
+    const cleanSustainedSnrPass = Boolean(
+      turnAcousticsSnap && turnAcousticsSnap.snrHp85Db >= 14.0 && peakVoiceRms >= 0.012
+    )
     const passesDualEarGate = Boolean(
       rescuedPcm &&
         rescueSnrOk &&
         ((isShortAnswerState &&
           voiceBlocks >= 3 &&
-          peakVoiceRms >= Math.max(SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS, 0.014) &&
-          rescuedPcm.length >= 4_800) ||
+          rescuedPcm.length >= 4_800 &&
+          (peakVoiceRms >= Math.max(SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS, 0.014) || cleanShortSnrPass)) ||
           (voiceBlocks >= 5 && peakVoiceRms >= 0.028 && rescuedPcm.length >= 8_000) ||
           (voiceBlocks >= 7 && peakVoiceRms >= 0.022 && rescuedPcm.length >= 11_200) ||
+          (voiceBlocks >= 8 && cleanSustainedSnrPass && rescuedPcm.length >= 12_800) ||
           (voiceBlocks >= 12 && peakVoiceRms >= 0.018 && rescuedPcm.length >= 15_360))
     )
 
@@ -1877,7 +1885,7 @@ export class KoreNativeTranscriber extends EventEmitter {
             .replace(/\s{2,}/g, ' ')
             .trim()
       const stateContextLine = cleanStateHint
-        ? ` Current conversation context: ${cleanStateHint} If the customer clearly spoke real words, transcribe them verbatim. If the audio is ambiguous, distant noise, or you would have to guess between "regular" vs "super" or between meats, return [NO_SPEECH] instead of guessing.`
+        ? ` Current conversation context: ${cleanStateHint} Transcribe the words spoken by the customer verbatim — do NOT refuse clear or moderately soft human speech. Only return [NO_SPEECH] when there is genuinely no human speech (silence, engine, beep, or traffic). Never guess or swap between "regular" vs "super", "flour"/"harina" vs "corn"/"maíz", or between meats.`
         : activeSpec?.stateLabel === 'drink_or_dessert'
           ? ' Keep the speaker exact language (English if spoken in English, Spanish if spoken in Spanish). Do NOT guess or substitute a drink from memory — transcribe only what you clearly hear.'
           : ''
@@ -1885,7 +1893,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} Pay equal attention to "regular" vs "super", "asada" vs "pastor", "no"/"sí"/"yes"/"solo", sizes, and numbers before dishes. NEVER invent words that were not clearly spoken. No timestamps, quotes, or commentary. Return [NO_SPEECH] whenever audio is silence, engine, traffic, beep, horn, or too faint/ambiguous to be sure. Return [UNINTELLIGIBLE] if a human voice cannot be deciphered reliably.`,
+          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} Pay equal attention to "regular" vs "super", "flour"/"harina" vs "corn"/"maíz", "asada" vs "pastor", "no"/"sí"/"yes"/"solo", sizes, and numbers before dishes. NEVER invent words that were not spoken. No timestamps, quotes, or commentary. Return [NO_SPEECH] ONLY when audio has no intelligible human voice (pure silence, engine, traffic, beep, or horn). Do NOT discard soft real customer phrases like "yes", "sí", "that's it", "regular", "flour", drinks, or items. Return [UNINTELLIGIBLE] if a human voice cannot be deciphered reliably.`,
         ],
         config: {
           temperature: 0,

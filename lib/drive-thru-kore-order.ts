@@ -12130,7 +12130,8 @@ const CASHIER_VERBAL_TAKEOVER_QUESTION_PATTERNS: readonly RegExp[] = [
 const CASHIER_SHORT_PROMPT_PATTERNS: readonly RegExp[] = [
   /^(?:y\s+)?algo\s+(?:mas|de\s+tomar)$/,
   /^(?:lo\s+prefiere\s+|la\s+prefiere\s+)?(?:regular\s+o\s+super|mediana?\s+o\s+grande|salsa\s+verde\s+o\s+(?:salsa\s+)?roja|con\s+todo\s+o\s+aparte)$/,
-  /^(?:anything\s+else|anything\s+to\s+drink|regular\s+or\s+super|medium\s+or\s+large|green\s+or\s+red\s+salsa)$/
+  /^(?:en\s+)?(?:tortillas?\s+de\s+)?(?:maiz\s+o\s+(?:de\s+)?harina|harina\s+o\s+(?:de\s+)?maiz)$/,
+  /^(?:anything\s+else|anything\s+to\s+drink|regular\s+or\s+super|medium\s+or\s+large|green\s+or\s+red\s+salsa|corn\s+or\s+flour(?:\s+tortillas?)?|flour\s+or\s+corn(?:\s+tortillas?)?)$/
 ]
 
 /**

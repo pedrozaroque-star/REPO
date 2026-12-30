@@ -166,7 +166,11 @@ export const CANONICAL_MEAT_LABEL: Record<string, string> = {
 
 /** Extrae las carnes canónicas presentes en un texto o nombre de platillo (ej. "chicken burrito" -> ["Pollo"]). */
 export function extractCanonicalMeats(raw: string): string[] {
+  // v1.6.55 (#3 20:09:37Z): excluir acompañantes que contienen "asada/asado" ("cebolla asada", "chiles asados", "jalapeños asados")
   const norm = normalizeKoreText(raw)
+    .replace(/\b(?:cebollas?|cebollitas?|chiles?|jalapenos?)\s+asad[ao]s?\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
   if (!norm) return []
   const found: string[] = []
   for (const [k, label] of Object.entries(CANONICAL_MEAT_LABEL)) {

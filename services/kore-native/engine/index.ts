@@ -82,6 +82,8 @@ import {
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
 const GREETING_DELAY_MS = 2_000
+const GREETING_DEFER_RETRY_MS = 1_500
+const MAX_GREETING_DEFERRALS = 1
 const MICRO_ACK_DELAY_MS = 1_600
 const SILENCE_NUDGE_MS = 15_000
 const SILENCE_NUDGE_FINAL_MS = 16_000
@@ -955,6 +957,7 @@ export class KoreLaneRunner {
   private cartIdleDeferrals = 0
   private pendingSilenceNudgeTimer: ReturnType<typeof setTimeout> | null = null
   private pendingGreetingTimer: ReturnType<typeof setTimeout> | null = null
+  private greetingDeferrals = 0
   private pendingNudgeCount = 0
   private pendingNudgeDeferrals = 0
   private lastPendingNudgedAskedAtMs = 0
@@ -2083,6 +2086,7 @@ export class KoreLaneRunner {
 
   public async onCarArrived(): Promise<void> {
     this.clearPendingGreetingTimer()
+    this.greetingDeferrals = 0
     this.clearSilenceNudge()
     this.bargeInCount = 0
     this.silenceNudgeCount = 0
@@ -2161,46 +2165,100 @@ export class KoreLaneRunner {
     if (this.sessionEpoch !== myEpoch || !this.sessionActive) return
     this.emitSnapshot('live')
 
-    // Esperar 2 s extra antes del saludo manteniendo el oído abierto; si el cliente o la cajera hablan antes, se cancela.
+    // Esperar 2 s extra antes del saludo manteniendo el oído abierto; v1.6.55 (#1/#7/#8/#9):
+    // si solo hay pulso VAD transitorio o rescate Dual-Ear en vuelo, diferir 1 vez (+1.5 s) con log explícito
+    // en lugar de abortar el saludo en silencio (dejaba al 40% de los carros sin bienvenida).
     if (this.cfg.mode === 'live' && this.voice && !this.isCashierTakeoverActive()) {
       this.clearPendingGreetingTimer()
+      this.greetingDeferrals = 0
       log(`[Lane ${this.lane}] Greeting scheduled in ${GREETING_DELAY_MS}ms (epoch=${myEpoch})`)
-      this.pendingGreetingTimer = setTimeout(() => {
-        this.pendingGreetingTimer = null
-        if (
-          !this.sessionActive ||
-          this.sessionEpoch !== myEpoch ||
-          this.isCashierTakeoverActive() ||
-          this.koreSpeaking ||
-          this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') ||
-          this.interimText.trim().length > 0 ||
-          Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
-          Boolean(this.transcriber?.isRescueInFlight())
-        ) {
-          return
-        }
-        this.processingQueue = this.processingQueue
-          .then(() => this.speakGreeting(myEpoch))
-          .catch((err: unknown) => {
-            log(`[Lane ${this.lane}] Greeting queue error (recovered): ${err instanceof Error ? err.message : String(err)}`)
-            this.clearSpeakingAndUnmute('greeting_queue_error')
-          })
-      }, GREETING_DELAY_MS)
+      const scheduleGreetingAttempt = (delayMs: number): void => {
+        this.pendingGreetingTimer = setTimeout(() => {
+          this.pendingGreetingTimer = null
+          if (!this.sessionActive || this.sessionEpoch !== myEpoch) {
+            log(`[Lane ${this.lane}] Greeting skipped (session_inactive_or_epoch_changed)`)
+            return
+          }
+          if (this.isCashierTakeoverActive()) {
+            log(`[Lane ${this.lane}] Greeting skipped (cashier_takeover_active)`)
+            return
+          }
+          if (this.koreSpeaking) {
+            log(`[Lane ${this.lane}] Greeting skipped (kore_already_speaking)`)
+            return
+          }
+          if (this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')) {
+            log(`[Lane ${this.lane}] Greeting skipped (customer_or_cashier_turn_present)`)
+            return
+          }
+          if (this.interimText.trim().length > 0) {
+            log(`[Lane ${this.lane}] Greeting skipped (live_interim="${this.interimText.trim().slice(0, 40)}")`)
+            return
+          }
+          const transientActive =
+            Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
+            Boolean(this.transcriber?.isRescueInFlight())
+          let forcedPastTransient = false
+          if (transientActive) {
+            if (this.greetingDeferrals < MAX_GREETING_DEFERRALS) {
+              this.greetingDeferrals += 1
+              log(
+                `[Lane ${this.lane}] Greeting deferred (transient VAD/rescue) -> retrying in ${GREETING_DEFER_RETRY_MS}ms (${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS})`
+              )
+              scheduleGreetingAttempt(GREETING_DEFER_RETRY_MS)
+              return
+            }
+            forcedPastTransient = true
+            log(
+              `[Lane ${this.lane}] Greeting forcing emit after ${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS} transient VAD/rescue deferrals`
+            )
+          }
+          this.processingQueue = this.processingQueue
+            .then(() => this.speakGreeting(myEpoch, forcedPastTransient))
+            .catch((err: unknown) => {
+              log(`[Lane ${this.lane}] Greeting queue error (recovered): ${err instanceof Error ? err.message : String(err)}`)
+              this.clearSpeakingAndUnmute('greeting_queue_error')
+            })
+        }, delayMs)
+      }
+      scheduleGreetingAttempt(GREETING_DELAY_MS)
     }
   }
 
-  private async speakGreeting(expectedEpoch: number): Promise<void> {
+  private async speakGreeting(expectedEpoch: number, forcedPastTransient = false): Promise<void> {
     if (
       !this.sessionActive ||
       this.sessionEpoch !== expectedEpoch ||
       this.isCashierTakeoverActive() ||
       !this.voice ||
       this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') ||
-      this.interimText.trim().length > 0 ||
-      Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
-      Boolean(this.transcriber?.isRescueInFlight())
+      this.interimText.trim().length > 0
     ) {
+      log(`[Lane ${this.lane}] Greeting aborted before speak (state_changed)`)
       return
+    }
+    if (
+      !forcedPastTransient &&
+      (Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
+        Boolean(this.transcriber?.isRescueInFlight()))
+    ) {
+      if (this.greetingDeferrals < MAX_GREETING_DEFERRALS) {
+        this.greetingDeferrals += 1
+        log(
+          `[Lane ${this.lane}] Greeting deferred in speakGreeting (transient VAD/rescue) -> retrying in ${GREETING_DEFER_RETRY_MS}ms (${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS})`
+        )
+        this.pendingGreetingTimer = setTimeout(() => {
+          this.pendingGreetingTimer = null
+          this.processingQueue = this.processingQueue
+            .then(() => this.speakGreeting(expectedEpoch, true))
+            .catch((err: unknown) => {
+              log(`[Lane ${this.lane}] Greeting queue error (recovered): ${err instanceof Error ? err.message : String(err)}`)
+              this.clearSpeakingAndUnmute('greeting_queue_error')
+            })
+        }, GREETING_DEFER_RETRY_MS)
+        return
+      }
+      log(`[Lane ${this.lane}] Greeting forcing emit in speakGreeting after deferral cap`)
     }
 
     // Pre-generar utteranceId ANTES de markSpeakingStarted (elimina ventana activeUtteranceId === null)
@@ -2640,6 +2698,7 @@ export class KoreLaneRunner {
     this.cartIdleNudgeSent = false
     this.cartIdleDeferrals = 0
     this.clearPendingGreetingTimer()
+    this.greetingDeferrals = 0
     this.clearSilenceNudge()
     this.cancelPendingClose()
     this.voice?.cancelCurrent()

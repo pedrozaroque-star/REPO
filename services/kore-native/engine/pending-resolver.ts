@@ -715,7 +715,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               const sampleWithMeat = sampleMeatEntry.explicitSku || `${cleanBase} ${sampleMeatEntry.meat}`
               const fam = getTierFamily(sampleWithMeat)
               const wantsSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm) || /\bsuper\b/i.test(p.rawDishName) || p.tier === 'super'
-              const wantsReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm) || p.tier === 'regular'
+              const wantsReg = /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?)\b/i.test(norm) || p.tier === 'regular'
               const inheritedTier = fam ? ctx.sessionMeatTierByFamily.get(fam) : undefined
               const chosenTier: 'super' | 'regular' | null = wantsSuper ? 'super' : wantsReg ? 'regular' : inheritedTier ?? null
               if (fam && !chosenTier && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(sampleWithMeat)) {
@@ -1733,7 +1733,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           /\b(?:con|with)\s+(?:jack\s+)?(?:queso|cheese)\b|\b(?:queso|cheese)\s+(?:adentro|inside)\b/i.test(tierTextForModCheck) &&
           !/\b(?:sin|no|without)\s+(?:jack\s+)?(?:queso|cheese)\b/i.test(tierTextForModCheck)
         const partialMods = inlineCheese && !extracted.mods.includes('Jack Cheese') ? [...extracted.mods, 'Jack Cheese'] : extracted.mods
-        if (partialMods.length > 0 && !/\b(?:super|supreme|suprem[ao]|regular|normal|sencill[ao]|chico|chica|small|grande|large)\b/i.test(norm)) {
+        if (partialMods.length > 0 && !/\b(?:supers?|supreme|suprem[ao]s?|regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|small|grandes?|large)\b/i.test(norm)) {
           ctx.pending = {
             ...p,
             modifiers: mergeModifiersUnique(p.modifiers || [], partialMods),
@@ -1757,14 +1757,15 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           return true
         })
 
-      const negatedSuper = /\b(?:no|not|sin|ni)\s+(?:super|supreme|supremo|suprema|grande|large)\b/i.test(norm)
-      const negatedRegular = /\b(?:no|not|sin|ni)\s+(?:regular|normal|sencill[ao]|chico|chica|small)\b/i.test(norm)
+      // v1.6.55 (#7): aceptar plurales españoles ("regulares", "normales", "sencillas", "grandes", "supremas", "supers")!
+      const negatedSuper = /\b(?:no|not|sin|ni)\s+(?:supers?|supreme|suprem[ao]s?|grandes?|large)\b/i.test(norm)
+      const negatedRegular = /\b(?:no|not|sin|ni)\s+(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|small)\b/i.test(norm)
       const cleanedNegs = norm
-        .replace(/\b(?:no|not|sin|ni)\s+(?:super|supreme|supremo|suprema|grande|large|regular|normal|sencill[ao]|chico|chica|small)\b/gi, ' ')
+        .replace(/\b(?:no|not|sin|ni)\s+(?:supers?|supreme|suprem[ao]s?|grandes?|large|regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|small)\b/gi, ' ')
         .trim()
 
-      const hasPositiveSuper = !negatedSuper && /\b(?:super|supreme|supremo|suprema|grande|large)\b/i.test(cleanedNegs)
-      const hasPositiveRegular = !negatedRegular && /\b(?:regular|normal|sencill[ao]|chico|chica|pequen[ao]|small)\b/i.test(cleanedNegs)
+      const hasPositiveSuper = !negatedSuper && /\b(?:supers?|supreme|suprem[ao]s?|grandes?|large)\b/i.test(cleanedNegs)
+      const hasPositiveRegular = !negatedRegular && /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|pequen[ao]s?|small)\b/i.test(cleanedNegs)
 
       // Fix 5:35 PM ("Super Regular."): si el cliente dijo ambas palabras sin negar ninguna, confirmar en 0 ms sin adivinar Super!
       if (hasPositiveSuper && hasPositiveRegular) {

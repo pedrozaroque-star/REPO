@@ -3623,14 +3623,17 @@ export class KoreOrderBrain {
                     ? 'Taco'
                     : null
         const turnMeatsBare = extractCanonicalMeats(norm)
-        // v1.6.54 (#2 09:15 AM): si llega carne suelta igual a la última línea, JAMÁS responder confirmación fantasma sin platillo ("Sure thing, asada. What else?") — confirmar el platillo o preguntar cuál quería!
+        // v1.6.54 (#2 09:15 AM) + v1.6.55 (#5 12:12 PM): si llega carne suelta igual a la última línea (incl. "De asada también, por favor."),
+        // JAMÁS responder confirmación fantasma ni ignorarla preguntando por bebida — confirmar/preguntar qué otro platillo quiere!
         if (
           lastMeats.length === 1 &&
           turnMeatsBare.length === 1 &&
           turnMeatsBare[0] === lastMeats[0] &&
-          /^(?:(?:si|yes|de|con|of)\s+)?(?:carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)[.!?]*$/i.test(norm)
+          /^(?:(?:y|and|si|yes|de|con|of|tambien|also)\s+)*(?:carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)(?:\s+(?:tambien|also|por\s+favor|please))*[.!?]*$/i.test(norm)
         ) {
-          const meatLabel = lastMeats[0].toLowerCase()
+          const meatLabel = lastMeats[0] === 'Pastor' ? 'al pastor' : lastMeats[0].toLowerCase()
+          const meatLabelEn = lastMeats[0] === 'Pollo' ? 'chicken' : lastMeats[0] === 'Pastor' ? 'al pastor' : lastMeats[0].toLowerCase()
+          const hasAdditiveMeatWord = /\b(?:tambien|also)\b/i.test(norm)
           this.pending = {
             kind: 'dish_for_meat',
             rawDishName: lastMeats[0],
@@ -3640,10 +3643,15 @@ export class KoreOrderBrain {
           }
           toolsExecuted.push(`guard:bare_meat_clarify_dish(${lastMeats[0]})`)
           const dishSpoken = this.lang === 'en' ? localizeDishNameEn(lastLine.name) : lastLine.name.toLowerCase()
+          const meatPrepEs = meatLabel === 'al pastor' ? 'al pastor' : `de ${meatLabel}`
           const reply =
             this.lang === 'en'
-              ? `Did you want another ${dishSpoken}, or a different item with ${meatLabel}?`
-              : `¿Quería otro ${dishSpoken}, o qué platillo le gustaría de ${meatLabel}?`
+              ? hasAdditiveMeatWord
+                ? `What other dish would you like with ${meatLabelEn} — tacos, a burrito, mulita, or quesadilla?`
+                : `Did you want another ${dishSpoken}, or a different item with ${meatLabelEn}?`
+              : hasAdditiveMeatWord
+                ? `¿Qué otro platillo le gustaría ${meatPrepEs}: tacos, burrito, mulita o quesadilla?`
+                : `¿Quería otro ${dishSpoken}, o qué platillo le gustaría ${meatPrepEs}?`
           return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
         }
         // Fix v1.6.14 (#1215): si la última línea es Side Order Carne SIN carne aún en notes/modifiers,
@@ -4099,6 +4107,35 @@ export class KoreOrderBrain {
           const totalBareQty = multiBare.reduce((s, e) => s + e.qty, 0)
           const meatListEs = multiBare.map((e) => (e.meat === 'Pastor' ? 'al pastor' : `de ${e.meat.toLowerCase()}`)).join(' y ')
           const meatListEn = multiBare.map((e) => (e.meat === 'Pollo' ? 'chicken' : e.meat.toLowerCase())).join(' and ')
+          // v1.6.55 (#7 12:15 PM): si la respuesta inmediata anterior de Kore explicó UN solo platillo con Regular/Super
+          // (ej. "La mulita regular... mientras que la super mulita..."), preservar ese platillo en `pending='tier'`
+          // con `partialSelectedMeats` para que "regulares" agregue directo las mulitas sin perder el contexto!
+          const prevKoreText = normalizeKoreText([...this.history].reverse().find((h) => h.role === 'kore')?.text || '')
+          const recentTierFamilies: Array<{ re: RegExp; canonical: 'Mulita' | 'Quesadilla' | 'Burrito'; pluralEs: string; pluralEn: string; pronEs: string }> = [
+            { re: /\bmulitas?\b/, canonical: 'Mulita', pluralEs: 'mulitas', pluralEn: 'mulitas', pronEs: 'las' },
+            { re: /\bquesadillas?\b/, canonical: 'Quesadilla', pluralEs: 'quesadillas', pluralEn: 'quesadillas', pronEs: 'las' },
+            { re: /\bburritos?\b/, canonical: 'Burrito', pluralEs: 'burritos', pluralEn: 'burritos', pronEs: 'los' },
+          ]
+          const matchedTierFams = recentTierFamilies.filter((f) => f.re.test(prevKoreText))
+          const hasOtherDishInPrev = /\b(?:tacos?|sopes?|tortas?|nachos?|platos?)\b/.test(prevKoreText)
+          const prevWasTierExplanation = /\b(?:regular|super|gustaria\s+ordenar|would\s+you\s+like\s+to\s+order)\b/.test(prevKoreText)
+          if (matchedTierFams.length === 1 && !hasOtherDishInPrev && prevWasTierExplanation) {
+            const fam = matchedTierFams[0]
+            this.pending = {
+              kind: 'tier',
+              rawDishName: fam.canonical,
+              partialSelectedMeats: multiBare,
+              quantity: totalBareQty,
+              tierAskCount: 1,
+              askedAtMs: Date.now(),
+            }
+            toolsExecuted.push(`guard:bare_multi_meat_recent_dish_tier(${fam.canonical}:${multiBare.map((e) => `${e.qty}x${e.meat}`).join('+')})`)
+            const reply =
+              this.lang === 'en'
+                ? `Would you like your ${fam.pluralEn} with ${meatListEn} regular or super?`
+                : `¿Sus ${fam.pluralEs} ${meatListEs} ${fam.pronEs} prefiere regulares o super?`
+            return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+          }
           this.pending = {
             kind: 'dish_for_meat',
             rawDishName: multiBare.map((e) => e.meat).join(' y '),
@@ -4110,8 +4147,8 @@ export class KoreOrderBrain {
           toolsExecuted.push(`guard:bare_multi_meat_empty_cart(${multiBare.map((e) => `${e.qty}x${e.meat}`).join('+')})`)
           const reply =
             this.lang === 'en'
-              ? `What dish would you like with ${meatListEn} — tacos, sopes, burritos, or quesadillas?`
-              : `¿Qué platillo le gustaría ${meatListEs}: tacos, sopes, burritos o quesadillas?`
+              ? `What dish would you like with ${meatListEn} — tacos, burritos, mulitas, quesadillas, or sopes?`
+              : `¿Qué platillo le gustaría ${meatListEs}: tacos, burritos, mulitas, quesadillas o sopes?`
           return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
         }
       }
@@ -4133,6 +4170,37 @@ export class KoreOrderBrain {
             : bareMeat === 'Pastor'
               ? 'al pastor'
               : bareMeat.toLowerCase()
+        const prevKoreTextSingle = normalizeKoreText([...this.history].reverse().find((h) => h.role === 'kore')?.text || '')
+        const singleTierFamilies: Array<{ re: RegExp; canonical: 'Mulita' | 'Quesadilla' | 'Burrito'; singEs: string; pluralEs: string; singEn: string; pluralEn: string; pronSingEs: string; pronPluralEs: string }> = [
+          { re: /\bmulitas?\b/, canonical: 'Mulita', singEs: 'mulita', pluralEs: 'mulitas', singEn: 'mulita', pluralEn: 'mulitas', pronSingEs: 'la', pronPluralEs: 'las' },
+          { re: /\bquesadillas?\b/, canonical: 'Quesadilla', singEs: 'quesadilla', pluralEs: 'quesadillas', singEn: 'quesadilla', pluralEn: 'quesadillas', pronSingEs: 'la', pronPluralEs: 'las' },
+          { re: /\bburritos?\b/, canonical: 'Burrito', singEs: 'burrito', pluralEs: 'burritos', singEn: 'burrito', pluralEn: 'burritos', pronSingEs: 'lo', pronPluralEs: 'los' },
+        ]
+        const matchedSingleFams = singleTierFamilies.filter((f) => f.re.test(prevKoreTextSingle))
+        const hasOtherDishSingle = /\b(?:tacos?|sopes?|tortas?|nachos?|platos?)\b/.test(prevKoreTextSingle)
+        const prevWasSingleTierExpl = /\b(?:regular|super|gustaria\s+ordenar|would\s+you\s+like\s+to\s+order)\b/.test(prevKoreTextSingle)
+        if (matchedSingleFams.length === 1 && !hasOtherDishSingle && prevWasSingleTierExpl) {
+          const fam = matchedSingleFams[0]
+          const qtyClean = Math.max(1, parsedEmptyQty)
+          this.pending = {
+            kind: 'tier',
+            rawDishName: `${fam.canonical} ${bareMeat}`,
+            meat: bareMeat,
+            quantity: qtyClean,
+            tierAskCount: 1,
+            askedAtMs: Date.now(),
+          }
+          toolsExecuted.push(`guard:bare_meat_recent_dish_tier(${qtyClean}x${fam.canonical}:${bareMeat})`)
+          const nounEs = qtyClean === 1 ? `su ${fam.singEs}` : `sus ${qtyClean} ${fam.pluralEs}`
+          const pronEs = qtyClean === 1 ? fam.pronSingEs : fam.pronPluralEs
+          const meatPrepEs = bareMeat === 'Pastor' ? 'al pastor' : `de ${meatSpoken}`
+          const nounEn = qtyClean === 1 ? `your ${fam.singEn}` : `your ${qtyClean} ${fam.pluralEn}`
+          const reply =
+            this.lang === 'en'
+              ? `Would you like ${nounEn} with ${meatSpoken} regular or super?`
+              : `¿${nounEs.charAt(0).toUpperCase() + nounEs.slice(1)} ${meatPrepEs} ${pronEs} prefiere ${qtyClean === 1 ? 'regular o super' : 'regulares o super'}?`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
         this.pending = {
           kind: 'dish_for_meat',
           rawDishName: bareMeat,
@@ -4143,8 +4211,8 @@ export class KoreOrderBrain {
         toolsExecuted.push(`guard:bare_meat_empty_cart(${bareMeat})`)
         const reply =
           this.lang === 'en'
-            ? `What would you like with ${meatSpoken} — tacos, a sope, burrito, or quesadilla?`
-            : `¿Qué platillo le gustaría de ${meatSpoken}: tacos, sope, burrito o quesadilla?`
+            ? `What would you like with ${meatSpoken} — tacos, a burrito, mulita, quesadilla, or sope?`
+            : `¿Qué platillo le gustaría de ${meatSpoken}: tacos, burrito, mulita, quesadilla o sope?`
         return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
     }
