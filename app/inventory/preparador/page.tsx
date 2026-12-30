@@ -103,6 +103,14 @@
  *     Reduce la ventana visible de órdenes `IN_PROGRESS` de `90 min` a `30 min` (`PREP_ORDER_WINDOW_MINUTES = 30`) y añade botón separado `Quitar orden atrasada` (solo visible `>= 15 min`, excluido del radar magnético con `data-no-proximity="true"`) que invoca `PATCH /api/order-ready/orders` con `silentDismiss: true` (cero anuncio por bocina) protegido por `shouldIgnoreStaleToastRevert` en `lib/order-ready-sync.ts`.
  *   - AUTO-FULLSCREEN + CANDADO CON PIN DE MANAGER (2026-12-08):
  *     Activa `autoLockOnTouchTablet: true` y `requirePinToExit: true` en `useTabletFullscreen`: al abrir en tableta táctil (o PWA) inicia bloqueada en Modo Tableta, engancha fullscreen nativo automáticamente en el primer toque y bloquea `SALIR`, `ESC` y gesto Atrás Android hasta validar un PIN real de Manager/Asistente/Shift Leader/Supervisor/Admin vía `POST /api/preparador/verify-manager-pin` (`ManagerExitPinModal`).
+ *   - ALERTA DRIVE-THRU -> PARRILLERO EN LÍNEA PRINCIPAL (2026-12-29):
+ *     Reutiliza `public.preparador_requests` sin migración DB usando `status: 'DT_MEAT_PENDING'` / `'DT_MEAT_ACK'` y
+ *     `sender_name: 'DT_CALL|<clientId>|<nombre>'` (cero colisión con Bodega que filtra `status = 'PENDING'` y cero
+ *     inserción en `order_ready_announcements` para no sonar en TVs de comedor). Soporta rol persistente
+ *     `teg_prep_station_role` (`main_line` | `drivethru`) y `?estacion=drivethru`/`?estacion=main`, alarma Web Audio
+ *     DSP `3.4x` + voz femenina oficial `Kore` `2.8x` con guardia anti-carrera `dtSirenBurstGenRef`, repetición cada
+ *     `20s` (`visibilityState` y `isPrepTabLeader`), banner rojo pulsante con `teg-champ-alarm-ring-urgent` y botón
+ *     `¡YA VA! / LISTO` con actualización optimista + reversión ante error.
  */
 'use client'
 
@@ -114,7 +122,7 @@ import DuplicateTabBanner from '@/components/DuplicateTabBanner'
 import { useTabLeaderGuard } from '@/lib/tab-leader-guard'
 import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
 import { 
-    Loader2, ChevronLeft, ChevronRight, Flame, BarChart3, SlidersHorizontal, UtensilsCrossed, Maximize2, Moon, Sun
+    Loader2, ChevronLeft, ChevronRight, Flame, BarChart3, SlidersHorizontal, UtensilsCrossed, Maximize2, Moon, Sun, BellRing, CheckCircle2, AlertTriangle, Clock
 } from 'lucide-react'
 import {
     getAdaptiveProximityRadiusPx,
@@ -158,6 +166,14 @@ import {
     evaluateStoreSleepWakeStatus,
     type SpecialHourOverrideRow
 } from '@/lib/store-hours-schedule'
+import {
+    BEAN_TIMER_ALARM_BOOST_GAIN,
+    BEAN_TIMER_ALARM_DUCKED_GAIN,
+    BEAN_TIMER_ALARM_SOUND_URL,
+    BEAN_TIMER_KORE_VOICE_BOOST_GAIN,
+    BEAN_TIMER_OFFICIAL_VOICE,
+} from '@/lib/bean-timer'
+import { pickStrictFemaleBrowserVoice } from '@/lib/phone-speech-format'
         
 
 interface MeatData {
@@ -235,6 +251,64 @@ function isDrinkItem(name: string | null | undefined): boolean {
         /^(large|medium|med|lg|sm|small)\s+(horchata|jamaica|tamarindo|pina|coke|diet coke|sprite|fanta|lemonade|iced tea|tea|drink)/i.test(n) ||
         /^(olla cafe|olla champurrado|champurrado)/i.test(n)
     )
+}
+
+type DtMeatType = 'ASADA' | 'POLLO' | 'PASTOR'
+interface DtMeatRequestRow {
+    id: string
+    store_id: string | number
+    sender_name: string | null
+    items: unknown
+    status: string
+    created_at: string
+}
+const DT_MEAT_ORDER: DtMeatType[] = ['ASADA', 'POLLO', 'PASTOR']
+const DT_CALL_PREFIX = 'DT_CALL|'
+const DT_MEAT_MAX_AGE_MS = 30 * 60 * 1000
+const DT_MEAT_COOLDOWN_MS = 3000
+const DT_STATION_ROLE_KEY = 'teg_prep_station_role'
+
+function isDtLosAngelesDeadHours(now = new Date()): boolean {
+    try {
+        const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'America/Los_Angeles',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+        }).formatToParts(now)
+        const rawHour = parseInt(parts.find((p) => p.type === 'hour')?.value || '0', 10)
+        const minute = parseInt(parts.find((p) => p.type === 'minute')?.value || '0', 10)
+        const hour = rawHour === 24 ? 0 : rawHour
+        const totalMinutes = hour * 60 + minute
+        return totalMinutes >= 4 * 60 + 15 && totalMinutes <= 6 * 60 + 59
+    } catch {
+        return false
+    }
+}
+
+function extractDtMeats(items: unknown): DtMeatType[] {
+    if (!Array.isArray(items)) return []
+    const found = new Set<DtMeatType>()
+    for (const raw of items) {
+        const upper = String(raw || '').trim().toUpperCase()
+        if (upper === 'ASADA' || upper === 'POLLO' || upper === 'PASTOR') {
+            found.add(upper)
+        }
+    }
+    return DT_MEAT_ORDER.filter((m) => found.has(m))
+}
+
+function formatDtMeatList(meats: DtMeatType[], lang: 'es' | 'en', spoken: boolean): string {
+    const labels = spoken
+        ? meats.map((m) => m.charAt(0) + m.slice(1).toLowerCase())
+        : meats
+    if (labels.length === 0) return ''
+    if (!spoken) return labels.join(', ')
+    if (labels.length === 1) return labels[0]
+    if (labels.length === 2) return lang === 'en' ? `${labels[0]} and ${labels[1]}` : `${labels[0]} y ${labels[1]}`
+    return lang === 'en'
+        ? `${labels.slice(0, -1).join(', ')}, and ${labels[labels.length - 1]}`
+        : `${labels.slice(0, -1).join(', ')} y ${labels[labels.length - 1]}`
 }
 
 export default function PreparadorPage() {
@@ -3276,6 +3350,829 @@ export default function PreparadorPage() {
         setTimeout(() => setSupplyFeedback(null), 4000)
     }
 
+    // =========================================================================
+    // DRIVE-THRU -> PARRILLERO (Línea Principal) vía preparador_requests
+    // Status aislados: 'DT_MEAT_PENDING' -> 'DT_MEAT_ACK' (0 colisión con Bodega,
+    // 0 inserción en order_ready_announcements para no sonar en TVs de comedor).
+    // =========================================================================
+    const [stationRole, setStationRole] = useState<'main_line' | 'drivethru'>('main_line')
+    const stationRoleRef = useRef<'main_line' | 'drivethru'>('main_line')
+    stationRoleRef.current = stationRole
+    const dtClientIdRef = useRef<string>('')
+    const dtSentCallIdsRef = useRef<Map<string, DtMeatType>>(new Map())
+    const dtMeatCooldownRef = useRef<Record<string, number>>({})
+    const dtMeatSentTimersRef = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({})
+    const dtMeatErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const dtAckErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const dtRealtimeStatusRef = useRef<'live' | 'reconnecting' | 'offline'>('reconnecting')
+
+    const [dtPendingRawCalls, setDtPendingRawCalls] = useState<DtMeatRequestRow[]>([])
+    const [dtMeatSending, setDtMeatSending] = useState<Record<string, boolean>>({})
+    const [dtMeatSentState, setDtMeatSentState] = useState<Record<string, 'sent' | 'ack' | null>>({})
+    const [dtMeatError, setDtMeatError] = useState<string | null>(null)
+    const [dtAcking, setDtAcking] = useState<boolean>(false)
+    const [dtAckError, setDtAckError] = useState<string | null>(null)
+    const [dtNowMs, setDtNowMs] = useState<number>(() => Date.now())
+
+    // Refs de audio amplificado Web Audio DSP (mismo pipeline probado de Bodega: 3.4x alarma / 2.8x Kore)
+    const dtAudioCtxRef = useRef<AudioContext | null>(null)
+    const dtAlarmGainNodeRef = useRef<GainNode | null>(null)
+    const dtVoiceGainNodeRef = useRef<GainNode | null>(null)
+    const dtAlarmRawBytesRef = useRef<ArrayBuffer | null>(null)
+    const dtAlarmBufferRef = useRef<AudioBuffer | null>(null)
+    const dtKoreRawBytesCacheRef = useRef<Map<string, ArrayBuffer>>(new Map())
+    const dtKoreBufferCacheRef = useRef<Map<string, AudioBuffer>>(new Map())
+    const dtKoreInflightFetchRef = useRef<Map<string, Promise<ArrayBuffer | null>>>(new Map())
+    const dtKoreBlobCacheRef = useRef<Map<string, string>>(new Map())
+    const activeDtAlarmSourceRef = useRef<AudioBufferSourceNode | null>(null)
+    const activeDtHornOscRef = useRef<OscillatorNode | null>(null)
+    const activeDtHornIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+    const dtAlarmBurstTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const activeDtVoiceSourceRef = useRef<AudioBufferSourceNode | null>(null)
+    const activeDtVoiceAudioRef = useRef<HTMLAudioElement | null>(null)
+    const dtAlertSessionGenRef = useRef<number>(0)
+    const dtSirenBurstGenRef = useRef<number>(0)
+
+    const ensureDtAudioContextUnlocked = (): AudioContext | null => {
+        if (typeof window === 'undefined') return null
+        try {
+            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+            if (!AudioCtx) return null
+            if (!dtAudioCtxRef.current || dtAudioCtxRef.current.state === 'closed') {
+                const ctx: AudioContext = new AudioCtx()
+                const alarmGain = ctx.createGain()
+                const voiceGain = ctx.createGain()
+                const highpass = ctx.createBiquadFilter()
+                const presence = ctx.createBiquadFilter()
+                const limiter = ctx.createDynamicsCompressor()
+
+                alarmGain.gain.setValueAtTime(BEAN_TIMER_ALARM_BOOST_GAIN, ctx.currentTime)
+                voiceGain.gain.setValueAtTime(BEAN_TIMER_KORE_VOICE_BOOST_GAIN, ctx.currentTime)
+
+                highpass.type = 'highpass'
+                highpass.frequency.setValueAtTime(110, ctx.currentTime)
+                highpass.Q.setValueAtTime(0.707, ctx.currentTime)
+
+                presence.type = 'peaking'
+                presence.frequency.setValueAtTime(2500, ctx.currentTime)
+                presence.Q.setValueAtTime(1.0, ctx.currentTime)
+                presence.gain.setValueAtTime(4.0, ctx.currentTime)
+
+                limiter.threshold.setValueAtTime(-2.0, ctx.currentTime)
+                limiter.knee.setValueAtTime(4.0, ctx.currentTime)
+                limiter.ratio.setValueAtTime(20.0, ctx.currentTime)
+                limiter.attack.setValueAtTime(0.001, ctx.currentTime)
+                limiter.release.setValueAtTime(0.09, ctx.currentTime)
+
+                alarmGain.connect(highpass)
+                voiceGain.connect(highpass)
+                highpass.connect(presence)
+                presence.connect(limiter)
+                limiter.connect(ctx.destination)
+
+                dtAudioCtxRef.current = ctx
+                dtAlarmGainNodeRef.current = alarmGain
+                dtVoiceGainNodeRef.current = voiceGain
+            }
+            if (dtAudioCtxRef.current.state === 'suspended') {
+                dtAudioCtxRef.current.resume().catch(() => {})
+            }
+            return dtAudioCtxRef.current
+        } catch {
+            return null
+        }
+    }
+
+    const stopDtSirenBurstOnly = () => {
+        dtSirenBurstGenRef.current += 1
+        if (dtAlarmBurstTimeoutRef.current) {
+            clearTimeout(dtAlarmBurstTimeoutRef.current)
+            dtAlarmBurstTimeoutRef.current = null
+        }
+        if (activeDtAlarmSourceRef.current) {
+            try {
+                activeDtAlarmSourceRef.current.onended = null
+                activeDtAlarmSourceRef.current.stop()
+                activeDtAlarmSourceRef.current.disconnect()
+            } catch {}
+            activeDtAlarmSourceRef.current = null
+        }
+        if (activeDtHornIntervalRef.current) {
+            clearInterval(activeDtHornIntervalRef.current)
+            activeDtHornIntervalRef.current = null
+        }
+        if (activeDtHornOscRef.current) {
+            try {
+                activeDtHornOscRef.current.stop()
+                activeDtHornOscRef.current.disconnect()
+            } catch {}
+            activeDtHornOscRef.current = null
+        }
+        const ctx = dtAudioCtxRef.current
+        const gainNode = dtAlarmGainNodeRef.current
+        if (ctx && gainNode) {
+            try {
+                gainNode.gain.cancelScheduledValues(ctx.currentTime)
+                gainNode.gain.setTargetAtTime(BEAN_TIMER_ALARM_BOOST_GAIN, ctx.currentTime, 0.03)
+            } catch {}
+        }
+    }
+
+    const setDtAlarmDucking = (ducked: boolean) => {
+        const ctx = dtAudioCtxRef.current
+        const gainNode = dtAlarmGainNodeRef.current
+        if (!ctx || !gainNode) return
+        const target = ducked ? BEAN_TIMER_ALARM_DUCKED_GAIN : BEAN_TIMER_ALARM_BOOST_GAIN
+        try {
+            gainNode.gain.cancelScheduledValues(ctx.currentTime)
+            gainNode.gain.setTargetAtTime(target, ctx.currentTime, 0.04)
+        } catch {
+            gainNode.gain.value = target
+        }
+    }
+
+    const preloadDtAlarmBuffer = async (): Promise<AudioBuffer | null> => {
+        if (dtAlarmBufferRef.current) return dtAlarmBufferRef.current
+        if (typeof window === 'undefined') return null
+        try {
+            if (!dtAlarmRawBytesRef.current) {
+                const res = await fetch(BEAN_TIMER_ALARM_SOUND_URL, {
+                    cache: 'force-cache',
+                    signal: AbortSignal.timeout(10_000),
+                })
+                if (!res.ok) return null
+                const buf = await res.arrayBuffer()
+                if (buf.byteLength < 1000) return null
+                dtAlarmRawBytesRef.current = buf
+            }
+            const ctx = ensureDtAudioContextUnlocked()
+            if (!ctx) return null
+            const decoded = await ctx.decodeAudioData(dtAlarmRawBytesRef.current.slice(0))
+            dtAlarmBufferRef.current = decoded
+            return decoded
+        } catch {
+            return null
+        }
+    }
+
+    const startDtSirenBurst = async (expectedGen: number) => {
+        if (dtAlertSessionGenRef.current !== expectedGen) return
+        stopDtSirenBurstOnly()
+        const burstGen = dtSirenBurstGenRef.current
+        const ctx = ensureDtAudioContextUnlocked()
+        if (!ctx) return
+        if (ctx.state === 'suspended') {
+            await Promise.race([
+                ctx.resume().catch(() => {}),
+                new Promise((r) => setTimeout(r, 350)),
+            ])
+        }
+        if (
+            dtAlertSessionGenRef.current !== expectedGen ||
+            dtSirenBurstGenRef.current !== burstGen ||
+            ctx.state !== 'running'
+        ) {
+            return
+        }
+        const alarmDest = dtAlarmGainNodeRef.current
+        if (!alarmDest) return
+
+        setDtAlarmDucking(false)
+        let buf = dtAlarmBufferRef.current
+        if (!buf) {
+            buf = await preloadDtAlarmBuffer()
+        }
+        if (
+            dtAlertSessionGenRef.current !== expectedGen ||
+            dtSirenBurstGenRef.current !== burstGen
+        ) {
+            return
+        }
+
+        if (buf) {
+            try {
+                const src = ctx.createBufferSource()
+                src.buffer = buf
+                src.loop = true
+                src.connect(alarmDest)
+                src.start(0)
+                activeDtAlarmSourceRef.current = src
+                return
+            } catch {}
+        }
+
+        // Respaldo bocina dual 880/1174Hz si alarm.mp3 falla al decodificarse
+        try {
+            const osc = ctx.createOscillator()
+            const env = ctx.createGain()
+            osc.type = 'sawtooth'
+            osc.frequency.setValueAtTime(880, ctx.currentTime)
+            env.gain.setValueAtTime(0.45, ctx.currentTime)
+            osc.connect(env)
+            env.connect(alarmDest)
+            osc.start()
+            activeDtHornOscRef.current = osc
+            let toggle = false
+            activeDtHornIntervalRef.current = setInterval(() => {
+                if (
+                    dtAlertSessionGenRef.current !== expectedGen ||
+                    dtSirenBurstGenRef.current !== burstGen ||
+                    !activeDtHornOscRef.current
+                ) {
+                    stopDtSirenBurstOnly()
+                    return
+                }
+                toggle = !toggle
+                try {
+                    activeDtHornOscRef.current.frequency.setValueAtTime(
+                        toggle ? 1174.66 : 880,
+                        ctx.currentTime
+                    )
+                } catch {}
+            }, 280)
+        } catch {}
+    }
+
+    const stopDtActiveAlertAudio = () => {
+        dtAlertSessionGenRef.current += 1
+        stopDtSirenBurstOnly()
+        if (activeDtVoiceSourceRef.current) {
+            try {
+                activeDtVoiceSourceRef.current.onended = null
+                activeDtVoiceSourceRef.current.stop()
+                activeDtVoiceSourceRef.current.disconnect()
+            } catch {}
+            activeDtVoiceSourceRef.current = null
+        }
+        if (activeDtVoiceAudioRef.current) {
+            try {
+                activeDtVoiceAudioRef.current.onended = null
+                activeDtVoiceAudioRef.current.onerror = null
+                activeDtVoiceAudioRef.current.pause()
+                activeDtVoiceAudioRef.current.removeAttribute('src')
+            } catch {}
+            activeDtVoiceAudioRef.current = null
+        }
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            try {
+                window.speechSynthesis.cancel()
+            } catch {}
+        }
+    }
+
+    // Inicializar ID único de pestaña y rol persistente (+ ?estacion=drivethru / ?estacion=main)
+    useEffect(() => {
+        if (!dtClientIdRef.current) {
+            dtClientIdRef.current = Math.random().toString(36).slice(2, 10)
+        }
+        try {
+            const params = new URLSearchParams(window.location.search)
+            const est = (params.get('estacion') || '').trim().toLowerCase()
+            if (est === 'drivethru' || est === 'dt') {
+                setStationRole('drivethru')
+                safeLocalStorageSet(DT_STATION_ROLE_KEY, 'drivethru')
+                return
+            }
+            if (est === 'main' || est === 'main_line') {
+                setStationRole('main_line')
+                safeLocalStorageSet(DT_STATION_ROLE_KEY, 'main_line')
+                return
+            }
+            const saved = localStorage.getItem(DT_STATION_ROLE_KEY)
+            if (saved === 'drivethru') {
+                setStationRole('drivethru')
+            }
+        } catch {}
+    }, [])
+
+    const handleChangeStationRole = (nextRole: 'main_line' | 'drivethru') => {
+        setStationRole(nextRole)
+        safeLocalStorageSet(DT_STATION_ROLE_KEY, nextRole)
+        if (nextRole === 'drivethru') {
+            stopDtActiveAlertAudio()
+        }
+    }
+
+    // Desbloqueo temprano de Web Audio DSP en primer toque + limpieza total al desmontar
+    useEffect(() => {
+        let listenersAttached = true
+        const detachUnlock = () => {
+            if (!listenersAttached) return
+            listenersAttached = false
+            window.removeEventListener('pointerdown', onGestureUnlock)
+            window.removeEventListener('touchstart', onGestureUnlock)
+            window.removeEventListener('click', onGestureUnlock)
+            window.removeEventListener('keydown', onGestureUnlock)
+        }
+        const onGestureUnlock = () => {
+            const ctx = ensureDtAudioContextUnlocked()
+            void preloadDtAlarmBuffer()
+            if (ctx?.state === 'running' && dtAlarmBufferRef.current) {
+                detachUnlock()
+            }
+        }
+        window.addEventListener('pointerdown', onGestureUnlock, { passive: true })
+        window.addEventListener('touchstart', onGestureUnlock, { passive: true })
+        window.addEventListener('click', onGestureUnlock, { passive: true })
+        window.addEventListener('keydown', onGestureUnlock, { passive: true })
+
+        const blobCache = dtKoreBlobCacheRef.current
+        const bufferCache = dtKoreBufferCacheRef.current
+        const rawCache = dtKoreRawBytesCacheRef.current
+        const sentTimers = dtMeatSentTimersRef.current
+        return () => {
+            detachUnlock()
+            stopDtActiveAlertAudio()
+            Object.values(sentTimers).forEach((timer) => {
+                if (timer) clearTimeout(timer)
+            })
+            if (dtMeatErrorTimerRef.current) clearTimeout(dtMeatErrorTimerRef.current)
+            if (dtAckErrorTimerRef.current) clearTimeout(dtAckErrorTimerRef.current)
+            blobCache.forEach((url) => {
+                try { URL.revokeObjectURL(url) } catch {}
+            })
+            blobCache.clear()
+            bufferCache.clear()
+            rawCache.clear()
+            if (dtAudioCtxRef.current && dtAudioCtxRef.current.state !== 'closed') {
+                dtAudioCtxRef.current.close().catch(() => {})
+            }
+        }
+    }, [])
+
+    // Limpiar cola local DT si el supervisor cambia de sucursal
+    useEffect(() => {
+        setDtPendingRawCalls([])
+        dtSentCallIdsRef.current.clear()
+        setDtMeatSentState({})
+        setDtMeatError(null)
+        setDtAckError(null)
+        stopDtActiveAlertAudio()
+    }, [storeId])
+
+    const markDtMeatConfirmed = (meat: DtMeatType, state: 'sent' | 'ack', clearAfterMs: number) => {
+        if (dtMeatSentTimersRef.current[meat]) {
+            clearTimeout(dtMeatSentTimersRef.current[meat]!)
+            dtMeatSentTimersRef.current[meat] = null
+        }
+        setDtMeatSentState((prev) => ({ ...prev, [meat]: state }))
+        dtMeatSentTimersRef.current[meat] = setTimeout(() => {
+            setDtMeatSentState((prev) => ({ ...prev, [meat]: null }))
+            dtMeatSentTimersRef.current[meat] = null
+        }, clearAfterMs)
+    }
+
+    // Suscripción Realtime + polling adaptativo a preparador_requests (solo columnas escalares, límite 20)
+    useEffect(() => {
+        if (!mounted || !storeId) return
+        let disposed = false
+        let pollTimer: ReturnType<typeof setTimeout> | null = null
+
+        const fetchDtPending = async () => {
+            const cutoffIso = new Date(Date.now() - DT_MEAT_MAX_AGE_MS).toISOString()
+            const { data, error } = await supabase
+                .from('preparador_requests')
+                .select('id, store_id, sender_name, items, status, created_at')
+                .eq('store_id', storeId)
+                .eq('status', 'DT_MEAT_PENDING')
+                .gte('created_at', cutoffIso)
+                .order('created_at', { ascending: true })
+                .limit(20)
+            if (!disposed && !error && data) {
+                setDtPendingRawCalls(data as DtMeatRequestRow[])
+            }
+        }
+
+        void fetchDtPending()
+
+        const scheduleNextPoll = () => {
+            if (disposed) return
+            const delayMs = isDtLosAngelesDeadHours()
+                ? 120_000
+                : dtRealtimeStatusRef.current === 'live'
+                    ? 45_000
+                    : 25_000
+            pollTimer = setTimeout(() => {
+                if (disposed) return
+                if (!isStoreSleepingRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+                    void fetchDtPending().finally(scheduleNextPoll)
+                } else {
+                    scheduleNextPoll()
+                }
+            }, delayMs)
+        }
+        scheduleNextPoll()
+
+        const handleRealtimeRow = (payload: any) => {
+            if (disposed) return
+            const row = payload?.new as DtMeatRequestRow | undefined
+            if (!row || !row.status) return
+            if (row.status === 'DT_MEAT_ACK') {
+                const mappedMeat = dtSentCallIdsRef.current.get(String(row.id))
+                if (mappedMeat) {
+                    dtSentCallIdsRef.current.delete(String(row.id))
+                    markDtMeatConfirmed(mappedMeat, 'ack', 6000)
+                } else if (
+                    dtClientIdRef.current &&
+                    String(row.sender_name || '').startsWith(`${DT_CALL_PREFIX}${dtClientIdRef.current}|`)
+                ) {
+                    extractDtMeats(row.items).forEach((m) => markDtMeatConfirmed(m, 'ack', 6000))
+                }
+                if (!isStoreSleepingRef.current) void fetchDtPending()
+                return
+            }
+            if (row.status === 'DT_MEAT_PENDING' && !isStoreSleepingRef.current) {
+                void fetchDtPending()
+            }
+        }
+
+        const channel = supabase
+            .channel(`dt-meat-calls-${storeId}`)
+            .on(
+                'postgres_changes',
+                { event: 'INSERT', schema: 'public', table: 'preparador_requests', filter: `store_id=eq.${storeId}` },
+                handleRealtimeRow
+            )
+            .on(
+                'postgres_changes',
+                { event: 'UPDATE', schema: 'public', table: 'preparador_requests', filter: `store_id=eq.${storeId}` },
+                handleRealtimeRow
+            )
+            .subscribe((status) => {
+                if (disposed) return
+                if (status === 'SUBSCRIBED') {
+                    dtRealtimeStatusRef.current = 'live'
+                    if (!isStoreSleepingRef.current) void fetchDtPending()
+                } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                    dtRealtimeStatusRef.current = 'offline'
+                } else {
+                    dtRealtimeStatusRef.current = 'reconnecting'
+                }
+            })
+
+        return () => {
+            disposed = true
+            if (pollTimer) clearTimeout(pollTimer)
+            void supabase.removeChannel(channel)
+        }
+    }, [mounted, storeId, supabase])
+
+    // Llamadas entrantes válidas (< 30 min, excluyendo las enviadas por esta misma pestaña)
+    const incomingDtMeatCalls = useMemo(() => {
+        if (stationRole === 'drivethru') return [] as DtMeatRequestRow[]
+        const selfPrefix = dtClientIdRef.current ? `${DT_CALL_PREFIX}${dtClientIdRef.current}|` : ''
+        const minMs = dtNowMs - DT_MEAT_MAX_AGE_MS
+        return dtPendingRawCalls.filter((row) => {
+            if (row.status !== 'DT_MEAT_PENDING') return false
+            if (selfPrefix && String(row.sender_name || '').startsWith(selfPrefix)) return false
+            const createdMs = new Date(row.created_at).getTime()
+            if (!Number.isFinite(createdMs) || createdMs < minMs) return false
+            return extractDtMeats(row.items).length > 0
+        })
+    }, [dtPendingRawCalls, stationRole, dtNowMs])
+
+    const incomingDtMeats = useMemo(() => {
+        const found = new Set<DtMeatType>()
+        for (const row of incomingDtMeatCalls) {
+            extractDtMeats(row.items).forEach((m) => found.add(m))
+        }
+        return DT_MEAT_ORDER.filter((m) => found.has(m))
+    }, [incomingDtMeatCalls])
+
+    const dtOldestAgeMin = useMemo(() => {
+        if (incomingDtMeatCalls.length === 0) return 0
+        const oldestMs = Math.min(
+            ...incomingDtMeatCalls.map((r) => new Date(r.created_at).getTime()).filter((ms) => Number.isFinite(ms))
+        )
+        if (!Number.isFinite(oldestMs)) return 0
+        return Math.max(0, Math.floor((dtNowMs - oldestMs) / 60_000))
+    }, [incomingDtMeatCalls, dtNowMs])
+
+    // Reloj ligero de 15s únicamente mientras hay llamadas activas pendientes
+    useEffect(() => {
+        if (incomingDtMeatCalls.length === 0) return
+        setDtNowMs(Date.now())
+        const tickId = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+            setDtNowMs(Date.now())
+        }, 15_000)
+        return () => clearInterval(tickId)
+    }, [incomingDtMeatCalls.length])
+
+    const dtSpokenPhrase = useMemo(() => {
+        if (incomingDtMeats.length === 0) return ''
+        const activeLang: 'es' | 'en' = language === 'en' ? 'en' : 'es'
+        const meatsText = formatDtMeatList(incomingDtMeats, activeLang, true)
+        return incomingDtMeats.length === 1
+            ? t('prep.dtMeatVoiceOne', { meats: meatsText })
+            : t('prep.dtMeatVoiceMany', { meats: meatsText })
+    }, [incomingDtMeats, language, t])
+    const latestDtSpokenPhraseRef = useRef(dtSpokenPhrase)
+    latestDtSpokenPhraseRef.current = dtSpokenPhrase
+
+    const isDtAlarmActive =
+        mounted &&
+        Boolean(storeId) &&
+        !isStoreSleeping &&
+        isPrepTabLeader &&
+        stationRole !== 'drivethru' &&
+        incomingDtMeatCalls.length > 0 &&
+        incomingDtMeats.length > 0
+
+    // Alarma Sonora Fuerte en Línea Principal (/sounds/alarm.mp3 3.4x + ducking + Kore 2.8x cada 20s)
+    useEffect(() => {
+        if (!isDtAlarmActive) {
+            stopDtActiveAlertAudio()
+            return
+        }
+
+        const activeLang: 'es' | 'en' = language === 'en' ? 'en' : 'es'
+        const sessionGen = ++dtAlertSessionGenRef.current
+        let cycleInFlight = false
+
+        const announceDtMeatCall = async () => {
+            if (cycleInFlight || dtAlertSessionGenRef.current !== sessionGen || isStoreSleepingRef.current || stationRoleRef.current === 'drivethru') return
+            cycleInFlight = true
+            try {
+                const phrase = latestDtSpokenPhraseRef.current
+                if (!phrase) return
+
+                void startDtSirenBurst(sessionGen)
+
+                const cacheKey = `${activeLang}:${phrase}`
+                let rawBytes = dtKoreRawBytesCacheRef.current.get(cacheKey) || null
+                let audioBuffer = dtKoreBufferCacheRef.current.get(cacheKey) || null
+                let blobUrl = dtKoreBlobCacheRef.current.get(cacheKey) || null
+
+                if (!rawBytes && !audioBuffer) {
+                    let inflight = dtKoreInflightFetchRef.current.get(cacheKey)
+                    if (!inflight) {
+                        inflight = (async (): Promise<ArrayBuffer | null> => {
+                            try {
+                                const url = `/api/order-ready/announcement-tts?text=${encodeURIComponent(phrase)}&lang=${activeLang}&voice=${BEAN_TIMER_OFFICIAL_VOICE}`
+                                let res = await fetch(url, {
+                                    credentials: 'include',
+                                    headers: getTabletNoCacheHeaders(),
+                                    signal: AbortSignal.timeout(10_000),
+                                })
+                                if (res.status === 401) {
+                                    const refreshed = await ensureFreshTabletAuth(true).catch(() => null)
+                                    if (refreshed) {
+                                        res = await fetch(url, {
+                                            credentials: 'include',
+                                            headers: getTabletNoCacheHeaders(),
+                                            signal: AbortSignal.timeout(10_000),
+                                        })
+                                    }
+                                }
+                                if (res.ok) {
+                                    const bytes = await res.arrayBuffer()
+                                    if (bytes.byteLength > 1000) return bytes
+                                }
+                            } catch {}
+                            return null
+                        })()
+                        dtKoreInflightFetchRef.current.set(cacheKey, inflight)
+                    }
+                    rawBytes = await inflight.finally(() => {
+                        dtKoreInflightFetchRef.current.delete(cacheKey)
+                    })
+                    if (rawBytes) {
+                        dtKoreRawBytesCacheRef.current.set(cacheKey, rawBytes)
+                    }
+                }
+
+                if (rawBytes && !blobUrl) {
+                    blobUrl = URL.createObjectURL(new Blob([rawBytes], { type: 'audio/wav' }))
+                    dtKoreBlobCacheRef.current.set(cacheKey, blobUrl)
+                }
+
+                const ctx = ensureDtAudioContextUnlocked()
+                if (ctx && ctx.state === 'suspended') {
+                    await Promise.race([
+                        ctx.resume().catch(() => {}),
+                        new Promise((r) => setTimeout(r, 350)),
+                    ])
+                }
+
+                if (rawBytes && !audioBuffer && ctx) {
+                    try {
+                        audioBuffer = await ctx.decodeAudioData(rawBytes.slice(0))
+                        dtKoreBufferCacheRef.current.set(cacheKey, audioBuffer)
+                    } catch {}
+                }
+
+                // Ráfaga inicial de 2.0s antes de atenuar (duck) y hablar Kore
+                await new Promise((r) => setTimeout(r, 2000))
+                if (
+                    dtAlertSessionGenRef.current !== sessionGen ||
+                    isStoreSleepingRef.current ||
+                    (stationRoleRef.current as 'main_line' | 'drivethru') === 'drivethru'
+                ) return
+
+                setDtAlarmDucking(true)
+                if (dtAlarmBurstTimeoutRef.current) clearTimeout(dtAlarmBurstTimeoutRef.current)
+                dtAlarmBurstTimeoutRef.current = setTimeout(() => {
+                    if (dtAlertSessionGenRef.current === sessionGen) stopDtSirenBurstOnly()
+                }, 7500)
+
+                const finishVoiceCycle = () => {
+                    if (dtAlertSessionGenRef.current === sessionGen) stopDtSirenBurstOnly()
+                }
+
+                if (ctx && ctx.state === 'running' && audioBuffer && dtVoiceGainNodeRef.current) {
+                    try {
+                        if (activeDtVoiceSourceRef.current) {
+                            try {
+                                activeDtVoiceSourceRef.current.onended = null
+                                activeDtVoiceSourceRef.current.stop()
+                                activeDtVoiceSourceRef.current.disconnect()
+                            } catch {}
+                        }
+                        await new Promise<void>((resolve) => {
+                            let settled = false
+                            const done = () => {
+                                if (!settled) {
+                                    settled = true
+                                    clearTimeout(wd)
+                                    resolve()
+                                }
+                            }
+                            const source = ctx.createBufferSource()
+                            source.buffer = audioBuffer!
+                            source.connect(dtVoiceGainNodeRef.current!)
+                            const wd = setTimeout(() => {
+                                try { source.stop() } catch {}
+                                done()
+                            }, 9500)
+                            source.onended = () => {
+                                if (activeDtVoiceSourceRef.current === source) activeDtVoiceSourceRef.current = null
+                                done()
+                            }
+                            activeDtVoiceSourceRef.current = source
+                            source.start(0)
+                        })
+                        finishVoiceCycle()
+                        return
+                    } catch {}
+                }
+
+                if (blobUrl) {
+                    try {
+                        if (activeDtVoiceAudioRef.current) activeDtVoiceAudioRef.current.pause()
+                        const played = await new Promise<boolean>((resolve) => {
+                            let settled = false
+                            const audio = new Audio(blobUrl!)
+                            audio.volume = 1.0
+                            activeDtVoiceAudioRef.current = audio
+                            const done = (ok: boolean) => {
+                                if (!settled) {
+                                    settled = true
+                                    clearTimeout(wd)
+                                    audio.onended = null
+                                    audio.onerror = null
+                                    if (activeDtVoiceAudioRef.current === audio) activeDtVoiceAudioRef.current = null
+                                    resolve(ok)
+                                }
+                            }
+                            const wd = setTimeout(() => {
+                                try { audio.pause() } catch {}
+                                done(false)
+                            }, 9500)
+                            audio.onended = () => done(true)
+                            audio.onerror = () => done(false)
+                            audio.play().catch(() => done(false))
+                        })
+                        if (played) {
+                            finishVoiceCycle()
+                            return
+                        }
+                    } catch {}
+                }
+
+                if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                    try {
+                        const voices = window.speechSynthesis.getVoices() || []
+                        const female = pickStrictFemaleBrowserVoice(voices, activeLang)
+                        await new Promise<void>((resolve) => {
+                            let settled = false
+                            const done = () => {
+                                if (!settled) {
+                                    settled = true
+                                    clearTimeout(wd)
+                                    resolve()
+                                }
+                            }
+                            const utter = new SpeechSynthesisUtterance(phrase)
+                            if (female) utter.voice = female
+                            utter.lang = female?.lang || (activeLang === 'en' ? 'en-US' : 'es-MX')
+                            utter.rate = 0.96
+                            utter.volume = 1.0
+                            const wd = setTimeout(done, 8500)
+                            utter.onend = done
+                            utter.onerror = done
+                            window.speechSynthesis.cancel()
+                            window.speechSynthesis.speak(utter)
+                        })
+                    } catch {}
+                }
+                finishVoiceCycle()
+            } finally {
+                cycleInFlight = false
+            }
+        }
+
+        void announceDtMeatCall()
+        const reminderId = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+            void announceDtMeatCall()
+        }, 20_000)
+
+        return () => {
+            clearInterval(reminderId)
+            stopDtActiveAlertAudio()
+        }
+    }, [isDtAlarmActive, language])
+
+    const sendDtMeatCall = async (meat: DtMeatType): Promise<boolean> => {
+        if (!storeId) return false
+        const now = Date.now()
+        if (dtMeatSending[meat] || now - (dtMeatCooldownRef.current[meat] || 0) < DT_MEAT_COOLDOWN_MS) {
+            return false
+        }
+        dtMeatCooldownRef.current[meat] = now
+        if (!dtClientIdRef.current) {
+            dtClientIdRef.current = Math.random().toString(36).slice(2, 10)
+        }
+        if (dtMeatErrorTimerRef.current) {
+            clearTimeout(dtMeatErrorTimerRef.current)
+            dtMeatErrorTimerRef.current = null
+        }
+        setDtMeatError(null)
+        setDtMeatSending((prev) => ({ ...prev, [meat]: true }))
+
+        const safeSender = `${DT_CALL_PREFIX}${dtClientIdRef.current}|${String(user?.name || 'Drive-Thru').replace(/\|/g, ' ').trim().slice(0, 60)}`
+        const { data, error } = await supabase
+            .from('preparador_requests')
+            .insert({
+                store_id: storeId,
+                sender_name: safeSender,
+                items: [meat],
+                status: 'DT_MEAT_PENDING',
+            })
+            .select('id')
+            .single()
+
+        setDtMeatSending((prev) => ({ ...prev, [meat]: false }))
+        if (error) {
+            console.error('Error enviando pedido de carne Drive-Thru:', error)
+            setDtMeatError(t('prep.dtMeatSendError'))
+            dtMeatErrorTimerRef.current = setTimeout(() => setDtMeatError(null), 5000)
+            return false
+        }
+        if (data?.id) {
+            dtSentCallIdsRef.current.set(String(data.id), meat)
+        }
+        playTabletTick()
+        markDtMeatConfirmed(meat, 'sent', 12_000)
+        return true
+    }
+
+    const ackDtMeatRequests = async () => {
+        if (!storeId || dtAcking || incomingDtMeatCalls.length === 0) return
+        const targetRows = [...incomingDtMeatCalls]
+        const targetIds = targetRows.map((r) => r.id)
+        stopDtActiveAlertAudio()
+        playTabletTick()
+        setDtAcking(true)
+        setDtAckError(null)
+        if (dtAckErrorTimerRef.current) {
+            clearTimeout(dtAckErrorTimerRef.current)
+            dtAckErrorTimerRef.current = null
+        }
+        setDtPendingRawCalls((prev) => prev.filter((r) => !targetIds.includes(r.id)))
+
+        const { error } = await supabase
+            .from('preparador_requests')
+            .update({ status: 'DT_MEAT_ACK', acknowledged_at: new Date().toISOString() })
+            .in('id', targetIds)
+            .eq('store_id', storeId)
+            .eq('status', 'DT_MEAT_PENDING')
+
+        setDtAcking(false)
+        if (error) {
+            console.error('Error confirmando pedido de carne Drive-Thru:', error)
+            setDtPendingRawCalls((prev) => {
+                const existing = new Set(prev.map((p) => p.id))
+                return [...targetRows.filter((r) => !existing.has(r.id)), ...prev].sort(
+                    (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+                )
+            })
+            setDtAckError(t('prep.dtMeatAckError'))
+            dtAckErrorTimerRef.current = setTimeout(() => setDtAckError(null), 5000)
+        }
+    }
+
     // Guardar edición manual por bloque (soporta 30min exacto y expansión de Tramos a sus bloques HH:MM:00)
     const handleSaveEditMeat = async () => {
         if (!editingMeatItem) return
@@ -3575,6 +4472,91 @@ export default function PreparadorPage() {
                 variant="tablet"
             />
 
+            {/* 2b. BANNER PULSANTE DRIVE-THRU PIDE CARNE (FUERA DE data-orders-hit-zone, visible en todas las vistas y móvil) */}
+            {stationRole !== 'drivethru' && incomingDtMeatCalls.length > 0 && incomingDtMeats.length > 0 && (
+                <div
+                    role="alert"
+                    aria-live="assertive"
+                    className={`relative overflow-hidden shrink-0 border-b-2 px-3 py-2 sm:px-4 sm:py-2.5 ${
+                        isDark
+                            ? 'bg-[#3B110E] border-[#EF4444] text-white'
+                            : 'bg-[#FEF2F2] border-[#DC2626] text-[#7F1D1D]'
+                    }`}
+                >
+                    <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 border-2 border-[#EF4444] teg-champ-alarm-ring-urgent"
+                    />
+                    <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#DC2626] text-white flex items-center justify-center shrink-0 shadow-sm">
+                                <BellRing className="w-5 h-5 sm:w-6 sm:h-6 animate-bounce" />
+                            </div>
+                            <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-sm sm:text-base font-black uppercase tracking-wide">
+                                        {t('prep.dtMeatBannerTitle')}
+                                    </span>
+                                    <span
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black tabular-nums ${
+                                            isDark ? 'bg-[#5C1A16] text-[#FECACA]' : 'bg-[#FEE2E2] text-[#991B1B]'
+                                        }`}
+                                    >
+                                        <Clock className="w-3 h-3 shrink-0" />
+                                        <span>
+                                            {dtOldestAgeMin < 1
+                                                ? t('prep.justNow')
+                                                : t('prep.agoMinutes', { m: dtOldestAgeMin })}
+                                        </span>
+                                    </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                    <span className={`text-xs sm:text-sm font-bold ${isDark ? 'text-[#FECACA]' : 'text-[#991B1B]'}`}>
+                                        {t('prep.dtMeatBannerSub', { meats: formatDtMeatList(incomingDtMeats, language === 'en' ? 'en' : 'es', false) })}
+                                    </span>
+                                    {incomingDtMeats.map((meat) => (
+                                        <span
+                                            key={meat}
+                                            className="px-2.5 py-0.5 rounded-lg text-xs sm:text-sm font-black uppercase tracking-wide text-white shadow-sm"
+                                            style={{
+                                                backgroundColor:
+                                                    meat === 'ASADA'
+                                                        ? '#C8371A'
+                                                        : meat === 'POLLO'
+                                                            ? '#D97706'
+                                                            : '#EA580C',
+                                            }}
+                                        >
+                                            {meat}
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+
+                        <button
+                            type="button"
+                            disabled={dtAcking}
+                            onClick={() => void ackDtMeatRequests()}
+                            className="min-h-[52px] px-4 sm:px-5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] active:translate-y-[1px] border-b-[3px] border-[#166534] text-white text-sm sm:text-base font-black uppercase tracking-wide flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-70 shadow-sm"
+                        >
+                            {dtAcking ? (
+                                <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                            ) : (
+                                <CheckCircle2 className="w-5 h-5 shrink-0" />
+                            )}
+                            <span>{t('prep.dtMeatAckBtn')}</span>
+                        </button>
+                    </div>
+                    {dtAckError && (
+                        <div className="relative z-10 mt-2 rounded-lg px-2.5 py-1.5 bg-[#991B1B] text-white text-xs font-bold flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{dtAckError}</span>
+                        </div>
+                    )}
+                </div>
+            )}
+
             {/* 3. ESPACIO PRINCIPAL DIVIDIDO: PARRILLA (42%) + TIRADOR RETRÁCTIL + ÓRDENES/INSUMOS (58% / 100%) */}
             <div className="relative flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
                 <PreparadorGrillPanel
@@ -3723,6 +4705,11 @@ export default function PreparadorPage() {
                     onDecreaseItem={decreaseItem}
                     onRemoveItem={removeFromCart}
                     onSendRequest={() => void sendRequest()}
+                    onSendDtMeatCall={sendDtMeatCall}
+                    dtMeatSending={dtMeatSending}
+                    dtMeatSentState={dtMeatSentState}
+                    dtMeatError={dtMeatError}
+                    stationRole={stationRole}
                 />
 
                 {/* VISTA MÓVIL RESUMEN (< lg cuando mobileTab === 'resumen') */}
@@ -3858,6 +4845,8 @@ export default function PreparadorPage() {
                 onOpenBackKitchen={() => window.open('/inventory/preparador/bodega', '_blank')}
                 onWakeUpTablet={() => void handleWakeUpTablet()}
                 onOpenPinSetup={() => setPinModalMode('setup')}
+                stationRole={stationRole}
+                onChangeStationRole={handleChangeStationRole}
             />
 
             {/* 6. MODALES OPERATIVOS (100% Paridad Funcional) */}

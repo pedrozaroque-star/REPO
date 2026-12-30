@@ -11,6 +11,10 @@
  * - Nunca aparece cuando la tableta está en Modo Kiosco (`isFullscreen === true`, regla U54).
  * - Conserva el 100% de acciones gerenciales: `Manual/Básica/Avanzada`, `30 Min/Tramos`, `Fecha + Hoy`,
  *   `Ver Guía`, `Ver Día`, `Reporte Mermas`, `Cocina Trasera ↗`, `Info`, `Día/Noche`, `ES/EN`, `Despertar Tableta`.
+ *
+ * @notes
+ * - FEAT (2026-12-29): Incluye selector `Rol de esta tableta` (`Línea Principal` vs `Cocina Drive-Thru`)
+ *   para definir si esta tableta recibe la alarma sonora de pedidos de carne del Drive-Thru o solo los envía.
  */
 
 'use client'
@@ -18,7 +22,9 @@
 import React, { useState } from 'react'
 import {
   BarChart3,
+  BellRing,
   BookOpen,
+  Flame,
   Calendar,
   Clock,
   ExternalLink,
@@ -63,6 +69,8 @@ export interface PreparadorManagerSheetProps {
   onOpenBackKitchen: () => void
   onWakeUpTablet: () => void
   onOpenPinSetup?: () => void
+  stationRole?: 'main_line' | 'drivethru'
+  onChangeStationRole?: (role: 'main_line' | 'drivethru') => void
 }
 
 export default function PreparadorManagerSheet({
@@ -93,6 +101,8 @@ export default function PreparadorManagerSheet({
   onOpenBackKitchen,
   onWakeUpTablet,
   onOpenPinSetup,
+  stationRole = 'main_line',
+  onChangeStationRole,
 }: PreparadorManagerSheetProps) {
   const { t, language, setLanguage } = useLanguage()
   const [showKitchenTimersModal, setShowKitchenTimersModal] = useState(false)
@@ -443,6 +453,36 @@ export default function PreparadorManagerSheet({
                     </button>
                   </div>
                 </div>
+
+                {onChangeStationRole && (
+                  <div>
+                    <div className={`text-[11px] font-black uppercase tracking-wider mb-2 ${labelMuted}`}>
+                      {t('prep.dtMeatRoleLabel')}
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onChangeStationRole('main_line')}
+                        className={`min-h-[42px] px-2.5 py-2 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer text-center leading-tight ${
+                          stationRole !== 'drivethru' ? segActive : segIdle
+                        }`}
+                      >
+                        <BellRing className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t('prep.dtMeatRoleMain')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeStationRole('drivethru')}
+                        className={`min-h-[42px] px-2.5 py-2 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer text-center leading-tight ${
+                          stationRole === 'drivethru' ? segActive : segIdle
+                        }`}
+                      >
+                        <Flame className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t('prep.dtMeatRoleDt')}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {isSmartAutoVoiceStore && (
                   <div

@@ -28,6 +28,8 @@
  *   desde `payload.new` de Realtime sin re-disparar `GET` innecesarios y backoff en horas muertas `4:15–6:59 AM PT`).
  * - FIX (2026-12-29, P1.8a/d): Filtra eventos Realtime de `champurrado_live_state` por jornada laboral actual (`business_date`)
  *   y solo envía `CALIBRATE_LEVEL` (`LOW`/`EMPTY`) cuando `preparador_requests` confirma éxito (evita desincronizar si falla el insert).
+ * - FEAT (2026-12-29): Botonera directa "PEDIR AL PARRILLERO · DRIVE-THRU" (`ASADA`, `POLLO`, `PASTOR`) en la parte superior
+ *   de `INSUMOS` (scroll-safe `touchAction: 'pan-y'`, `bindForgivingTap`, confirmación real `¡Enviado!` / `¡Ya va en camino!`).
  */
 
 'use client'
@@ -184,6 +186,11 @@ export interface PreparadorOrdersAndSuppliesProps {
   onRemoveItem: (name: string) => void
   onSendRequest: () => void | boolean | Promise<void | boolean>
   storeId?: string | number | null
+  onSendDtMeatCall?: (meat: 'ASADA' | 'POLLO' | 'PASTOR') => Promise<boolean> | boolean | void
+  dtMeatSending?: Record<string, boolean>
+  dtMeatSentState?: Record<string, 'sent' | 'ack' | null>
+  dtMeatError?: string | null
+  stationRole?: 'main_line' | 'drivethru'
 }
 
 const TOTAL_FOOD_ITEMS_COUNT = FOOD_STATION_GROUPS.reduce((sum, g) => sum + g.items.length, 0)
@@ -250,6 +257,11 @@ export default function PreparadorOrdersAndSupplies({
   onRemoveItem,
   onSendRequest,
   storeId: propStoreId,
+  onSendDtMeatCall,
+  dtMeatSending,
+  dtMeatSentState,
+  dtMeatError,
+  stationRole = 'main_line',
 }: PreparadorOrdersAndSuppliesProps) {
   const { t } = useLanguage()
   const { user } = useAuth()
@@ -1069,6 +1081,134 @@ export default function PreparadorOrdersAndSupplies({
             style={{ touchAction: 'pan-y' }}
             className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3 pl-4 py-2.5 space-y-3.5 pb-6"
           >
+            {onSendDtMeatCall && (
+              <div
+                className={`rounded-xl border border-l-4 p-2.5 sm:p-3 space-y-2 ${
+                  isDark
+                    ? 'bg-[#241513] border-[#4A2622] border-l-[#C8371A]'
+                    : 'bg-[#FFF7F5] border-[#F3D0C8] border-l-[#C8371A]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <BellRing className={`w-4 h-4 shrink-0 ${isDark ? 'text-[#FCA5A5]' : 'text-[#C8371A]'}`} />
+                    <span className={`text-xs xl:text-sm font-black uppercase tracking-wide ${isDark ? 'text-[#FEE2E2]' : 'text-[#7F1D1D]'}`}>
+                      {t('prep.dtMeatSectionTitle')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {stationRole === 'drivethru' && (
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide border ${
+                          isDark
+                            ? 'bg-[#3B1D17] border-[#C8371A] text-[#FDBA74]'
+                            : 'bg-white border-[#C8371A]/40 text-[#9A3412]'
+                        }`}
+                      >
+                        {t('prep.dtMeatRoleDt')}
+                      </span>
+                    )}
+                    <span className={`text-[11px] font-bold ${isDark ? 'text-[#E7C2BB]' : 'text-[#7C4A40]'}`}>
+                      {t('prep.dtMeatSectionHint')}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    {
+                      meat: 'ASADA' as const,
+                      accent: '#C8371A',
+                      borderBottom: '#8F240F',
+                      idleClass: isDark
+                        ? 'bg-[#1F1210] border-[#6E2A1E] text-[#FFF1EE]'
+                        : 'bg-white border-[#E4B8AF] text-[#7F1D1D]',
+                    },
+                    {
+                      meat: 'POLLO' as const,
+                      accent: '#D97706',
+                      borderBottom: '#92400E',
+                      idleClass: isDark
+                        ? 'bg-[#22190D] border-[#6E4912] text-[#FEF3C7]'
+                        : 'bg-white border-[#E9C98E] text-[#78350F]',
+                    },
+                    {
+                      meat: 'PASTOR' as const,
+                      accent: '#EA580C',
+                      borderBottom: '#9A3412',
+                      idleClass: isDark
+                        ? 'bg-[#24140B] border-[#7A3516] text-[#FFEDD5]'
+                        : 'bg-white border-[#F0BEA0] text-[#7C2D12]',
+                    },
+                  ]).map(({ meat, accent, borderBottom, idleClass }) => {
+                    const isSending = Boolean(dtMeatSending?.[meat])
+                    const sentState = dtMeatSentState?.[meat] || null
+                    const isAck = sentState === 'ack'
+                    const isSent = sentState === 'sent'
+                    const stateClass = isAck
+                      ? isDark
+                        ? 'bg-[#0F2A1A] border-[#22C55E] border-b-[#15803D] text-[#DCFCE7]'
+                        : 'bg-[#ECFDF5] border-[#16A34A] border-b-[#15803D] text-[#14532D]'
+                      : isSent
+                        ? isDark
+                          ? 'bg-[#172554] border-[#3B82F6] border-b-[#1D4ED8] text-[#DBEAFE]'
+                          : 'bg-[#EFF6FF] border-[#2563EB] border-b-[#1D4ED8] text-[#1E3A8A]'
+                        : idleClass
+                    return (
+                      <button
+                        key={meat}
+                        type="button"
+                        disabled={isSending}
+                        {...bindForgivingTap(`dtmeat:${meat}`, () => {
+                          if (!isSending) void onSendDtMeatCall(meat)
+                        })}
+                        style={{
+                          touchAction: 'pan-y',
+                          borderLeftWidth: '5px',
+                          borderLeftColor: isAck ? '#16A34A' : isSent ? '#2563EB' : accent,
+                          borderBottomColor: isAck ? '#15803D' : isSent ? '#1D4ED8' : borderBottom,
+                        }}
+                        className={`relative min-h-[68px] px-2 py-2.5 rounded-xl border border-b-[3px] flex flex-col items-center justify-center gap-0.5 text-center transition-transform active:translate-y-[1px] select-none cursor-pointer disabled:opacity-75 ${stateClass}`}
+                      >
+                        <span className="flex items-center justify-center gap-1 text-base xl:text-lg font-black tracking-wide leading-none">
+                          {isSending ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          ) : isAck ? (
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          ) : isSent ? (
+                            <Check className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <Flame className="w-4 h-4 shrink-0" style={{ color: accent }} />
+                          )}
+                          <span>{meat}</span>
+                        </span>
+                        <span className="text-[10px] sm:text-[11px] font-bold leading-tight break-words opacity-90">
+                          {isAck
+                            ? t('prep.dtMeatOnTheWay')
+                            : isSent
+                              ? t('prep.dtMeatSentBtn')
+                              : t('prep.dtMeatSubLabel')}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                {dtMeatError && (
+                  <div
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold flex items-center gap-1.5 border ${
+                      isDark
+                        ? 'bg-[#3B110E] border-[#EF4444]/60 text-[#FECACA]'
+                        : 'bg-[#FEE2E2] border-[#FCA5A5] text-[#991B1B]'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{dtMeatError}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
             {supplySubTab === 'alimentos' ? (
               FOOD_STATION_GROUPS.map((group) => (
                 <div key={group.id} className="space-y-1.5">
