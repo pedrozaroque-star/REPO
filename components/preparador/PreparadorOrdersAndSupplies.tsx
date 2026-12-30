@@ -1054,7 +1054,9 @@ export default function PreparadorOrdersAndSupplies({
               <button
                 type="button"
                 onClick={() => setSupplySubTab('alimentos')}
-                className={`px-3.5 py-2 rounded-lg text-xs xl:text-sm font-black uppercase tracking-wide cursor-pointer ${
+                className={`rounded-lg font-black uppercase tracking-wide cursor-pointer ${
+                  insumosOrigin === 'drivethru' ? 'px-5 py-3 text-sm xl:text-base' : 'px-3.5 py-2 text-xs xl:text-sm'
+                } ${
                   supplySubTab === 'alimentos'
                     ? isDark
                       ? 'bg-[#F5F2EB] text-[#111214]'
@@ -1064,12 +1066,14 @@ export default function PreparadorOrdersAndSupplies({
                       : 'bg-[#E8E2D6] text-[#5C574F] border border-[#D8D0C2]'
                 }`}
               >
-                {t('prep.foodItems')} ({TOTAL_FOOD_ITEMS_COUNT})
+                {t('prep.foodItems')} ({insumosOrigin === 'drivethru' && onSendDtMeatCall ? TOTAL_FOOD_ITEMS_COUNT - 3 : TOTAL_FOOD_ITEMS_COUNT})
               </button>
               <button
                 type="button"
                 onClick={() => setSupplySubTab('desechables')}
-                className={`px-3.5 py-2 rounded-lg text-xs xl:text-sm font-black uppercase tracking-wide cursor-pointer ${
+                className={`rounded-lg font-black uppercase tracking-wide cursor-pointer ${
+                  insumosOrigin === 'drivethru' ? 'px-5 py-3 text-sm xl:text-base' : 'px-3.5 py-2 text-xs xl:text-sm'
+                } ${
                   supplySubTab === 'desechables'
                     ? isDark
                       ? 'bg-[#F5F2EB] text-[#111214]'
@@ -1132,7 +1136,7 @@ export default function PreparadorOrdersAndSupplies({
             style={{ touchAction: 'pan-y' }}
             className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3 pl-4 py-2.5 space-y-3.5 pb-6"
           >
-            {onSendDtMeatCall && (
+            {onSendDtMeatCall && insumosOrigin === 'drivethru' && (
               <div
                 className={`rounded-xl border border-l-4 p-2.5 sm:p-3 space-y-2 ${
                   isDark
@@ -1215,25 +1219,25 @@ export default function PreparadorOrdersAndSupplies({
                         })}
                         style={{
                           touchAction: 'pan-y',
-                          borderLeftWidth: '5px',
+                          borderLeftWidth: '6px',
                           borderLeftColor: isAck ? '#16A34A' : isSent ? '#2563EB' : accent,
                           borderBottomColor: isAck ? '#15803D' : isSent ? '#1D4ED8' : borderBottom,
                         }}
-                        className={`relative min-h-[68px] px-2 py-2.5 rounded-xl border border-b-[3px] flex flex-col items-center justify-center gap-0.5 text-center transition-transform active:translate-y-[1px] select-none cursor-pointer disabled:opacity-75 ${stateClass}`}
+                        className={`relative min-h-[96px] sm:min-h-[108px] lg:min-h-[116px] px-3 py-3.5 rounded-2xl border-2 border-b-[5px] flex flex-col items-center justify-center gap-1.5 text-center transition-transform active:translate-y-[1px] select-none cursor-pointer disabled:opacity-75 ${stateClass}`}
                       >
-                        <span className="flex items-center justify-center gap-1 text-base xl:text-lg font-black tracking-wide leading-none">
+                        <span className="flex items-center justify-center gap-1.5 text-xl sm:text-2xl xl:text-3xl font-black tracking-wide leading-none">
                           {isSending ? (
-                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                            <Loader2 className="w-6 h-6 animate-spin shrink-0" />
                           ) : isAck ? (
-                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <CheckCircle2 className="w-6 h-6 shrink-0" />
                           ) : isSent ? (
-                            <Check className="w-4 h-4 shrink-0" />
+                            <Check className="w-6 h-6 shrink-0" />
                           ) : (
-                            <Flame className="w-4 h-4 shrink-0" style={{ color: accent }} />
+                            <Flame className="w-6 h-6 shrink-0" style={{ color: accent }} />
                           )}
                           <span>{meat}</span>
                         </span>
-                        <span className="text-[10px] sm:text-[11px] font-bold leading-tight break-words opacity-90">
+                        <span className="text-xs sm:text-sm font-extrabold leading-tight break-words opacity-90">
                           {isAck
                             ? t('prep.dtMeatOnTheWay')
                             : isSent
@@ -1261,7 +1265,12 @@ export default function PreparadorOrdersAndSupplies({
             )}
 
             {supplySubTab === 'alimentos' ? (
-              FOOD_STATION_GROUPS.map((group) => (
+              FOOD_STATION_GROUPS.map((group) => {
+                const visibleItems =
+                  insumosOrigin === 'drivethru' && onSendDtMeatCall && group.id === 'meats'
+                    ? group.items.filter((item) => item !== 'Asada' && item !== 'Pastor' && item !== 'Pollo')
+                    : group.items
+                return (
                 <div key={group.id} className="space-y-1.5">
                   <div className="flex items-center gap-2">
                     <span
@@ -1269,11 +1278,15 @@ export default function PreparadorOrdersAndSupplies({
                       style={{ backgroundColor: group.accentColor }}
                     />
                     <span className={`text-xs xl:text-sm font-black uppercase tracking-wider ${mutedText}`}>
-                      {t(group.titleKey)} ({group.items.length})
+                      {t(group.titleKey)} ({visibleItems.length})
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2">
-                    {group.items.map((name) => {
+                  <div
+                    className={`grid gap-2.5 ${
+                      insumosOrigin === 'drivethru' ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2'
+                    }`}
+                  >
+                    {visibleItems.map((name) => {
                       const inCart = cart.find((c) => c.name === name)
                       const isChampItem = name === 'Champurrado'
                       const displayLabel = isChampItem ? t('champurradoMaestro.frontSupplyItemLabel') : name
@@ -1284,10 +1297,14 @@ export default function PreparadorOrdersAndSupplies({
                           {...bindForgivingTap(`alim:${name}`, () => onAddToCart(name))}
                           style={{
                             touchAction: 'pan-y',
-                            borderLeftWidth: '4px',
+                            borderLeftWidth: insumosOrigin === 'drivethru' ? '6px' : '4px',
                             borderLeftColor: isChampItem && isChampBoiling ? '#2563EB' : group.accentColor,
                           }}
-                          className={`relative min-h-[60px] px-3 py-2.5 rounded-xl border border-b-[3px] flex flex-col items-center justify-center gap-1 text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
+                          className={`relative rounded-xl border flex flex-col items-center justify-center gap-1 text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
+                            insumosOrigin === 'drivethru'
+                              ? 'min-h-[82px] sm:min-h-[88px] px-4 py-3.5 border-b-[4px]'
+                              : 'min-h-[60px] px-3 py-2.5 border-b-[3px]'
+                          } ${
                             inCart
                               ? isDark
                                 ? 'bg-[#2A261E] border-[#F59E0B] border-b-[#92400E] text-[#F5F2EB]'
@@ -1297,7 +1314,11 @@ export default function PreparadorOrdersAndSupplies({
                                 : 'bg-white border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614]'
                           }`}
                         >
-                          <span className="text-sm xl:text-base font-black leading-tight break-words">
+                          <span
+                            className={`font-black leading-tight break-words ${
+                              insumosOrigin === 'drivethru' ? 'text-base sm:text-lg xl:text-xl' : 'text-sm xl:text-base'
+                            }`}
+                          >
                             {displayLabel}
                           </span>
                           {isChampItem && isChampBoiling && (
@@ -1313,7 +1334,11 @@ export default function PreparadorOrdersAndSupplies({
                             </span>
                           )}
                           {inCart && inCart.qty > 0 && (
-                            <span className="absolute top-1 right-1 min-w-[24px] h-[24px] px-1 rounded-full bg-[#C8371A] text-white text-xs font-black tabular-nums flex items-center justify-center">
+                            <span
+                              className={`absolute top-1.5 right-1.5 px-1.5 rounded-full bg-[#C8371A] text-white font-black tabular-nums flex items-center justify-center ${
+                                insumosOrigin === 'drivethru' ? 'min-w-[30px] h-[30px] text-sm' : 'min-w-[24px] h-[24px] text-xs'
+                              }`}
+                            >
                               {inCart.qty}
                             </span>
                           )}
@@ -1322,7 +1347,8 @@ export default function PreparadorOrdersAndSupplies({
                     })}
                   </div>
                 </div>
-              ))
+                )
+              })
             ) : (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
@@ -1331,7 +1357,11 @@ export default function PreparadorOrdersAndSupplies({
                     {t('prep.stationDisposables')} ({DISPOSABLE_ITEMS.length})
                   </span>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2">
+                <div
+                  className={`grid gap-2.5 ${
+                    insumosOrigin === 'drivethru' ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2'
+                  }`}
+                >
                   {DISPOSABLE_ITEMS.map((name) => {
                     const inCart = cart.find((c) => c.name === name)
                     return (
@@ -1339,8 +1369,16 @@ export default function PreparadorOrdersAndSupplies({
                         key={name}
                         type="button"
                         {...bindForgivingTap(`des:${name}`, () => onAddToCart(name))}
-                        style={{ touchAction: 'pan-y', borderLeftWidth: '4px', borderLeftColor: '#6B7280' }}
-                        className={`relative min-h-[60px] px-3 py-2.5 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
+                        style={{
+                          touchAction: 'pan-y',
+                          borderLeftWidth: insumosOrigin === 'drivethru' ? '6px' : '4px',
+                          borderLeftColor: '#6B7280',
+                        }}
+                        className={`relative rounded-xl border flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
+                          insumosOrigin === 'drivethru'
+                            ? 'min-h-[82px] sm:min-h-[88px] px-4 py-3.5 border-b-[4px]'
+                            : 'min-h-[60px] px-3 py-2.5 border-b-[3px]'
+                        } ${
                           inCart
                             ? isDark
                               ? 'bg-[#2A261E] border-[#F59E0B] border-b-[#92400E] text-[#F5F2EB]'
@@ -1350,11 +1388,19 @@ export default function PreparadorOrdersAndSupplies({
                               : 'bg-white border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614]'
                         }`}
                       >
-                        <span className="text-sm xl:text-base font-black leading-tight break-words">
+                        <span
+                          className={`font-black leading-tight break-words ${
+                            insumosOrigin === 'drivethru' ? 'text-base sm:text-lg xl:text-xl' : 'text-sm xl:text-base'
+                          }`}
+                        >
                           {name}
                         </span>
                         {inCart && inCart.qty > 0 && (
-                          <span className="absolute top-1 right-1 min-w-[24px] h-[24px] px-1 rounded-full bg-[#C8371A] text-white text-xs font-black tabular-nums flex items-center justify-center">
+                          <span
+                            className={`absolute top-1.5 right-1.5 px-1.5 rounded-full bg-[#C8371A] text-white font-black tabular-nums flex items-center justify-center ${
+                              insumosOrigin === 'drivethru' ? 'min-w-[30px] h-[30px] text-sm' : 'min-w-[24px] h-[24px] text-xs'
+                            }`}
+                          >
                             {inCart.qty}
                           </span>
                         )}
@@ -1438,10 +1484,10 @@ export default function PreparadorOrdersAndSupplies({
                   handleSendRequestWithChampSync()
                 }}
                 onContextMenu={(e) => e.preventDefault()}
-                className={`h-12 px-5 rounded-xl border-b-[3px] active:translate-y-[1px] text-white text-sm xl:text-base font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 touch-manipulation select-none ${
+                className={`rounded-xl active:translate-y-[1px] text-white font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 touch-manipulation select-none ${
                   insumosOrigin === 'drivethru'
-                    ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] border-[#1E3A8A]'
-                    : 'bg-[#C8371A] hover:bg-[#A82D15] border-[#7F1D1D]'
+                    ? 'h-14 sm:h-16 px-7 text-base xl:text-lg border-b-[4px] bg-[#1D4ED8] hover:bg-[#1E40AF] border-[#1E3A8A]'
+                    : 'h-12 px-5 text-sm xl:text-base border-b-[3px] bg-[#C8371A] hover:bg-[#A82D15] border-[#7F1D1D]'
                 }`}
               >
                 {sending ? (
