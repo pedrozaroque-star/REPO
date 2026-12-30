@@ -194,6 +194,7 @@ export interface PreparadorOrdersAndSuppliesProps {
   dtMeatSentState?: Record<string, 'sent' | 'ack' | null>
   dtMeatError?: string | null
   stationRole?: 'main_line' | 'drivethru'
+  hasDriveThru?: boolean
   insumosOrigin?: 'line' | 'drivethru'
   onSelectInsumosOrigin?: (origin: 'line' | 'drivethru') => void
 }
@@ -267,9 +268,11 @@ export default function PreparadorOrdersAndSupplies({
   dtMeatSentState,
   dtMeatError,
   stationRole = 'main_line',
-  insumosOrigin = 'line',
+  hasDriveThru = false,
+  insumosOrigin: propInsumosOrigin = 'line',
   onSelectInsumosOrigin,
 }: PreparadorOrdersAndSuppliesProps) {
+  const insumosOrigin: 'line' | 'drivethru' = hasDriveThru ? propInsumosOrigin : 'line'
   const { t } = useLanguage()
   const { user } = useAuth()
   const supabase = useMemo(() => createClient(), [])
@@ -862,6 +865,7 @@ export default function PreparadorOrdersAndSupplies({
             )}
           </button>
 
+          {hasDriveThru && (
           <button
             type="button"
             {...bindInstantTap('tab:alimentos-dt', () => {
@@ -887,6 +891,7 @@ export default function PreparadorOrdersAndSupplies({
               </span>
             )}
           </button>
+          )}
         </div>
       )}
 

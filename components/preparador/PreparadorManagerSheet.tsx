@@ -70,6 +70,7 @@ export interface PreparadorManagerSheetProps {
   onWakeUpTablet: () => void
   onOpenPinSetup?: () => void
   stationRole?: 'main_line' | 'drivethru'
+  hasDriveThru?: boolean
   onChangeStationRole?: (role: 'main_line' | 'drivethru') => void
 }
 
@@ -102,6 +103,7 @@ export default function PreparadorManagerSheet({
   onWakeUpTablet,
   onOpenPinSetup,
   stationRole = 'main_line',
+  hasDriveThru = false,
   onChangeStationRole,
 }: PreparadorManagerSheetProps) {
   const { t, language, setLanguage } = useLanguage()
@@ -454,7 +456,7 @@ export default function PreparadorManagerSheet({
                   </div>
                 </div>
 
-                {onChangeStationRole && (
+                {hasDriveThru && onChangeStationRole && (
                   <div>
                     <div className={`text-[11px] font-black uppercase tracking-wider mb-2 ${labelMuted}`}>
                       {t('prep.dtMeatRoleLabel')}

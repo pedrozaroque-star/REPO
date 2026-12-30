@@ -2811,7 +2811,7 @@ export default function PreparadorPage() {
     // Load Stores
     useEffect(() => {
         const fetchStores = async () => {
-            const { data } = await supabase.from('stores').select('id, name, code, external_id, opening_time, closing_time, weekly_hours').eq('is_active', true).order('name')
+            const { data } = await supabase.from('stores').select('id, name, code, external_id, opening_time, closing_time, weekly_hours, has_drive_thru').eq('is_active', true).order('name')
             if (data) {
                 const sorted = sortStoresAlphabetically(
                     data.map((s: any) => ({ ...s, name: formatStoreDisplayName(s.name) })),
@@ -3326,13 +3326,26 @@ export default function PreparadorPage() {
         setCart(prev => prev.filter(p => p.name !== item))
     }
 
+    const storeHasDriveThru = useMemo(
+        () => Boolean(stores.find((s: any) => String(s.id) === String(storeId))?.has_drive_thru === true),
+        [stores, storeId]
+    )
+
     const [insumosOrigin, setInsumosOrigin] = useState<'line' | 'drivethru'>('line')
     const insumosOriginRef = useRef<'line' | 'drivethru'>('line')
-    insumosOriginRef.current = insumosOrigin
+    insumosOriginRef.current = storeHasDriveThru ? insumosOrigin : 'line'
+
+    useEffect(() => {
+        if (!storeHasDriveThru && insumosOrigin === 'drivethru') {
+            insumosOriginRef.current = 'line'
+            setInsumosOrigin('line')
+        }
+    }, [storeHasDriveThru, insumosOrigin])
 
     const handleSelectInsumosOrigin = (nextOrigin: 'line' | 'drivethru') => {
-        insumosOriginRef.current = nextOrigin
-        setInsumosOrigin(nextOrigin)
+        const safeOrigin: 'line' | 'drivethru' = storeHasDriveThru ? nextOrigin : 'line'
+        insumosOriginRef.current = safeOrigin
+        setInsumosOrigin(safeOrigin)
     }
 
     const sendRequest = async () => {
@@ -3341,7 +3354,7 @@ export default function PreparadorPage() {
         setSupplyFeedback(null)
 
         const stringifiedItems = cart.map(c => c.qty > 1 ? `${c.qty}x ${c.name}` : c.name)
-        const senderName = insumosOriginRef.current === 'drivethru'
+        const senderName = storeHasDriveThru && insumosOriginRef.current === 'drivethru'
             ? `DRIVE-THRU · ${user?.name || 'Cocina'}`
             : (user?.name || 'Linea')
 
@@ -3742,9 +3755,12 @@ export default function PreparadorPage() {
         }, clearAfterMs)
     }
 
-    // Suscripción Realtime + polling adaptativo a preparador_requests (solo columnas escalares, límite 20)
+    // Suscripción Realtime + polling adaptativo a preparador_requests (solo en tiendas con Drive-Thru; solo columnas escalares, límite 20)
     useEffect(() => {
-        if (!mounted || !storeId) return
+        if (!mounted || !storeId || !storeHasDriveThru) {
+            setDtPendingRawCalls([])
+            return
+        }
         let disposed = false
         let pollTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -3835,11 +3851,11 @@ export default function PreparadorPage() {
             if (pollTimer) clearTimeout(pollTimer)
             void supabase.removeChannel(channel)
         }
-    }, [mounted, storeId, supabase])
+    }, [mounted, storeId, storeHasDriveThru, supabase])
 
     // Llamadas entrantes válidas (< 30 min, excluyendo las enviadas por esta misma pestaña)
     const incomingDtMeatCalls = useMemo(() => {
-        if (stationRole === 'drivethru') return [] as DtMeatRequestRow[]
+        if (!storeHasDriveThru || stationRole === 'drivethru') return [] as DtMeatRequestRow[]
         const selfPrefix = dtClientIdRef.current ? `${DT_CALL_PREFIX}${dtClientIdRef.current}|` : ''
         const minMs = dtNowMs - DT_MEAT_MAX_AGE_MS
         return dtPendingRawCalls.filter((row) => {
@@ -3849,7 +3865,7 @@ export default function PreparadorPage() {
             if (!Number.isFinite(createdMs) || createdMs < minMs) return false
             return extractDtMeats(row.items).length > 0
         })
-    }, [dtPendingRawCalls, stationRole, dtNowMs])
+    }, [dtPendingRawCalls, storeHasDriveThru, stationRole, dtNowMs])
 
     const incomingDtMeats = useMemo(() => {
         const found = new Set<DtMeatType>()
@@ -3893,6 +3909,7 @@ export default function PreparadorPage() {
     const isDtAlarmActive =
         mounted &&
         Boolean(storeId) &&
+        storeHasDriveThru &&
         !isStoreSleeping &&
         isPrepTabLeader &&
         stationRole !== 'drivethru' &&
@@ -4115,7 +4132,7 @@ export default function PreparadorPage() {
     }, [isDtAlarmActive, language])
 
     const sendDtMeatCall = async (meat: DtMeatType): Promise<boolean> => {
-        if (!storeId) return false
+        if (!storeId || !storeHasDriveThru) return false
         const now = Date.now()
         if (dtMeatSending[meat] || now - (dtMeatCooldownRef.current[meat] || 0) < DT_MEAT_COOLDOWN_MS) {
             return false
@@ -4493,7 +4510,7 @@ export default function PreparadorPage() {
             />
 
             {/* 2b. BANNER PULSANTE DRIVE-THRU PIDE CARNE (FUERA DE data-orders-hit-zone, visible en todas las vistas y móvil) */}
-            {stationRole !== 'drivethru' && incomingDtMeatCalls.length > 0 && incomingDtMeats.length > 0 && (
+            {storeHasDriveThru && stationRole !== 'drivethru' && incomingDtMeatCalls.length > 0 && incomingDtMeats.length > 0 && (
                 <div
                     role="alert"
                     aria-live="assertive"
@@ -4725,12 +4742,13 @@ export default function PreparadorPage() {
                     onDecreaseItem={decreaseItem}
                     onRemoveItem={removeFromCart}
                     onSendRequest={() => void sendRequest()}
-                    onSendDtMeatCall={sendDtMeatCall}
+                    onSendDtMeatCall={storeHasDriveThru ? sendDtMeatCall : undefined}
                     dtMeatSending={dtMeatSending}
                     dtMeatSentState={dtMeatSentState}
                     dtMeatError={dtMeatError}
                     stationRole={stationRole}
-                    insumosOrigin={insumosOrigin}
+                    hasDriveThru={storeHasDriveThru}
+                    insumosOrigin={storeHasDriveThru ? insumosOrigin : 'line'}
                     onSelectInsumosOrigin={handleSelectInsumosOrigin}
                 />
 
@@ -4868,6 +4886,7 @@ export default function PreparadorPage() {
                 onWakeUpTablet={() => void handleWakeUpTablet()}
                 onOpenPinSetup={() => setPinModalMode('setup')}
                 stationRole={stationRole}
+                hasDriveThru={storeHasDriveThru}
                 onChangeStationRole={handleChangeStationRole}
             />
 
