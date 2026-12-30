@@ -1657,9 +1657,13 @@ async function querySchedules(args: any): Promise<string> {
     userMap[String(u.id)] = { name: u.full_name || '?', role: `${u.role || ''}${u.position_type ? ` (${u.position_type})` : ''}`, store: idToName[u.store_id] || '' }
   })
 
-  let query = supabaseAdmin.from('schedules')
-    .select('user_id, store_id, date, start_time, end_time, shift_label')
-    .gte('date', args.start_date).lte('date', args.end_date).limit(5000)
+  const query = supabaseAdmin.from('schedules')
+    .select('id, user_id, store_id, date, start_time, end_time, shift_label, source')
+    .gte('date', args.start_date)
+    .lte('date', args.end_date)
+    .order('date', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(1000)
 
   const { data, error } = await query
   if (error) return `Error: ${error.message}`
@@ -1674,11 +1678,12 @@ async function querySchedules(args: any): Promise<string> {
       byUser[uid] = { name: u?.name || uid.slice(0, 8), role: u?.role || '', store: u?.store || idToName[s.store_id] || '', days: {} }
     }
     const isAbsence = s.shift_label === 'Enfermedad' || s.shift_label === 'Vacaciones' || s.shift_label === 'Permiso';
+    const srcTag = s.source === 'ronos' ? ' (RONOS)' : s.source === 'planner' ? ' (Planificador)' : '';
     const time = isAbsence
-      ? `[${s.shift_label}]`
+      ? `[${s.shift_label}${srcTag}]`
       : (s.start_time && s.end_time && (s.start_time !== '00:00:00' || s.end_time !== '00:00:00')
-        ? `${s.start_time.slice(0, 5)}-${s.end_time.slice(0, 5)}`
-        : (s.shift_label || 'ON'));
+        ? `${s.start_time.slice(0, 5)}-${s.end_time.slice(0, 5)}${srcTag}`
+        : `${s.shift_label || 'ON'}${srcTag}`);
     byUser[uid].days[s.date] = time
   })
 

@@ -586,26 +586,45 @@ export async function POST(req: Request) {
         }
 
         if (!shifts || shifts.length === 0) {
+            let plannerSyncEmpty: any = null
+            if (!previewOnly && !resendOnly && (requestedShiftIds.length > 0 || body.has_deletions === true)) {
+                try {
+                    plannerSyncEmpty = await syncPlannerToSchedules({
+                        storeExternalId: resolvedStoreGuid,
+                        startDate: start_date,
+                        endDate: end_date,
+                        allowClearEmptyWeek: true,
+                        customClient: supabase,
+                    })
+                } catch (syncErr: any) {
+                    console.error('⚠️ [API] Advertencia no bloqueante al limpiar Horarios:', syncErr.message)
+                    plannerSyncEmpty = { success: false, details: syncErr.message }
+                }
+            }
             return NextResponse.json({
                 success: true,
                 preview_only: previewOnly,
                 stats: { email: 0, errors: 0, skipped_invalid: [], sent_to: [] },
                 previews: [],
+                planner_sync: plannerSyncEmpty,
                 message: 'No shifts found for the specified store and date range',
             })
         }
 
         // Sincronizar turnos de liderazgo solo en publicación real (nunca en preview_only ni resend_only)
+        let plannerSyncResult: any = null
         if (!previewOnly && !resendOnly) {
             try {
-                await syncPlannerToSchedules({
+                plannerSyncResult = await syncPlannerToSchedules({
                     storeExternalId: resolvedStoreGuid,
                     startDate: start_date,
                     endDate: end_date,
+                    allowClearEmptyWeek: body.has_deletions === true,
                     customClient: supabase,
                 })
             } catch (syncErr: any) {
                 console.error('⚠️ [API] Advertencia no bloqueante al sincronizar Horarios:', syncErr.message)
+                plannerSyncResult = { success: false, details: syncErr.message }
             }
         }
 
@@ -1828,7 +1847,7 @@ export async function POST(req: Request) {
             }
         }
 
-        return NextResponse.json({ success: true, stats: results })
+        return NextResponse.json({ success: true, stats: results, planner_sync: plannerSyncResult })
     } catch (error: any) {
         console.error('Notification Error:', error)
         const status =

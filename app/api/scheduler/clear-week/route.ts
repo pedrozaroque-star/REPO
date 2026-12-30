@@ -16,6 +16,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth, getServerUser, authorizeStoreScope } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
+import { syncPlannerToSchedules } from '@/lib/sync-planner-to-schedules'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 const CLEAR_WEEK_ROLES = [
     'admin',
@@ -80,7 +84,22 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: error.message }, { status: 500 })
         }
 
-        return NextResponse.json({ success: true, count })
+        // Mantener sincronizado /horarios tras limpiar una semana publicada (preservando supervisores y ausencias RONOS)
+        let plannerSyncWarning: string | undefined
+        try {
+            await syncPlannerToSchedules({
+                storeExternalId: storeId,
+                startDate,
+                endDate,
+                allowClearEmptyWeek: true,
+                customClient: supabase,
+            })
+        } catch (syncErr: any) {
+            plannerSyncWarning = syncErr?.message || 'No se pudo sincronizar /horarios'
+            console.warn('[clear-week] Advertencia sincronizando /horarios:', plannerSyncWarning)
+        }
+
+        return NextResponse.json({ success: true, count, plannerSyncWarning })
     } catch (e: any) {
         return NextResponse.json({ error: e.message }, { status: 500 })
     }

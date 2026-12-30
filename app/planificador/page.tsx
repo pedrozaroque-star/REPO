@@ -2003,6 +2003,7 @@ export default function SchedulePlanner() {
                     end_date: endStr,
                     employee_ids: impactedEmployeeIds, // Filter notifications
                     shift_ids: ids, // Pass exact IDs to ensure we notify what we just updated
+                    has_deletions: deletedPublishedEmpIds.length > 0, // Sync deletions to /horarios even if last shift removed
                     sender_user_id: user?.id // CRITICAL: Identify WHO is publishing to use their Gmail token
                 })
             })
