@@ -23,6 +23,11 @@
  * @notes
  * - [2026-12-29] Creado para impedir que sesiones `manager` visualicen o consulten ventas, labor, food cost, horarios,
  *   ponchadas, presupuestos o historial de otras sucursales tanto en APIs como en UI.
+ * - [2026-12-29] FIX CRÍTICO (`DecodedToken`): `verifyStaffAuth()` devuelve `store_id` dentro de
+ *   `user.user_metadata.store_id` (no en raíz `user.store_id` como `ServerUser` de `getServerUser()`),
+ *   lo que causaba `HTTP 403: Tu cuenta no tiene una sucursal asignada` en `/api/ventas/orders` y
+ *   `/api/inventory/food-cost-cache` mientras `/api/ventas` sí pintaba ventas. Ahora resuelve
+ *   `user.store_id ?? user.user_metadata?.store_id ?? user.storeId` y respalda con `store_scope` único.
  */
 
 import { resolveCachedStore } from '@/lib/auth-server'
@@ -31,6 +36,12 @@ export interface VentasScopeUserLike {
     id?: string | number
     role?: string | null
     store_id?: string | number | null
+    storeId?: string | number | null
+    store_scope?: unknown
+    user_metadata?: {
+        store_id?: string | number | null
+        store_scope?: unknown
+    } | null
 }
 
 export const VENTAS_GLOBAL_ROLES: readonly string[] = ['admin', 'administrador', 'supervisor']
@@ -115,10 +126,30 @@ export async function resolveVentasStoreScope(
         }
     }
 
-    const assignedRaw =
-        user.store_id !== null && user.store_id !== undefined
-            ? String(user.store_id).trim()
+    const candidateStoreId =
+        user.store_id ??
+        user.user_metadata?.store_id ??
+        user.storeId ??
+        null
+
+    let assignedRaw =
+        candidateStoreId !== null && candidateStoreId !== undefined
+            ? String(candidateStoreId).trim()
             : ''
+
+    // Fallback when a legacy token only carries a single-store `store_scope` array
+    if (!assignedRaw) {
+        const rawScope = user.store_scope ?? user.user_metadata?.store_scope
+        if (Array.isArray(rawScope)) {
+            const cleaned = rawScope
+                .map((item) => (item !== null && item !== undefined ? String(item).trim() : ''))
+                .filter(Boolean)
+            if (cleaned.length === 1) {
+                assignedRaw = cleaned[0]
+            }
+        }
+    }
+
     if (!assignedRaw) {
         return {
             ok: false,

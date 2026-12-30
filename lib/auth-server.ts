@@ -1840,10 +1840,12 @@ export async function verifyAuthTokenAsync(
       } else {
         if (!status.active || status.revoked) return null
         if (status.role) resolvedRole = status.role
-        if (status.storeId !== undefined && decoded.user_metadata) {
+        if (status.storeId !== undefined) {
+          decoded.user_metadata = decoded.user_metadata || {}
           decoded.user_metadata.store_id = status.storeId
         }
-        if (status.storeScope !== undefined && decoded.user_metadata) {
+        if (status.storeScope !== undefined) {
+          decoded.user_metadata = decoded.user_metadata || {}
           decoded.user_metadata.store_scope = status.storeScope
         }
       }
