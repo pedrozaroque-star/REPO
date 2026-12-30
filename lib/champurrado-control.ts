@@ -51,6 +51,7 @@
  *   4) P0.4: Rampa lineal nocturna `19:00–21:00 PT` (`0°F -> +8°F`) + interpolación térmica suave en `computeChampurradoWeatherBoost`, eliminando el escalón `-19.4%/-32.9%` de las `8:00 PM PT`.
  *   5) P1.6/P1.7/P1.8b: soporte opcional `baselinePresetSec`, `lastSyncedSlotIdx`/`openShiftMin` (nunca asume bloques atrasados del cron como `0`), y validación post-descarte de `hasUrgentBulkShortfall` en `EXPIRED_6H`.
  *   6) Eficiencia diurna (menos viajes a estufa, `>4h` antes del cierre): en `chooseNormalBatchBags`, si `!isClosingWindow && !isNearClosingApproach && sumBaseHistBags > 0`, eleva `desired` a `3` cuando `netDemand6h >= 3.00` o a `2` cuando `netDemand6h >= 2.00`, siempre acotado por `maxFit` (olla física) y `maxBy6hNet` (`6h` FIFO).
+ *   7) FIX `96 oz` Bulk Alert (`isPrepAmber`): un pedido grande `96 oz` / `192 oz` ya descontado por webhook conserva la franja visual con botón `OK`, pero NO fuerza `PREP_AMBER` ni alarma sonora mientras la olla siga sobrada (solo dispara alarma cuando `hasUrgentBulkShortfall`, nivel `LOW`/`EMPTY` o `runway` corto).
  */
 
 import {
@@ -2168,7 +2169,7 @@ export function evaluateChampurradoVisualDirective(
 
   const isPrepAmber =
     (potLevel === 'LOW' && (sumBaseHistBags === 0 || currentBags <= 0.75)) ||
-    unackedBulkBoxes >= 1 ||
+    hasUrgentBulkShortfall ||
     (hasMeaningfulUpcomingDemand &&
       sumBaseHistBags > 0 &&
       runwayMinutes <= leadTimeMin + CHAMPURRADO_PRE_ALERT_WINDOW_MIN)

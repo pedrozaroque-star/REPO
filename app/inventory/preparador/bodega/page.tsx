@@ -1732,7 +1732,7 @@ export default function BodegaPWA() {
 
   const champAlarmEscalationSig = `${isChampBoilAlarmUrgent ? 'U' : 'A'}|${champDirective.freshnessState}|${
     champDirective.potLevel === 'EMPTY' ? 'EMPTY' : 'NE'
-  }|${champLiveState?.last_bulk_alert_at || ''}`
+  }`
 
   const isChampAlarmSnoozed = champAlarmSnoozeUntilMs > nowTickMs
   const champAlarmSnoozeRemainingMin = isChampAlarmSnoozed
@@ -1751,13 +1751,12 @@ export default function BodegaPWA() {
       champSnoozedSeverityRef.current &&
       champSnoozedSeverityRef.current !== champAlarmEscalationSig
     ) {
-      const [prevLevel, prevFresh, prevEmpty, prevBulk] = champSnoozedSeverityRef.current.split('|')
-      const [curLevel, curFresh, curEmpty, curBulk] = champAlarmEscalationSig.split('|')
+      const [prevLevel, prevFresh, prevEmpty] = champSnoozedSeverityRef.current.split('|')
+      const [curLevel, curFresh, curEmpty] = champAlarmEscalationSig.split('|')
       const escalated =
         (prevLevel !== 'U' && curLevel === 'U') ||
         (prevFresh !== 'EXPIRED_6H' && curFresh === 'EXPIRED_6H') ||
-        (prevEmpty !== 'EMPTY' && curEmpty === 'EMPTY') ||
-        (Boolean(curBulk) && curBulk !== prevBulk)
+        (prevEmpty !== 'EMPTY' && curEmpty === 'EMPTY')
       if (escalated) {
         setChampAlarmSnoozeUntilMs(0)
         champSnoozedSeverityRef.current = ''
