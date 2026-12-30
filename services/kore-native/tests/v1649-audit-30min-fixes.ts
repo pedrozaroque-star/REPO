@@ -17,7 +17,7 @@ import { KORE_NATIVE_ENGINE_VERSION } from '../engine/types'
 import { BENIGN_NON_CONFUSION_TURN_RE } from '../engine/asr-normalizer'
 
 async function main() {
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.49')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:49|[5-9]\d)$/)
 
   const brain = new KoreOrderBrain({
     storeId: 6,

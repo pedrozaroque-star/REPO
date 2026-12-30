@@ -8033,7 +8033,7 @@ function findExactLiteralMenuSku(menu: KoreMenuItem[], rawInput: string): KoreMe
 }
 
 function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<string, any>, opts?: KoreToolOptions): KoreToolOutcome {
-  const rawNameInput = String(args.item_name ?? args.itemName ?? args.name ?? '').trim()
+  const rawNameInput = String(args.item_name || args.itemName || args.name || '').trim()
   if (!rawNameInput) return fail(state, 'missing_item_name', 'item_name is required.', opts)
   const exactLiteralSku = findExactLiteralMenuSku(menu, rawNameInput)
   const parenSplit = exactLiteralSku

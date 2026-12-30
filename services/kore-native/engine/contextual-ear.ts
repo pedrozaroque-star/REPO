@@ -22,6 +22,9 @@
  *   `ninguna`, `sin salsa`, `no salsa`, `nada`, `none`) para pasar `matchesChoice` en `0 ms` (`#208` `"Aparte, los dos."`),
  *   protege tokens claros de orden (`regular`, `super`, `aparte`, `extra`, `L887`), y exige transcripción 100% verbatim
  *   con retorno `[OTHER]` en todos los `promptHint` cuando el audio no coincide fonéticamente con las opciones.
+ * - `v1.6.50` (fix auditoría `#39`): exporta `isStrictClosingBareYesExpectation` + `resolveContextualEarSpecForReverify`
+ *   (mapeando `open_menu` tras pregunta de cierre a `close_condiments` en re-verificación sin alterar `isOutOfContextForActiveState`),
+ *   agrega `zero` y plurales comunes a `DRINK_OR_DESSERT_OK_RE`, y acepta `"that's it"`/`"thats it"` en `CLOSE_EXTRA_OK_RE`.
  */
 
 import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
@@ -77,10 +80,10 @@ const CONFIRM_YESNO_OK_RE =
   /\b(?:si|yes|yeah|yep|yup|claro|sure|correcto|correct|ok|okay|okey|no|nope|nah|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|solo|solamente|nada)\b/i
 
 const CLOSE_EXTRA_OK_RE =
-  /\b(?:no|nope|nah|si|yes|yeah|yep|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|extra|salsa|verde|roja|green|red|frijol(?:es)?|beans?|cebolla|onions?|cilantro|jalapeno|chiles?|limon(?:es)?|limes?|lemons?|vinagre|pickled|crema|guac|aguacate|queso|cheese|arroz|rice|tortilla|chips|nada|nothing|ningun[ao]|solo|solamente|nomas|no\s+mas)\b/i
+  /\b(?:no|nope|nah|si|yes|yeah|yep|gracias|thanks|thank\s+you|todo|all|set|fine|good|bien|that'?s\s+(?:it|all|everything)|extra|salsa|verde|roja|green|red|frijol(?:es)?|beans?|cebolla|onions?|cilantro|jalapeno|chiles?|limon(?:es)?|limes?|lemons?|vinagre|pickled|crema|guac|aguacate|queso|cheese|arroz|rice|tortilla|chips|nada|nothing|ningun[ao]|solo|solamente|nomas|no\s+mas)\b/i
 
 const DRINK_OR_DESSERT_OK_RE =
-  /\b(?:no|nope|nah|si|yes|yeah|yep|yup|claro|sure|ok|okay|okey|gracias|thanks|thank\s+you|todo|eso|nomas|no\s+mas|nada|nothing|none|ningun[ao]?|all|set|good|fine|bien|solo|solamente|just|only|comida|food|orden|order|horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|ha[\s-]*my[\s-]*ka|jamyka|tamarindo|tamarind|pina|pineapple|coca|coke|diet|pepsi|sprite|fanta|jarritos?|sidral|sangria|lemonade|limonada|iced\s+tea|tea|te|agua|fresca|water|botella|bottle|bottled|vaso|cup|champurrado|cafe|coffee|de\s+la\s+olla|olla|bebida|drinks?|soda|refresco|flan|cheesecake|postres?|desserts?|mediana|mediano|medium|med|grande|large|lg|regular|chica|chico|small|hielo|ice|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|vampiros?|huevos?|eggs?|mexicana|rancheros?|breakfast|desayuno|asada|steak|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|jamon|ham|salchicha|sausage|milanesa|cubana|veggie|vegetarian[oa]?|no\s+meat|sin\s+carne|frijol(?:es)?|beans?|arroz|rice|queso|cheese|crema|cream|guac(?:amole)?|aguacate|salsa|verde|roja|green|red|cebolla|onions?|cilantro|chiles?|jalapenos?|limon(?:es)?|limes?|lemons?|tortillas?|maiz|harina|corn|flour|chips|aparte|side|extra)\b/i
+  /\b(?:no|nope|nah|si|yes|yeah|yep|yup|claro|sure|ok|okay|okey|gracias|thanks|thank\s+you|todo|eso|nomas|no\s+mas|nada|nothing|none|ningun[ao]?|all|set|good|fine|bien|solo|solamente|just|only|comida|food|orden|order|horchatas?|jamaicas?|hibiscus|har[\s-]*my[\s-]*ka|harmyka|ha[\s-]*my[\s-]*ka|jamyka|tamarindos?|tamarind|pina|pineapple|cocas?|cokes?|diet|zero|pepsi|sprite|fanta|jarritos?|sidral|sangria|lemonade|limonada|iced\s+tea|tea|te|aguas?|fresca|water|botella|bottle|bottled|vaso|cup|champurrados?|cafes?|coffee|de\s+la\s+olla|olla|bebida|drinks?|sodas?|refresco|flan|cheesecake|postres?|desserts?|mediana|mediano|medium|med|grande|large|lg|regular|chica|chico|small|hielo|ice|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|vampiros?|huevos?|eggs?|mexicana|rancheros?|breakfast|desayuno|asada|steak|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|jamon|ham|salchicha|sausage|milanesa|cubana|veggie|vegetarian[oa]?|no\s+meat|sin\s+carne|frijol(?:es)?|beans?|arroz|rice|queso|cheese|crema|cream|guac(?:amole)?|aguacate|salsa|verde|roja|green|red|cebolla|onions?|cilantro|chiles?|jalapenos?|limon(?:es)?|limes?|lemons?|tortillas?|maiz|harina|corn|flour|chips|aparte|side|extra)\b/i
 
 export const CLOSING_FOLLOWUP_PROMPT_RE =
   /(?:¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?|¿\s*qu[eé]\s+m[aá]s\s+le\s+(?:pongo|agrego)|¿\s*(?:le\s+gustar[ií]a\s+agregar\s+algo\s+m[aá]s\s+o\s+)?(?:eso\s+)?ser[ií]a\s+todo(?:\s+por\s+hoy)?|¿\s*es\s+todo|anything\s+else(?:\s+for\s+(?:you|your\s+order))?|what\s+else(?:\s+can\s+i\s+get\s+you)?|is\s+that\s+(?:it|all|everything)|would\s+you\s+like\s+to\s+add\s+anything\s+else[^?]*|will\s+that\s+complete\s+your\s+order)\s*\?\s*$/i
@@ -111,6 +114,40 @@ export function isClosingTurnExpectation(
     return Boolean(promptText && CLOSING_FOLLOWUP_PROMPT_RE.test(promptText))
   }
   return false
+}
+
+/**
+ * Verdadero únicamente en cierres estrictos (`close_condiments` o `open_menu` tras `"Anything else?"`/`"¿Algo más?"`),
+ * excluyendo `drink_or_dessert` para no confundir un `"Yes"` legítimo con un cierre truncado (`131428` / `#826`).
+ */
+export function isStrictClosingBareYesExpectation(
+  exp: ActiveEarExpectation | null | undefined,
+  fallbackPrompt?: string
+): boolean {
+  if (!exp) return false
+  if (exp.kind === 'close_condiments') return true
+  if (exp.kind === 'open_menu') {
+    if (exp.afterClosingPrompt) return true
+    const promptText = (exp.lastKoreText || fallbackPrompt || '').trim()
+    return Boolean(promptText && CLOSING_FOLLOWUP_PROMPT_RE.test(promptText))
+  }
+  return false
+}
+
+/**
+ * Resuelve el `ContextualEarSpec` efectivo para `reverifyContextualFinal`:
+ * si `exp.kind === 'open_menu'` pero el turno previo fue una pregunta de cierre estricta
+ * (`afterClosingPrompt` o `CLOSING_FOLLOWUP_PROMPT_RE`), usa `close_condiments` sin alterar `isOutOfContextForActiveState`.
+ */
+export function resolveContextualEarSpecForReverify(
+  exp: ActiveEarExpectation | null | undefined,
+  fallbackPrompt?: string
+): ContextualEarSpec | null {
+  if (!exp) return null
+  if (exp.kind === 'open_menu' && isStrictClosingBareYesExpectation(exp, fallbackPrompt)) {
+    return buildContextualEarSpec({ ...exp, kind: 'close_condiments' })
+  }
+  return buildContextualEarSpec(exp)
 }
 
 // v1.6.42 (#824): preguntas sí/no de oferta puntual ("Would you like to add one to your order?") admiten respuestas cortas/suaves ("Yes", "Make that two")
@@ -218,7 +255,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'drink_or_dessert':
       return {
         stateLabel: 'drink_or_dessert',
-        promptHint: `Context: The customer was just asked "Any drink or dessert?". Expected answers if acoustically matching include a drink (Horchata, Jamaica — also spoken with English accent "har-my-ka" or "hibiscus" — Tamarindo, Piña, Coke, Diet Coke, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla, e.g. "Sí, un champurrado" — do NOT mishear "una horchata grande" + headset beep as "solo 8 te grande" or "8 iced teas", and NEVER rewrite salsa/condiment words like "green salsa" into "Horchata"), a dessert (flan, cheesecake), another menu dish ("A la mexicana", "rancheros", tacos, burritos), or declining/closing ("no", "no gracias", "solo la comida", "just the food", "es todo", "nomás eso", "that's all"). ${STRICT_VERBATIM_EAR_RULE}`,
+        promptHint: `Context: The customer was just asked "Any drink or dessert?". Expected answers if acoustically matching include a drink (Horchata, Jamaica — also spoken with English accent "har-my-ka" or "hibiscus" — Tamarindo, Piña, Coke, Diet Coke, Coke Zero, Sprite, Fanta, Lemonade, Iced Tea, Water, Champurrado, Café de olla — do NOT mishear "una horchata grande" + headset beep as "solo 8 te grande" or "8 iced teas", and NEVER rewrite salsa/condiment words like "green salsa" into "Horchata"), a dessert (flan, cheesecake), another menu dish ("A la mexicana", "rancheros", tacos, burritos), or declining/closing ("no", "no gracias", "solo la comida", "just the food", "es todo", "nomás eso", "that's all"). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => DRINK_OR_DESSERT_OK_RE.test(n),
       }
     case 'close_condiments':

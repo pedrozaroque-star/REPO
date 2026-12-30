@@ -32,13 +32,15 @@
 
 import { EventEmitter } from 'node:events'
 import { AudioTranscriptionConfigMode, GoogleGenAI, Modality, type Session } from '@google/genai'
-import { findUnavailableMeatsInText } from '../../../lib/drive-thru-kore-order'
+import { findUnavailableMeatsInText, normalizeKoreText } from '../../../lib/drive-thru-kore-order'
 import { BARE_NO_DRINK_REPLY_RE, DONE_PHRASE_RE, isGreetingEchoTranscript, THANKS_ONLY_RE } from './asr-normalizer'
 import {
   buildContextualEarSpec,
   isClosingTurnExpectation,
   isOutOfContextForActiveState,
   isShortAnswerOrClosingExpectation,
+  isStrictClosingBareYesExpectation,
+  resolveContextualEarSpecForReverify,
 } from './contextual-ear'
 import type { ActiveEarExpectation, KoreLang, SpeechUnheardEvent, TurnAcousticMetrics } from './types'
 
@@ -257,8 +259,54 @@ export function shouldRescueUnderTranscribedStub(text: string, activeVoiceBlocks
   return words.length <= 2
 }
 
+export const CLEAN_UNPRIMED_DRINK_REVERIFY_MIN_BYTES = 64_000 // ~2.0s @ 16 kHz mono PCM16 incl. ~560ms padding (~1.44s voz real)
+const BARE_YES_ORIG_RE = /^(?:yes|yeah|yep|s[ií])[.!?]*$/i
+const BARE_YES_ALLOWED_RE =
+  /^(?:yes|yeah|yep|yup|si|claro|sure)(?:\s+(?:please|por\s+favor|gracias|thanks))?$/i
+
+export function shouldSkipPrimedStateList(
+  stateLabel: string | null | undefined,
+  durationMs: number
+): boolean {
+  if (!stateLabel) return true
+  // Solo omitir la lista larga en `drink_or_dessert` (incl. durationMs >= 1_400); preservar hints cortos en tortilla/close_condiments/salsa_color/drink_size.
+  return stateLabel === 'drink_or_dessert' && durationMs >= 0
+}
+
+export function normalizeContextualEarCandidate(candidate: string): string {
+  return normalizeKoreText(candidate)
+}
+
+export function shouldUseCleanUnprimedReverifyPrompt(
+  stateLabel: string,
+  pcmByteLength: number
+): boolean {
+  return stateLabel === 'drink_or_dessert' && pcmByteLength >= CLEAN_UNPRIMED_DRINK_REVERIFY_MIN_BYTES
+}
+
+/**
+ * Guardia mínima en `drink_or_dessert`: si llegara un `"Sí"`/`"Yes"` aislado, impide reescribirlo
+ * a un platillo o bebida específica inventada, pero permite afirmativos corteses (`"Yes, please"`, `"Sí, por favor"`),
+ * cierres (`"Es todo"`, `"That's it"`) y negativas (`"No gracias"`).
+ */
+export function shouldBlockBareYesRewriteToMenuItem(
+  originalText: string,
+  stateLabel: string,
+  candNorm: string
+): boolean {
+  if (stateLabel !== 'drink_or_dessert') return false
+  if (!BARE_YES_ORIG_RE.test(originalText.trim())) return false
+  const norm = normalizeContextualEarCandidate(candNorm)
+  if (!norm) return false
+  if (BARE_YES_ALLOWED_RE.test(norm)) return false
+  if (DONE_PHRASE_RE.test(norm)) return false
+  if (BARE_NO_DRINK_REPLY_RE.test(norm)) return false
+  if (THANKS_ONLY_RE.test(norm)) return false
+  return true
+}
+
 const DUAL_EAR_RESCUE_PROMPT_BASE =
-  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber for Tacos Gavilan listening to an outdoor drive-thru speaker post microphone (voices may sound distant, soft, or slightly muffled). Transcribe ONLY the exact words spoken by the human customer, keeping their exact language. Official Tacos Gavilan meats are: asada (carne asada), pastor (al pastor), pollo (chicken), carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or meatless/veggie ("No meat", "Sin carne", "Veggie", "Solo frijol y queso") — we do NOT serve barbacoa, birria, suadero, or tripa, so NEVER guess generic taqueria phrases like "tres tacos de barbacoa con cebolla y cilantro" from distant audio. Pay careful attention to both full menu orders (tacos, burritos, tortas, quesadillas, mulitas, sopes, nachos, huevos a la mexicana, huevos rancheros, aguas frescas, horchata, jamaica — including English-accented "har-my-ka" / "hibiscus" — tamarindo, piña, champurrado, frijoles, cebolla, chiles) and brief replies ("No", "Sí", "Yes", "Regular", "Super", "Es todo", "Nomás eso", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Solo la comida", "Gracias", "That's all", "That's it", "Nothing else").`
+  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber for Tacos Gavilan listening to an outdoor drive-thru speaker post microphone (voices may sound distant, soft, or slightly muffled). Transcribe ONLY the exact words spoken by the human customer, keeping their exact language. Official Tacos Gavilan meats are: asada (carne asada), pastor (al pastor), pollo (chicken), carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or meatless/veggie ("No meat", "Sin carne", "Veggie", "Solo frijol y queso") — we do NOT serve barbacoa, birria, suadero, or tripa, so NEVER guess generic taqueria phrases like "tres tacos de barbacoa con cebolla y cilantro" from distant audio. Pay careful attention to both full menu orders (tacos, burritos, tortas, quesadillas, mulitas, sopes, nachos, huevos a la mexicana, huevos rancheros, aguas frescas, horchata, jamaica — including English-accented "har-my-ka" / "hibiscus" — tamarindo, piña, champurrado, Coke, Diet Coke, Coke Zero, Sprite, Fanta, Lemonade, Iced Tea, Water, Café de olla, frijoles, cebolla, chiles) and brief replies ("No", "Sí", "Yes", "Regular", "Super", "Es todo", "Nomás eso", "Corn", "Flour", "Maíz", "Harina", "Medium", "Large", "Mediana", "Grande", "Sería todo", "Solo eso", "Solo la comida", "Gracias", "That's all", "That's it", "Nothing else").`
 
 function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
   const header = Buffer.alloc(44)
@@ -1810,15 +1858,20 @@ export class KoreNativeTranscriber extends EventEmitter {
       const { pcm: normalizedPcm } = normalizeRescueSpanPcm16(pcm16)
       const wavB64 = wrapPcm16MonoToWav(normalizedPcm, 16_000).toString('base64')
       const activeSpec = buildContextualEarSpec(this.activeExpectation)
-      const cleanStateHint = activeSpec
-        ? activeSpec.promptHint
+      // v1.6.50 (#826 / b17aac0a): En `drink_or_dessert` (incl. durationMs >= 1.4s), NO inyectar listas largas de bebidas
+      // que sesguen al ASR; en los demás estados (tortilla, close_condiments, salsa_color, drink_size) se preservan los hints cortos.
+      const skipPrimedStateList = shouldSkipPrimedStateList(activeSpec?.stateLabel, durationMs)
+      const cleanStateHint = skipPrimedStateList || !activeSpec
+        ? ''
+        : activeSpec.promptHint
             .replace(/[^.]*\[OTHER\][^.]*\.?/gi, '')
             .replace(/\s{2,}/g, ' ')
             .trim()
-        : ''
       const stateContextLine = cleanStateHint
-        ? ` Current conversation context: ${cleanStateHint} NEVER output [OTHER] — if the customer spoke any real Spanish or English words (including "A la mexicana", "rancheros", "Sí, un champurrado", "Make that two", "No meat", or another menu item/question), transcribe their exact spoken words verbatim.`
-        : ''
+        ? ` Current conversation context: ${cleanStateHint} NEVER output [OTHER] — if the customer spoke any real Spanish or English words (including "A la mexicana", "rancheros", "Make that two", "No meat", or another menu item/question), transcribe their exact spoken words verbatim.`
+        : activeSpec?.stateLabel === 'drink_or_dessert'
+          ? ' Keep the speaker exact language (English if spoken in English, Spanish if spoken in Spanish). Do NOT guess or substitute a drink from memory — transcribe only what you clearly hear.'
+          : ''
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
@@ -1945,7 +1998,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.opts.onLog?.(
         `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}) -> FINAL: "${cleaned}"`
       )
-      this.handleFinalWithSemanticCoalesce(cleaned, null)
+      this.handleFinalWithSemanticCoalesce(cleaned, null, true)
     } catch (e: unknown) {
       if (expectedEpoch !== this.connEpoch || seq !== this.rescueSeq || !this.active || this.muted) return
       this.flushScheduled = false
@@ -2059,7 +2112,7 @@ export class KoreNativeTranscriber extends EventEmitter {
    * ("Can I also do a taco the", "I'll get a torta de", "¿Me das a"), espera `2,200 ms` para fusionarlo con la
    * continuación ("chicken", "chorizo", "un pan con frijoles") en un solo turno fluido en vez de interrumpir al cliente.
    */
-  private handleFinalWithSemanticCoalesce(text: string, lang: KoreLang | null): void {
+  private handleFinalWithSemanticCoalesce(text: string, lang: KoreLang | null, fromRescue = false): void {
     const now = Date.now()
     if (
       this.lastAssistantPrompt &&
@@ -2094,10 +2147,20 @@ export class KoreNativeTranscriber extends EventEmitter {
     const finalVoiceBlocks = this.lastFinalVoiceBlocks
     this.lastFinalRawPcm = null
     this.lastFinalVoiceBlocks = 0
-    // v1.6.45 (131428): tras "Anything else?" / "¿Algo más?", un "Yes" / "Sí" aislado suele ser "That's it." / "Es todo."
-    // mutilado por la banda alta del HME; re-verificar 1x contra el audio real en RAM para evitar 11s de repetición.
+    // v1.6.50 (#826 / b17aac0a): JAMÁS encadenar una 2ª pasada de RESCUE_ASR_MODEL sobre texto que YA provino de Dual-ear rescue
+    // (evita +1.1s extra de silencio muerto y la alucinación "Sí" -> "un Café de olla").
+    if (fromRescue) {
+      this.emitFinalTranscript(mergedText, mergedLang, now)
+      return
+    }
+    // v1.6.45 (131428) + v1.6.50 (#826): tras "Anything else?" / "¿Algo más?" (cierre estricto, NO "Any drink or dessert?"),
+    // un "Yes" / "Sí" aislado suele ser "That's it." / "Es todo." mutilado; re-verificar 1x contra el audio real en RAM.
+    const isStrictClosingForBareYes = isStrictClosingBareYesExpectation(
+      this.activeExpectation,
+      this.lastAssistantPrompt
+    )
     const suspiciousBareYesOnClosing =
-      isClosingTurnExpectation(this.activeExpectation) &&
+      isStrictClosingForBareYes &&
       /^(?:yes|yeah|yep|s[ií])[.!?]*$/i.test(mergedText.trim())
     if (
       rawSnap &&
@@ -2191,7 +2254,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     exp: ActiveEarExpectation,
     receivedAtMs: number
   ): Promise<void> {
-    const spec = buildContextualEarSpec(exp)
+    const spec = resolveContextualEarSpecForReverify(exp, this.lastAssistantPrompt)
     if (!spec) {
       this.emitFinalTranscript(originalText, lang, receivedAtMs)
       return
@@ -2203,20 +2266,33 @@ export class KoreNativeTranscriber extends EventEmitter {
     try {
       const { pcm: normPcm } = normalizeRescueSpanPcm16(pcm16)
       const wavB64 = wrapPcm16MonoToWav(normPcm, 16_000).toString('base64')
+      // v1.6.50 (#826 / b17aac0a): En `drink_or_dessert` y clips >= 2.0s incl. padding (~1.44s voz real), usar transcripción limpia
+      // sin lista de bebidas para evitar sesgo "con eso" / "un Café de olla", manteniendo línea neutra anti-confusión.
+      const useCleanUnprimedPrompt = shouldUseCleanUnprimedReverifyPrompt(spec.stateLabel, pcm16.length)
+      const promptText = useCleanUnprimedPrompt
+        ? 'You are a strict verbatim bilingual (Spanish and English) speech transcriber for a Tacos Gavilan drive-thru speaker microphone. "har-my-ka"=Jamaica; Coke Zero/Diet Coke exist. Transcribe ONLY the exact spoken words in the exact language spoken (English or Spanish). Do NOT translate, guess, add, or substitute menu items. No quotes/commentary. Reply [OTHER] if unclear.'
+        : `${spec.promptHint} Transcribe verbatim ONLY the exact words actually spoken in the audio (no punctuation or quotes). NEVER force, guess, or substitute a choice when the speaker actually said a different word (such as "aparte", "los dos", "regular", or another menu item) — reply [OTHER] whenever the spoken audio does not phonetically match the valid choices.`
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `${spec.promptHint} Transcribe verbatim ONLY the exact words actually spoken in the audio (no punctuation or quotes). NEVER force, guess, or substitute a choice when the speaker actually said a different word (such as "aparte", "los dos", "regular", or another menu item) — reply [OTHER] whenever the spoken audio does not phonetically match the valid choices.`,
+          promptText,
         ],
-        config: { temperature: 0, maxOutputTokens: 28, abortSignal: ac.signal },
+        config: { temperature: 0, maxOutputTokens: useCleanUnprimedPrompt ? 48 : 28, abortSignal: ac.signal },
       })
       if (expectedEpoch !== this.connEpoch || !this.isReadyForAudio() || this.muted) return
       const candidate = cleanTranscriptFragment(
         String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
       )
-      const candNorm = candidate.toLowerCase().replace(/[^a-z0-9áéíóúñ\s]+/gi, ' ').trim()
+      const candNorm = normalizeContextualEarCandidate(candidate)
+      // v1.6.50 (#826): jamás permitir que `reverifyContextualFinal` sustituya un "Sí"/"Yes" aislado en `drink_or_dessert` por un ítem inventado
+      const blocksBareYesToMenuItem = shouldBlockBareYesRewriteToMenuItem(
+        originalText,
+        spec.stateLabel,
+        candNorm
+      )
       if (
+        !blocksBareYesToMenuItem &&
         candidate &&
         !/\[OTHER\]|\[NO_SPEECH\]|\[UNINTELLIGIBLE\]/i.test(candidate) &&
         spec.matchesChoice(candNorm)

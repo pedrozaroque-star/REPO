@@ -23,6 +23,7 @@
  *     `DRIVER_NAME_STOPWORDS_RE` + `extractSingleDriverOrderFromSegment` rechaza con `.some()` nombres con tokens de plataforma/acción (`#1526`, `#1527`) preservando `"Ray"` / `"Sartoni"` (`#23`).
  *   * `P1-4`: `AI_IDENTITY_QUESTION_RE` cubre `"¿Es un robot?"` / `"Are you a real person?"` (`#1450`), `\bsupre\b -> supreme` y `"burrito supreme" -> "super burrito"` (`#21`), y `CUSTOMER_QUESTION_RE` cubre preguntas multi-palabra de ingredientes (`#2`).
  *   * `P1-5`: rescates fonéticos Spanglish `"huarache" -> "horchata"` (`#1494`), `"har-my-ka" -> "jamaica"` (`#236`), `"those are chatas / those horchatas" -> "dos horchatas"` (`#1551`) y colapso de autocorrección `"un agua, una horchata" -> "una horchata"` (`#122`).
+ * - `v1.6.50` (fix auditoría `#39` / `#826`): normaliza `\bcode\s+zero\b -> Coke Zero` protegiendo códigos de pickup/order/error/zip.
  */
 
 import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
@@ -443,6 +444,11 @@ export function normalizeAsrOrderPhrases(raw: string): string {
       /(?<!\b(?:do|don'?t|did|didn'?t|if|whether|why)\s+)\b((?:(?:yes|yeah|yep|hi|hello|please)[,.\s]+)?(?:let\s+me\s+(?:have|get)|can\s+(?:i|we)\s+(?:have|get)|could\s+(?:i|we)\s+(?:have|get)|may\s+(?:i|we)\s+(?:have|get)|i(?:'ll|\s+will)?\s+(?:have|take|get)|i\s+want|give\s+me|we\s+have|we(?:'ll|\s+will)?\s+(?:have|take|get)))\s+free\s+((?:(?:super|regular|carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|steak|beef|cabeza|lengua|buche|chorizo|carnitas)\s+)?(?:tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|plates?|platos?))\b/gi,
       '$1 three $2'
     )
+    // v1.6.50 (#826): rescatar "code zero" -> "Coke Zero", protegiendo códigos de pickup/order/error/zip.
+    .replace(
+      /(?<!\b(?:order|orden|pickup|pick\s+up|confirmation|confirmaci[oó]n|delivery|doordash|door\s*dash|uber|eats|grubhub|hub|pin|access|zip|promo|coupon|error|status|area|pass|security|verify|verification|c[oó]digo)\s+)\bcode\s+zero\b(?!\s+(?:\d{2,}|[a-z0-9]*[a-z]\d[a-z0-9]*|[a-z0-9]*\d[a-z][a-z0-9]*)\b)(?!\s+\d\s*(?:$|[.,!?]|\d\b))(?!\s+(?:zero|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\s+(?:zero|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|\d|[a-z])\b)/gi,
+      'Coke Zero'
+    )
     .replace(/\s{2,}/g, ' ')
     .trim()
 }
@@ -570,7 +576,7 @@ export const COLD_DRINK_LINE_RE =
   /\b(?:horchata|jamaica|tamarindo|pi[ñn]a|pina|coke|coca|sprite|fanta|lemonade|iced\s*tea|soda)\b/i
 
 export const ANY_DRINK_LINE_RE =
-  /\b(?:horchata|jamaica|tamarindo|pi[ñn]a|pina|coke|coca|sprite|fanta|lemonade|iced\s*tea|water|agua|champurrado|coffee|caf[eé]|jarritos?|soda|drink)\b/i
+  /(?:^|[^\p{L}\p{N}_])(?:horchata|jamaica|tamarindo|pi[ñn]a|pina|coke|coca|sprite|fanta|lemonade|iced\s*tea|water|agua|champurrado|coffee|caf[eé]|jarritos?|soda|drink)(?=$|[^\p{L}\p{N}_])/iu
 
 export const CUSTOMER_QUESTION_RE =
   /\b(?:cu[aá]nt[oa]s?|vasos?\s+trae|cups?\s+does|rinde|serves?|precios?|prices?|costs?|cuestan?|valen?|salen?|how\s+much|ingredientes?|ingredients?|qu[eé]\s+(?:[a-záéíóúñ]+\s+){0,2}(?:lleva[sn]?|trae[sn]?|tiene[sn]?|viene[sn]?|manejan?|hay|incluye[sn]?|contiene[sn]?|ofrecen?|son|es)|(?:con|de)\s+qu[eé]\s+viene[sn]?|cu[aá]les?\s+(?:son|carnes?|sabores?|opciones?|tienen?|manejan?)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|no\s+le\s+est[aá]n\s+poniendo|what'?s\s+(?:in|on|inside)|what\s+(?:is|are|comes?|goes|do\s+you\s+put)\s+(?:in|on|inside|with)|what\s+(?:does|do)\s+(?:it|that|this|they|(?:a|an|the|your)\s+(?:[a-z]+\s+){0,3}[a-z]+|[a-z]+(?:\s+[a-z]+){0,2})\s+(?:have|come\s+with|include|contain)|what\s+(?:(?:kind|type|sort)s?\s+of\s+)?(?:meats?|flavors?|options?|choices?|drinks?|desserts?|salsas?|tortillas?|toppings?)|which\s+(?:meats?|flavors?|options?)\s+do\s+you|what\s+is|comes?\s+with|includes?|tienen|do\s+you\s+have|horario|horarios|hours|schedule|open|opens|opening|close|closes|closing|abr(?:e|en|ir|ieron)|cierr(?:a|an|ar)|abiert[oa]s?|cerrad[oa]s?|comedor|dining\s+room|festiv\w*|feriad\w*|holidays?|navidad|nochebuena|christmas|eve|a[ñn]o\s+nuevo|fin\s+de\s+a[ñn]o|new\s+year'?s?|thanksgiving|acci[oó]n\s+de\s+gracias|black\s+friday|viernes\s+santo|good\s+friday|cinco\s+de\s+mayo|easter|pascua|4\s+de\s+julio|july\s+4|labor\s+day|taco\s*tuesday|tuesday|martes|especial(?:es)?|specials?|promoci[oó]n(?:es)?|promos?|descuent\w*|discounts?|ma[ñn]ana|tomorrow|lunes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|wednesday|thursday|friday|saturday|sunday|ebt|calfresh|card|cash|efectivo|tarjeta|gluten|vegan|vegetarian|alerg|allerg|ubicaci[oó]n|address|direcci[oó]n|ba[ñn]o|restroom|catering|party\s+tray|charola|paquete|diferencia|difference)\b/i

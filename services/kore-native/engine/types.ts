@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.49'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.50'
 
 export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
 
@@ -175,6 +175,7 @@ export interface PendingClarification {
   rawDishName: string
   quantity: number
   lineId?: string
+  replaceLineId?: string
   meat?: string
   partialSelectedMeats?: Array<{ meat: string; qty: number; explicitSku?: string }>
   drinkSize?: 'medium' | 'large'
