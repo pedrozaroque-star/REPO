@@ -84,8 +84,12 @@
             "schedule": "14,34,54 * * * *"
         },
         {
-            "path": "/api/sync-discounts",
-            "schedule": "40 14 * * *"
+            "path": "/api/sync-discounts?batch=1&batches=2",
+            "schedule": "43 15 * * *"
+        },
+        {
+            "path": "/api/sync-discounts?batch=2&batches=2",
+            "schedule": "53 15 * * *"
         },
         {
             "path": "/api/cron/sync-sales-today",

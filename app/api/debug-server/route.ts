@@ -1,54 +1,35 @@
+/**
+ * @module api/debug-server
+ * @description Endpoint heredado retirado (HTTP 410 Gone) que anteriormente ejecutaba `SELECT *` en bucle
+ * sobre `sales_discounts_log` usando un cliente `anon` separado.
+ * @businessRules
+ * - Exige autenticación administrativa fail-closed (`verifyStaffAuth`, `allowedRoles: ['admin']`, `allowCron: false`).
+ * - Cero lecturas a base de datos (cumplimiento estricto de `server-db-protection.md`).
+ * - Todo consumo autorizado de auditoría de descuentos debe realizarse en `/api/discounts/audit`.
+ * @dataFlow Request -> `verifyStaffAuth` -> HTTP 410 JSON deprecation notice
+ * @notes
+ * - [2026-12-29] Endurecido para eliminar cliente `createClient()` anónimo, `SELECT *` paginado y falta de `maxDuration`.
+ */
+
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
-import { createClient } from '@supabase/supabase-js'
 
 export const dynamic = 'force-dynamic'
-export const revalidate = 0
+export const maxDuration = 10
 
-// Force USING the ANON key to test RLS and exact client response
-const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co',
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder'
-)
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate' }
 
 export async function GET(request: NextRequest) {
-    const auth = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
-    if (!auth.authorized) return auth.response!
-    try {
-        let allData: any[] = [];
-        let from = 0;
-        const pageSize = 1000;
-        let hasMore = true;
-        let iter = 0;
-        let lastError = null;
+  const auth = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
+  if (!auth.authorized) {
+    return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401, headers: NO_STORE_HEADERS })
+  }
 
-        while (hasMore && iter < 15) {
-            iter++;
-            const { data, error } = await supabase.from('sales_discounts_log').select('*').eq('business_date', '2026-04-20').order('id', { ascending: true }).range(from, from + pageSize - 1)
-            
-            if (error) {
-                lastError = error;
-                break;
-            }
-
-            if (data) {
-                allData = [...allData, ...data];
-            }
-            
-            if (!data || data.length < pageSize) {
-                hasMore = false;
-            } else {
-                from += pageSize;
-            }
-        }
-
-        return NextResponse.json({ 
-            success: !lastError, 
-            error: lastError,
-            count: allData.length,
-            iterations: iter
-        })
-    } catch (e: any) {
-        return NextResponse.json({ caughtError: e.message })
-    }
+  return NextResponse.json(
+    {
+      error: 'Endpoint retirado. Usa /api/discounts/audit para consultar auditoría de descuentos de forma segura y paginada.',
+      replacement: '/api/discounts/audit',
+    },
+    { status: 410, headers: NO_STORE_HEADERS }
+  )
 }

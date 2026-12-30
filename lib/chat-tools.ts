@@ -189,14 +189,15 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'query_discounts',
-    description: 'Query discount audit log: discount types, amounts, anomalies from sales_discounts_log.',
+    description: 'Query Tacos Gavilan discount audit via server SQL RPCs (sales_discounts_log joined with sales_daily_cache): total USD/count, % of Net Sales, variance vs Toast cache, by discount type, by store, top cashiers, severity-tiered double discounts (HIGH/MEDIUM/LOW), and optional 15-day C.O.R.E. Risk Radar.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        start_date: { type: 'STRING', description: 'Start date YYYY-MM-DD' },
-        end_date: { type: 'STRING', description: 'End date YYYY-MM-DD' },
-        store_name: { type: 'STRING', description: 'Optional store filter' },
-        discount_name: { type: 'STRING', description: 'Optional discount type filter' }
+        start_date: { type: 'STRING', description: 'Start business date YYYY-MM-DD (6 AM PT rule)' },
+        end_date: { type: 'STRING', description: 'End business date YYYY-MM-DD (max 95 days range)' },
+        store_name: { type: 'STRING', description: 'Optional store filter (clean name, "#14 Lynwood", LA intersection, or Toast GUID)' },
+        discount_name: { type: 'STRING', description: 'Optional focus filter: "all", "senior", "employee", "first_responder", or exact Toast discount name' },
+        include_radar: { type: 'BOOLEAN', description: 'If true, include 15-day C.O.R.E. Risk Radar ending on end_date' }
       },
       required: ['start_date', 'end_date']
     }
@@ -1616,36 +1617,167 @@ async function queryInspections(args: any): Promise<string> {
   )
 }
 
-// ── 5. Discounts ──
+// ── 5. Discounts (SQL RPCs: summary + double-discount detector + optional 15-day radar) ──
 async function queryDiscounts(args: any): Promise<string> {
-  let query = supabaseAdmin
-    .from('sales_discounts_log')
-    .select('store_name, discount_name, discount_amount, business_date, server_name, approver_name')
-    .gte('business_date', args.start_date)
-    .lte('business_date', args.end_date)
-    .order('discount_amount', { ascending: false })
+  const startDate = String(args?.start_date || getBusinessDateLA()).trim()
+  const endDate = String(args?.end_date || startDate).trim()
+  const rangeCheck = validateDateRangeWithinMaxDays(startDate, endDate, 95)
+  if (!rangeCheck.ok) {
+    return `Invalid date range for Discounts Audit (${startDate}..${endDate}): ${rangeCheck.error}`
+  }
 
-  if (args.store_name) query = query.ilike('store_name', `%${args.store_name}%`)
-  if (args.discount_name) query = query.ilike('discount_name', `%${args.discount_name}%`)
+  const rawStoreFilter = typeof args?.store_name === 'string' ? args.store_name.trim() : ''
+  let storeIds: string[] | null = null
+  let scopeLabel = 'All Tacos Gavilan Stores'
+  if (rawStoreFilter && rawStoreFilter.toLowerCase() !== 'all') {
+    const matchedStore = await resolveStoreByName(rawStoreFilter)
+    if (!matchedStore) {
+      const { stores } = await getStoreMaps()
+      const cleanList = stores.map((s: any) => formatStoreDisplayName(clean(s.name))).sort().join(', ')
+      return `Store matching "${rawStoreFilter}" not found. Available stores: ${cleanList}`
+    }
+    storeIds = [matchedStore.externalId]
+    scopeLabel = formatStoreDisplayName(matchedStore.name)
+  }
 
-  const { data, error } = await query.limit(500)
-  if (error) return `Error: ${error.message}`
-  if (!data?.length) return `No discounts for ${args.start_date} to ${args.end_date}.`
+  const rawFocus = typeof args?.discount_name === 'string' ? args.discount_name.trim() : ''
+  const focus = rawFocus || 'all'
+  const includeRadar = args?.include_radar === true
 
-  const byType: Record<string, { count: number; amount: number }> = {}
-  let totalAmt = 0
-  data.forEach(d => {
-    const amt = Math.abs(Number(d.discount_amount) || 0)
-    totalAmt += amt
-    const name = d.discount_name || '?'
-    if (!byType[name]) byType[name] = { count: 0, amount: 0 }
-    byType[name].count++; byType[name].amount += amt
-  })
+  // Concurrency cap = 2 (server-db-protection.md)
+  const [summaryRes, doubleRes] = await Promise.all([
+    supabaseAdmin.rpc('get_discount_audit_summary', {
+      p_start: startDate,
+      p_end: endDate,
+      p_store_ids: storeIds,
+      p_focus: focus,
+      p_search: null,
+    }),
+    supabaseAdmin.rpc('get_discount_double_tickets', {
+      p_start: startDate,
+      p_end: endDate,
+      p_store_ids: storeIds,
+      p_focus: focus,
+      p_search: null,
+      p_limit: 15,
+      p_offset: 0,
+    }),
+  ])
 
-  const lines = Object.entries(byType).sort((a, b) => b[1].amount - a[1].amount)
-    .map(([n, v]) => `${n}: ${v.count}x = ${fmt$(v.amount)}`)
+  if (summaryRes.error) {
+    return `Error querying discount summary RPC: ${summaryRes.error.message}`
+  }
+  if (doubleRes.error) {
+    return `Error querying double-discount RPC: ${doubleRes.error.message}`
+  }
 
-  return `Discounts ${args.start_date} to ${args.end_date}:\nTotal: ${data.length} discounts = ${fmt$(totalAmt)}\n\nBy Type:\n${lines.join('\n')}`
+  const summary = (summaryRes.data || {}) as any
+  const kpis = summary.kpis || {}
+  const totalCount = Number(kpis.totalCount || 0)
+  const totalAmount = Number(kpis.totalAmount || 0)
+  const focusCount = Number(kpis.focusCount || 0)
+  const focusAmount = Number(kpis.focusAmount || 0)
+  const otherCount = Number(kpis.otherCount || 0)
+  const otherAmount = Number(kpis.otherAmount || 0)
+  const avgDiscount = Number(kpis.avgDiscount || 0)
+  const distinctTickets = Number(kpis.distinctTickets || 0)
+  const netSales = kpis.netSales != null ? Number(kpis.netSales) : null
+  const cacheTotal = kpis.cacheDiscountsTotal != null ? Number(kpis.cacheDiscountsTotal) : null
+  const pctOfNetSales = kpis.pctOfNetSales != null ? Number(kpis.pctOfNetSales) : null
+  const varianceVsCache = kpis.varianceVsCache != null ? Number(kpis.varianceVsCache) : null
+
+  const out: string[] = [
+    `Discounts Audit (${scopeLabel}) — ${startDate} to ${endDate} (Focus: ${focus}):`,
+    `Total: ${totalCount} applications (${distinctTickets} unique tickets) = ${fmt$(totalAmount)} USD (Avg: ${fmt$(avgDiscount)}/app)`,
+  ]
+  if (focus.toLowerCase() !== 'all') {
+    out.push(`Focus "${focus}": ${focusCount}x = ${fmt$(focusAmount)} | Other: ${otherCount}x = ${fmt$(otherAmount)}`)
+  }
+  if (netSales != null && pctOfNetSales != null) {
+    const cacheNote =
+      cacheTotal != null && varianceVsCache != null
+        ? ` | Toast cache: ${fmt$(cacheTotal)} (variance: ${varianceVsCache >= 0 ? '+' : ''}${fmt$(varianceVsCache)})`
+        : ''
+    out.push(`% of Net Sales: ${pctOfNetSales.toFixed(2)}% (Net Sales: ${fmt$(netSales)}${cacheNote})`)
+  }
+
+  const byReason: any[] = Array.isArray(summary.byReason) ? summary.byReason : []
+  if (byReason.length > 0) {
+    out.push(
+      `\nBy Type (top ${Math.min(15, byReason.length)}):`,
+      ...byReason.slice(0, 15).map((r: any) => `- ${r.name}: ${r.count}x = ${fmt$(Number(r.amount || 0))} (avg ${fmt$(Number(r.avgAmount || 0))}, ${Number(r.pctShare || 0).toFixed(1)}%)`)
+    )
+  } else {
+    out.push('\nNo discount records matched this filter.')
+  }
+
+  const byStore: any[] = Array.isArray(summary.byStore) ? summary.byStore : []
+  if (!storeIds && byStore.length > 0) {
+    out.push(
+      `\nBy Store (top ${Math.min(15, byStore.length)}):`,
+      ...byStore.slice(0, 15).map((s: any) => {
+        const sName = formatStoreDisplayName(clean(s.storeName || s.storeId))
+        const pct = s.pctOfNetSales != null ? ` | ${Number(s.pctOfNetSales).toFixed(2)}% Net` : ''
+        return `- ${sName}: ${s.count}x = ${fmt$(Number(s.amount || 0))}${pct}`
+      })
+    )
+  }
+
+  const byCashier: any[] = Array.isArray(summary.byCashier) ? summary.byCashier : []
+  if (byCashier.length > 0) {
+    out.push(
+      `\nTop Cashiers (top ${Math.min(10, byCashier.length)}):`,
+      ...byCashier.slice(0, 10).map((c: any) => {
+        const cStores = Array.isArray(c.stores) ? c.stores.map((st: string) => formatStoreDisplayName(clean(st))).join(', ') : ''
+        const amt = focus.toLowerCase() === 'all' ? Number(c.totalAmount || 0) : Number(c.focusAmount || 0)
+        const cnt = focus.toLowerCase() === 'all' ? Number(c.totalCount || 0) : Number(c.focusCount || 0)
+        return `- ${c.name} (${cStores}): ${cnt}x = ${fmt$(amt)}${c.topDiscount ? ` [Top: ${c.topDiscount}]` : ''}`
+      })
+    )
+  }
+
+  const dblData = (doubleRes.data || {}) as any
+  const dblTotal = Number(dblData.totalCount || 0)
+  const dblTickets: any[] = Array.isArray(dblData.tickets) ? dblData.tickets : []
+  out.push(`\nDouble Discounts (2+ distinct types on same check): ${dblTotal} ticket(s) detected`)
+  if (dblTickets.length > 0) {
+    out.push(
+      ...dblTickets.slice(0, 10).map((tk: any) => {
+        const stName = formatStoreDisplayName(clean(tk.storeName || tk.storeId))
+        const discList = Array.isArray(tk.discounts)
+          ? tk.discounts.map((d: any) => `${d.name} ${fmt$(Number(d.amount || 0))}`).join(' + ')
+          : ''
+        const warn = tk.sameAmountWarning ? ' [EQUAL_AMT_VERIFY_RECEIPT]' : ''
+        return `- [${tk.severity || 'LOW'} | ${tk.verificationStatus || 'LEGACY_AUDIT'}] ${stName} ${tk.businessDate} Check #${tk.checkId || 'N/A'} (${tk.cashier}): ${discList} = ${fmt$(Number(tk.totalAmount || 0))}${warn}`
+      })
+    )
+  }
+
+  if (includeRadar) {
+    const radarRes = await supabaseAdmin.rpc('get_discount_risk_radar', {
+      p_end_date: endDate,
+      p_days: 15,
+      p_store_ids: storeIds,
+      p_min_risk: 30,
+      p_limit: 10,
+    })
+    if (radarRes.error) {
+      out.push(`\n15-Day Risk Radar error: ${radarRes.error.message}`)
+    } else {
+      const radar = (radarRes.data || {}) as any
+      const entries: any[] = Array.isArray(radar.entries) ? radar.entries : []
+      out.push(`\n15-Day C.O.R.E. Risk Radar (${radar.startDate || ''} to ${radar.endDate || endDate}): ${entries.length} flagged profile(s)`)
+      entries.forEach((e: any) => {
+        const stName = formatStoreDisplayName(clean(e.highestStore || ''))
+        const ba = e.breakdownAmounts || {}
+        out.push(
+          `- [${e.riskLevel} score=${e.riskScore}] ${e.cashier} (${stName}): ${e.totalCount}x = ${fmt$(Number(e.totalAmount || 0))} (FR: ${fmt$(Number(ba.firstResponder || 0))}, Emp: ${fmt$(Number(ba.employee || 0))}, Senior: ${fmt$(Number(ba.senior || 0))}, Comp: ${fmt$(Number(ba.compManual || 0))})`
+        )
+      })
+    }
+  }
+
+  return out.join('\n')
 }
 
 // ── 6. Schedules ──
