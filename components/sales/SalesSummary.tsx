@@ -15,6 +15,7 @@
  * - RESPONSIVE: `FitValue` auto-scales amounts on narrow mobile and short landscape viewports.
  * - [2026-11-23] Guardias contra `0.0%` falso verde (`costPercentage > 0`), `Number.isFinite`, claves `id` estables y separación de `Empaque %` en subtítulo.
  * - [2026-12-23] Rediseño Gavilán Heritage 1992 (Propuesta 3): tarjeta protagonista de Ventas Netas con barra de ritmo y 3 tarjetas cálidas equilibradas.
+ * - [2026-12-29] Etiqueta corregida de `guestCount` (`sales.summary.guests`): `lib/toast-api.ts` guarda el conteo de órdenes Drive-Thru en `guest_count`, por lo que se muestra como `Drive-Thru` (y se oculta cuando es `0` en tiendas sin Drive-Thru) en vez de `Invitados`.
  */
 'use client'
 
@@ -209,7 +210,7 @@ export default function SalesSummary({
                         />
                     </div>
                     <p className="text-[11px] sm:text-xs font-mono font-semibold text-stone-500 dark:text-stone-400 leading-snug break-words tabular-nums">
-                        {orderCount.toLocaleString('en-US')} {t('sales.summary.orders')} · {guestCount.toLocaleString('en-US')} {t('sales.summary.guests')}
+                        {orderCount.toLocaleString('en-US')} {t('sales.summary.orders')}{guestCount > 0 ? ` · ${guestCount.toLocaleString('en-US')} ${t('sales.summary.guests')}` : ''}
                     </p>
                 </motion.div>
 

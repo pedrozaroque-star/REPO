@@ -17,6 +17,7 @@ import { getSupabaseAdminClient } from '@/lib/supabase'
 import { NextResponse } from 'next/server'
 import { getServerUser } from '@/lib/auth-server'
 import { getBusinessDateLA, isValidIsoDate } from '@/lib/inventory/food-cost-sales-resolver'
+import { resolveVentasStoreScope } from '@/lib/ventas-store-scope'
 
 export const dynamic = 'force-dynamic'
 
@@ -26,14 +27,15 @@ const PAGE_SIZE = 1000
 async function fetchAllMonthRows(
     supabase: any,
     startStr: string,
-    endStr: string
+    endStr: string,
+    restrictedStoreGuid?: string | null
 ): Promise<{ data: any[]; error: any }> {
     const allRows: any[] = []
     let page = 0
     while (true) {
         const from = page * PAGE_SIZE
         const to = from + PAGE_SIZE - 1
-        const { data, error } = await supabase
+        let q = supabase
             .from('sales_daily_cache')
             .select('store_id, store_name, business_date, net_sales')
             .gte('business_date', startStr)
@@ -41,6 +43,12 @@ async function fetchAllMonthRows(
             .order('business_date', { ascending: true })
             .order('store_id', { ascending: true })
             .range(from, to)
+
+        if (restrictedStoreGuid) {
+            q = q.eq('store_id', restrictedStoreGuid)
+        }
+
+        const { data, error } = await q
 
         if (error) return { data: [], error }
         if (!data || data.length === 0) break
@@ -70,23 +78,32 @@ export async function GET(request: Request) {
         const currentYearLA = Number(businessDateLA.slice(0, 4))
 
         const supabase = await getSupabaseAdminClient()
+        const requestedStoreId = (searchParams.get('storeId') || 'all').trim() || 'all'
+        const scope = await resolveVentasStoreScope(user, requestedStoreId, supabase)
+        if (!scope.ok) {
+            return NextResponse.json({ error: scope.error }, { status: scope.status })
+        }
+        const restrictedStoreGuid = !scope.isGlobal ? scope.storeExternalId! : null
 
         // ----------- MODO AÑOS DISPONIBLES -----------
         if (mode === 'years') {
             const promises = []
             for (let y = currentYearLA; y >= 2018; y--) {
+                let q = supabase
+                    .from('sales_daily_cache')
+                    .select('id')
+                    .gte('business_date', `${y}-01-01`)
+                    .lte('business_date', `${y}-12-31`)
+                    .gt('net_sales', 0)
+                    .limit(1)
+                if (restrictedStoreGuid) {
+                    q = q.eq('store_id', restrictedStoreGuid)
+                }
                 promises.push(
-                    supabase
-                        .from('sales_daily_cache')
-                        .select('id')
-                        .gte('business_date', `${y}-01-01`)
-                        .lte('business_date', `${y}-12-31`)
-                        .gt('net_sales', 0)
-                        .limit(1)
-                        .then(({ data, error }) => {
-                            if (error) throw error
-                            return { year: y, exists: Boolean(data && data.length > 0) }
-                        })
+                    q.then(({ data, error }) => {
+                        if (error) throw error
+                        return { year: y, exists: Boolean(data && data.length > 0) }
+                    })
                 )
             }
             const results = await Promise.all(promises)
@@ -147,7 +164,7 @@ export async function GET(request: Request) {
             }
             const endStr = `${yearParam}-${monthPad}-${endDay}`
 
-            monthPromises.push(fetchAllMonthRows(supabase, startStr, endStr))
+            monthPromises.push(fetchAllMonthRows(supabase, startStr, endStr, restrictedStoreGuid))
         }
 
         const results = await Promise.all(monthPromises)

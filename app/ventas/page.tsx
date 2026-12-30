@@ -21,6 +21,7 @@ import SurpriseLoader from '@/components/SurpriseLoader'
 import SalesCharts from '@/components/sales/SalesCharts'
 import FitValue from '@/components/sales/FitValue'
 import VentasSuiteHeader from '@/components/sales/VentasSuiteHeader'
+import DailyOrdersList from '@/components/sales/DailyOrdersList'
 import { formatStoreName } from '@/lib/supabase'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
 import DateRangeFilter from '@/components/sales/DateRangeFilter'
@@ -192,6 +193,7 @@ function SalesPageContent() {
     const [isLiveSyncing, setIsLiveSyncing] = useState(false)
     const [data, setData] = useState<any>(null)
     const [lastUpdated, setLastUpdated] = useState<Date>(new Date())
+    const [ordersRefreshKey, setOrdersRefreshKey] = useState(0)
     const [loadingMessage, setLoadingMessage] = useState('')
     const [connError, setConnError] = useState<string | null>(null)
     const [verifying, setVerifying] = useState(false)
@@ -220,10 +222,14 @@ function SalesPageContent() {
             window.removeEventListener('keydown', onKeyDown)
         }
     }, [showMobileFiltersSheet])
-    const { user } = useAuth()
+    const { user, loading: authLoading } = useAuth()
     const { t, language } = useLanguage()
     const normalizedRole = (user?.role || '').trim().toLowerCase()
     const isAdmin = normalizedRole === 'admin' || normalizedRole === 'administrador'
+    const isManagerScoped = ['manager', 'gerente', 'general_manager', 'asistente', 'assistant'].includes(normalizedRole)
+    const managerStoreId = isManagerScoped && user?.store_id !== null && user?.store_id !== undefined
+        ? String(user.store_id).trim()
+        : ''
     const canAutoVerifyIntegrity = isAdmin || normalizedRole === 'supervisor'
     const getAuthHeaders = (): Record<string, string> => {
         const token = typeof window !== 'undefined' ? localStorage.getItem('teg_token') : null
@@ -700,7 +706,7 @@ function SalesPageContent() {
             if (endIso !== endDate) setEndDate(endIso)
 
             const query = new URLSearchParams({
-                storeIds: 'all',
+                storeIds: isManagerScoped && managerStoreId ? managerStoreId : 'all',
                 startDate: startIso,
                 endDate: endIso,
                 groupBy: groupBy
@@ -708,6 +714,7 @@ function SalesPageContent() {
 
             if (forceLive === true) {
                 query.append('skipCache', 'true')
+                if (!isBackground) setOrdersRefreshKey(k => k + 1)
             }
 
             if (!isBackground) setLoadingMessage(t('sales.loading_fetching'))
@@ -746,6 +753,10 @@ function SalesPageContent() {
                 const sortedStores = sortStoresAlphabetically(uniqueStores)
                 setStoreList(sortedStores)
                 setSelectedStore(prev => {
+                    // Managers are strictly locked to their single assigned store (ignore foreign ?store= URL params)
+                    if (isManagerScoped) {
+                        return sortedStores[0] || managerStoreId || prev
+                    }
                     if (prev === 'all' || sortedStores.includes(prev)) return prev
                     const normPrev = formatStoreName(prev).toLowerCase().trim()
                     const matchedRow = json.data.find((r: any) =>
@@ -788,8 +799,11 @@ function SalesPageContent() {
         setFoodCostLoading(true)
         try {
             const authHeaders = getAuthHeaders()
-            // Step 1: Try Cache (instant ~50ms)
-            const cacheRes = await fetch(`/api/inventory/food-cost-cache?startDate=${sDate}&endDate=${eDate}`, { headers: authHeaders, signal })
+            // Step 1: Try Cache (instant ~50ms) — strictly scoped for managers
+            const fcStoreParam = isManagerScoped && managerStoreId
+                ? `&storeId=${encodeURIComponent(managerStoreId)}`
+                : ''
+            const cacheRes = await fetch(`/api/inventory/food-cost-cache?startDate=${sDate}&endDate=${eDate}${fcStoreParam}`, { headers: authHeaders, signal })
             if (!cacheRes.ok) {
                 if (!signal?.aborted) setFoodCostData(null)
                 return
@@ -806,11 +820,12 @@ function SalesPageContent() {
 
             // Cache is considered complete only if:
             // 1) All days in range are represented
-            // 2) At least 14 stores are present (out of 15 active stores in Tacos Gavilan)
+            // 2) At least 14 stores for global roles, or 1 store for manager-scoped single-store view
             // 3) Food cost percentage > 0 and totalSales > 0
             // 4) Zero stores have broken cost > 0 with netSales <= 0 (prevents stale/0% LA Central badge)
+            const minExpectedStores = isManagerScoped ? 1 : 14
             const isCacheComplete = cacheJson.daysWithData >= rangeDays &&
-                cachedStoresCount >= 14 &&
+                cachedStoresCount >= minExpectedStores &&
                 cacheJson.costPercentage > 0 &&
                 cacheJson.totalSales > 0 &&
                 !hasBrokenStoreFC
@@ -840,7 +855,8 @@ function SalesPageContent() {
             // This handles "Today" and "Yesterday" reliably without looping across multiple days
             if (sDate === eDate) {
                 console.log(`[FoodCost] 🔄 Cache miss or partial for ${sDate}, falling back to single-day calculation...`)
-                const fullRes = await fetch(`/api/inventory/food-cost?storeId=all&startDate=${sDate}&endDate=${eDate}`, { headers: authHeaders, signal })
+                const fcLiveStoreId = isManagerScoped && managerStoreId ? managerStoreId : 'all'
+                const fullRes = await fetch(`/api/inventory/food-cost?storeId=${encodeURIComponent(fcLiveStoreId)}&startDate=${sDate}&endDate=${eDate}`, { headers: authHeaders, signal })
                 if (!fullRes.ok) {
                     if (!signal?.aborted && !(cacheJson.totalCost > 0)) setFoodCostData(null)
                     return
@@ -922,6 +938,7 @@ function SalesPageContent() {
     }
 
     useEffect(() => {
+        if (authLoading) return
         if (abortControllerRef.current) {
             abortControllerRef.current.abort()
         }
@@ -945,7 +962,7 @@ function SalesPageContent() {
         return () => {
             controller.abort()
         }
-    }, [period, startDate, endDate, dayOfWeekFilter !== null, timeFilter !== 'all'])
+    }, [authLoading, isManagerScoped, managerStoreId, period, startDate, endDate, dayOfWeekFilter !== null, timeFilter !== 'all'])
 
     // INTEGRITY CHECK HOOK (admins & supervisors only, strictly on closed Yesterday, preserving hourly chart & projections)
     useEffect(() => {
@@ -1077,6 +1094,51 @@ function SalesPageContent() {
         }
     }, [foodCostData, foodCostLoading, selectedStore, data?.storeData, dayOfWeekFilter, timeFilter])
 
+    const availableOrderStores = useMemo(() => {
+        const rows = data?.rawRows
+        if (!Array.isArray(rows) || rows.length === 0) return []
+        const byId = new Map<string, string>()
+        rows.forEach((r: any) => {
+            const id = r?.storeId ? String(r.storeId).trim() : ''
+            if (!id || byId.has(id)) return
+            byId.set(id, formatStoreName(r?.storeName || r?.name || t('sales.unknown_store')))
+        })
+        return Array.from(byId.entries())
+            .map(([id, name]) => ({ id, name }))
+            .sort((a, b) => a.name.localeCompare(b.name, 'en-US', { sensitivity: 'base' }))
+    }, [data?.rawRows, t])
+
+    const resolvedOrdersStore = useMemo<{ id: string | null; name: string | null }>(() => {
+        if (isManagerScoped) {
+            const firstStore = availableOrderStores[0]
+            return {
+                id: firstStore?.id || managerStoreId || null,
+                name: firstStore?.name || (storeList[0] ? formatStoreName(storeList[0]) : null),
+            }
+        }
+        if (selectedStore === 'all') {
+            return { id: null, name: null }
+        }
+        const normSelected = formatStoreName(selectedStore).toLowerCase().trim()
+        const match = availableOrderStores.find((s) =>
+            s.id === selectedStore ||
+            s.name.toLowerCase().trim() === normSelected
+        )
+        if (match) return { id: match.id, name: match.name }
+        const rawMatch = data?.rawRows?.find((r: any) =>
+            r?.storeId === selectedStore ||
+            r?.storeName === selectedStore ||
+            formatStoreName(r?.storeName || '').toLowerCase().trim() === normSelected
+        )
+        if (rawMatch?.storeId) {
+            return {
+                id: String(rawMatch.storeId),
+                name: formatStoreName(rawMatch.storeName || selectedStore),
+            }
+        }
+        return { id: null, name: null }
+    }, [isManagerScoped, managerStoreId, storeList, selectedStore, availableOrderStores, data?.rawRows])
+
     // Early return for loading state
     if (!data) return (
         <SurpriseLoader fullScreen message={loadingMessage || undefined} />
@@ -1147,7 +1209,13 @@ function SalesPageContent() {
                     <VentasSuiteHeader
                         activeTab="live"
                         title={t('sales.suite.center_title')}
-                        subtitle={t('sales.subtitle')}
+                        subtitle={
+                            isManagerScoped
+                                ? (storeList[0]
+                                    ? `${formatStoreName(storeList[0])} · ${t('sales.suite.single_store_subtitle')}`
+                                    : t('sales.suite.single_store_subtitle'))
+                                : t('sales.subtitle')
+                        }
                         statusSlot={
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
                                 <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-semibold border ${
@@ -1249,11 +1317,11 @@ function SalesPageContent() {
                                 : (timeOptions.find(o => o.value === timeFilter)?.label || ''))
                             : ''
                         const activeFiltersCount =
-                            (selectedStore !== 'all' ? 1 : 0) +
+                            (!isManagerScoped && selectedStore !== 'all' ? 1 : 0) +
                             (dayOfWeekFilter !== null && isMultiDay ? 1 : 0) +
                             (timeFilter !== 'all' ? 1 : 0)
                         const resetAllFilters = () => {
-                            setSelectedStore('all')
+                            if (!isManagerScoped) setSelectedStore('all')
                             setDayOfWeekFilter(null)
                             setTimeFilter('all')
                         }
@@ -1493,8 +1561,15 @@ function SalesPageContent() {
                                             )}
                                         </button>
 
-                                        {/* Desktop / Tablet (sm:+) Inline Store Filter */}
-                                        {storeList.length > 0 && (
+                                        {/* Desktop / Tablet (sm:+) Inline Store Filter (static pill for managers) */}
+                                        {isManagerScoped ? (
+                                            storeList[0] && (
+                                                <div className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 text-xs font-bold shrink-0">
+                                                    <Store size={14} className="shrink-0" />
+                                                    <span>{formatStoreName(storeList[0])}</span>
+                                                </div>
+                                            )
+                                        ) : storeList.length > 0 && (
                                             <div className="hidden sm:block relative min-w-0 flex-none">
                                                 <select
                                                     value={selectedStore}
@@ -1620,7 +1695,7 @@ function SalesPageContent() {
                                     {/* Mobile Active Filter Chips (rendered ONLY when at least 1 filter is active) */}
                                     {activeFiltersCount > 0 && (
                                         <div className="sm:hidden flex flex-wrap items-center gap-1.5 mt-2 pt-2 border-t border-[#F2EDE4] dark:border-stone-800">
-                                            {selectedStore !== 'all' && (
+                                            {!isManagerScoped && selectedStore !== 'all' && (
                                                 <button
                                                     type="button"
                                                     onClick={() => setSelectedStore('all')}
@@ -1734,8 +1809,20 @@ function SalesPageContent() {
 
                                             {/* Sheet Scrollable Controls */}
                                             <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
-                                                {/* Store Select */}
-                                                {storeList.length > 0 && (
+                                                {/* Store Select (static pill for single-store managers) */}
+                                                {isManagerScoped ? (
+                                                    storeList[0] && (
+                                                        <div className="space-y-1.5">
+                                                            <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                                                                {t('sales.suite.filter_store')}
+                                                            </label>
+                                                            <div className="flex items-center gap-2 h-11 px-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border border-[#DCAAAA] dark:border-red-900/70 text-base font-semibold">
+                                                                <Store size={15} className="shrink-0" />
+                                                                <span className="truncate">{formatStoreName(storeList[0])}</span>
+                                                            </div>
+                                                        </div>
+                                                    )
+                                                ) : storeList.length > 0 && (
                                                     <div className="space-y-1.5">
                                                         <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
                                                             {t('sales.suite.filter_store')}
@@ -1927,7 +2014,7 @@ function SalesPageContent() {
                                     {t('sales.detail_by_store')}
                                 </h3>
                                 <span className="text-xs font-mono font-semibold text-stone-500 dark:text-stone-400 tabular-nums">
-                                    {sortedStoreData.length} {t('sales.stores_count')}
+                                    {isManagerScoped ? t('sales.suite.single_store_count') : `${sortedStoreData.length} ${t('sales.stores_count')}`}
                                 </span>
                             </div>
 
@@ -2355,6 +2442,16 @@ function SalesPageContent() {
                                 </table>
                             </div>
                         </div>
+
+                        <DailyOrdersList
+                            storeId={resolvedOrdersStore.id}
+                            storeName={resolvedOrdersStore.name}
+                            date={startDate}
+                            isSingleDay={isValidIsoDate(startDate) && startDate === endDate}
+                            availableStores={availableOrderStores}
+                            isManagerScoped={isManagerScoped}
+                            refreshKey={ordersRefreshKey}
+                        />
                     </div>
                 )}
             </div>

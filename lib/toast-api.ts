@@ -21,6 +21,7 @@
  * - [2026-11-26] Blindaje Supabase `ci_small` (Critical #4): propagación explícita de errores de DB (`SalesCacheReadError`) en `sales_daily_cache` (prohibido silenciar `522/524/57014` en tormentas de Toast/Upserts), tope `MAX_PAGES = 30`, proyección explícita de columnas (soporte `excludeHourly`), `AbortSignal.timeout(25_000)` en todos los `fetch()` externos a Toast y tope de reintentos `429` (`<= 4`).
  * - [2026-12-01] FIX CRÍTICO ROTACIÓN JWT 24H TOAST (`Slauson #55/#59/#60`): `getAuthToken` ahora calcula la expiración real desde el claim `exp` del JWT y `data.token.expiresIn` vía `resolveToastTokenCacheUntilMs` (jamás sobre-cachea un token próximo a vencer en la rotación de 24h), deduplica logins concurrentes (single-flight), expone `invalidateAuthToken(failedToken?)` + `getAuthToken(forceRefresh)` y `getToastRestaurants` reintenta 1 vez automáticamente tras `401 Unauthorized`.
  * - [2026-12-28] Blindaje anti-cero en `sales_daily_cache`: lanza error explícito si `/orders/v2/ordersBulk` devuelve un cuerpo no-array (evitando `$0/0` silenciosos con HTTP 200) y aplica `shouldAllowSalesCacheUpsert` con lectura fail-closed de ventas existentes en el write-back interno `toCache`.
+ * - [2026-12-29] FIX `ebt_amount`: añadidos `checks.payments.paymentStatus`, `checks.payments.refund` y `checks.payments.voidInfo` en `fields`; ahora excluye pagos EBT anulados/denegados (`VOIDED`/`DENIED`/`FAILED`/`CANCELED`/`voidInfo`) y descuenta reembolsos (`refund.refundAmount` / `refundAmount`) en centavos exactos para cuadrar con Toast Sales Summary (ej. LA Central `2026-12-29`: orden `#477` EBT `$7.96` `VOIDED`, `$188.07` -> `$180.11`).
  */
 import { getSupabaseClient } from '@/lib/supabase'
 import { shouldAllowSalesCacheUpsert } from '@/lib/inventory/food-cost-sales-resolver'
@@ -724,6 +725,9 @@ async function getSalesForStore(token: string, storeId: string, startDate: strin
                     'checks.payments.otherPayment',
                     'checks.payments.refundStatus',
                     'checks.payments.refundAmount',
+                    'checks.payments.refund',
+                    'checks.payments.paymentStatus',
+                    'checks.payments.voidInfo',
                     'checks.selections.price',
                     'checks.selections.preDiscountPrice',
                     'checks.selections.quantity',
@@ -868,8 +872,25 @@ async function getSalesForStore(token: string, storeId: string, startDate: strin
                                 }
 
                                 if (pName.includes('ebt')) {
-                                    ebtC++
-                                    ebtA += Number(p.amount || 0)
+                                    const pStatus = String(p.paymentStatus || '').trim().toUpperCase()
+                                    if (
+                                        pStatus === 'VOIDED' ||
+                                        pStatus === 'DENIED' ||
+                                        pStatus === 'FAILED' ||
+                                        pStatus === 'CANCELED' ||
+                                        pStatus === 'CANCELLED' ||
+                                        Boolean(p.voidInfo)
+                                    ) {
+                                        return
+                                    }
+                                    const rawAmtCents = Math.round(Number(p.amount || 0) * 100)
+                                    const refundAmtRaw = p.refund?.refundAmount ?? p.refundAmount ?? 0
+                                    const refundCents = Math.round(Math.max(0, Number(refundAmtRaw || 0)) * 100)
+                                    const netEbtCents = Math.max(0, rawAmtCents - refundCents)
+                                    if (netEbtCents > 0) {
+                                        ebtC++
+                                        ebtA = Number(((Math.round(ebtA * 100) + netEbtCents) / 100).toFixed(2))
+                                    }
                                 }
                             })
 

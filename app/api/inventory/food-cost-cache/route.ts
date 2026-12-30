@@ -18,6 +18,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { verifyStaffAuth } from '@/lib/auth-server'
+import { resolveVentasStoreScope } from '@/lib/ventas-store-scope'
 import {
     calculateSafeFoodCostPct,
     calculateSafePackagingCostPct,
@@ -96,6 +97,16 @@ export async function GET(request: NextRequest) {
         }
 
         const supabase = await getSupabaseAdminClient()
+        const scope = await resolveVentasStoreScope(auth.user ?? null, storeId || 'all', supabase, {
+            allowAccountingGlobal: true,
+            allowCronGlobal: true,
+        })
+        if (!scope.ok) {
+            return NextResponse.json({ error: scope.error }, { status: scope.status })
+        }
+        const effectiveStoreId = !scope.isGlobal
+            ? scope.storeExternalId!
+            : (storeId && storeId !== 'all' ? storeId : null)
 
         // Paginate cached food cost data deterministically using composite index `(business_date, store_id)`
         const data: any[] = []
@@ -113,8 +124,8 @@ export async function GET(request: NextRequest) {
                 .order('store_id', { ascending: true })
                 .range(offset, offset + PAGE_SIZE - 1)
 
-            if (storeId && storeId !== 'all') {
-                query = query.eq('store_id', storeId)
+            if (effectiveStoreId) {
+                query = query.eq('store_id', effectiveStoreId)
             }
 
             const { data: pageRows, error } = await query

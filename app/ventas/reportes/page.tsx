@@ -22,7 +22,7 @@
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { Calendar, Store, Calculator, Printer, AlertCircle } from 'lucide-react'
-import ProtectedRoute from '@/components/ProtectedRoute'
+import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import VentasSuiteHeader from '@/components/sales/VentasSuiteHeader'
 import { getSupabaseClient, formatStoreName } from '@/lib/supabase'
@@ -125,6 +125,12 @@ function getPreviousMonthStartIso(businessDateIso: string): string {
 
 function ReportesPageContent() {
     const { t, language } = useLanguage()
+    const { user, loading: authLoading } = useAuth()
+    const normalizedRole = (user?.role || '').trim().toLowerCase()
+    const isManagerScoped = ['manager', 'gerente', 'general_manager', 'asistente', 'assistant'].includes(normalizedRole)
+    const managerStoreId = isManagerScoped && user?.store_id !== null && user?.store_id !== undefined
+        ? String(user.store_id).trim()
+        : ''
     const [loading, setLoading] = useState(false)
     const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
@@ -145,8 +151,9 @@ function ReportesPageContent() {
     const weeklyAbortRef = useRef<AbortController | null>(null)
     const monthlyReqIdRef = useRef<number>(0)
 
-    // Load Active Stores Only
+    // Load Active Stores Only (managers strictly scoped to their single assigned store)
     useEffect(() => {
+        if (authLoading) return
         let cancelled = false
         const loadStores = async () => {
             const supabase = await getSupabaseClient()
@@ -155,11 +162,29 @@ function ReportesPageContent() {
                 .select('id, name, external_id, is_active')
                 .eq('is_active', true)
                 .order('name')
-            if (!cancelled && data) setStores(sortStoresAlphabetically(data, (s: any) => s.name))
+            if (!cancelled && data) {
+                const sorted = sortStoresAlphabetically(data, (s: any) => s.name)
+                if (isManagerScoped) {
+                    const ownStores = managerStoreId
+                        ? sorted.filter((s: any) =>
+                            String(s.id) === managerStoreId ||
+                            String(s.external_id || '').toLowerCase() === managerStoreId.toLowerCase()
+                        )
+                        : []
+                    setStores(ownStores)
+                    if (ownStores.length > 0) {
+                        setSelectedStore(String(ownStores[0].id))
+                    } else {
+                        setSelectedStore('')
+                    }
+                } else {
+                    setStores(sorted)
+                }
+            }
         }
         loadStores()
         return () => { cancelled = true }
-    }, [])
+    }, [authLoading, isManagerScoped, managerStoreId])
 
     // Memoized Monday string & Date object so useSmartProjections never churns on re-renders
     const mondayIso = useMemo(() => {
@@ -207,6 +232,10 @@ function ReportesPageContent() {
         setErrorMsg(null)
         try {
             let queryId = ''
+            if (isManagerScoped && selectedStore === 'all') {
+                setLoading(false)
+                return
+            }
             if (selectedStore === 'all') {
                 queryId = 'all'
             } else {
@@ -630,7 +659,7 @@ function ReportesPageContent() {
                 setLoading(false)
             }
         }
-    }, [selectedStore, weekDate, stores, calculateProjections, t])
+    }, [selectedStore, weekDate, stores, calculateProjections, t, isManagerScoped])
 
     useEffect(() => {
         if (activeTab === 'ops' || activeTab === 'labor') {
@@ -660,7 +689,10 @@ function ReportesPageContent() {
         setLoading(true)
         setErrorMsg(null)
         try {
-            const supabase = await getSupabaseClient()
+            if (isManagerScoped && selectedStore === 'all') {
+                if (reqId === monthlyReqIdRef.current) setLoading(false)
+                return
+            }
             let queryId: string | null = null
             if (selectedStore !== 'all') {
                 const storeObj = stores.find(s => String(s.id) === String(selectedStore))
@@ -671,28 +703,17 @@ function ReportesPageContent() {
                 queryId = storeObj.external_id
             }
 
-            // Paginated fetch to guard against 1,000-row PostgREST cap
-            const salesData: any[] = []
-            const PAGE_SIZE = 1000
-            let offset = 0
-            while (true) {
-                let q = supabase
-                    .from('sales_daily_cache')
-                    .select('business_date, store_id, net_sales, order_count, guest_count, hourly_data, uber_sales, doordash_sales, grubhub_sales, ebt_amount, ebt_count')
-                    .gte('business_date', fetchStartStr)
-                    .lte('business_date', endStr)
-                    .order('business_date', { ascending: true })
-                    .order('store_id', { ascending: true })
-                    .range(offset, offset + PAGE_SIZE - 1)
-                if (queryId) q = q.eq('store_id', queryId)
-
-                const { data, error } = await q
-                if (error) throw error
-                if (!data || data.length === 0) break
-                salesData.push(...data)
-                if (data.length < PAGE_SIZE) break
-                offset += PAGE_SIZE
+            // Server-scoped API call (never reads sales_daily_cache directly from browser)
+            const token = typeof window !== 'undefined' ? localStorage.getItem('teg_token') : null
+            const monthlyUrl = `/api/ventas/monthly?storeId=${encodeURIComponent(queryId || 'all')}&start=${encodeURIComponent(fetchStartStr)}&end=${encodeURIComponent(endStr)}`
+            const monthlyRes = await fetch(monthlyUrl, {
+                headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+            })
+            if (!monthlyRes.ok) {
+                throw new Error(`HTTP ${monthlyRes.status}`)
             }
+            const monthlyJson = await monthlyRes.json()
+            const salesData: any[] = Array.isArray(monthlyJson.data) ? monthlyJson.data : []
 
             if (reqId !== monthlyReqIdRef.current) return
 
@@ -809,7 +830,7 @@ function ReportesPageContent() {
                 setLoading(false)
             }
         }
-    }, [weekDate, selectedStore, stores, t])
+    }, [weekDate, selectedStore, stores, t, isManagerScoped])
 
     useEffect(() => {
         if (activeTab === 'monthly') {
@@ -1315,18 +1336,25 @@ function ReportesPageContent() {
                         <div className="h-7 w-px bg-[#E7E2D8] dark:bg-stone-800 hidden lg:block"></div>
 
                         <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto flex-1">
-                            <select
-                                value={selectedStore}
-                                onChange={(e) => setSelectedStore(e.target.value)}
-                                className={`px-3 py-2 border rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 transition-colors cursor-pointer ${selectedStore === 'all'
-                                    ? 'bg-[#B91C1C] text-white border-[#B91C1C]'
-                                    : 'bg-[#FAF8F4] dark:bg-stone-950 border-[#D6CFC2] dark:border-stone-700 text-[#1C1917] dark:text-stone-100'
-                                    }`}
-                            >
-                                <option value="" className="text-stone-500 bg-white dark:bg-stone-900">{t('sales.reports_page.controls.select_store')}</option>
-                                <option value="all" className="bg-[#B91C1C] text-white font-bold uppercase tracking-wider">{t('sales.reports_page.controls.all_stores')}</option>
-                                {stores.map(s => <option key={s.id} value={s.id} className="text-[#1C1917] bg-white dark:bg-stone-900 dark:text-stone-100">{formatStoreName(s.name)}</option>)}
-                            </select>
+                            {isManagerScoped ? (
+                                <div className="inline-flex items-center gap-1.5 px-3 py-2 border rounded-xl text-sm font-bold bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300 border-[#DCAAAA] dark:border-red-900/70">
+                                    <Store size={15} className="shrink-0" />
+                                    <span>{stores[0] ? formatStoreName(stores[0].name) : '—'}</span>
+                                </div>
+                            ) : (
+                                <select
+                                    value={selectedStore}
+                                    onChange={(e) => setSelectedStore(e.target.value)}
+                                    className={`px-3 py-2 border rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/30 transition-colors cursor-pointer ${selectedStore === 'all'
+                                        ? 'bg-[#B91C1C] text-white border-[#B91C1C]'
+                                        : 'bg-[#FAF8F4] dark:bg-stone-950 border-[#D6CFC2] dark:border-stone-700 text-[#1C1917] dark:text-stone-100'
+                                        }`}
+                                >
+                                    <option value="" className="text-stone-500 bg-white dark:bg-stone-900">{t('sales.reports_page.controls.select_store')}</option>
+                                    <option value="all" className="bg-[#B91C1C] text-white font-bold uppercase tracking-wider">{t('sales.reports_page.controls.all_stores')}</option>
+                                    {stores.map(s => <option key={s.id} value={s.id} className="text-[#1C1917] bg-white dark:bg-stone-900 dark:text-stone-100">{formatStoreName(s.name)}</option>)}
+                                </select>
+                            )}
 
                             <div className="flex items-center bg-[#FAF8F4] dark:bg-stone-950 rounded-xl border border-[#D6CFC2] dark:border-stone-700 p-1">
                                 <select

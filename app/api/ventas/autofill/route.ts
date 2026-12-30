@@ -18,6 +18,7 @@ import { fetchToastData } from '@/lib/toast-api'
 import { getServerUser } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { diffCalendarDays, isValidIsoDate } from '@/lib/inventory/food-cost-sales-resolver'
+import { resolveVentasStoreScope } from '@/lib/ventas-store-scope'
 
 export const dynamic = 'force-dynamic'
 
@@ -53,10 +54,16 @@ export async function GET(request: Request) {
             return NextResponse.json({ error: 'Date range exceeds maximum of 62 days' }, { status: 400 })
         }
 
+        // Resolve store scope strictly (managers restricted exclusively to their assigned store)
+        const supabase = await getSupabaseAdminClient()
+        const scope = await resolveVentasStoreScope(user, rawStoreId, supabase)
+        if (!scope.ok) {
+            return NextResponse.json({ error: scope.error }, { status: scope.status })
+        }
+
         // Resolve numeric stores.id -> Toast GUID (stores.external_id) so fallback lookup never breaks if Toast OAuth fails
-        let resolvedStoreIds = rawStoreId
-        if (rawStoreId.toLowerCase() !== 'all' && /^\d+$/.test(rawStoreId)) {
-            const supabase = await getSupabaseAdminClient()
+        let resolvedStoreIds = scope.effectiveStoreIds
+        if (scope.isGlobal && rawStoreId.toLowerCase() !== 'all' && /^\d+$/.test(rawStoreId)) {
             const { data: st } = await supabase
                 .from('stores')
                 .select('external_id')

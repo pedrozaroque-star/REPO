@@ -19,6 +19,7 @@ import { getServerUser } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { diffCalendarDays, isValidIsoDate } from '@/lib/inventory/food-cost-sales-resolver'
 import { INTELLIGENCE_MODEL_VERSION, isAcceptedCachedModelForDate } from '@/lib/intelligence'
+import { resolveVentasStoreScope } from '@/lib/ventas-store-scope'
 
 export const dynamic = 'force-dynamic'
 
@@ -50,13 +51,22 @@ export async function GET(request: Request) {
             return NextResponse.json({ error: 'Forbidden: Admins, Supervisors & Managers Only' }, { status: 403 })
         }
 
-        // 2. Validate query params
+        // 2. Validate query params & enforce server-side store scoping (managers strictly restricted to their assigned store)
         const { searchParams } = new URL(request.url)
-        const storeIds = (searchParams.get('storeIds') || 'all').trim() || 'all'
+        const requestedStoreIds = (searchParams.get('storeIds') || 'all').trim() || 'all'
         const startDate = (searchParams.get('startDate') || '').trim()
         const endDate = (searchParams.get('endDate') || '').trim()
         const rawGroupBy = (searchParams.get('groupBy') || 'day').trim().toLowerCase()
         const requestedSkipCache = searchParams.get('skipCache') === 'true'
+
+        const supabaseForScope = await getSupabaseAdminClient()
+        const scope = await resolveVentasStoreScope(user, requestedStoreIds, supabaseForScope, {
+            allowPlanificadorGlobal: true,
+        })
+        if (!scope.ok) {
+            return NextResponse.json({ error: scope.error }, { status: scope.status })
+        }
+        const storeIds = scope.effectiveStoreIds
 
         if (!startDate || !endDate) {
             return NextResponse.json({ error: 'Missing startDate or endDate' }, { status: 400 })
@@ -95,7 +105,14 @@ export async function GET(request: Request) {
             ;(options as any).groupBy = 'hour'
         }
 
-        const { rows, connectionError } = await fetchToastData(options)
+        const { rows: rawFetchedRows, connectionError } = await fetchToastData(options)
+
+        // Defense-in-depth post-filter: managers can NEVER receive rows from another store
+        const rows = !scope.isGlobal && scope.storeExternalId
+            ? rawFetchedRows.filter((r: any) =>
+                String(r.storeId || '').trim().toLowerCase() === scope.storeExternalId!.toLowerCase()
+            )
+            : rawFetchedRows
 
         // 📊 PROJECTION ENHANCEMENT: Use LIVE Intelligence Engine
         // CASE 1: Single day with hourly view (Today/Yesterday/Single Custom)

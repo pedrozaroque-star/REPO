@@ -17,6 +17,7 @@ import { NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getServerUser } from '@/lib/auth-server'
 import { addDaysIso, isValidIsoDate } from '@/lib/inventory/food-cost-sales-resolver'
+import { resolveVentasStoreScope } from '@/lib/ventas-store-scope'
 
 export const dynamic = 'force-dynamic'
 
@@ -105,11 +106,17 @@ export async function GET(request: Request) {
         const lookbackStr = rawLookback && isValidIsoDate(rawLookback) ? rawLookback : startStr
         const budgetEndStr = addDaysIso(endStr, 14)
 
-        const isAll = storeId.toLowerCase() === 'all'
         const supabase = await getSupabaseAdminClient()
+        const scope = await resolveVentasStoreScope(user, storeId, supabase)
+        if (!scope.ok) {
+            return NextResponse.json({ error: scope.error }, { status: scope.status })
+        }
 
-        // Helper to apply store filter conditionally
-        const withStore = (query: any) => (isAll ? query : query.eq('store_id', storeId))
+        const isAll = scope.isGlobal && storeId.toLowerCase() === 'all'
+        const effectiveStoreId = scope.isGlobal ? storeId : scope.storeExternalId!
+
+        // Helper to apply store filter conditionally (managers ALWAYS scoped to their own store GUID)
+        const withStore = (query: any) => (isAll ? query : query.eq('store_id', effectiveStoreId))
 
         // 1. Initial Fetch (paginated on high-volume tables so "all" mode never truncates at 1,000 rows)
         const [historyRes, shiftRes, punchRes, budgetRes, lookbackRes, jobsRes, projCacheRes] = await Promise.all([
@@ -264,7 +271,7 @@ export async function GET(request: Request) {
                 punchCount: (punchRes.data || []).length,
                 checkStart: startStr,
                 checkEnd: endStr,
-                checkStore: storeId,
+                checkStore: effectiveStoreId,
             },
         })
     } catch (error: any) {
