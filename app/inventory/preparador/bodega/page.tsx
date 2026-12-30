@@ -469,9 +469,11 @@ export default function BodegaPWA() {
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
 
-    window.addEventListener('touchstart', recordUserActivity, { passive: true })
-    window.addEventListener('mousedown', recordUserActivity, { passive: true })
-    window.addEventListener('keydown', recordUserActivity, { passive: true })
+    const activityOpts: AddEventListenerOptions = { capture: true, passive: true }
+    window.addEventListener('pointerdown', recordUserActivity, activityOpts)
+    window.addEventListener('touchstart', recordUserActivity, activityOpts)
+    window.addEventListener('mousedown', recordUserActivity, activityOpts)
+    window.addEventListener('keydown', recordUserActivity, activityOpts)
 
     return () => {
       clearInterval(intervalId)
@@ -479,9 +481,10 @@ export default function BodegaPWA() {
       window.removeEventListener('focus', handleWakeUp)
       window.removeEventListener('online', handleWakeUp)
       document.removeEventListener('visibilitychange', onVisibilityChange)
-      window.removeEventListener('touchstart', recordUserActivity)
-      window.removeEventListener('mousedown', recordUserActivity)
-      window.removeEventListener('keydown', recordUserActivity)
+      window.removeEventListener('pointerdown', recordUserActivity, activityOpts)
+      window.removeEventListener('touchstart', recordUserActivity, activityOpts)
+      window.removeEventListener('mousedown', recordUserActivity, activityOpts)
+      window.removeEventListener('keydown', recordUserActivity, activityOpts)
     }
   }, [selectedDate, storeId])
 

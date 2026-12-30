@@ -359,6 +359,7 @@ export default function PreparadorPage() {
     const [showWakeUpModal, setShowWakeUpModal] = useState(false)
     const showWakeUpModalRef = useRef(false)
     const isStoreSleepingRef = useRef<boolean>(false)
+    const isStoreOpenNowRef = useRef<boolean>(true)
     const [wakingUpTablet, setWakingUpTablet] = useState(false)
     const fetchReadyOrdersRef = useRef<((isManual?: boolean, syncToastExplicit?: boolean, skipCachePurge?: boolean) => Promise<void>) | null>(null)
     const fetchingReadyOrdersRef = useRef<boolean>(false)
@@ -467,9 +468,15 @@ export default function PreparadorPage() {
                 console.log(`[Preparador] Idle on past date. Auto-returning to current date: ${freshBusinessDate}`)
                 checkDateRollover(true)
             }
-            // Tras 3 horas de inactividad, mostrar modal para despertar tableta (exento en modo manos libres Smart Auto-Timer o tienda dormida)
-            if (!isStoreSleepingRef.current && !isSmartAutoVoiceStoreRef.current && !showWakeUpModalRef.current && idleMs >= INACTIVITY_WAKE_MODAL_MS) {
-                console.log('[Preparador] 3+ hours of inactivity reached -> Showing Wake Up Tablet Modal')
+            // Jamás mostrar el modal de 3h mientras la sucursal esté abierta (o en modo Smart Auto-Timer / tienda ya dormida)
+            if (
+                !isStoreOpenNowRef.current &&
+                !isStoreSleepingRef.current &&
+                !isSmartAutoVoiceStoreRef.current &&
+                !showWakeUpModalRef.current &&
+                idleMs >= INACTIVITY_WAKE_MODAL_MS
+            ) {
+                console.log('[Preparador] 3+ hours of inactivity reached outside open hours -> Showing Wake Up Tablet Modal')
                 showWakeUpModalRef.current = true
                 setShowWakeUpModal(true)
             }
@@ -527,10 +534,12 @@ export default function PreparadorPage() {
         }
         document.addEventListener('visibilitychange', onVisibilityChange)
 
-        // Global touch/click listener to record activity
-        window.addEventListener('touchstart', recordUserActivity, { passive: true })
-        window.addEventListener('mousedown', recordUserActivity, { passive: true })
-        window.addEventListener('keydown', recordUserActivity, { passive: true })
+        // Global touch/pointer/click/key listeners in CAPTURE phase so stopPropagation() on tablet buttons never freezes idle timer
+        const activityOpts: AddEventListenerOptions = { capture: true, passive: true }
+        window.addEventListener('pointerdown', recordUserActivity, activityOpts)
+        window.addEventListener('touchstart', recordUserActivity, activityOpts)
+        window.addEventListener('mousedown', recordUserActivity, activityOpts)
+        window.addEventListener('keydown', recordUserActivity, activityOpts)
 
         return () => {
             clearInterval(intervalId)
@@ -538,9 +547,10 @@ export default function PreparadorPage() {
             window.removeEventListener('focus', handleWakeUp)
             window.removeEventListener('online', handleWakeUp)
             document.removeEventListener('visibilitychange', onVisibilityChange)
-            window.removeEventListener('touchstart', recordUserActivity)
-            window.removeEventListener('mousedown', recordUserActivity)
-            window.removeEventListener('keydown', recordUserActivity)
+            window.removeEventListener('pointerdown', recordUserActivity, activityOpts)
+            window.removeEventListener('touchstart', recordUserActivity, activityOpts)
+            window.removeEventListener('mousedown', recordUserActivity, activityOpts)
+            window.removeEventListener('keydown', recordUserActivity, activityOpts)
         }
     }, [selectedDate, storeId, businessDow])
 
@@ -593,6 +603,7 @@ export default function PreparadorPage() {
     const hasManualWakeOverride = manualWakeUntilMs > elapsedNowMs
     const isStoreSleeping = Boolean(storeScheduleStatus?.shouldSleep) && !hasManualWakeOverride
     isStoreSleepingRef.current = isStoreSleeping
+    isStoreOpenNowRef.current = storeScheduleStatus ? Boolean(storeScheduleStatus.isOpenNow) : true
     const prevStoreOpenRef = useRef<boolean | null>(null)
 
     // WakeLock dinámico: ACTIVO mientras la sucursal esté abierta (o con despertar temporal), LIBERADO al cerrar
@@ -1785,6 +1796,7 @@ export default function PreparadorPage() {
     ) => {
         const now = Date.now()
         if (phase === 'down' || phase === 'move') {
+            recordUserActivity()
             markPrepTouchActive(true)
         } else {
             markPrepTouchActive(false)
