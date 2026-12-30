@@ -809,8 +809,8 @@ export default function PreparadorOrdersAndSupplies({
         mobileTab === 'insumos' ? 'flex flex-1' : 'hidden lg:flex'
       }`}
     >
-      {/* BARRA DE PESTAÑAS `ÓRDENES | INSUMOS | INSUMOS DRIVE-THRU` (`52px`, alta legibilidad en Tableta) */}
-      {!hideCookingPanel && (
+      {/* BARRA DE PESTAÑAS `ÓRDENES | INSUMOS | INSUMOS DRIVE-THRU` (oculta solo en `Solo Órdenes` viendo Órdenes; visible siempre al abrir Insumos) */}
+      {(!hideCookingPanel || activeTab === 'alimentos') && (
         <div
           data-no-proximity="true"
           className={`h-[52px] px-2 pl-3 sm:px-3 sm:pl-4 border-b flex items-center gap-1.5 sm:gap-2 shrink-0 ${borderHair}`}
