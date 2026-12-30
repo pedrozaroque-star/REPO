@@ -127,6 +127,7 @@ export function shouldAskCustomerToPullCloserToScreen(params: {
   cartLineCount: number
   acoustics?: { speechPeakDbFs: number; speechP90DbFs: number; snrHp85Db: number } | null
   hadNoActionOrUnheard: boolean
+  isLiveMode?: boolean
 }): boolean {
   if (!params.hadNoActionOrUnheard) return false
   const ac = params.acoustics
@@ -138,9 +139,11 @@ export function shouldAskCustomerToPullCloserToScreen(params: {
     if (params.cartLineCount === 0 || params.turnIndex <= 1) {
       return isFaintOrLowSnr
     }
-    return isFaintOrLowSnr || ac.speechPeakDbFs < -22
+    // v1.6.53 (11 falsos pull_closer en 26.6–36.1 dB incl. s8#28 y s8#30): quitar `|| speechPeakDbFs < -22` a media orden
+    return isFaintOrLowSnr
   }
-  return true
+  // v1.6.53: en vivo sin telemetría acústica no acusar distancia falsa; en pruebas offline de texto preserva comportamiento previo
+  return !params.isLiveMode
 }
 
 export const KORE_SELF_ECHO_PREFIX_WINDOW_MS = 5_000
@@ -1207,6 +1210,7 @@ export class KoreLaneRunner {
               cartLineCount: this.brain.order.lines.length,
               acoustics: unheardAcoustics,
               hadNoActionOrUnheard: true,
+              isLiveMode: this.cfg.mode === 'live',
             })
           const clipKey = isHandoff
             ? lang === 'en'
@@ -2044,6 +2048,7 @@ export class KoreLaneRunner {
         return
       }
     }
+    log(`[Lane ${this.lane}] PLAYBACK_ABORTED utt=${ev.utteranceId || '-'} reason=${ev.reason} playedMs=${ev.playedMs ?? -1}`)
     this.clearSpeakingAndUnmute(`playback_aborted:${ev.reason}`)
     this.emitSnapshot()
   }
@@ -2344,6 +2349,7 @@ export class KoreLaneRunner {
         cartLineCount: cartLineCountBeforeTurn,
         acoustics: turnAcoustics,
         hadNoActionOrUnheard: true,
+        isLiveMode: this.cfg.mode === 'live',
       })
     ) {
       res = {

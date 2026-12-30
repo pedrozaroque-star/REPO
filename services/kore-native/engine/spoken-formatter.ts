@@ -423,6 +423,8 @@ export function sanitizeKoreSpokenReply(
     )
 
   return text
+    .replace(/\b(?:con|with)\s+Cortes[ií]a\b/gi, '')
+    .replace(/\s*\((?:cortes[ií]a|courtesy)\)/gi, '')
     .replace(/\bcon\s+con\b/gi, 'con')
     .replace(/\bsin\s+sin\b/gi, 'sin')
     .replace(/\s{2,}/g, ' ')

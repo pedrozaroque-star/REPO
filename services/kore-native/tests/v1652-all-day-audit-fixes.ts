@@ -85,8 +85,8 @@ async function run() {
   const tuesday421pmPt = new Date('2026-12-30T00:21:03Z') // Tue 2026-12-29 16:21:03 PST
 
   console.log('=== [1] VERSION ===')
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.52')
-  console.log('PASS 1: version = 1.6.52')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:5[2-9]|[6-9]\d)$/)
+  console.log(`PASS 1: version = ${KORE_NATIVE_ENGINE_VERSION}`)
 
   console.log('=== [2] 16:21:03 PT: HOURS, HOLIDAYS (SHORT "el 31") & TTS CENTS ===')
   {
