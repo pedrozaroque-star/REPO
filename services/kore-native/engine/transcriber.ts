@@ -2252,6 +2252,11 @@ export class KoreNativeTranscriber extends EventEmitter {
   }
 
   private maybeLaunchSpeculativeDualEar(): void {
+    // v1.7.4 (WAV 143842 / d3d5bc17): en respuestas cortas cerradas (tier Regular/Super, drink_size, tortilla, salsa_color, etc.)
+    // NO lanzar Speculative Eager Dual-Ear a los 540 ms antes de que Live ASR entregue el final (evita "regular"->"super" y "regular"->"revisar").
+    if (this.activeExpectation && TIER0_CLOSED_SLOT_KINDS.has(this.activeExpectation.kind)) {
+      return
+    }
     const { rescuedPcm, spanFrames } = this.sliceContinuousRescuedSpan()
     const turnAcousticsSnap = this.snapshotCurrentTurnAcoustics()
     const voiceBlocks = this.voiceEnergyBlocksInTurn
@@ -2711,6 +2716,20 @@ export class KoreNativeTranscriber extends EventEmitter {
           receivedAtMs: Date.now(),
           acoustics: acousticsPayload,
         })
+        return
+      }
+      if (
+        !isKnownShortClosing &&
+        rescueWordCount === 1 &&
+        this.activeExpectation &&
+        TIER0_CLOSED_SLOT_KINDS.has(this.activeExpectation.kind) &&
+        isOutOfContextForActiveState(cleaned, this.activeExpectation)
+      ) {
+        const expSnap = this.activeExpectation
+        this.opts.onLog?.(
+          `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms): out-of-context 1-word "${cleaned}" in state '${expSnap.kind}' -> reverifying via contextual-ear`
+        )
+        void this.reverifyContextualFinal(expectedEpoch, cleaned, null, normalizedPcm, expSnap, Date.now())
         return
       }
       if (
