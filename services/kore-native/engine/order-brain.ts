@@ -61,6 +61,7 @@
  * - `v1.6.18` (2026-12-24): exime cierres conocidos (`"No, eso es todo, gracias."`) en `Dual-ear` (`#634fcd2c`), rescata `"inside the frijoles"`/`"un side de frijoles"` -> `Frijol de la Olla (Cortesía)` `$0.00` sin poner nota `"Inside"` huérfana (`#4d615bd0`), rescata `"vana"` -> `Torta Cubana` (`#687d44cc`), y evita cobrar `Tortilla de Maiz` (`$1.59`) cuando piden tacos con `"una sola tortilla"` / `"con una tortilla"`.
  * - `v1.6.17` (2026-12-24): bloquea número suelto sin platillo (`"cuatro"` -> `+$9.16`, `#a10f2696`), habilita cortesías `frijol`/`salsa` a media orden (`frijol` singular -> `Frijol de la Olla (Cortesía)` `$0.00`), guardia global anti-mentira de frijol, `"Solamente, eso está bien."` fast-path y bóveda SSD `15,000` clips.
  * - `v1.6.16` (2026-12-24): fast-path y clip RAM para `champurrado to-go` / `¿tienen el champurrado to go?` preservando español; combinado con `BargeInDetector` (`off|shadow|live`) y rescate `Dual-ear` post-Kore (`600 ms` pre-roll + `flatGain 3.5x`).
+ * - `v1.7.3` (2026-12-31, WAV `lane1_20261231_135955_84s.wav` / `0a5d905d`): (1) `FAST-PATH #2f1b2` parte una línea existente (`2x Taco Asada -> 1x + 1x [En otro plato]`) cuando piden `"one asada taco on the side / on a separate plate by itself"` sin agregar un 5.º taco; (2) `hasRemoveOrOverrideCue` admite `still`/`siguen siendo`/`too many` para no bloquear `remove_item` tras truncación de `"No, no, no"`; (3) `case 'incomplete_order_items'` deja de caer al fallback genérico `"Sure, which meat would you like?"` con `rawDishName: ''`.
  * - `v1.7.2` (2026-12-31, incidentes en vivo `b3ce4664` / `a890d95d` / `6ff09450`): (1) switch limpio de idioma ante apertura inequívoca (`"Can I get a asada quesadilla?"`, >=4 palabras no-platillo); (2) `upsell_yes_clarify` respeta si ya hay bebida/postre en carrito (usa `ask_which_dessert_*` RAM 0 ms); (3) `clearAbandonedCartForNextCar` limpia carritos huérfanos ante `"those people left"` / `"new person"`; (4) guardia `guard:bare_drive_thru_noise` evita `"You're already in the drive-thru lane!"`; (5) enriquecimiento determinista `$0.00` Prep Options (`Sope Dorado`, etc.) en `add_item` del LLM cuando hay 1 solo ítem en el turno.
  * - `v1.7.0` (2026-12-31, Module D — Contrato `DB-1`, Máquina de Estados Café/Cantidad/Split/Swap, Mutadores Anti-Mentira, Verdad de Menú/Festivos/Pickup y Flash-Lite Rápido):
  *   (1) Contrato `DB-1`: compuerta acústica pura en `repeat_pull_screen_*` (`speechP90DbFs < -36 && snrHp85Db < 11 && speechPeakDbFs < -22`, máx. `1x`/auto; neutral `REPEAT_NOISE_REPLY_ES/EN` cuando `acoustics == null` o `snrHp85Db >= 11`), `popUnspokenKoreReply(replyText?)` y `exportSnapshot` con `structuredClone`.
@@ -5467,6 +5468,131 @@ export class KoreOrderBrain {
       }
     }
 
+    // ─── FAST-PATH #2f1b2 (v1.7.3, WAV 0a5d905d): "one asada taco on the side like on a separate plate by itself" -> parte 2x -> 1x + 1x [En otro plato] (preserva total 4 tacos, cero 5.º taco extra!) ───
+    if (
+      !this.pending &&
+      this.order.lines.length > 0 &&
+      !CUSTOMER_QUESTION_RE.test(customerText) &&
+      /\b(?:(?:on|in)\s+(?:a\s+|the\s+|its\s+own\s+)?(?:separate|another|different)\s+plate|by\s+itself|en\s+otro\s+plato|en\s+un\s+plato\s+(?:aparte|separado)|aparte\s+en\s+(?:un|otro)\s+plato)\b/i.test(
+        norm
+      ) &&
+      /\b(?:one|1|un|uno|una)\b/i.test(norm) &&
+      !/\b(?:more|also|another|extra|plus|add|agregar|adem[aá]s|tambi[eé]n|m[aá]s|otro\s+m[aá]s|two|three|four|five|\d{2,}|[2-9])\b/i.test(
+        norm.replace(/\banother\s+plate\b/gi, ' ')
+      )
+    ) {
+      const curSubSep = this.activeSubOrder ?? 1
+      const reqMeatsSep = extractCanonicalMeats(customerText)
+      const wantsTacoSep = /\btacos?\b/i.test(norm)
+      const matchingSepLines = [...this.order.lines]
+        .reverse()
+        .filter((l) => {
+          if (getEffectiveLineSubOrder(l) !== curSubSep) return false
+          if (ANY_DRINK_LINE_RE.test(l.name) || /^taco\s+plate\b/i.test(l.name)) return false
+          if (wantsTacoSep && !/^taco\b/i.test(l.name)) return false
+          if (reqMeatsSep.length > 0) {
+            const ln = normalizeKoreText(l.name)
+            return reqMeatsSep.some((m) => ln.includes(normalizeKoreText(m)))
+          }
+          return true
+        })
+      const parentSepLine =
+        matchingSepLines.find((l) => l.quantity >= 2 && !/en\s+otro\s+plato/i.test(l.notes || '')) ||
+        matchingSepLines.find((l) => l.quantity >= 1 && !/en\s+otro\s+plato/i.test(l.notes || ''))
+      if (parentSepLine) {
+        const isLooseTacoSep = /^taco\b/i.test(parentSepLine.name) && !/^taco\s+plate\b/i.test(parentSepLine.name)
+        const totalTacosBefore = this.order.lines
+          .filter((l) => /^taco\b/i.test(l.name) && !/^taco\s+plate\b/i.test(l.name))
+          .reduce((acc, l) => acc + l.quantity, 0)
+        if (parentSepLine.quantity >= 2) {
+          const decOut = applyKoreTool(
+            this.order,
+            this.menu,
+            'update_item',
+            { line_id: parentSepLine.lineId, quantity: parentSepLine.quantity - 1 },
+            this.buildToolOpts(parentSepLine.name)
+          )
+          if (decOut.result.ok) {
+            const addOut = applyKoreTool(
+              decOut.state,
+              this.menu,
+              'add_item',
+              {
+                item_name: parentSepLine.name,
+                quantity: 1,
+                modifiers: parentSepLine.modifiers.map((m) => m.name),
+                notes: appendNoteUnique(parentSepLine.notes, 'En otro plato'),
+              },
+              this.buildToolOpts(parentSepLine.name)
+            )
+            if (addOut.result.ok) {
+              this.order = addOut.state
+              this.hadCorrectionOrEditInSession = true
+              const childLine = this.order.lines[this.order.lines.length - 1]
+              if (childLine) {
+                this.lastAddedLineId = childLine.lineId
+                this.lastAddedAtMs = Date.now()
+              }
+              toolsExecuted.push(`split_item:separate_plate(${parentSepLine.lineId}:${parentSepLine.quantity}->${parentSepLine.quantity - 1}+1x ${parentSepLine.name})`)
+              const spokenOne = formatKoreSpokenOrderReadback(
+                { ...this.order, lines: childLine ? [childLine] : [] },
+                { lang: this.lang, includeTotal: false }
+              ).itemsReadback
+              const totalSuffix = isLooseTacoSep
+                ? this.lang === 'en'
+                  ? ` (${totalTacosBefore} tacos total)`
+                  : ` (${totalTacosBefore} tacos en total)`
+                : ''
+              const ack = this.nextAck(this.lang)
+              return this.finishTurn(
+                `${ack}, ${spokenOne}${totalSuffix}. ${this.nextTailPrompt()}`,
+                toolsExecuted,
+                false,
+                undefined,
+                true,
+                t0,
+                customerAskedOunces,
+                askedTotal
+              )
+            }
+          }
+        } else {
+          const updOut = applyKoreTool(
+            this.order,
+            this.menu,
+            'update_item',
+            { line_id: parentSepLine.lineId, notes: appendNoteUnique(parentSepLine.notes, 'En otro plato') },
+            this.buildToolOpts(parentSepLine.name)
+          )
+          if (updOut.result.ok) {
+            this.order = updOut.state
+            this.hadCorrectionOrEditInSession = true
+            toolsExecuted.push(`update_item:separate_plate(${parentSepLine.lineId})`)
+            const spokenOne = formatKoreSpokenOrderReadback(
+              { ...this.order, lines: [this.order.lines.find((l) => l.lineId === parentSepLine.lineId) || parentSepLine] },
+              { lang: this.lang, includeTotal: false }
+            ).itemsReadback
+            const totalSuffix = isLooseTacoSep
+              ? this.lang === 'en'
+                ? ` (${totalTacosBefore} tacos total)`
+                : ` (${totalTacosBefore} tacos en total)`
+              : ''
+            const ack = this.nextAck(this.lang)
+            return this.finishTurn(
+              `${ack}, ${spokenOne}${totalSuffix}. ${this.nextTailPrompt()}`,
+              toolsExecuted,
+              false,
+              undefined,
+              true,
+              t0,
+              customerAskedOunces,
+              askedTotal
+            )
+          }
+        }
+      }
+    }
+
     // ─── FAST-PATH #2f1c (v1.7.0 §D.2): Decremento unitario ("Remove one burrito", "Quítame un taco") -> 2 -> 1 (jamás 2 -> 0!) ───
     if (
       !this.pending &&
@@ -8123,7 +8249,16 @@ export class KoreOrderBrain {
             ? 'The Taco Plate includes 3 tacos with rice and beans. Should all 3 be the same meat, or mixed?'
             : 'El Taco Plate incluye 3 tacos con arroz y frijoles. ¿Los 3 de la misma carne o combinados?'
         }
-        break
+        // v1.7.3 (0a5d905d): jamás caer al fallback genérico "Sure, which meat would you like?" con rawDishName=''
+        // cuando confirm_order falló por incomplete_order_items sobre un carrito cuyos tacos ya tienen carne!
+        if (this.order.lines.length > 0 && !rawItem) {
+          return this.lang === 'en'
+            ? "Sorry, I didn't catch that. Would you like to add anything else, or is that everything?"
+            : 'Disculpe, no alcancé a entenderle. ¿Desea agregar algo más o sería todo?'
+        }
+        return this.lang === 'en'
+          ? 'Could you clarify what else you would like to add to your order?'
+          : '¿Me podría aclarar qué más le gustaría agregar a su orden?'
 
       case 'missing_driver_orders':
         return this.lang === 'en'
@@ -8765,7 +8900,7 @@ export class KoreOrderBrain {
     const hasRemoveOrOverrideCue =
       explicitCancelVerbInTurn ||
       (hasAddActionInBatch && hadRecentComplaintOrSwitchCue) ||
-      /\b(?:no|sin|mejor|solo|solamente|nada\s+m[aá]s|nadie|nobody|no\s+one|ningun[oa]|no\s+pidi[oó]|no\s+ped[ií]|only|just|instead|in\s+place\s+of|c[aá]mbi(?:a|ar|o|e|alo|ala|ame|amos|amelo|amela)|change|swap|switch|replace|reemplaz(?:a|ar)|make\s+it|make\s+all|make\s+them|menos|less|actually|entonces|iguales|total|scratch|take\s+off|drop|forget|skip|dije|meant)\b/i.test(
+      /\b(?:no|sin|mejor|solo|solamente|nada\s+m[aá]s|nadie|nobody|no\s+one|ningun[oa]|no\s+pidi[oó]|no\s+ped[ií]|only|just|instead|in\s+place\s+of|c[aá]mbi(?:a|ar|o|e|alo|ala|ame|amos|amelo|amela)|change|swap|switch|replace|reemplaz(?:a|ar)|make\s+it|make\s+all|make\s+them|menos|less|actually|entonces|iguales|total|still|sigue(?:n)?\s+siendo|todav[ií]a\s+(?:son|es)|same\s+(?:amount|count)|too\s+many|wrong\s+count|mismo\s+n[uú]mero|scratch|take\s+off|drop|forget|skip|dije|meant)\b/i.test(
         customerText
       )
     if (!hasRemoveOrOverrideCue) {

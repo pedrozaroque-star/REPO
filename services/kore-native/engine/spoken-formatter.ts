@@ -21,6 +21,7 @@
  *     `Salsa aparte por defecto`, `271W`, `Papelito`, `Preparados`, `Queso on the chips`, `aparte aparte`, `pedido de Other`
  *     y normalización a ventanilla única `"la ventanilla"` / `"the window"` en `#6 LA Central`).
  *   * Elimina el borrado destructivo de `modifiers`/`notes` en órdenes de `>= 5` líneas dentro de `buildConsolidatedConfirmScriptPure`.
+ * - `v1.7.3` (`2026-12-31`, WAV `0a5d905d` + Smart Readback `<= 3` líneas limpias): traduce `"en otro plato"` / `"en un plato"` sueltos en voz inglesa (`"on a separate plate"` / `"on one plate"`), incluye `no chili`/`no chile`/`sin chile` en notas simples y amplía `canUseFastSendoff` a `<= 3` líneas / `<= 6` piezas (`< $25`, consistente con el JSDoc de `order-brain.ts`).
  * - `v1.6.25`: `canUseFastSendoff` incluye regla directa tacos (`1..15` piezas, sin `Taco Plate`) + `0..2` bebidas individuales; limpieza `con ni salsa` -> `sin salsa,` (`#b42c46ce`).
  * - `v1.6.0`: `canUseFastSendoff` ampliado a `<= 3` líneas / `<= 6` piezas limpias (`< $50`, cero splits via `expectedSubOrders` / `line.subOrder`).
  */
@@ -637,11 +638,11 @@ export function sanitizeKoreSpokenReply(
     )
     .replace(/\s*\[Orden\s+[12]\]/gi, '')
     .replace(
-      /\b(?:con|with)\s+En\s+otro\s+plato\b/gi,
+      /\b(?:(?:con|with)\s+)?en\s+otro\s+plato\b/gi,
       lang === 'en' ? 'on a separate plate' : 'en otro plato'
     )
     .replace(
-      /\b(?:con|with)\s+En\s+un\s+plato\b/gi,
+      /\b(?:(?:con|with)\s+)?en\s+un\s+plato\b/gi,
       lang === 'en' ? 'on one plate' : 'en un plato'
     )
     .replace(
@@ -703,7 +704,7 @@ export function buildConsolidatedConfirmScriptPure(params: {
   const DRINK_ICE_NOTE_RE =
     /^(?:sin\s+hielo|poco\s+hielo|extra\s+hielo|no\s+ice|light\s+ice|extra\s+ice)$/i
   const SIMPLE_MOD_OR_NOTE_RE =
-    /^(?:no\s+(?:tomato|onion|onions|lettuce|mayo|mayonnaise|sour\s+cream|cream|cheese|beans|rice|cilantro|guacamole|avocado|jalapenos?|ice)|sin\s+(?:tomate|cebolla|lechuga|mayonesa|crema|queso|frijoles?|arroz|cilantro|guacamole|aguacate|jalapenos?|hielo)|poco\s+hielo|light\s+ice|extra\s+ice|extra\s+hielo|salsa\s+(?:verde|roja)|green\s+salsa|red\s+salsa|corn\s+tortillas?|flour\s+tortillas?|tortillas?\s+de\s+(?:maiz|harina)|queso\s+on\s+the\s+chips)$/i
+    /^(?:no\s+(?:tomato|onion|onions|lettuce|mayo|mayonnaise|sour\s+cream|cream|cheese|beans|rice|cilantro|guacamole|avocado|jalapenos?|chili|chile|ice)|sin\s+(?:tomate|cebolla|lechuga|mayonesa|crema|queso|frijoles?|arroz|cilantro|guacamole|aguacate|jalapenos?|chile|hielo)|poco\s+hielo|light\s+ice|extra\s+ice|extra\s+hielo|salsa\s+(?:verde|roja)|green\s+salsa|red\s+salsa|corn\s+tortillas?|flour\s+tortillas?|tortillas?\s+de\s+(?:maiz|harina)|queso\s+on\s+the\s+chips)$/i
   const hasOnlyDrinkIceNotes = order.lines.every((l) => {
     if (l.modifiers.length > 0) return false
     const noteParts = String(l.notes || '')
@@ -793,7 +794,7 @@ export function buildConsolidatedConfirmScriptPure(params: {
   const qualifiesSizeForFastSendoff =
     matchesTacosFastRule ||
     matchesSimpleDrinksOnlyRule ||
-    (order.lines.length >= 1 && order.lines.length <= 2 && totalPieces <= 5 && totalsNow.subtotalCents < 2500)
+    (order.lines.length >= 1 && order.lines.length <= 3 && totalPieces <= 6 && totalsNow.subtotalCents < 2500)
   const canUseFastSendoff =
     order.sessionKind !== 'driver_pickup' &&
     !addedInThisTurn &&
