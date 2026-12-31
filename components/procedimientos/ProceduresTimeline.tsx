@@ -27,6 +27,7 @@ import {
   Calendar,
   Filter,
   Plus,
+  Copy,
   X,
   Info,
   Building2,
@@ -117,9 +118,10 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
   const [editForm, setEditForm] = useState<Partial<CatalogProcedure>>({});
   const [saving, setSaving] = useState(false);
 
-  // Create state
+  // Create / Duplicate state
   const [isCreating, setIsCreating] = useState(false);
   const [createForm, setCreateForm] = useState<Partial<CatalogProcedure>>(EMPTY_FORM);
+  const [duplicatingFromTitle, setDuplicatingFromTitle] = useState<string | null>(null);
 
   // Delete confirmation
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -750,11 +752,42 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
         start_time: DEFAULT_SHIFT_START_TIME[cat],
         store_model: filterModel !== 'Todos' ? filterModel : 'AMBOS',
       });
+      setDuplicatingFromTitle(null);
       setIsCreating(true);
       setOpenMoveId(null);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [filterModel, filterShift]
+  );
+
+  const handleDuplicateClick = useCallback(
+    (proc: CatalogProcedure, e: React.MouseEvent) => {
+      e.stopPropagation();
+      const copySuffix = t('procedures.form.copy_suffix');
+      const baseTitle = (proc.activity || '').trim();
+      setCreateForm({
+        activity: baseTitle ? `${baseTitle} (${copySuffix})` : '',
+        start_time: proc.start_time ?? null,
+        duration_minutes:
+          Number(proc.duration_minutes) > 0 ? Number(proc.duration_minutes) : undefined,
+        shift_type: CATALOG_SHIFT_ORDER.includes(proc.shift_type as CatalogShiftType)
+          ? proc.shift_type
+          : 'Regular',
+        frequency: proc.frequency || 'Diario',
+        shift: proc.shift || 'AMBOS',
+        store_model: proc.store_model || 'AMBOS',
+        role: proc.role || '',
+        description: sanitizeUnsafeProcedureDescription(proc.description || ''),
+      });
+      setDuplicatingFromTitle(baseTitle || null);
+      setEditingId(null);
+      setEditForm({});
+      setDeletingId(null);
+      setOpenMoveId(null);
+      setIsCreating(true);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [t]
   );
 
   const handleCreateChange = (field: keyof CatalogProcedure, value: any) => {
@@ -791,8 +824,13 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       setProcedures((prev) => sortCatalogProcedures([...prev, created]));
       setIsCreating(false);
       setCreateForm(EMPTY_FORM);
+      setDuplicatingFromTitle(null);
       flashMovedCard(created.id);
       showToast({ kind: 'success', message: t('procedures.toast.created') }, 4500);
+      requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-procedure-id="${created.id}"]`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
     } catch (err: any) {
       console.error('Error:', err);
       showToast(
@@ -1072,17 +1110,37 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
             className="mb-6 p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#DA291C]/40 border-l-4 border-l-[#DA291C] shadow-md"
           >
             <div className="flex items-center justify-between gap-2 mb-4">
-              <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span className="w-7 h-7 rounded-lg bg-red-50 dark:bg-red-950/40 text-[#DA291C] flex items-center justify-center">
-                  <Plus className="w-4 h-4" />
-                </span>
-                {t('procedures.form.new_activity')}
-              </h3>
+              <div className="min-w-0">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <span
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 ${
+                      duplicatingFromTitle
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-red-50 dark:bg-red-950/40 text-[#DA291C]'
+                    }`}
+                  >
+                    {duplicatingFromTitle ? (
+                      <Copy className="w-4 h-4" />
+                    ) : (
+                      <Plus className="w-4 h-4" />
+                    )}
+                  </span>
+                  {duplicatingFromTitle
+                    ? t('procedures.form.duplicate_title')
+                    : t('procedures.form.new_activity')}
+                </h3>
+                {duplicatingFromTitle && (
+                  <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium mt-1 pl-9">
+                    {t('procedures.form.duplicating_from').replace('{title}', duplicatingFromTitle)}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => {
                   setIsCreating(false);
                   setCreateForm(EMPTY_FORM);
+                  setDuplicatingFromTitle(null);
                 }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               >
@@ -1267,6 +1325,20 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                   <option value="Jueves y Domingo">
                     {t('procedures.frequency_options.thu_and_sun')}
                   </option>
+                  {createForm.frequency &&
+                    ![
+                      'Diario',
+                      'Lunes',
+                      'Martes',
+                      'Miércoles',
+                      'Jueves',
+                      'Viernes',
+                      'Sábado',
+                      'Domingo',
+                      'Jueves y Domingo',
+                    ].includes(createForm.frequency) && (
+                      <option value={createForm.frequency}>{createForm.frequency}</option>
+                    )}
                 </select>
               </div>
 
@@ -1336,6 +1408,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                 onClick={() => {
                   setIsCreating(false);
                   setCreateForm(EMPTY_FORM);
+                  setDuplicatingFromTitle(null);
                 }}
                 disabled={saving}
                 className="px-4 py-2 text-sm font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
@@ -1447,6 +1520,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                         t={t}
                         onToggleExpand={handleToggleExpand}
                         onEditClick={handleEditClick}
+                        onDuplicateClick={handleDuplicateClick}
                         onSaveEdit={handleSaveEdit}
                         onCancelEdit={handleCancelEdit}
                         onEditFieldChange={handleEditFieldChange}

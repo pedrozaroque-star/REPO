@@ -28,6 +28,7 @@ import {
   ChevronUp,
   PlayCircle,
   Edit2,
+  Copy,
   Save,
   X,
   Trash2,
@@ -158,6 +159,7 @@ interface TimelineProcedureItemProps {
   t: (key: string) => string;
   onToggleExpand: (id: string) => void;
   onEditClick: (proc: CatalogProcedure, e: React.MouseEvent) => void;
+  onDuplicateClick: (proc: CatalogProcedure, e: React.MouseEvent) => void;
   onSaveEdit: (e: React.MouseEvent) => void;
   onCancelEdit: (e: React.MouseEvent) => void;
   onEditFieldChange: (field: keyof CatalogProcedure, value: any) => void;
@@ -194,6 +196,7 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
   t,
   onToggleExpand,
   onEditClick,
+  onDuplicateClick,
   onSaveEdit,
   onCancelEdit,
   onEditFieldChange,
@@ -780,6 +783,16 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
                       }`}
                     >
                       <GripVertical className="w-4 h-4" />
+                    </button>
+
+                    {/* Duplicate button */}
+                    <button
+                      type="button"
+                      onClick={(e) => onDuplicateClick(proc, e)}
+                      className="p-1.5 rounded-xl text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors"
+                      title={t('procedures.actions.duplicate')}
+                    >
+                      <Copy className="w-4 h-4" />
                     </button>
 
                     {/* Edit button */}
