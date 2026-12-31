@@ -1492,8 +1492,8 @@ export class KoreOrderBrain {
       askedTotal,
       sessionNow: this.getSessionNow(),
       turnStartLineIds: this.turnStartLineIds,
-      // v1.7.0 (§D.4): siempre leer el resumen conciso de ítems al confirmar antes de pasar a ventanilla (cero fast_sendoff a ciegas)
-      hadCorrectionOrEditInSession: true,
+      // v1.7.1: Confirmación Selectiva (Smart Readback) — solo leer resumen completo en órdenes grandes, con modificaciones, correcciones o confusión previa; en órdenes pequeñas y limpias usar fast_sendoff_es/en.
+      hadCorrectionOrEditInSession: this.hadCorrectionOrEditInSession,
       hadConfusionOrRepeatInSession: this.hadConfusionOrRepeatInSession,
       sessionErrorOrCorrectionCount: this.sessionErrorOrCorrectionCount,
       activeSplitOrderIndex: this.activeSplitOrderIndex,
