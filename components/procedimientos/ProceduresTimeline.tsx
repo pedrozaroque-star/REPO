@@ -33,7 +33,6 @@ import {
   Building2,
   Car,
   Printer,
-  Search,
   ClipboardList,
   RotateCcw,
   CheckCircle2,
@@ -50,9 +49,10 @@ import {
   extractCatalogProceduresPayload,
   filterApprovedPositionActivities,
   isFreqMatch,
-  normalizeText,
   sanitizeUnsafeProcedureDescription,
 } from '@/lib/actividades-resolution';
+import { searchCatalogProceduresSmart } from '@/lib/catalog-search';
+import CatalogSmartSearch from '@/components/procedimientos/CatalogSmartSearch';
 import {
   CATALOG_SHIFT_ORDER,
   CatalogMovePlan,
@@ -359,8 +359,8 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
     [t]
   );
 
-  // Mapa rápido de nombres de puestos por actividad para que la búsqueda también encuentre por puesto
-  const positionsTextByActivityId = useMemo(() => {
+  // Mapa rápido de puestos mapeados por actividad (usado por el Buscador Inteligente)
+  const positionsByActivityId = useMemo(() => {
     const keyMap: Record<string, string> = {
       MANAGER: t('roles_hub.manager'),
       ASSISTANT: t('roles_hub.assistant'),
@@ -369,19 +369,32 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       COOK_MALE: t('roles_hub.cook_male'),
       CASHIER: t('roles_hub.cashier'),
     };
-    const map = new Map<string, string>();
+    const map = new Map<string, string[]>();
     for (const pa of positionActivities) {
       const aid = String(pa.activity_id || '');
       if (!aid) continue;
       const label = keyMap[pa.position_key] || pa.position_key || '';
-      const prev = map.get(aid) || '';
-      map.set(aid, prev ? `${prev} ${label}` : label);
+      if (!label) continue;
+      const list = map.get(aid) || [];
+      if (!list.includes(label)) list.push(label);
+      map.set(aid, list);
     }
     return map;
   }, [positionActivities, t]);
 
+  // Resultados inteligentes sobre el catálogo completo (incluye coincidencias fuera de filtros activos)
+  const smartSearchResults = useMemo(() => {
+    if (!searchQuery.trim()) return [];
+    return searchCatalogProceduresSmart(procedures, searchQuery, positionsByActivityId);
+  }, [procedures, searchQuery, positionsByActivityId]);
+
+  const smartMatchIdSet = useMemo(
+    () => new Set(smartSearchResults.map((r) => r.proc.id)),
+    [smartSearchResults]
+  );
+
   const filteredProcedures = useMemo(() => {
-    const cleanSearch = normalizeText(searchQuery);
+    const hasSearch = searchQuery.trim().length > 0;
     return procedures.filter((p) => {
       if (filterShift !== 'Todos' && p.shift_type !== filterShift) return false;
 
@@ -396,16 +409,44 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
         }
       }
 
-      if (cleanSearch) {
-        const haystack = normalizeText(
-          `${p.activity || ''} ${p.description || ''} ${p.role || ''} ${positionsTextByActivityId.get(String(p.id)) || ''}`
-        );
-        if (!haystack.includes(cleanSearch)) return false;
+      if (hasSearch && !smartMatchIdSet.has(p.id)) {
+        return false;
       }
 
       return true;
     });
-  }, [procedures, filterShift, filterModel, filterDay, searchQuery, positionsTextByActivityId]);
+  }, [procedures, filterShift, filterModel, filterDay, searchQuery, smartMatchIdSet]);
+
+  const visibleIdSet = useMemo(
+    () => new Set(filteredProcedures.map((p) => p.id)),
+    [filteredProcedures]
+  );
+
+  const handleClearAllFilters = useCallback(() => {
+    setFilterShift('Todos');
+    setFilterDay('Diario');
+    setFilterModel('Todos');
+  }, []);
+
+  const handleJumpToProcedure = useCallback(
+    (proc: CatalogProcedure, hiddenByFilter: boolean) => {
+      if (hiddenByFilter) {
+        setFilterShift('Todos');
+        setFilterDay('Diario');
+        setFilterModel('Todos');
+      }
+      setExpandedId(proc.id);
+      flashMovedCard(proc.id);
+      // Esperar 2 frames por si los filtros cambiaron y la tarjeta acaba de montarse
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const el = document.querySelector(`[data-procedure-id="${proc.id}"]`);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+      });
+    },
+    [flashMovedCard]
+  );
 
   const groupedProcedures = useMemo(() => {
     const acc: Record<string, CatalogProcedure[]> = {};
@@ -914,6 +955,23 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
 
   return (
     <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6 pb-28">
+      {/* ══════ Buscador Inteligente Superior (siempre a la mano) ══════ */}
+      <CatalogSmartSearch
+        query={searchQuery}
+        onQueryChange={setSearchQuery}
+        smartResults={smartSearchResults}
+        visibleIdSet={visibleIdSet}
+        sectionPositionById={sectionPositionById}
+        shiftLabels={shiftLabels}
+        totalProcedures={procedures.length}
+        canEditCatalog={canEditCatalog}
+        t={t}
+        onJumpToProcedure={handleJumpToProcedure}
+        onDuplicateProcedure={handleDuplicateClick}
+        onEditProcedure={handleEditClick}
+        onClearFilters={handleClearAllFilters}
+      />
+
       {/* ══════ Clean Native SM TEG Header & Filters ══════ */}
       <div className="mb-6 p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 mb-4 border-b border-slate-200 dark:border-slate-800">
@@ -965,30 +1023,8 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
           </div>
         </div>
 
-        {/* Search + Filter Bars */}
+        {/* Filter Bars */}
         <div className="flex flex-col gap-3">
-          {/* Search Input */}
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t('procedures.search_placeholder')}
-              className="w-full pl-10 pr-10 py-2.5 rounded-xl text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none transition-colors"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                title={t('procedures.clear_search')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
           {/* Fila 1: Filtro de Categoría */}
           <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950/60 rounded-xl p-1 border border-slate-200 dark:border-slate-800 overflow-x-auto scrollbar-hide">
             <Filter className="w-4 h-4 text-slate-400 ml-2 flex-shrink-0" />
