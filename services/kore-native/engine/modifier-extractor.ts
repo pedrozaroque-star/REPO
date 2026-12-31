@@ -801,7 +801,18 @@ export function extractTurnExplicitModifiersForItem(
   if (/\b(?:pan\s+(?:bien\s+)?dorad[ao]|toasted\s+(?:bun|roll|bread))\b/i.test(work) && /\btorta\b/i.test(normItem)) {
     pushMod('Pan Dorado')
   }
-  if (/\bsopes?\s+(?:bien\s+)?dorad[ao]s?\b/i.test(work) && /\bsope\b/i.test(normItem)) {
+  const sopePrepNegatedOrOther =
+    /\b(?:(?:carne|meat|tortillas?|pan|chiles?|jalape[ñn]os?|cebollas?|onions?)\s+(?:bien\s+)?dorad[ao]s?|(?:bien\s+)?dorad[ao]s?\s+(?:la\s+carne|las?\s+tortillas?|el\s+pan|los?\s+chiles?|los?\s+jalape[ñn]os?|la\s+cebolla))\b/i.test(
+      work
+    )
+  if (
+    /\bsope\b/i.test(normItem) &&
+    !sopePrepNegatedOrOther &&
+    (/\bsopes?\s+(?:(?:de|con|al)\s+[a-z]+(?:\s+[a-z]+)?\s*[,;]?\s*(?:pero\s+|and\s+|please\s+|por\s+favor\s+)?)?(?:bien\s+)?dorad[ao]s?\b/i.test(
+      work
+    ) ||
+      /\b(?:bien\s+dorad[ao]s?|crispy\s+sopes?)\b/i.test(work))
+  ) {
     pushMod('Sope Dorado')
   }
   if (/\b(?:partid[oa]s?\s+en\s+(?:dos|2)|a\s+la\s+mitad|por\s+la\s+mitad|cut\s+in\s+(?:half|two|2))\b/i.test(work)) {

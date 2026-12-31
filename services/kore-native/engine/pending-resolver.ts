@@ -1515,7 +1515,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
     if (p.kind === 'tortilla' && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)) {
       const wantsHalf = /\b(?:mitad\s+y\s+mitad|half\s+and\s+half|las\s+dos|los\s+dos|ambas|both|half\s+flour|half\s+corn)\b/i.test(norm)
       const wantsNone = /\b(?:sin\s+tortillas?|no\s+tortillas?|ninguna|none)\b/i.test(norm)
-      const wantsCorn = /\b(?:maiz|mais|corn|horn|born)\b/i.test(norm)
+      const wantsCorn = /\b(?:maiz|mais|corn|horn|born|cord)\b/i.test(norm)
       const wantsFlour = /\b(?:harina|flour|flower)\b/i.test(norm)
       const mod = wantsNone
         ? 'No Tortillas'

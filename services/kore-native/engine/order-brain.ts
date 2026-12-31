@@ -61,6 +61,7 @@
  * - `v1.6.18` (2026-12-24): exime cierres conocidos (`"No, eso es todo, gracias."`) en `Dual-ear` (`#634fcd2c`), rescata `"inside the frijoles"`/`"un side de frijoles"` -> `Frijol de la Olla (Cortesía)` `$0.00` sin poner nota `"Inside"` huérfana (`#4d615bd0`), rescata `"vana"` -> `Torta Cubana` (`#687d44cc`), y evita cobrar `Tortilla de Maiz` (`$1.59`) cuando piden tacos con `"una sola tortilla"` / `"con una tortilla"`.
  * - `v1.6.17` (2026-12-24): bloquea número suelto sin platillo (`"cuatro"` -> `+$9.16`, `#a10f2696`), habilita cortesías `frijol`/`salsa` a media orden (`frijol` singular -> `Frijol de la Olla (Cortesía)` `$0.00`), guardia global anti-mentira de frijol, `"Solamente, eso está bien."` fast-path y bóveda SSD `15,000` clips.
  * - `v1.6.16` (2026-12-24): fast-path y clip RAM para `champurrado to-go` / `¿tienen el champurrado to go?` preservando español; combinado con `BargeInDetector` (`off|shadow|live`) y rescate `Dual-ear` post-Kore (`600 ms` pre-roll + `flatGain 3.5x`).
+ * - `v1.7.2` (2026-12-31, incidentes en vivo `b3ce4664` / `a890d95d` / `6ff09450`): (1) switch limpio de idioma ante apertura inequívoca (`"Can I get a asada quesadilla?"`, >=4 palabras no-platillo); (2) `upsell_yes_clarify` respeta si ya hay bebida/postre en carrito (usa `ask_which_dessert_*` RAM 0 ms); (3) `clearAbandonedCartForNextCar` limpia carritos huérfanos ante `"those people left"` / `"new person"`; (4) guardia `guard:bare_drive_thru_noise` evita `"You're already in the drive-thru lane!"`; (5) enriquecimiento determinista `$0.00` Prep Options (`Sope Dorado`, etc.) en `add_item` del LLM cuando hay 1 solo ítem en el turno.
  * - `v1.7.0` (2026-12-31, Module D — Contrato `DB-1`, Máquina de Estados Café/Cantidad/Split/Swap, Mutadores Anti-Mentira, Verdad de Menú/Festivos/Pickup y Flash-Lite Rápido):
  *   (1) Contrato `DB-1`: compuerta acústica pura en `repeat_pull_screen_*` (`speechP90DbFs < -36 && snrHp85Db < 11 && speechPeakDbFs < -22`, máx. `1x`/auto; neutral `REPEAT_NOISE_REPLY_ES/EN` cuando `acoustics == null` o `snrHp85Db >= 11`), `popUnspokenKoreReply(replyText?)` y `exportSnapshot` con `structuredClone`.
  *   (2) Café y bebidas 50/50 (`§D.1`): blindaje de los 5 secuestros de café (`wantsPlainCoffeeFollowup`, `pairMatch` sin `existingCoffeeLine` + bloqueo `"cinco y cinco"`, `allowCoffeeTypeSwap`, `coffeeReplaceTurn` y `"un café"` cruzado), `Café de olla` directo sin preguntar crema/azúcar (`BR-07`), `"azúcar Splenda"` -> `[Splenda]` y café 50/50 `Café de olla` (`$3.79`) + `[Mitad Regular]`.
@@ -785,6 +786,18 @@ export class KoreOrderBrain {
     if (Date.now() - this.lastKnowledgeRefreshMs >= KNOWLEDGE_REFRESH_TTL_MS) {
       void this.refreshKnowledgeAndRulesIfNeeded(false)
     }
+  }
+
+  /**
+   * v1.7.2 (b3ce4664): Limpia el carrito abandonado de un auto previo que se fue sin confirmar,
+   * preservando `this.history` para auditoría forense y dejando el idioma listo para el nuevo cliente.
+   */
+  private clearAbandonedCartForNextCar(nextLang: KoreLang): void {
+    const prevHistory = this.history
+    const prevStarted = this.sessionStartedAt ?? new Date()
+    this.resetForNewCar(prevStarted)
+    this.history = prevHistory
+    this.lang = nextLang
   }
 
   /** Serializa todo el estado mutable del auto actual para ejecución stateless (Simulador Web en Vercel). */
@@ -1638,8 +1651,19 @@ export class KoreOrderBrain {
       const wantsEs = spanishFraming && !englishFraming && this.lang === 'en'
       const wantsEn = englishFraming && !spanishFraming && this.lang === 'es'
       if (wantsEs || wantsEn) {
+        const explicitSwitchOpener = wantsEn
+          ? /^(?:can\s+i|could\s+i|may\s+i|i(?:'d|\s+would)\s+like|let\s+me\s+get|i\s+want|i\s+need|give\s+me|do\s+you\s+(?:guys\s+)?have|are\s+you\s+open)\b/i.test(
+              trimmed
+            )
+          : /^(?:me\s+(?:das?|da|puedes|puede)|quisiera|quiero|dame|deme|buenos\s+d[ií]as|buenas\s+(?:tardes|noches))\b/i.test(
+              trimmed
+            )
         this.consecutiveNonLockedLangTurns += 1
-        if (nonDishWords.length >= 5 || (this.consecutiveNonLockedLangTurns >= 2 && normWords.length >= 2)) {
+        if (
+          nonDishWords.length >= 5 ||
+          (explicitSwitchOpener && nonDishWords.length >= 4) ||
+          (this.consecutiveNonLockedLangTurns >= 2 && normWords.length >= 2)
+        ) {
           this.lang = wantsEs ? 'es' : 'en'
           this.consecutiveNonLockedLangTurns = 0
         }
@@ -1950,12 +1974,39 @@ export class KoreOrderBrain {
     if (this.awaitingClosingUpsellReply) {
       this.awaitingClosingUpsellReply = false
       if (/^(?:s[ií]|si|yes|yeah|yep|yup|claro|sure|por\s+favor|please)[.!?,\s]*$/i.test(customerText.trim())) {
+        const isDessertLine = (l: KoreOrderState['lines'][number]) =>
+          /^desserts?$/i.test(String(l.category || '').trim()) || /\b(?:flan|cheesecake)\b/i.test(l.name)
+        const hasDrink = this.order.lines.some((l) => ANY_DRINK_LINE_RE.test(l.name))
+        const hasDessert = this.order.lines.some(isDessertLine)
+        const hasAvailableDessert =
+          !this.checkOutOfStockViolation('Flan') || !this.checkOutOfStockViolation('Cheesecake')
+        const prevKoreClosing = [...this.history].reverse().find((h) => h.role === 'kore')?.text || ''
+        const offeredOnlyDessert =
+          /\b(?:dessert|postre)\b/i.test(prevKoreClosing) && !/\b(?:drink|bebida)\b/i.test(prevKoreClosing)
+        const offeredOnlyDrink =
+          /\b(?:drink|bebida)\b/i.test(prevKoreClosing) && !/\b(?:dessert|postre)\b/i.test(prevKoreClosing)
         toolsExecuted.push('closing:upsell_yes_clarify')
+        if ((offeredOnlyDessert || (hasDrink && !hasDessert)) && hasAvailableDessert) {
+          const askDessert =
+            this.lang === 'en'
+              ? 'Sure, we have flan or cheesecake. Which would you like?'
+              : 'Claro, tenemos flan o cheesecake. ¿Cuál le gustaría?'
+          const clipKey = this.lang === 'en' ? 'ask_which_dessert_en' : 'ask_which_dessert_es'
+          return this.finishTurn(askDessert, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal, clipKey)
+        }
+        if (offeredOnlyDrink || (hasDessert && !hasDrink) || !hasAvailableDessert) {
+          const askDrink =
+            this.lang === 'en'
+              ? 'Sure, what drink would you like? We have aguas frescas and fountain sodas.'
+              : 'Claro, ¿qué bebida le gustaría? Tenemos aguas frescas y refrescos de fuente.'
+          return this.finishTurn(askDrink, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
         const askWhich =
           this.lang === 'en'
-            ? 'What drink or dessert would you like?'
-            : '¿Qué bebida o postre le gustaría?'
-        return this.finishTurn(askWhich, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+            ? 'Sure, what drink or dessert would you like? We have flan or cheesecake.'
+            : 'Claro, ¿qué bebida o postre le gustaría? De postre tenemos flan o cheesecake.'
+        const clipKey = this.lang === 'en' ? 'ask_which_both_en' : 'ask_which_both_es'
+        return this.finishTurn(askWhich, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal, clipKey)
       }
       if (
         this.order.lines.length > 0 &&
@@ -1982,6 +2033,47 @@ export class KoreOrderBrain {
           )
         }
       }
+    }
+
+    // v1.7.2 (b3ce4664): Si el nuevo cliente avisa que el auto anterior se fue ("those people left" / "new person"),
+    // limpiar el carrito abandonado de inmediato en vez de mezclar órdenes de dos carros distintos.
+    const ABANDONED_PREVIOUS_CAR_RE =
+      /\b(?:those\s+people\s+(?:just\s+)?left|the\s+(?:people|person|car|customer|guy|lady)\s+(?:in\s+front|ahead|before)\s+(?:just\s+)?left|the\s+(?:previous|other|last)\s+(?:car|people|person|customer|guy|lady)\s+(?:just\s+)?left|they\s+(?:just\s+)?left|they\s+drove\s+(?:off|away)|i'?m\s+(?:a|the)\s+new\s+(?:person|car|customer)|on\s+the\s+new\s+person|different\s+(?:car|person|customer)|el\s+(?:carro|auto|cliente|se[ñn]or)\s+(?:de\s+adelante|anterior)\s+se\s+fue|la\s+(?:persona|se[ñn]ora)\s+(?:de\s+adelante|anterior)\s+se\s+fue|esos?\s+(?:ya\s+)?se\s+fueron|se\s+fueron\s+los\s+(?:anteriores|de\s+adelante)|ya\s+se\s+fueron|soy\s+(?:un|una|el|la)\s+(?:nuev[oa]|otr[oa])\s+(?:carro|cliente|persona))\b/i
+    const MENTIONS_FOOD_IN_LEFT_RE =
+      /\b(?:salsa|onion|cebolla|cheese|queso|cream|crema|cilantro|guac|beans|frijol|rice|arroz|drink|bebida|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?)\b/i
+    if (
+      this.order.status !== 'confirmed' &&
+      this.order.status !== 'cancelled' &&
+      this.order.lines.length > 0 &&
+      ABANDONED_PREVIOUS_CAR_RE.test(customerText) &&
+      !MENTIONS_FOOD_IN_LEFT_RE.test(customerText)
+    ) {
+      const nextLang: KoreLang =
+        /\b(?:se\s+fue|se\s+fueron|soy|anterior|adelante|carro|cliente)\b/i.test(customerText) ? 'es' : 'en'
+      this.clearAbandonedCartForNextCar(nextLang)
+      toolsExecuted.push('reset_order:previous_car_left')
+      const resetReply =
+        nextLang === 'en'
+          ? 'No problem, I cleared that previous order. What can I get started for you?'
+          : 'Sin problema, ya limpié esa orden anterior. ¿Qué le gustaría ordenar hoy?'
+      return this.finishTurn(resetReply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+
+    // v1.7.2 (6ff09450): ruido ASR suelto "drive-thru" sin pregunta ni verbo de pedido -> pedir repetir cortesmente
+    if (
+      !/[?¿]/.test(customerText) &&
+      /^(?:(?:uh|um|oh|eh)\s+)?drive\s*-?\s*thru[.!?,\s]*$/i.test(norm)
+    ) {
+      toolsExecuted.push('guard:bare_drive_thru_noise')
+      const repeatReply =
+        this.order.lines.length > 0
+          ? this.lang === 'en'
+            ? "Sorry, I didn't catch that. Anything else for your order?"
+            : 'Disculpe, no alcancé a entenderle. ¿Algo más para su orden?'
+          : this.lang === 'en'
+            ? "Sorry, I didn't catch that. What can I get started for you?"
+            : 'Disculpe, no alcancé a entenderle. ¿Qué le gustaría ordenar hoy?'
+      return this.finishTurn(repeatReply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
     // v1.6.50 (#826 / b17aac0a + d1861063): Queja pura de platillo/bebida equivocado ("No, that's not what I asked for.",
@@ -9967,6 +10059,30 @@ export class KoreOrderBrain {
         }
         const finalMenuItem = this.findMenuItem(finalItem)
         let mods = stripRedundantCheeseModifier(finalItem, rawMods, customerText, finalMenuItem)
+        // v1.7.2 (a890d95d): enriquecer opciones de preparación oficiales $0.00 (ej. "Sope Dorado", "Tortilla Dorada")
+        // cuando el LLM las omitió en un turno de 1 solo platillo y el menú real de la sucursal sí soporta esa opción.
+        if (totalAddItemActions === 1 && finalMenuItem) {
+          const validPrepOpts = new Set<string>()
+          for (const g of finalMenuItem.modifierGroups) {
+            for (const o of g.options) {
+              if (/^(?:sope\s+dorado|tortilla\s+dorada|pan\s+dorado|carne\s+dorada|tortilla\s+no\s+grasa|carne\s+no\s+grasa|partido\s+en\s+dos|partido\s+4)$/i.test(o.name.trim())) {
+                validPrepOpts.add(normalizeKoreText(o.name))
+              }
+            }
+          }
+          if (validPrepOpts.size > 0) {
+            const extractedPreps = extractTurnExplicitModifiersForItem(customerText, finalItem, finalMenuItem).filter((m) =>
+              validPrepOpts.has(normalizeKoreText(m))
+            )
+            if (extractedPreps.length > 0) {
+              const beforeLen = mods.length
+              mods = mergeModifiersUnique(mods, extractedPreps)
+              if (mods.length > beforeLen) {
+                toolsExecuted.push(`enrich:prep_mods(${extractedPreps.join('+')})`)
+              }
+            }
+          }
+        }
         const isSideOrderCarneAdd = normalizeKoreText(finalItem) === 'side order carne'
         if (isSideOrderCarneAdd) {
           const splitMeat = splitSideOrderMeatModifiers(mods)

@@ -18,7 +18,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Radio, Car, Bot, Mic, ShoppingBag } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { createClient } from '@/lib/supabase-client'
 import { useLanguage } from '@/lib/i18n'
 import {
   buildKoreLiveLaneChannelName,
@@ -43,6 +43,7 @@ export default function KoreTorre1LiveStrip({ storeId, laneNum = 1 }: KoreTorre1
   const lastReceivedAtRef = useRef<number>(0)
 
   useEffect(() => {
+    const supabase = createClient()
     const channelName = buildKoreLiveLaneChannelName(storeId, laneNum)
     setSnapshot(null)
     setSubscribed(false)

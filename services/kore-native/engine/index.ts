@@ -35,6 +35,9 @@
  *   * Cero ventana sorda Pre-TTFA (`onBeforeFirstAudioChunk` en los 9 sitios `voice.speak`) y commit de `{ role: 'kore' }` en historial **SOLO** cuando `emittedAudio === true` (o `shadow-only`), con rollback `hydrateSnapshot(preTurnSnap)` + `pendingCoalescePrefix` si el carrito no mutó o eliminación del turno `kore` mudo si el carrito sí mutó.
  *   * `shouldAskCustomerToPullCloserToScreen` estricto (`speechP90DbFs < -36 && snrHp85Db < 11 && speechPeakDbFs < -22`, máx. `1×` por auto; auto-handoff al 2.º `<11 dB`), diferimiento de saludo `+1,200 ms` hasta `2×` ante `interimText` transitorio, y guardia `< 3.5 s` contra rebote de lazo inductivo `DSR` a media orden activa.
  *   * Contestador cortés de tienda cerrada / festivos (`evaluateDriveThruClosedHoursResponder`: `> 15 min` post-cierre y `> 5 min` pre-apertura en `America/Los_Angeles`, incluyendo 31 dic `4:00 PM`, 1 ene `11:00 AM` y 25 dic cerrado).
+ *   - `v1.7.2` (`2026-12-31`, incidentes en vivo `b3ce4664` / `a890d95d` / `6ff09450`): agrega `manualStartIdleTimer`
+ *     (`MANUAL_START_MAX_SILENCE_MS = 65_000` / `MANUAL_START_EMPTY_IDLE_MS = 25_000`) para auto-cerrar cualquier
+ *     sesión disparada por `remote_control action='start'` con carril vacío si nadie habla, evitando mezclar autos.
  *   * Rotación automática a Auto 2 en `DSR` continuo (`>= 8.5 s` saludo+orden nueva, `> 15 s` cualquier apertura de orden o `> 22 s` silencio post-takeover), reapertura inmediata en `"¡Disculpe!"` / `"No! The order is wrong!"` / `"Can you NOT put..."`, y *hard-latch* inmediato de intervención verbal de cajera antes de `stripRecentKoreSelfEchoFromTranscript` sin bloqueo de `1.8 s` y sin `autoConfirmedOnDeparture` en carritos parciales.
  */
 
@@ -96,6 +99,8 @@ const MAX_GREETING_DEFERRALS = 2
 const MICRO_ACK_DELAY_MS = 1_600
 const SILENCE_NUDGE_MS = 15_000
 const SILENCE_NUDGE_FINAL_MS = 16_000
+const MANUAL_START_EMPTY_IDLE_MS = 25_000
+const MANUAL_START_MAX_SILENCE_MS = 65_000
 const PENDING_NUDGE_MS = 10_000
 const PENDING_NUDGE_FINAL_MS = 14_000
 const PENDING_NUDGE_RETRY_MS = 4_000
@@ -1253,6 +1258,7 @@ export class KoreLaneRunner {
   private speakingWatchdog: ReturnType<typeof setTimeout> | null = null
   private midOrderLoopBounceTimer: ReturnType<typeof setTimeout> | null = null
   private pendingClosedAnnouncementTimer: ReturnType<typeof setTimeout> | null = null
+  private manualStartIdleTimer: ReturnType<typeof setTimeout> | null = null
   private pendingCoalescePrefix = ''
   private pendingCoalesceAtMs = 0
   private askedPullCloserInCar = false
@@ -1762,6 +1768,28 @@ export class KoreLaneRunner {
     }
   }
 
+  private clearManualStartIdleTimer(): void {
+    if (this.manualStartIdleTimer) {
+      clearTimeout(this.manualStartIdleTimer)
+      this.manualStartIdleTimer = null
+    }
+  }
+
+  private armManualStartIdleTimer(expectedEpoch: number, delayMs: number, reason: string): void {
+    this.clearManualStartIdleTimer()
+    if (!this.manualSessionActive) return
+    this.manualStartIdleTimer = setTimeout(() => {
+      this.manualStartIdleTimer = null
+      if (!this.sessionActive || this.sessionEpoch !== expectedEpoch || !this.manualSessionActive) return
+      const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+      if (hasHumanTurn || this.brain.order.lines.length > 0 || this.isCashierTakeoverActive()) return
+      log(`[Lane ${this.lane}] Manual remote_control 'start' had no customer speech (${reason}) -> auto-closing empty session`)
+      this.manualSessionActive = false
+      this.carPresent = false
+      void this.onCarDeparted()
+    }, delayMs)
+  }
+
   private clearSilenceNudge(): void {
     if (this.silenceNudgeTimer) {
       clearTimeout(this.silenceNudgeTimer)
@@ -2050,6 +2078,13 @@ export class KoreLaneRunner {
               !this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
             ) {
               this.armSilenceNudge(expectedEpoch)
+            } else if (
+              sp.emittedAudio &&
+              !isSecondPrompt &&
+              this.manualSessionActive &&
+              !this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+            ) {
+              this.armManualStartIdleTimer(expectedEpoch, MANUAL_START_EMPTY_IDLE_MS, 'after_final_nudge')
             }
           }
         })
@@ -2614,9 +2649,15 @@ export class KoreLaneRunner {
       if (!this.sessionActive) {
         this.manualSessionActive = true
         this.carPresent = true
-        void this.onCarArrived()
+        const nextExpectedEpoch = this.sessionEpoch + 1
+        void this.onCarArrived().then(() => {
+          if (this.sessionActive && this.manualSessionActive && this.sessionEpoch === nextExpectedEpoch) {
+            this.armManualStartIdleTimer(nextExpectedEpoch, MANUAL_START_MAX_SILENCE_MS, 'empty_lane_safety_cap')
+          }
+        })
       }
     } else if (payload.action === 'stop') {
+      this.clearManualStartIdleTimer()
       this.manualSessionActive = false
       this.carPresent = false
       void this.onCarDeparted()
@@ -2685,6 +2726,7 @@ export class KoreLaneRunner {
     if (rawCar === null) return
     const nextCar = Boolean(rawCar)
     if (nextCar) {
+      this.clearManualStartIdleTimer()
       this.manualSessionActive = false
       // v1.7.0 (wave2_shard_63 #21): si DSR regresó a true en < 3.5 s durante una orden activa sin confirmar, preservar sesión y carrito!
       if (this.midOrderLoopBounceTimer) {
@@ -2833,6 +2875,7 @@ export class KoreLaneRunner {
 
   public async onCarArrived(): Promise<void> {
     this.clearMidOrderLoopBounceTimer()
+    this.clearManualStartIdleTimer()
     this.clearPendingClosedAnnouncementTimer()
     this.clearPendingGreetingTimer()
     this.greetingDeferrals = 0
@@ -3614,6 +3657,7 @@ export class KoreLaneRunner {
     }
 
     this.clearMidOrderLoopBounceTimer()
+    this.clearManualStartIdleTimer()
     this.clearPendingClosedAnnouncementTimer()
     this.clearPendingGreetingTimer()
     this.greetingDeferrals = 0
@@ -3675,6 +3719,7 @@ export class KoreLaneRunner {
   public async onCarDeparted(): Promise<void> {
     log(`[Lane ${this.lane}] === CAR DEPARTED ===`)
     this.clearMidOrderLoopBounceTimer()
+    this.clearManualStartIdleTimer()
     this.clearPendingClosedAnnouncementTimer()
     const wasPreviouslyConfirmed = this.hadConfirmedOrderInSession
     const hadTakeoverOnCar = Boolean(
@@ -3758,6 +3803,7 @@ export class KoreLaneRunner {
     this.sessionActive = false
     this.sessionEpoch++
     this.clearMidOrderLoopBounceTimer()
+    this.clearManualStartIdleTimer()
     this.clearPendingClosedAnnouncementTimer()
     this.clearPendingGreetingTimer()
     this.clearSilenceNudge()
