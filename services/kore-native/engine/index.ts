@@ -473,11 +473,11 @@ export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext
       text:
         step === 1
           ? isEn
-            ? 'Would you like any drinks with that, or is just the food all right?'
-            : '¿Le gustaría alguna bebida para acompañar, o solo la comida está bien?'
+            ? 'Would you like to add a drink or dessert, or is that everything for the window?'
+            : '¿Le gustaría agregar alguna bebida o postre, o sería todo para mandarla a la ventanilla?'
           : isEn
-            ? "Whenever you're ready, let me know if you'd like a drink or if that's everything for the window."
-            : 'Cuando guste dígame si agregamos bebida o si ya sería todo para mandarla a la ventanilla.',
+            ? "Whenever you're ready, let me know if you'd like a drink or dessert, or if that's everything for the window."
+            : 'Cuando guste dígame si agregamos bebida o postre, o si ya sería todo para mandarla a la ventanilla.',
       delayMs: step === 1 ? CART_IDLE_NUDGE_MS : CART_IDLE_NUDGE_SECOND_MS,
     }
   }

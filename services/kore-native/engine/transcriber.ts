@@ -287,6 +287,9 @@ export function shouldUseCleanUnprimedReverifyPrompt(
   stateLabel: string,
   pcmByteLength: number
 ): boolean {
+  if (stateLabel === 'dish' || stateLabel === 'dish_for_meat' || stateLabel === 'nachos_placement') {
+    return true
+  }
   return stateLabel === 'drink_or_dessert' && pcmByteLength >= CLEAN_UNPRIMED_DRINK_REVERIFY_MIN_BYTES
 }
 
@@ -1543,10 +1546,10 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
 
     if (!this.isReadyForAudio()) return
-    const isShortOrClosingNow = isShortAnswerOrClosingExpectation(
-      this.activeExpectation,
-      this.lastAssistantPrompt
-    )
+    const isHelloReassurePrompt = /(?:i\s+still\s+have\b|ya\s+tengo\s+anotado\s*:)/i.test(this.lastAssistantPrompt || '')
+    const isShortOrClosingNow =
+      !isHelloReassurePrompt &&
+      isShortAnswerOrClosingExpectation(this.activeExpectation, this.lastAssistantPrompt)
     const isTurn1EmptyCart =
       this.lastTurnFinalText.trim().length === 0 && !isShortOrClosingNow
     const baseFlushMs = opts?.silenceFlushMs ?? 1_080
@@ -1767,7 +1770,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       turnAcousticsSnap &&
         turnAcousticsSnap.snrHp85Db >= 12.0 &&
         voiceBlocks >= 4 &&
-        peakVoiceRms >= 0.012 &&
+        (peakVoiceRms >= 0.012 || (turnAcousticsSnap.snrHp85Db >= 14.0 && peakVoiceRms >= 0.0105)) &&
         rescuedPcm &&
         rescuedPcm.length >= 16_000
     )
@@ -2358,7 +2361,9 @@ export class KoreNativeTranscriber extends EventEmitter {
       // sin lista de bebidas para evitar sesgo "con eso" / "un Café de olla", manteniendo línea neutra anti-confusión.
       const useCleanUnprimedPrompt = shouldUseCleanUnprimedReverifyPrompt(spec.stateLabel, pcm16.length)
       const promptText = useCleanUnprimedPrompt
-        ? 'You are a strict verbatim bilingual (Spanish and English) speech transcriber for a Tacos Gavilan drive-thru speaker microphone. "har-my-ka"=Jamaica; Coke Zero/Diet Coke exist. Transcribe ONLY the exact spoken words in the exact language spoken (English or Spanish). Do NOT translate, guess, add, or substitute menu items. No quotes/commentary. Reply [OTHER] if unclear.'
+        ? spec.stateLabel === 'drink_or_dessert'
+          ? 'You are a strict verbatim bilingual (Spanish and English) speech transcriber for a Tacos Gavilan drive-thru speaker microphone. "har-my-ka"=Jamaica; Coke Zero/Diet Coke exist. Transcribe ONLY the exact spoken words in the exact language spoken (English or Spanish). Do NOT translate, guess, add, or substitute menu items. No quotes/commentary. Reply [OTHER] if unclear.'
+          : 'You are a strict verbatim bilingual (Spanish and English) speech transcriber for a Tacos Gavilan drive-thru speaker microphone. Transcribe ONLY the exact words spoken by the customer in their exact language (English or Spanish). Do NOT translate, guess, force, or substitute any menu item or choice (such as "Super Nachos", "aparte", or "on the side"). If the speaker was cut off, said "no"/"not", or named a meat or different item, transcribe it literally. No quotes/commentary. Reply [OTHER] if unclear.'
         : `${spec.promptHint} Transcribe verbatim ONLY the exact words actually spoken in the audio (no punctuation or quotes). NEVER force, guess, or substitute a choice when the speaker actually said a different word (such as "aparte", "los dos", "regular", or another menu item) — reply [OTHER] whenever the spoken audio does not phonetically match the valid choices.`
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,

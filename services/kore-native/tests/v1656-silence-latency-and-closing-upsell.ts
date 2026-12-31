@@ -69,7 +69,7 @@ async function makeBrain(
 
 async function main() {
   // T1: versión + VAD caps + Dual-Ear noisy sustained + closing 2nd prompt + ice-breaker force emit
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.56')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.5[6-9]\b/)
   assert.equal(MAX_CONTINUOUS_VAD_MS, 6_800)
   assert.equal(SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS, 4_200)
   const trSrc = fs.readFileSync(path.resolve(process.cwd(), 'services/kore-native/engine/transcriber.ts'), 'utf8')

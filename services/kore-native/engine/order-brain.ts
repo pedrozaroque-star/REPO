@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.57` (2026-12-30, Fixes 3 abandonos en vivo `v1.6.56` — `24c66411`, `a596feb6`, `d7823306` en `#6 LA Central` Torre 1): (1) **Oído sin sesgo (`24c66411`)**: `shouldUseCleanUnprimedReverifyPrompt` usa transcripción limpia sin lista para `dish`, `dish_for_meat` y `nachos_placement`; `cleanMidSpeechPass` acepta `peakVoiceRms >= 0.0105` con `snrHp85Db >= 14.0`; y `4.2 s` VAD no recorta tras `hello_reassure_with_cart`; (2) **Hielo en bebida pendiente y cero `{Sin hielo}` en comida (`a596feb6`)**: `pending-resolver.ts` guarda `"no hielo"`/`"sin hielo"`/`"poco hielo"` en `pending.notes` manteniendo `drink_size` abierto (`Jamaica`), y `update_item` bloquea/redirige cualquier nota/modificador de hielo sobre platillos de comida (`Super Nachos Cabeza`); (3) **Anti-duplicado en recapitulación (`a596feb6`)**: detecta recaps demostrativos de ítems ya en carrito (`"Ese champurrado, los nachos de cabeza y"`) y ecos sueltos post-`remove_item`/recap (`"Champurrado"`, `"sí. Nachos de cabeza."`); (4) **Cierre tras doble `"Thank you"` (`d7823306`)**: `getMissingClosingDrinkDessertOffer` omite la oferta tardía tras dos agradecimientos consecutivos cerrando directo; (5) **Copy `drink_prompt` limpio** en `index.ts`.
  * - `v1.6.53` (2026-12-30, Auditoría Maestra 259/259 Torre 1 + 5 carros live v1.6.52): (1) P0 Receta Oficial Frijoles/Manteca (`s5#9 #707`, decisión Bodega 2026-12-17): Rule 9 + `FAST-PATH #1e7` `0 ms` (molidos/refritos = manteca de cerdo, NO vegetarianos; enteros/de la olla = aceite vegetal actualmente, próximamente manteca sin fecha exacta; cero `chicken broth`), (2) P0 `coffee_flow` + `"NO, CAFÉ!"` (`s8#30 #1363` live v1.6.52): bare `"café"`/`"coffee"` ya NO confirma café negro (pregunta si desea quitarlo o dejarlo negro); `wantsRemoveCoffee` acepta `"no, café"`/`"not coffee"`, (3) P0 `phantom_mod_claim` completo (`s8#20 #1321`, `s8#23 #1333`, `s8#26 #1344`, `s6#970`): `no_tomato`, `no_lettuce` (compuesto `"sin tomate ni lechuga"`), `no_ice`, `cheese_added`, coma en `cilantro_y_cebolla` y guardia por línea `cheeseOnDishRe`, (4) `englishFraming` agrega `half`, `grilled`, `refried`, `side of` (`s8#28 #1362` EN→ES).
  * - `v1.6.52` (2026-12-29, Auditoría completa día 222 autos Torre 1 + pruebas Roque 16:18/16:21 + 19 cafés + 5 fallos v1.6.51): (1) P0 horarios/festivos deterministas `0 ms` (HOY explícito Comedor vs Drive-Thru, fechas cortas "el 31" sin "de diciembre", fin de repetición "¿Cuántos tacos...?"), (2) P0 guardia anti-mentira `jack_cheese_claimed` (23:27:21 "with jack cheese" sin modificador en DB), (3) P0 tamaño de bebida huérfano ("so a medium", 22:42:49) pregunta bebida en vez de silencio de 18s, (4) P0 negaciones explícitas ("No coffee." 18:11:54 -> remove_item; "I did not say taco" / "no taco" 22:19:33 -> remove_item; regla "a la carte" ≠ Taco), (5) P0 downgrade Champurrado To-Go Box -> vaso individual (22:28:17), (6) P0 `INVALID_DRIVER_CUSTOMER_NAME_WORD_RE` bloquea "Sí"/saludos (22:21:11), (7) P1 cafés: `Splenda` en fast-path, guion natural Regular vs Olla, y cola `queuedCoffeeLineId` (22:48:06).
  * - `v1.6.50` (2026-12-29, Fixes reales `#826` / `b17aac0a`, `00af7a23`, `f5fb7577` y `d1861063`): (1) `transcriber.ts`: corta doble pasada `Dual-ear rescue -> reverifyContextualFinal`, restringe `suspiciousBareYesOnClosing` a cierres estrictos (excluye `drink_or_dessert`), usa prompt limpio sin lista en `drink_or_dessert >= 1.5s` y prohíbe reescribir `"Sí"`/`"Yes"` a bebida específica inventada (`"un Café de olla"`); (2) fast-path `0 ms` de queja pura (`"No, that's not what I asked for."` / `"eso no pedí"` / `"No, not that."`) que remueve `lastAddedLineId` al instante y limpia `pending`; (3) `blocked_cross_cat` y `blocked_no_cue` leen `args.item_name || args.name`, ignoran `item_name` vacío y respetan quejas/reemplazos recientes; (4) `swapDiscardMatch` suma `"remove an/one/my"` y `"in place of"` (`f5fb7577`) más `switch_followup_rescue` (`00af7a23`) cuando el cliente responde a `"what would you like to switch it to?"` con 1 sola bebida en carrito.
@@ -518,6 +519,8 @@ export class KoreOrderBrain {
   private sessionErrorOrCorrectionCount = 0
   private lastFailedTurnAtMs = 0
   private recentPresenceReassuranceAtMs = 0
+  private lastRemovedItemAtMs = 0
+  private lastRecapReadbackAtMs = 0
   private sessionStartedAt: Date | null = null
   private queuedDrink: { rawName: string; quantity: number } | null = null
   private queuedCoffeeLineId: string | null = null
@@ -693,6 +696,8 @@ export class KoreOrderBrain {
     this.sessionErrorOrCorrectionCount = 0
     this.lastFailedTurnAtMs = 0
     this.recentPresenceReassuranceAtMs = 0
+    this.lastRemovedItemAtMs = 0
+    this.lastRecapReadbackAtMs = 0
     this.queuedDrink = null
     this.queuedCoffeeLineId = null
     this.queuedFoodItem = null
@@ -998,6 +1003,20 @@ export class KoreOrderBrain {
       .filter((l) => !ANY_DRINK_LINE_RE.test(l.name) && !isDessertLine(l))
       .reduce((acc, l) => acc + Math.max(1, l.quantity || 1), 0)
     if (foodItemCount < 1 && drinkLines < 1 && dessertLines < 1) {
+      return null
+    }
+    // v1.6.57 (d7823306): si el cliente ya agradeció en el turno previo (o repitió "Thank you. Thank you."),
+    // confirmar y enviar a ventanilla en vez de disparar oferta tardía de bebida/postre.
+    const prevCustomerEntries = this.history.filter((h) => h.role === 'customer')
+    const prevCustText = prevCustomerEntries.length >= 2 ? prevCustomerEntries[prevCustomerEntries.length - 2].text : ''
+    const isRepeatedClosingThanks =
+      THANKS_ONLY_RE.test(customerText.trim()) &&
+      Boolean(
+        prevCustText &&
+          (THANKS_ONLY_RE.test(prevCustText.trim()) ||
+            /(?:thank\s+you|thanks|gracias)[^a-z0-9]{1,8}(?:thank\s+you|thanks|gracias)/i.test(prevCustText))
+      )
+    if (isRepeatedClosingThanks) {
       return null
     }
     const txt = normalizeKoreText(customerText)
@@ -6260,6 +6279,101 @@ export class KoreOrderBrain {
       /(?:what\s+did\s+you\s+(?:actually\s+)?want(?:\s+instead)?|what\s+would\s+you\s+like\s+(?:instead|to\s+(?:switch|change)\s+(?:it|that|your\s+drink)\s+to)|qu[eé]\s+(?:era\s+lo\s+que|le\s+gustar[ií]a|le\s+pongo)\s+en\s+su\s+lugar|por\s+qu[eé]\s+(?:bebida|la|lo)\s+(?:desea|quiere)\s+cambiar|a\s+qu[eé]\s+(?:bebida|la|lo)\s+cambiamos)\s*\?$/i.test(
         prevKoreBeforeFastSingle.trim()
       )
+    // v1.6.57 (a596feb6): proteger contra duplicar ítems ya en carrito durante recaps o ecos post-remove_item
+    if (!this.pending && this.order.lines.length > 0 && !CUSTOMER_QUESTION_RE.test(customerText) && !awaitingSwitchOrReplaceReply) {
+      const hasAnyRemoveOrEditCue =
+        /\b(?:no|sin|without|quit[ae]|remov|remove|borr|cancel|cambi|change|switch|haz|make|en\s+vez|instead|solamente|solo|only|just)\b/i.test(
+          norm
+        )
+      const hasQtyWordOrDigit =
+        /\b(?:\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|pair|couple|par|half|mitad)\b/i.test(
+          norm
+        )
+      const hasOrderVerb =
+        /\b(?:dame|deme|quiero|quisiera|ponme|ponga|agrega|agr[eé]game|necesito|give\s+me|can\s+i|could\s+i|i\s+want|i'll\s+have|i'd\s+like|let\s+me\s+get|add)\b/i.test(
+          customerText
+        )
+      const matchCartLineByMention = (segNorm: string): KoreOrderState['lines'][number] | null => {
+        const cleanedSeg = segNorm
+          .replace(/^(?:(?:s[ií]|yes|yeah|aja|okay|ok)\s+)+/i, '')
+          .replace(/^(?:es[ea]|esos|esas|el|la|los|las|those|these|that|the)\s+/i, '')
+          .replace(/\s+(?:y|and)\s*$/i, '')
+          .trim()
+        if (cleanedSeg.length < 4) return null
+        const segWords = cleanedSeg
+          .split(/\s+/)
+          .filter((w) => w.length >= 3 && !/^(?:con|with|del|las|los|una|uno|para|por|the|and)$/.test(w))
+        if (segWords.length === 0) return null
+        let best: KoreOrderState['lines'][number] | null = null
+        let bestScore = 0
+        for (const l of this.order.lines) {
+          const ln = normalizeKoreText(l.name)
+          const matchesAll = segWords.every((w) => ln.includes(w) || ln.includes(w.replace(/s$/, '')))
+          if (matchesAll && segWords.length > bestScore) {
+            best = l
+            bestScore = segWords.length
+          }
+        }
+        return best
+      }
+      const startsDemonstrativeRecap =
+        /^(?:(?:s[ií]|si|yes|yeah|eh|uh)\s*[,!.?]*\s*)*(?:es[ea]|esos|esas|el|la|los|las|those|these|that)\b/i.test(
+          customerText.trim()
+        )
+      const isTrailingConnectorRecap = /\b(?:y|and)\s*[.,!?…]*$/i.test(customerText.trim())
+      if (
+        !ADDITIVE_QTY_CUE_RE.test(customerText) &&
+        !hasAnyRemoveOrEditCue &&
+        !hasOrderVerb &&
+        (startsDemonstrativeRecap || isTrailingConnectorRecap)
+      ) {
+        const rawSegments = customerText
+          .replace(/\b(?:y|and)\s*[.,!?…]*$/i, '')
+          .split(/\s*(?:,|;|\by\b|\band\b)\s*/i)
+          .map((s) => normalizeKoreText(s))
+          .filter(Boolean)
+        const matchedLines = rawSegments.map((s) => matchCartLineByMention(s))
+        if (rawSegments.length >= 2 && matchedLines.every(Boolean)) {
+          this.lastRecapReadbackAtMs = Date.now()
+          const rb = formatKoreSpokenOrderReadback(this.order, { lang: this.lang, includeTotal: false })
+          toolsExecuted.push('guard:recap_already_in_cart')
+          const reply =
+            this.lang === 'en'
+              ? `Yes, I have ${rb.itemsReadback}. Would you like to add anything else, or is that everything?`
+              : `Sí, ya tengo anotado: ${rb.itemsReadback}. ¿Desea agregar algo más o sería todo?`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
+      }
+      const nowRecapMs = Date.now()
+      const withinPostRemoveEchoWindow =
+        this.lastRemovedItemAtMs > 0 && nowRecapMs - this.lastRemovedItemAtMs <= 8_000
+      const withinPostRecapEchoWindow =
+        this.lastRecapReadbackAtMs > 0 && nowRecapMs - this.lastRecapReadbackAtMs <= 25_000
+      const startsYesEcho = /^(?:s[ií]|si|yes|yeah|aj[aá]|aja)\b/i.test(customerText.trim())
+      if (
+        !ADDITIVE_QTY_CUE_RE.test(customerText) &&
+        !hasAnyRemoveOrEditCue &&
+        !hasQtyWordOrDigit &&
+        !hasOrderVerb &&
+        !looksMultiItemTurn &&
+        (withinPostRemoveEchoWindow || (withinPostRecapEchoWindow && startsYesEcho))
+      ) {
+        const echoedLine = matchCartLineByMention(norm)
+        if (echoedLine) {
+          toolsExecuted.push(`guard:confirm_possible_dup_recap(${echoedLine.name})`)
+          const spokenOne = formatKoreSpokenOrderReadback(
+            { ...this.order, lines: [echoedLine] },
+            { lang: this.lang, includeTotal: false }
+          ).itemsReadback
+          const reply =
+            this.lang === 'en'
+              ? `I already have ${spokenOne} on your order — would you like another one, or is that everything?`
+              : `Ya tengo ${spokenOne} en su orden — ¿desea agregar otro igual o sería todo?`
+          return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+        }
+      }
+    }
+
     if (!this.pending && !looksMultiItemTurn && !awaitingSwitchOrReplaceReply) {
       const mixedDrinkFast = tryMixedDrinkFastImpl(this.getFastPathsCtx(), customerText, norm, toolsExecuted)
       if (mixedDrinkFast) {
@@ -8814,6 +8928,69 @@ export class KoreOrderBrain {
         if (turnIceNote && COLD_DRINK_LINE_RE.test(targetCheckName)) {
           args.notes = appendNoteUnique(args.notes || existingLine?.notes, turnIceNote)
         }
+        // v1.6.57 (a596feb6): JAMÁS estampar "Sin hielo"/"Poco hielo"/"No ice" en un platillo de comida (ej. Super Nachos Cabeza)
+        const ICE_MOD_RE = /\b(?:sin|no|without|poco|poquito|light|easy|little|less|extra|con|with)\s+(?:de\s+)?(?:hielo|ice)\b/i
+        const isTargetFoodNotDrink =
+          Boolean(existingLine) && !isDrinkLineObj(existingLine!) && !COLD_DRINK_LINE_RE.test(targetCheckName)
+        if (isTargetFoodNotDrink) {
+          let strippedIceFromFood: string | null = null
+          if (typeof args.notes === 'string' && ICE_MOD_RE.test(args.notes)) {
+            strippedIceFromFood = extractIceNote(args.notes) || extractIceNote(customerText) || 'Sin hielo'
+            const cleanedNotes = args.notes
+              .replace(/\b(?:sin|no|without|poco|poquito|light|easy|little|less|extra|con|with)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
+              .replace(/\s*[;,&—-]+\s*$/g, '')
+              .replace(/^\s*[;,&—-]+\s*/g, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim()
+            if (cleanedNotes) args.notes = cleanedNotes
+            else delete args.notes
+          }
+          if (Array.isArray(args.add_modifiers)) {
+            const keptMods = args.add_modifiers.filter((m) => {
+              if (ICE_MOD_RE.test(String(m))) {
+                strippedIceFromFood = strippedIceFromFood || extractIceNote(String(m)) || 'Sin hielo'
+                return false
+              }
+              return true
+            })
+            if (keptMods.length > 0) args.add_modifiers = keptMods
+            else delete args.add_modifiers
+          }
+          if (strippedIceFromFood) {
+            toolsExecuted.push(`guard:blocked_ice_on_food(${existingLine!.name})`)
+            const coldDrinkInCart = [...this.order.lines].reverse().find((l) => COLD_DRINK_LINE_RE.test(l.name))
+            const hasOtherFoodMutation = Boolean(
+              args.item_name ||
+                args.replace_item_name ||
+                args.notes ||
+                (Array.isArray(args.add_modifiers) && args.add_modifiers.length > 0) ||
+                (Array.isArray(args.remove_modifiers) && args.remove_modifiers.length > 0) ||
+                (typeof args.quantity === 'number' && args.quantity !== existingLine!.quantity)
+            )
+            if (priorDrinkSizePending) {
+              this.pending = {
+                ...priorDrinkSizePending,
+                notes: appendNoteUnique(priorDrinkSizePending.notes, strippedIceFromFood),
+                askedAtMs: Date.now(),
+              }
+              pendingCreatedInTurn = true
+              const iceSpoken =
+                this.lang === 'en'
+                  ? strippedIceFromFood === 'Sin hielo'
+                    ? 'no ice'
+                    : strippedIceFromFood.toLowerCase()
+                  : strippedIceFromFood.toLowerCase()
+              guardOverrideReply = `${this.nextAck(this.lang)}, ${iceSpoken}. ${formatDrinkSizeQuestion(stripDrinkSizeWords(priorDrinkSizePending.rawDishName), priorDrinkSizePending.quantity || 1, this.lang)}`
+              if (!hasOtherFoodMutation) continue
+            } else if (coldDrinkInCart && !hasOtherFoodMutation) {
+              args.line_id = coldDrinkInCart.lineId
+              args.notes = appendNoteUnique(coldDrinkInCart.notes, strippedIceFromFood)
+              toolsExecuted.push(`guard:redirected_ice_to_drink(${coldDrinkInCart.lineId})`)
+            } else if (!hasOtherFoodMutation) {
+              continue
+            }
+          }
+        }
         const guardMsg = this.guardItemArgs(targetCheckName, qty, [], lineId || undefined)
         if (guardMsg) {
           if (!guardOverrideReply) guardOverrideReply = guardMsg
@@ -9044,6 +9221,7 @@ export class KoreOrderBrain {
         hadSuccessfulMutation = true
       } else if (toolName === 'remove_item') {
         hadRemoveSuccess = true
+        this.lastRemovedItemAtMs = Date.now()
         const removedPrevLine = orderBeforeTurn.lines.find((l) => l.lineId === String(args.line_id || ''))
         if (removedPrevLine && isDrinkLineObj(removedPrevLine)) {
           removedDrinkLineIdsInTurn.push(removedPrevLine.lineId)
@@ -9799,13 +9977,15 @@ export class KoreOrderBrain {
         { label: 'cheese_added', claimRe: /\b(?:agreg(?:amos|u[eé]|o)|le\s+(?:agreg|pon|pus)\w*|anot(?:amos|[eé]|o)|added|putting)\b[^.?!]{0,25}\b(?:queso|cheese)\b/i, stateRe: /\b(?:jack\s+cheese|monterey\s+jack|queso|cheese|super\s+burrito|quesadilla|mulita|nachos)\b/i, excludeRe: /\b(?:no|sin|without)\s+(?:jack\s+)?(?:cheese|queso)\b/i },
       ]
       let universalTraitMissing: string | null = null
+      const pendingNotesNormForAntiLie = normalizeKoreText(this.pending?.notes || '')
       if (hasAffirmClaim && !isNegativeDisclaimer) {
         for (const tr of traitSpecs) {
           if (
             tr.claimRe.test(declarativeOnly) &&
             (!tr.excludeRe || !tr.excludeRe.test(declarativeOnly)) &&
             !tr.stateRe.test(afterCartText) &&
-            !tr.stateRe.test(beforeCartText)
+            !tr.stateRe.test(beforeCartText) &&
+            !(tr.label === 'no_ice' && tr.stateRe.test(pendingNotesNormForAntiLie))
           ) {
             universalTraitMissing = tr.label
             break
@@ -10523,6 +10703,16 @@ export class KoreOrderBrain {
       this.expectedSubOrders = syncedSplit.expectedSubOrders
       this.activeSubOrder = syncedSplit.activeSubOrder
       this.syncOrderSubOrderState({ resetTurnTrackers: true })
+    }
+
+    if (
+      toolsExecuted.some(
+        (t) =>
+          /^remove_item[:(]/i.test(t) &&
+          !/blocked_|dedupe_|unify_all|switch_pending_replace/i.test(t)
+      )
+    ) {
+      this.lastRemovedItemAtMs = Date.now()
     }
 
     this.history.push({

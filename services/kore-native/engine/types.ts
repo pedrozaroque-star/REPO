@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.56'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.57'
 
 export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
 

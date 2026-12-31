@@ -161,6 +161,28 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         .replace(/\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less|sin|no|without|cero|zero|nada\s+de|extra|mucho|mas|more|aparte|on\s+the\s+side|al\s+lado)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
         .replace(/\b(?:hielo|ice)\s+(?:poco|poquito|light|easy|aparte)\b/gi, ' ')
         .trim()
+      const cleanedNoIceResidual = cleanedNoIce
+        .replace(/\b(?:y|and|por\s+favor|please|gracias|thanks|con|with|en\s+la\s+bebida|for\s+the\s+drink|la|el|the)\b/gi, ' ')
+        .replace(/[^a-z0-9]+/gi, ' ')
+        .trim()
+      if (iceNote && !cleanedNoIceResidual) {
+        const nextDrinkNotes = appendNoteUnique(p.notes, iceNote)
+        ctx.pending = { ...p, notes: nextDrinkNotes, askedAtMs: Date.now() }
+        toolsExecuted.push(`pending:drink_size_saved_ice_note(${iceNote})`)
+        const iceSpoken =
+          ctx.lang === 'en'
+            ? iceNote === 'Sin hielo'
+              ? 'no ice'
+              : iceNote === 'Poco hielo'
+                ? 'light ice'
+                : iceNote === 'Extra hielo'
+                  ? 'extra ice'
+                  : 'ice on the side'
+            : iceNote.toLowerCase()
+        const ack = ctx.nextAck(ctx.lang)
+        const reask = formatDrinkSizeQuestion(stripDrinkSizeWords(p.rawDishName), p.quantity || 1, ctx.lang)
+        return { reply: `${ack}, ${iceSpoken}. ${reask}` }
+      }
       if (MODIFIER_IN_REPLY_RE.test(cleanedNoIce) && !/\b(?:regular|normal|mediana?s?|indiana|medium|med|grande|large|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)) {
         return null
       }
