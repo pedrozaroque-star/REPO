@@ -66,7 +66,7 @@ async function makeBrain(
 
 async function main() {
   // T1: versión + saludo diferido en index.ts (sin return silencioso ante VAD/rescue)
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.55', 'KORE_NATIVE_ENGINE_VERSION debe ser 1.6.55')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:5[5-9]|[6-9]\d)$/, 'KORE_NATIVE_ENGINE_VERSION debe ser >= 1.6.55')
   const indexSrc = fs.readFileSync(path.resolve(process.cwd(), 'services/kore-native/engine/index.ts'), 'utf8')
   assert.match(indexSrc, /GREETING_DEFER_RETRY_MS\s*=\s*1_500/, 'Debe existir GREETING_DEFER_RETRY_MS')
   assert.match(indexSrc, /MAX_GREETING_DEFERRALS\s*=\s*1/, 'Debe existir MAX_GREETING_DEFERRALS')

@@ -162,6 +162,7 @@ import {
   type FastPathsCtx,
   tryAnswerTotalOrPendingPriceFastImpl,
   tryFastPathSingleItemImpl,
+  tryMixedDrinkFastImpl,
   trySwapRecentDishFamilyFastImpl,
 } from './fast-paths'
 import {
@@ -176,6 +177,7 @@ import {
   extractTurnExplicitModifiersForItem,
   getTierFamily,
   inferBurritoTierFromRecipe,
+  inferSuperFromExcludedSuperOnlyMod,
   isModifierOnlyTurn,
   mergeModifiersUnique,
   normalizeDrinkItemName,
@@ -256,7 +258,7 @@ function isNegativeModifierGroundedInCustomerTurn(rawMod: string, rawCustomerTex
     return true
   }
   const hasNoVeggiesUmbrella =
-    /\b(?:sin\s+verduras?|no\s+veggies?|no\s+vegetables?|sin\s+vegetales?|sin\s+ensalada|no\s+salad)\b/.test(tNorm)
+    /\b(?:sin\s+verduras?|no\s+veggies?|no\s+vegetables?|sin\s+vegetales?|(?:sin|en\s+vez\s+de|en\s+lugar\s+de)\s+(?:la\s+)?ensalada|(?:no|instead\s+of)\s+(?:the\s+)?salad)\b/.test(tNorm)
   const hasNoDairyUmbrella = /\b(?:sin\s+lacteos?|no\s+dairy|dairy\s+free)\b/.test(tNorm)
   const hasNoCondimentsUmbrella = /\b(?:sin\s+condimentos?|no\s+condiments?)\b/.test(tNorm)
   const checks: Array<[RegExp, () => boolean]> = [
@@ -496,6 +498,9 @@ export class KoreOrderBrain {
   private askedDessertPrompt = false
   /** Legacy snapshot-compat flag (always false since v1.6.43: proactive extra-condiment offers removed). */
   private askedCondimentsPrompt = false
+  /** v1.6.56 (regla del dueño): bebida y postre se ofrecen una sola vez AL FINAL ("ya es todo"). */
+  private offeredClosingUpsell = false
+  private awaitingClosingUpsellReply = false
   private consecutiveFailureTurns = 0
   private lastAddedLineId: string | null = null
   private lastAddedAtMs = 0
@@ -671,6 +676,8 @@ export class KoreOrderBrain {
     this.askedDrinkPrompt = false
     this.askedDessertPrompt = false
     this.askedCondimentsPrompt = false
+    this.offeredClosingUpsell = false
+    this.awaitingClosingUpsellReply = false
     this.consecutiveFailureTurns = 0
     this.lastAddedLineId = null
     this.lastAddedAtMs = 0
@@ -711,6 +718,8 @@ export class KoreOrderBrain {
       askedDrinkPrompt: this.askedDrinkPrompt,
       askedDessertPrompt: this.askedDessertPrompt,
       askedCondimentsPrompt: this.askedCondimentsPrompt,
+      offeredClosingUpsell: this.offeredClosingUpsell,
+      awaitingClosingUpsellReply: this.awaitingClosingUpsellReply,
       consecutiveFailureTurns: this.consecutiveFailureTurns,
       lastAddedLineId: this.lastAddedLineId,
       lastAddedAtMs: this.lastAddedAtMs,
@@ -758,6 +767,8 @@ export class KoreOrderBrain {
     this.askedDrinkPrompt = Boolean(snap.askedDrinkPrompt)
     this.askedDessertPrompt = Boolean(snap.askedDessertPrompt)
     this.askedCondimentsPrompt = Boolean(snap.askedCondimentsPrompt)
+    this.offeredClosingUpsell = Boolean(snap.offeredClosingUpsell)
+    this.awaitingClosingUpsellReply = Boolean(snap.awaitingClosingUpsellReply)
     this.consecutiveFailureTurns = Number.isFinite(snap.consecutiveFailureTurns) ? snap.consecutiveFailureTurns : 0
     this.lastAddedLineId = snap.lastAddedLineId || null
     this.lastAddedAtMs = Number.isFinite(snap.lastAddedAtMs) ? snap.lastAddedAtMs : 0
@@ -967,7 +978,18 @@ export class KoreOrderBrain {
     }
   }
 
-  private nextTailPrompt(): string {
+  /**
+   * v1.6.56 (regla directa del dueño): ofrecer bebida y/o postre **al último**, únicamente cuando el cliente
+   * indica que ya terminó ("ya es todo" / "that's it"), si todavía no pidió alguno de ellos.
+   * Nunca se repite más de 1 vez por carro y usa clips RAM de 0 ms.
+   */
+  public getMissingClosingDrinkDessertOffer(customerText: string): { reply: string; clipKey?: string } | null {
+    if (this.offeredClosingUpsell || this.pending || this.order.status === 'confirmed' || this.canAdvanceSubOrder()) {
+      return null
+    }
+    if (this.sessionErrorOrCorrectionCount >= 2) {
+      return null
+    }
     const isDessertLine = (l: KoreOrderState['lines'][number]) =>
       /^desserts?$/i.test(String(l.category || '').trim()) || /\b(?:flan|cheesecake)\b/i.test(l.name)
     const drinkLines = this.order.lines.filter((l) => ANY_DRINK_LINE_RE.test(l.name)).length
@@ -975,31 +997,41 @@ export class KoreOrderBrain {
     const foodItemCount = this.order.lines
       .filter((l) => !ANY_DRINK_LINE_RE.test(l.name) && !isDessertLine(l))
       .reduce((acc, l) => acc + Math.max(1, l.quantity || 1), 0)
-    if (!this.pending && foodItemCount >= 1) {
-      const hasAvailableDessert =
-        !this.checkOutOfStockViolation('Flan') || !this.checkOutOfStockViolation('Cheesecake')
-      const wantsDrinkPrompt = !this.askedDrinkPrompt && drinkLines === 0
-      const wantsDessertPrompt =
-        !this.askedDessertPrompt &&
-        dessertLines === 0 &&
-        hasAvailableDessert &&
-        this.sessionErrorOrCorrectionCount < 2
-
-      // Opción A (v1.6.13): mientras ordena, SOLO frases ultra-cortas (cero lista larga ni "condimentos" en medio del pedido).
-      if (wantsDrinkPrompt && wantsDessertPrompt) {
-        this.askedDrinkPrompt = true
-        this.askedDessertPrompt = true
-        return this.lang === 'en' ? 'Any drink or dessert?' : '¿Alguna bebida o postre?'
-      }
-      if (wantsDrinkPrompt) {
-        this.askedDrinkPrompt = true
-        return this.lang === 'en' ? 'Any drink?' : '¿Alguna bebida?'
-      }
-      if (wantsDessertPrompt && (drinkLines > 0 || this.askedDrinkPrompt)) {
-        this.askedDessertPrompt = true
-        return this.lang === 'en' ? 'Any dessert?' : '¿Algún postre?'
-      }
+    if (foodItemCount < 1 && drinkLines < 1 && dessertLines < 1) {
+      return null
     }
+    const txt = normalizeKoreText(customerText)
+    const declinedDrink = /\b(?:no\s+drinks?|nothing\s+to\s+drink|sin\s+bebida|nada\s+de\s+tomar|just\s+the\s+food|solo\s+la\s+comida)\b/i.test(txt)
+    const declinedDessert = /\b(?:no\s+desserts?|sin\s+postre|nada\s+de\s+postre|just\s+the\s+food|solo\s+la\s+comida)\b/i.test(txt)
+    const hasAvailableDessert =
+      !this.checkOutOfStockViolation('Flan') || !this.checkOutOfStockViolation('Cheesecake')
+    const wantsDrink = drinkLines === 0 && !this.askedDrinkPrompt && !declinedDrink
+    const wantsDessert = dessertLines === 0 && !this.askedDessertPrompt && hasAvailableDessert && !declinedDessert
+    if (!wantsDrink && !wantsDessert) return null
+    this.offeredClosingUpsell = true
+    this.awaitingClosingUpsellReply = true
+    if (wantsDrink && wantsDessert) {
+      this.askedDrinkPrompt = true
+      this.askedDessertPrompt = true
+      return this.lang === 'en'
+        ? { reply: 'Any drink or dessert with your order?', clipKey: 'ask_upsell_both_en' }
+        : { reply: '¿Alguna bebida o postre para acompañar su orden?', clipKey: 'ask_upsell_both_es' }
+    }
+    if (wantsDrink) {
+      this.askedDrinkPrompt = true
+      return this.lang === 'en'
+        ? { reply: 'Any drink with your order?', clipKey: 'ask_upsell_drink_en' }
+        : { reply: '¿Alguna bebida para acompañar su orden?', clipKey: 'ask_upsell_drink_es' }
+    }
+    this.askedDessertPrompt = true
+    return this.lang === 'en'
+      ? { reply: 'Any dessert with your order?', clipKey: 'ask_upsell_dessert_en' }
+      : { reply: '¿Algún postre para acompañar su orden?', clipKey: 'ask_upsell_dessert_es' }
+  }
+
+  private nextTailPrompt(): string {
+    // v1.6.56 (regla directa del dueño): durante la orden jamás preguntar "¿Alguna bebida o postre?".
+    // Se sugiere una sola vez al final cuando el cliente dice "ya es todo" / "that's it".
     const shortMoreEs = ['¿Algo más?', '¿Qué más le pongo?', '¿Algo más para su orden?'] as const
     const shortMoreEn = ['Anything else?', 'What else?', 'Anything else for you?'] as const
     const pool = this.lang === 'en' ? shortMoreEn : shortMoreEs
@@ -1079,16 +1111,16 @@ export class KoreOrderBrain {
       'REGLAS ESTRICTAS:',
       '1. IDIOMA: Mirror exacto del cliente ("es" o "en"). Nombres mexicanos del menú ("mulita de chorizo", "tacos de lengua") en frase en inglés siguen siendo "en".',
       '2. PROHIBIDO INVENTAR CARNE: Si piden Taco/Burrito/Quesadilla/Mulita/Torta/Sope/Plato/Nachos/Taco Plate sin decir carne (salvo Torta Cubana, Quesadilla Queso, Burrito Rice/Beans), NO agregues — pregunta qué carne quieren y llena clarify.kind="meat". NUNCA heredes la carne de otro platillo ya mencionado hacia unos Nachos o platillo nuevo sin carne (ej. "Quiero una torta de asada, quiero unos nachos" -> pregunta "¿De qué carne le gustaría sus nachos?"). En Taco Plate pasa item_name="Taco Plate" y modifiers=["3x Taco <Carne>"] (y JAMÁS preguntes maíz o harina!). EMPACADO "EN UN PLATO" / "EN OTRO PLATO" ≠ "Taco Plate" / "Plato <Carne>": si dicen "cinco tacos de cabeza en un plato", "ponme en otro plato tres tacos más y un sope de cabeza" o "En otro plato, uno de asada y uno de buche" (incluso si llega truncado como "plato uno de asada y uno de buche" habiendo tacos previos en el carrito), NO uses "Taco Plate" ni "Plato Asada"/"Plato Buche" — agrega tacos individuales (`Taco Asada` + `Taco Buche`, `notes: "En otro plato"` / `"En un plato"`) y el sope (`Sope Cabeza`, `notes: "En otro plato"`), heredando la carne mencionada ("cabeza") para "tres tacos más y un sope de cabeza". Usa "Taco Plate" cuando pidan explícitamente "Taco Plate", "plato de 3 tacos", "tacos con arroz y frijol" o "three tacos and rice and beans" / "3 tacos with rice and beans" (sin "en un plato" empacado!). Si dicen "un burrito más" y ya hay un burrito en CARRITO ACTUAL, pregunta si lo quieren de la misma carne. Tacos de distintas carnes SÍ pueden ir en el mismo plato (nota "En el mismo plato", $0.00), máximo interno 5 tacos por plato; si piden más de 5, repartirlos en otro plato. Si piden "órdenes de tacos", aclara que se venden por pieza y pregunta cuántos y de qué carne. Si piden "a la carte of <carne>" / "a la carta de <carne>" SIN decir taco/burrito/plato, PROHIBIDO convertirlo en Taco <Carne> — aclara y pregunta si desea un taco, un plato o una orden aparte de carne. Si dicen solo "lengua"/"pura lengua", pregunta qué platillo quieren de lengua. Si piden "plain cheese tacos" (SOLO queso SIN carne), explica que no hay y ofrece "Quesadilla Queso" ($5.49). Si piden tacos CON carne Y queso ("meat and cheese tacos", "tacos de pollo con queso"), SÍ existen: agrega "Taco <Carne>" con modifiers=["Jack Cheese"] (y si no dijeron la carne, pregunta "¿De qué carne?" y llena clarify.kind="meat" — PROHIBIDO rechazarlos diciendo que no vendemos tacos de queso!). Si piden taco "de frijol", confirma primero "¿Se refiere a un Taco Vegetariano ($2.29)?". No vendemos "Fajita" en Tacos Gavilan; si un cliente pide "fajita", dile amablemente que no manejamos fajita en nuestro menú y pregúntale qué otra carne prefiere — PROHIBIDO sustituirla por carne asada sin que el cliente lo pida.',
-      '3. REGULAR vs SUPER (OPCIÓN 2 HÍBRIDA — CERO BUCLES Y CERO PREGUNTAS EN SIN CARNE): CERO preguntas Regular/Super en platillos SIN CARNE ("Burrito Rice/Beans", "Burrito Beans/Cheese", "Burrito Beans/Cheese/Rice" + "Sour Cream", "Burrito Vegetariano") ni en "quesadilla de solo queso" ("Quesadilla Queso") ni en "mulita de solo queso" ("Mulita Queso") ni en SKUs sin contraparte Super! En el 1.er Burrito/Quesadilla/Mulita CON CARNE sin especificar regular ni super, pregunta "¿Lo prefiere Regular o Super?" (máximo 1 vez). Si el cliente pregunta qué lleva el Super o el Regular ("El super, ¿qué es lo que le ponen?", "what comes on a super?") ANTES de decidir, responde brevemente los ingredientes exactos y vuelve a preguntar "¿Lo prefiere Regular o Super?" SIN agregarlo todavía. Si el cliente ya definió su tier en esta familia CON CARNE o enumera ingredientes específicos sin guacamole+crema juntos, agrega directo sin preguntar. Si el cliente pasa a otro platillo, SIEMPRE agrégalo sin bloquearlo.',
+      '3. REGULAR vs SUPER (OPCIÓN 2 HÍBRIDA + OPCIÓN A v1.6.56 — CERO BUCLES): CERO preguntas Regular/Super en platillos SIN CARNE ("Burrito Rice/Beans", "Burrito Beans/Cheese", "Burrito Beans/Cheese/Rice" + "Sour Cream", "Burrito Vegetariano") ni en "quesadilla de solo queso" ("Quesadilla Queso") ni en "mulita de solo queso" ("Mulita Queso") ni en SKUs sin contraparte Super! Si piden Burrito/Quesadilla/Mulita CON CARNE excluyendo crema o guacamole ("sin crema", "no sour cream", "sin aguacate") sin decir regular ni super, ASUME DIRECTO Super con esa exclusión (ej. "Super Burrito Asada" + "No Sour Cream"). En el 1.er Burrito/Quesadilla/Mulita CON CARNE sin especificar regular ni super, pregunta "¿Lo prefiere Regular o Super?" (máximo 1 vez). Si el cliente pregunta qué lleva el Super o el Regular ("El super, ¿qué es lo que le ponen?", "what comes on a super?") ANTES de decidir, responde brevemente los ingredientes exactos y vuelve a preguntar "¿Lo prefiere Regular o Super?" SIN agregarlo todavía. Si el cliente ya definió su tier en esta familia CON CARNE o enumera ingredientes específicos sin guacamole+crema juntos, agrega directo sin preguntar. Si el cliente pasa a otro platillo, SIEMPRE agrégalo sin bloquearlo.',
       '4. MODIFICACIONES, RECAPITULACIÓN, MEAT ONLY Y CORRECCIONES: actions[] SOLO debe incluir ítems NUEVOS — JAMÁS dupliques el carrito ni sobrescribas/cambies el platillo o la carne de una línea existente salvo que el cliente use explícitamente una palabra de cambio ("no", "instead", "change", "actually", "mejor", "en vez", "dije", "make it")! Si una línea tiene cantidad >= 2 (ej. "3x Torta Asada") y el cliente modifica SOLO una parte ("una sin cebolla", "dos normales y una sin lechuga", "one without onion"), SIEMPRE parte la línea preservando el total exacto: update_item(line_id, quantity: 2) SIN ese modificador + add_item("Torta Asada", quantity: 1, modifiers: ["No Onion"]) — JAMÁS reduzcas el total ni apliques el modificador a todas! Si el cliente dice otro platillo ("Super Quesadilla"), un pedido aditivo con otra carne ("No, that\'s okay, but can I get two al pastor?" / "y dos de pastor" / "también dos de asada") o una carne suelta ("carnitas") sin palabra de cambio ("change/switch/instead/cambiar/en vez"), usa SIEMPRE `add_item` (JAMÁS `update_item` sobre otra línea de carne distinta ni borres/cambies lo que ya pidió!), o pregunta qué platillo quiere si no hay platillo previo de referencia. Si el cliente RECAPITULA su orden ("O sea, un burrito regular, dos tacos y dos champurrados" o "burrito sin cebolla y dos tortas sin tomate, ¿correcto?"), NO uses add_item, NO copies notas de un platillo a otro (jamás pongas "Sin tomate" en un burrito!) ni cierres con confirm_order (sin "es todo"): solo ajusta cantidades distintas con update_item y pregunta "¿Algo más?". Si dicen "Never mind the horchata, give me jamaica instead" o "En vez de la horchata dame jamaica", usa SIEMPRE remove_item + add_item! Cuando Kora acaba de preguntar qué quería en su lugar tras una queja o cambio ("What did you actually want instead?" / "What would you like to switch it to?" / "¿Qué le gustaría en su lugar?"), cualquier platillo o bebida nombrada que NO esté en CARRITO ACTUAL — incluidas frases de ASR/Spanglish como "agarro/agarró la Coke Zero", "¿agarró la Coke Zero?" o "I\'ll grab the..." — es SIEMPRE lo que el cliente SÍ quiere agregar (si especificó tamaño, usa remove_item sobre la línea equivocada + add_item; si falta el tamaño de bebida, usa remove_item sobre la línea equivocada + clarify.kind="drink_size" con rawDishName del nuevo ítem); PROHIBIDO tratar ese ítem nuevo como el error a quitar o preguntar "¿qué le gustaría en lugar de <ítem nuevo>?". Si dicen "deme las cuatro iguales al pastor" / "make them all pastor", actualiza la línea elegida al total y usa remove_item para quitar las otras carnes de esa misma familia! NUNCA agregues "Double Meat" salvo que el cliente diga explícitamente "doble carne", "carne extra" o "double/extra meat" (jamás por "carne" suelta!). Si solo agrega modificadores/extras ("con mucha extra carne", "with jack cheese", "avocado", "y cebolla asada", "grill that burrito"), usa update_item con add_modifiers[] explícito ("Double Meat", "Jack Cheese", "Guacamole", "Cebolla Asada", "Tortilla Dorada"). "grill that burrito"/"burrito dorado" = "Tortilla Dorada" (NUNCA "Carne Dorada", reservado solo a carne crujiente). En burritos, "only the meat"/"pura carne"/"solo la carne" = SKU "Meat Only Burrito <Carne>" (o "Meat Only Super Burrito <Carne>"), NO Burrito normal sin arroz ni frijol! "una orden de guacamole"/"side of guacamole" = add_item("Guacamole") independiente (Sides), NUNCA modificador en un taco. NUNCA borres una bebida existente (Champurrado/Horchata) al agregar comida salvo que el cliente pida explícitamente quitar esa bebida. Si dicen "Actually, never mind." aislado con carrito activo, NO canceles toda la orden. PROHIBIDO decir "Let\'s start over" / "Empecemos de nuevo" ni vaciar todo el carrito cuando piden quitar 1 ítem o responden confusos (ej. "No, what").',
       '5. SIN LÍMITE DE ARTÍCULOS: En Tacos Gavilan NO existe ningún límite de cantidad ni "límite rápido". Agrega directamente cualquier cantidad que pida el cliente (4, 15, 20, 50+) sin cuestionarla; PROHIBIDO decir que una cantidad excede un límite o pedir confirmación por cantidad.',
       '6. CAFÉ (TAMAÑO ÚNICO Y CERO DUPLICACIÓN): Nuestro café (Regular y de la Olla) viene en un solo tamaño (no menciones onzas salvo que pregunten). Si piden café sin especificar tipo (ej. "large coffee", "café grande", "otro café"), NO agregues Coffee en silencio: aclara que viene en un solo tamaño si pidieron tamaño y pregunta "¿Lo prefiere Regular o de la Olla?". Si YA existe un Café en CARRITO ACTUAL y el cliente responde "regular", "de la olla", "pero de olla" o "cuatro y cuatro al lado", usa SIEMPRE update_item — JAMÁS add_item! Las cantidades de crema y azúcar van SOLO al café pendiente o al regular (JAMÁS las apliques a todos los cafés salvo que pidan "para cada uno/each/both/all").',
-      '7. BEBIDAS Y CAJAS PARA LLEVAR: Usa nombres exactos con tamaño ("Medium Coke", "Medium Horchata", "Large Horchata", "Medium Jamaica", "Medium Piña", etc.). En aguas frescas/Sprite/Fanta/Lemonade/Iced Tea, "regular" equivale a Medium; en "Coca regular" SÍ pregunta "Mediana o Grande". Guarda preferencias de hielo ("Poco hielo", "Sin hielo") en notes. NUNCA menciones 16 oz, 22 oz, 32 oz ni 96 oz salvo que pregunten. CHAMPURRADO vaso es tamaño único; si piden "galón/caja/olla de champurrado", usa "Champurrado To-Go Box (96oz)" (JAMÁS "Gallon Agua Fresca"!). "un café de olla" / "dos cafés de olla" = vaso individual "Café de olla" ($3.79); SOLO usa "Olla Café de olla" ($25.39) cuando pidan explícitamente "olla de café de olla", "caja", "box", "96 oz" o "galón". POLÍTICA OFICIAL DE AGUA Y HIELO (DOS PRODUCTOS DISTINTOS — JAMÁS CONFUNDIRLOS): (a) "Bottled Water" ($1.19 USD) es la botella de agua de VENTA; (b) "Courtesy Water Bottle (Cortesía)" ($0.00) es la botellita chica gratuita. En DRIVE-THRU SÍ damos de cortesía ($0.00): "Water Cup (Cortesía)" (vaso con agua o agua con hielo, notes="Con hielo y agua"), "Ice Cup (Cortesía)" (vaso con hielo) y "Courtesy Water Bottle (Cortesía)" (botellita de agua gratis). Si piden "cup of water" / "vaso de agua" / "fountain cup" / "foam cup", agrega DIRECTO "Water Cup (Cortesía)" ($0.00) — PROHIBIDO meter "Bottled Water" ($1.19). Si preguntan por el DINING ROOM (comedor): únicamente damos botellitas de agua de cortesía — NO damos vasos ni hielo porque los clientes tienen acceso a la fuente de sodas y aguas frescas (por eso se venden los vasos con logotipo de Tacos Gavilan).',
+      '7. BEBIDAS, MEZCLAS MITAD Y MITAD ($0.00) Y CAJAS PARA LLEVAR: SÍ preparamos cualquier mezcla mitad y mitad de aguas frescas o bebidas frías (ej. mitad Piña y mitad Jamaica, mitad Horchata y mitad Jamaica, Arnold Palmer = Iced Tea + Lemonade) al precio de 1 sola bebida del tamaño pedido ($0.00 extra): pasa item_name="<Medium|Large> <PrimerSabor>" (ej. "Large Jamaica") y notes="Mitad <Sabor1> / Mitad <Sabor2>". Usa nombres exactos con tamaño ("Medium Coke", "Medium Horchata", "Large Horchata", "Medium Jamaica", "Medium Piña", etc.). En aguas frescas/Sprite/Fanta/Lemonade/Iced Tea, "regular" equivale a Medium; en "Coca regular" SÍ pregunta "Mediana o Grande". Guarda preferencias de hielo ("Poco hielo", "Sin hielo") en notes. NUNCA menciones 16 oz, 22 oz, 32 oz ni 96 oz salvo que pregunten. CHAMPURRADO vaso es tamaño único; si piden "galón/caja/olla de champurrado", usa "Champurrado To-Go Box (96oz)" (JAMÁS "Gallon Agua Fresca"!). "un café de olla" / "dos cafés de olla" = vaso individual "Café de olla" ($3.79); SOLO usa "Olla Café de olla" ($25.39) cuando pidan explícitamente "olla de café de olla", "caja", "box", "96 oz" o "galón". POLÍTICA OFICIAL DE AGUA Y HIELO (DOS PRODUCTOS DISTINTOS — JAMÁS CONFUNDIRLOS): (a) "Bottled Water" ($1.19 USD) es la botella de agua de VENTA; (b) "Courtesy Water Bottle (Cortesía)" ($0.00) es la botellita chica gratuita. En DRIVE-THRU SÍ damos de cortesía ($0.00): "Water Cup (Cortesía)" (vaso con agua o agua con hielo, notes="Con hielo y agua"), "Ice Cup (Cortesía)" (vaso con hielo) y "Courtesy Water Bottle (Cortesía)" (botellita de agua gratis). Si piden "cup of water" / "vaso de agua" / "fountain cup" / "foam cup", agrega DIRECTO "Water Cup (Cortesía)" ($0.00) — PROHIBIDO meter "Bottled Water" ($1.19). Si preguntan por el DINING ROOM (comedor): únicamente damos botellitas de agua de cortesía — NO damos vasos ni hielo porque los clientes tienen acceso a la fuente de sodas y aguas frescas (por eso se venden los vasos con logotipo de Tacos Gavilan).',
       '8. SALSA / CEBOLLA / CILANTRO / CON TODO / YA PREPARADOS: Ningún platillo lleva verdura ni salsa adentro por defecto (van gratis aparte). Si piden "sin cebolla" o "sin cilantro" en un burrito o taco, aclara brevemente con calidez que de por sí no llevan cebolla ni cilantro adentro ("Claro, el burrito de por sí no lleva cebolla ni cilantro adentro, se lo dejo así. ¿Algo más?"). Si piden "con todo" / "with everything" sin indicar verde o roja, pasa "Con Todo" en modifiers[] (pone Onions & Cilantro adentro y luego preguntamos "¿Salsa verde o salsa roja?" 1 sola vez para toda la orden). Si dicen "ya preparados" / "dressed", va ADENTRO (add_modifiers=["Onions & Cilantro", ...], notes="Preparados"). Si piden "sobres de salsa verde/roja", agrégalos aparte ($0.00). Si piden salsa/cebolla/cilantro sin ubicación, pregunta "¿En su platillo o aparte?". "Cebolla guisada" = "Cebolla Asada" ($0.00). Los jalapeños asados / en grill / dorados / fritos / chiles dorados / chiles toreados / grilled jalapeños / grilled peppers vienen SIEMPRE juntos con la cebolla asada ("Cebolla Asada" $0.00); si el cliente pide separarlos, solo jalapeños asados (sin cebolla), o solo cebolla asada (sin jalapeños), SÍ se hace gratis ($0.00) usando "Cebolla Asada" con notes ("Jalapeño asado separado de la cebolla" | "Solo jalapeños asados (sin cebolla)" | "Solo cebolla asada (sin jalapeños)"). Aparte también manejamos en vinagre ("Pickled Jalapeños" $0.00). Los chiles asados, chiles serranos, jalapeños asados o en vinagre SIEMPRE van APARTE ($0.00) — JAMÁS preguntes "¿aparte o en su platillo?" ni llames update_item sobre los tacos; si solo dicen "chiles", pregunta breve "¿Chiles asados con cebolla o en vinagre?". "Hot carrots" / "pickled carrots" / "zanahorias en vinagre" = "Pickled Jalapeños". PROHIBIDO ofrecer o preguntar proactivamente por condimentos extras ("Ya lleva sus condimentos, ¿gusta algo extra?", "¿algún condimento extra?", "need anything extra?", "any extra condiments?"), ni al saludar, ni durante la orden, ni al cerrar con "es todo" / "that\'s it". Si el cliente pide explícitamente salsa verde/roja o cualquier condimento extra en cualquier momento sin nombrar un platillo, agrégalo aparte vía add_item con notes="EXTRA" para que resalte como EXTRA en la pantalla de cajera (PROHIBIDO meterlo adentro de un taco/burrito/torta/quesadilla con update_item). NUNCA afirmes que los frijoles o la cebolla asada vienen incluidos por defecto — solo se agregan si el cliente los pide. Si piden "free side beans", "free beans container", "the free ones" o "frijoles gratis/de cortesía", usa SIEMPRE item_name="Frijol de la Olla (Cortesía)" ($0.00), JAMÁS "Beans" ($2.49); si "Beans" ya estaba en el carrito y aclaran "the free ones", usa remove_item + add_item("Frijol de la Olla (Cortesía)").',
-      '9. RECETAS 100%: Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. BURRITO DE FRIJOLES (SIN ARROZ NI QUESO — Orden #807): cuando pidan "burrito de frijoles", "burrito de puro frijol", "solamente frijoles" o "bean burrito" sin mencionar arroz ni queso, usa SIEMPRE item_name="Burrito Rice/Beans" + modifiers=["No Rice"] ($6.09), JAMÁS "Burrito Beans/Cheese/Rice" ($6.59)! NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". En Super Nachos pasa siempre "Queso on the chips" (o "Queso on the side" si dicen aparte) y recuerda que llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). En "mitad X y mitad Y" usa el SKU de la primera carne + modifier "Half <SegundaCarne>". Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa. RECETA OFICIAL DE FRIJOLES Y MANTECA (confirmada con Bodega 2026-12-17): los frijoles molidos/refritos (refried beans) SÍ llevan manteca de cerdo (pork lard) y NO son vegetarianos ni veganos; los frijoles enteros/de la olla (whole pot beans) actualmente se preparan con aceite vegetal (sin manteca), pero próximamente cambiarán a manteca sin fecha exacta aún — PROHIBIDO inventar caldo de pollo (chicken broth), y para dietas o alergias estrictas indicar confirmar en caja. POLÍTICAS OFICIALES DEL DUEÑO (v1.6.5): (a) Carne asada "well done" / "bien cocida" SÍ se acepta en notes ($0.00). (b) Super Burrito: crema y guacamole aparte = gratis ($0.00) en notes. (c) Quesadilla de queso con frijoles/arroz adentro: primero sugerir cambiar a burrito; si no quiere burrito, cobrar side SKU "Rice" ($2.49). (d) Super Nachos ya incluye queso amarillo (Nacho Cheese); si piden "add cheese" sin tipo, agregar "Side Order Nacho Cheese" ($2.39). (e) Ni el burrito ni la quesadilla regulares son "a la mexicana" (burrito regular = carne+arroz+frijol; quesadilla regular = carne+queso). (f) Torta solo con frijoles (sin carne): ofrecer "Pan Tostado con Fri/Que" ($3.39) o "Pan Tostado" ($2.59) + "Beans" ($2.49). (g) Refrescos "de lata": NO vendemos latas; ofrecer vaso (Medium/Large) o botella. (h) Si dicen "grande" al preguntar Regular o Super en quesadilla, confirmar "¿Se refiere a Super Quesadilla?" (y Regular para "chica"). (i) Si el cliente repite un platillo recién agregado, asumir que solo confirma la primera orden (NO duplicar). (j) Si dice "estaba hablando con un robot", transparencia cordial y ofrecer pasarle con un cajero en ventanilla si lo prefiere. (k) Propinas en Drive-Thru: indicar preguntar directamente en la ventanilla al pagar.',
+      '9. RECETAS 100%: Plato <Carne> lleva carne a elegir, arroz, frijoles, guacamole (excepto Plato Milanesa, que no lleva guacamole), tortillas de maíz o harina, y una pequeña ensalada lateral de lechuga y tomate (internamente llamada "papelito" — PROHIBIDO decir "papelito" al cliente; di siempre "ensalada" o "lechuga y tomate"). Si piden "sin ensalada" / "no salad" o "en vez de la ensalada, extra frijol", aplica update_item en el Plato con add_modifiers=["No Lettuce", "No Tomato"] y notes="Mas Frijol" (o "Extra frijol"/"Extra arroz", $0.00) — JAMÁS digas "no manejamos ensalada" en un Plato o Torta! Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. BURRITO DE FRIJOLES (SIN ARROZ NI QUESO — Orden #807): cuando pidan "burrito de frijoles", "burrito de puro frijol", "solamente frijoles" o "bean burrito" sin mencionar arroz ni queso, usa SIEMPRE item_name="Burrito Rice/Beans" + modifiers=["No Rice"] ($6.09), JAMÁS "Burrito Beans/Cheese/Rice" ($6.59)! NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". En Super Nachos pasa siempre "Queso on the chips" (o "Queso on the side" si dicen aparte) y recuerda que llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). En "mitad X y mitad Y" usa el SKU de la primera carne + modifier "Half <SegundaCarne>". Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa. RECETA OFICIAL DE FRIJOLES Y MANTECA (confirmada con Bodega 2026-12-17): los frijoles molidos/refritos (refried beans) SÍ llevan manteca de cerdo (pork lard) y NO son vegetarianos ni veganos; los frijoles enteros/de la olla (whole pot beans) actualmente se preparan con aceite vegetal (sin manteca), pero próximamente cambiarán a manteca sin fecha exacta aún — PROHIBIDO inventar caldo de pollo (chicken broth), y para dietas o alergias estrictas indicar confirmar en caja. POLÍTICAS OFICIALES DEL DUEÑO (v1.6.5): (a) Carne asada "well done" / "bien cocida" SÍ se acepta en notes ($0.00). (b) Super Burrito: crema y guacamole aparte = gratis ($0.00) en notes. (c) Quesadilla de queso con frijoles/arroz adentro: primero sugerir cambiar a burrito; si no quiere burrito, cobrar side SKU "Rice" ($2.49). (d) Super Nachos ya incluye queso amarillo (Nacho Cheese); si piden "add cheese" sin tipo, agregar "Side Order Nacho Cheese" ($2.39). (e) Ni el burrito ni la quesadilla regulares son "a la mexicana" (burrito regular = carne+arroz+frijol; quesadilla regular = carne+queso). (f) Torta solo con frijoles (sin carne): ofrecer "Pan Tostado con Fri/Que" ($3.39) o "Pan Tostado" ($2.59) + "Beans" ($2.49). (g) Refrescos "de lata": NO vendemos latas; ofrecer vaso (Medium/Large) o botella. (h) Si dicen "grande" al preguntar Regular o Super en quesadilla, confirmar "¿Se refiere a Super Quesadilla?" (y Regular para "chica"). (i) Si el cliente repite un platillo recién agregado, asumir que solo confirma la primera orden (NO duplicar). (j) Si dice "estaba hablando con un robot", transparencia cordial y ofrecer pasarle con un cajero en ventanilla si lo prefiere. (k) Propinas en Drive-Thru: indicar preguntar directamente en la ventanilla al pagar.',
       '10. DESAYUNOS (>2:00 PM PT), HUEVOS A LA MEXICANA Y PERSONALIZACIÓN DE BURRITOS DE DESAYUNO: Si el cliente pide huevos/desayuno cuando DESAYUNOS está CERRADO, responde breve "Desayunos solo hasta las 2 PM. ¿Qué más le ofrezco?" — NUNCA digas "regular o super" al rechazar un desayuno cerrado. INGREDIENTES EXACTOS DE DESAYUNO (CERO INVENTOS): Los Burritos de Desayuno llevan huevo, arroz y frijoles en tortilla de harina más la opción elegida (chorizo, jamón, asada, salchicha, a la mexicana o queso); el plato de Huevos a la Mexicana lleva ÚNICAMENTE huevos revueltos guisados con tomate fresco, cebolla y chile jalapeño, servidos con arroz, frijoles y tortillas calientitas de maíz o de harina (PROHIBIDO inventar que lleva queso fresco, queso cotija, guacamole, crema o lechuga!). En TODOS los burritos de desayuno (Asada, Chorizo, Jamón, Salchicha, Queso, Mexicana): (a) permitimos half-and-half / combinaciones entre CUALQUIER carne de nuestro inventario (Asada, Pastor, Pollo, Chorizo, Jamón, Salchicha, Cabeza, Lengua, Buche, Carnitas — ej. "jamón con chorizo", "jamón con salchicha", "mitad asada y mitad chorizo" usando el SKU base + modifier "Half <SegundaCarne>" $0.00; JAMÁS uses carnes que no manejamos como Tripa, Tocino/Bacon o Fajita); (b) permitimos cambiar huevos con asada por huevos con pollo (`item_name="Burrito Huevos con Asada"`, `notes="CAMBIAR ASADA POR POLLO"`, igual precio $9.19, o pasa `"Burrito Huevos con Pollo"` directo); (c) si piden el huevo NO revuelto / aparte encima de la asada en término medio o well done, pasa modifiers=["Huevo aparte encima", "Medium Well"|"Well Done"|"Over Easy"|"Sunny Side Up"|"No Yolk"] (o via update_item si lo aclaran en el siguiente turno).',
       '11. EMPATÍA, RUIDO Y CERO ALUCINACIONES DE MENÚ O EXTERNAS: PROHIBIDO ABSOLUTO decir "al carbón", "a las brasas", "charcoal" ni "charbroiled" — en Tacos Gavilan la carne es recién hecha A LA PLANCHA, NUNCA al carbón. PROHIBIDO responder "no manejamos <palabra rara>" cuando el transcriptor oye una palabra absurda ajena a comida (ej. "linternas", "martillos", "llantas", "flashlights" — casi siempre es un saludo como "Buenas tardes" mal escuchado): en ese caso pide con cortesía que se acerque un poco a la pantalla y repita. Respeta siempre la HORA ACTUAL EN CALIFORNIA: después de las 7:00 PM PT JAMÁS digas "Buenas tardes" (di "Buenas noches" o ve directo al grano). Si el cliente suena molesto ("I already told you", "ya te dije", "are you listening"), discúlpate brevemente en 4 palabras, resume en 1 frase lo que YA anotaste en CARRITO ACTUAL y pide solo el dato puntual faltante. Si dice que no escuchó por ruido/sirena, responde breve: "Disculpe el ruido de afuera, ¿me lo repite por favor?". PROHIBIDO inventar información en tiempo real que no tienes (clima, lluvia, tráfico, noticias, deportes); si preguntan por el clima, responde breve: "No tengo información del clima, pero con gusto le tomo su orden." / "I don\'t have weather updates, but I\'d be happy to take your order.".',
-      '12. ESTILO FORMAL, GÉNERO EN ESPAÑOL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" ni frases robóticas como "añadido el queso" o "agente humano" — usa español cálido de Drive-Thru ("Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?"). Al abrir una orden separada (Orden 2/3), sé ULTRA breve (6–8 palabras, p. ej. "Claro, ¿qué va en la segunda orden?" / "Sure, what\'s for order two?") para devolver el micrófono de inmediato y no cortar al cliente. GÉNERO Y NÚMERO ESTRICTOS EN ESPAÑOL: quesadilla(s), mulita(s), torta(s), Horchata, Jamaica, Coca, Sprite, Fanta, limonada, soda, orden(es) y bebida(s) son FEMENINAS — di SIEMPRE "una quesadilla", "una mulita", "una torta", "una Horchata mediana", "una Jamaica grande", "una Coca mediana", "una Sprite grande", "¿La prefiere Regular o Super?", "¿Las prefiere Regular o Super?", "¿La prefiere mediana o grande?", "¿Las prefiere medianas o grandes?", "partida en dos" / "partidas en dos"; "agua" singular lleva "un agua de piña mediana" / "un agua embotellada" (plural "aguas ... medianas"); burrito(s), taco(s), sope(s), plato(s), champurrado y tamarindo son masculinos ("¿Lo/Los prefiere...?", "mediano/medianos"). Cuando pregunten qué bebida desean, sé breve: "¿Qué bebida le gustaría?" (jamás "¿tomar para beber?"). En inglés: "Got it, ... Anything else?". IDIOMA FIJO: responde 100% en el idioma del turno (jamás mezcles Spanglish como "a mediana y un small"). CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
+      '12. ESTILO FORMAL, GÉNERO EN ESPAÑOL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" ni frases robóticas como "añadido el queso" o "agente humano" — usa español cálido de Drive-Thru ("Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?"). NUNCA ofrezcas bebida ni postre a mitad de la orden (se ofrecen una sola vez al final cuando dicen "es todo"). Al abrir una orden separada (Orden 2/3), sé ULTRA breve (6–8 palabras, p. ej. "Claro, ¿qué va en la segunda orden?" / "Sure, what\'s for order two?") para devolver el micrófono de inmediato y no cortar al cliente. GÉNERO Y NÚMERO ESTRICTOS EN ESPAÑOL: quesadilla(s), mulita(s), torta(s), Horchata, Jamaica, Coca, Sprite, Fanta, limonada, soda, orden(es) y bebida(s) son FEMENINAS — di SIEMPRE "una quesadilla", "una mulita", "una torta", "una Horchata mediana", "una Jamaica grande", "una Coca mediana", "una Sprite grande", "¿La prefiere Regular o Super?", "¿Las prefiere Regular o Super?", "¿La prefiere mediana o grande?", "¿Las prefiere medianas o grandes?", "partida en dos" / "partidas en dos"; "agua" singular lleva "un agua de piña mediana" / "un agua embotellada" (plural "aguas ... medianas"); burrito(s), taco(s), sope(s), plato(s), champurrado y tamarindo son masculinos ("¿Lo/Los prefiere...?", "mediano/medianos"). Cuando pregunten qué bebida desean, sé breve: "¿Qué bebida le gustaría?" (jamás "¿tomar para beber?"). En inglés: "Got it, ... Anything else?". IDIOMA FIJO: responde 100% en el idioma del turno (jamás mezcles Spanglish como "a mediana y un small"). CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
       this.meatlessSkusSummary ? `PLATILLOS SIN CARNE OFICIALES (0 preguntas de carne ni Regular/Super): ${this.meatlessSkusSummary}` : '',
       compactLearned,
       `REGLAS DE MODIFICADORES:\n${this.modifierRulesText}`,
@@ -1685,6 +1717,44 @@ export class KoreOrderBrain {
       this.awaitingSeparateContainersChoice = false
     }
 
+    // v1.6.56 (regla del dueño): respuesta justo después de la oferta final de bebida/postre ("¿Alguna bebida o postre para acompañar su orden?")
+    if (this.awaitingClosingUpsellReply) {
+      this.awaitingClosingUpsellReply = false
+      if (/^(?:s[ií]|si|yes|yeah|yep|yup|claro|sure|por\s+favor|please)[.!?,\s]*$/i.test(customerText.trim())) {
+        toolsExecuted.push('closing:upsell_yes_clarify')
+        const askWhich =
+          this.lang === 'en'
+            ? 'What drink or dessert would you like?'
+            : '¿Qué bebida o postre le gustaría?'
+        return this.finishTurn(askWhich, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      if (
+        this.order.lines.length > 0 &&
+        !this.pending &&
+        (BARE_NO_DRINK_REPLY_RE.test(customerText) ||
+          DONE_PHRASE_RE.test(customerText) ||
+          THANKS_ONLY_RE.test(customerText) ||
+          /^(?:no|nope|nah|nel|nada|no\s+gracias|no\s+thanks|no\s+thank\s+you|es\s+todo|that'?s\s+(?:it|all))[.!?,\s]*$/i.test(norm))
+      ) {
+        const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, this.buildToolOpts(customerText))
+        this.order = conf.state
+        const cRes = conf.result as Record<string, unknown>
+        toolsExecuted.push(`confirm_order:${cRes.ok === true ? 'ok(after_closing_upsell_no)' : String(cRes.error_code || 'err')}`)
+        if (cRes.ok === true && this.order.status === 'confirmed') {
+          return this.finishTurn(
+            this.buildConsolidatedConfirmScript(askedTotal),
+            toolsExecuted,
+            true,
+            'order_confirmed',
+            true,
+            t0,
+            customerAskedOunces,
+            askedTotal
+          )
+        }
+      }
+    }
+
     // v1.6.50 (#826 / b17aac0a + d1861063): Queja pura de platillo/bebida equivocado ("No, that's not what I asked for.",
     // "No, not that.", "Eso no pedí.", "No, era eso.") -> remover inmediatamente la última línea recién agregada y limpiar pending en 0 ms.
     // Ancla estricta de fin ($) para NO interceptar frases compuestas ("No, I asked for a medium Coke Zero").
@@ -2046,7 +2116,7 @@ export class KoreOrderBrain {
     // ─── FAST-PATH #1a1 (v1.6.49, #6 530d3d6b): Espera pura ("I can I get a quick second, please?", "un segundito") -> RAM silence_nudge_en/es sin repeat_pull_screen ───
     if (
       this.order.status !== 'confirmed' &&
-      /^(?:(?:hi|hello|hey|hola|oh|ah|uh|um|eh|ok|okay|okey|sorry|disculp[ae]|perd[oó]n|i|s[ií]|yes|yeah)\s*[,!.?¿¡]*\s*)*(?:(?:can|could|may)\s+i\s+(?:get|have)\s+(?:a\s+|one\s+)?(?:quick\s+|short\s+|little\s+)?(?:second|sec|moment|minute|min)|(?:give\s+me|just|need|hold\s+on(?:\s+for)?)\s+(?:a\s+|one\s+)?(?:quick\s+|short\s+|little\s+)?(?:second|sec|moment|minute|min)|hold\s+on|one\s+(?:quick\s+)?(?:second|sec|moment|minute|min)|un\s+(?:momento|momentito|segundo|segundito|minuto|minutito)|(?:me\s+da(?:s)?|dame|reg[aá]lame|me\s+permite(?:s)?)\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito)|perm[ií]tame(?:\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito))?|esp[eé]r(?:ame|eme)(?:\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito))?|d[eé]j(?:ame|eme)\s+ver)(?:\s*[,!.?]*\s*(?:please|por\s+favor|gracias|thanks))*[.!?]*$/i.test(
+      /^(?:(?:hi|hello|hey|hola|oh|ah|uh|um|eh|ok|okay|okey|sorry|disculp[ae]|perd[oó]n|i|s[ií]|yes|yeah)\s*[,!.?¿¡]*\s*)*(?:(?:can|could|may)\s+i\s+(?:get|have)\s+(?:a\s+|one\s+)?(?:quick\s+|short\s+|little\s+)?(?:second|sec|moment|minute|min)|(?:give\s+me|just|need|hold\s+on(?:\s+for)?)\s+(?:a\s+|one\s+|1\s+)?(?:quick\s+|short\s+|little\s+)?(?:second|sec|moment|minute|min)|hold\s+on|(?:one|1)\s+(?:quick\s+)?(?:second|sec|moment|minute|min)|un\s+(?:momento|momentito|segundo|segundito|minuto|minutito)|(?:me\s+da(?:s)?|dame|reg[aá]lame|me\s+permite(?:s)?)\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito)|perm[ií]tame(?:\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito))?|esp[eé]r(?:ame|eme)(?:\s+un\s+(?:segundo|segundito|momento|momentito|minuto|minutito))?|d[eé]j(?:ame|eme)\s+ver)(?:\s*[,!.?]*\s*(?:please|por\s+favor|gracias|thanks))*[.!?]*$/i.test(
         customerText.trim()
       )
     ) {
@@ -2257,26 +2327,38 @@ export class KoreOrderBrain {
     // ─── FAST-PATH #1e2 (v1.6.25 #f6ead452 / v1.6.38 #1450): transparencia cordial ante "¿es un robot?" / "¿usted es una máquina?" ───
     const isAiIdentityAsk =
       AI_IDENTITY_QUESTION_RE.test(customerText) ||
-      /\b(?:(?:¿?s[ií]\s+)?(?:es|eres|son)\s+(?:un[ao]?\s+)?(?:robot|m[aá]quina|ia|inteligencia\s+artificial|computadora|grabaci[oó]n|bot)(?:\s+o\s+no)?|are\s+you\s+(?:an?\s+)?(?:robot|ai|a\.i\.|machine|computer|bot|real\s+person))\b/i.test(
-        customerText
+      /\b(?:(?:¿?s[ií]\s+)?(?:es|eres|son)\s+(?:un[ao]?\s+)?(?:robot|m[aá]quina|ia|inteligencia\s+artificial|computadora|grabaci[oó]n|bot)(?:\s+o\s+no)?|are\s+you\s+(?:an?\s+)?(?:robot|ai|a\.i\.|machine|computer|bot|real\s+person)|are\s+you\s+a\s*$)\b/i.test(
+        customerText.trim()
       )
     if (
       isAiIdentityAsk &&
       !/\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|horchatas?|jamaicas?|tamarindos?|cokes?|cocas?|sprites?|fantas?|flans?|cheesecakes?)\b/i.test(norm)
     ) {
       toolsExecuted.push('fast:ai_identity_transparent')
+      const pendingTierTailEn =
+        this.pending?.kind === 'tier' && this.pending.rawDishName
+          ? ` Would you like your ${localizeDishNameEn(this.pending.rawDishName)} Regular or Super?`
+          : ''
+      const pendingTierTailEs =
+        this.pending?.kind === 'tier' && this.pending.rawDishName
+          ? ` ${formatRegularOrSuperQuestion(this.pending.rawDishName, this.pending.quantity || 1, 'es')}`
+          : ''
       const reply =
         this.order.status === 'confirmed'
           ? this.lang === 'en'
-            ? "I'm the virtual assistant for Tacos Gavilan. Your order is already confirmed — if you'd like a team member, just let us know at the window."
-            : 'Soy el asistente virtual de Tacos Gavilan. Su orden ya está confirmada; si gusta hablar con mi compañera, avísenos en la ventanilla.'
-          : this.order.lines.length > 0
+            ? "Yes, I'm the AI assistant for Tacos Gavilan. Your order is already confirmed — if you'd like a team member, just let us know at the window."
+            : 'Sí, soy el asistente virtual de Tacos Gavilan. Su orden ya está confirmada; si gusta hablar con mi compañera, avísenos en la ventanilla.'
+          : pendingTierTailEn
             ? this.lang === 'en'
-              ? "I'm the virtual assistant for Tacos Gavilan. Would you like a team member, or is your order all set?"
-              : 'Soy el asistente virtual de Tacos Gavilan. ¿Desea que le pase con mi compañera o así está bien su orden?'
-            : this.lang === 'en'
-              ? "I'm the virtual assistant for Tacos Gavilan. What can I get started for you?"
-              : 'Soy el asistente virtual de Tacos Gavilan. ¿En qué le puedo ayudar hoy?'
+              ? `Yes, I'm the AI assistant for Tacos Gavilan.${pendingTierTailEn}`
+              : `Sí, soy el asistente virtual de Tacos Gavilan.${pendingTierTailEs}`
+            : this.order.lines.length > 0
+              ? this.lang === 'en'
+                ? "Yes, I'm the AI assistant for Tacos Gavilan. I'm happy to help finish your order — anything else?"
+                : 'Sí, soy el asistente virtual de Tacos Gavilan. Con gusto le tomo su orden — ¿algo más?'
+              : this.lang === 'en'
+                ? "Yes, I'm the AI assistant for Tacos Gavilan. What can I get started for you?"
+                : 'Sí, soy el asistente virtual de Tacos Gavilan. ¿En qué le puedo ayudar hoy?'
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
@@ -2485,9 +2567,15 @@ export class KoreOrderBrain {
       return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
-    // ─── FAST-PATH #1e5 (v1.6.29 #57372bcc): pregunta directa de ingredientes ("What does it have in it?", "¿Qué lleva?") en 0 ms ───
+    // ─── FAST-PATH #1e5 (v1.6.29 #57372bcc + v1.6.56 #685): pregunta directa o de confirmación de ingredientes en 0 ms ───
+    const isIngredientFollowupConfirm =
+      this.order.lines.some((l) => !ANY_DRINK_LINE_RE.test(l.name)) &&
+      /^(?:(?:oh|so|y|and|entonces)[,\s]+)*(?:it\s+doesn'?t\s+have\s+anything\s+else(?:\s+in\s+(?:there|it))?|doesn'?t\s+it\s+have\s+anything\s+else|there'?s\s+(?:like\s+)?no\s+(?:onions?|cilantro|salsa|sauce|cheese|lettuce|tomato)(?:[,\s]+(?:no\s+)?(?:onions?|cilantro|salsa|sauce|cheese|lettuce|tomato|anything))*|no\s+(?:trae|lleva|tiene)\s+nada\s+m[aá]s(?:\s+adentro)?)[?!.,\s]*$/i.test(
+        customerText.trim()
+      )
     if (
-      /^(?:(?:and|y|disculp[ae]|excuse\s+me|sorry)[,\s]+)*(?:what(?:'s|\s+does|\s+do|\s+is)\s+(?:it|that|this|(?:the|a|an|your)\s+(?:regular|super)?\s*(?:quesadillas?|burritos?|tortas?|mulitas?|sopes?|tacos?|super\s+nachos|nachos?))\s+(?:have|come\s+with|include)(?:\s+(?:in|on)\s+(?:it|them))?|what(?:'s|\s+is|\s+comes|\s+goes)\s+(?:in|on)\s+(?:it|that|this|(?:the|a|an|your)?\s*(?:regular|super)?\s*(?:quesadillas?|burritos?|tortas?|mulitas?|sopes?|tacos?|super\s+nachos|nachos?))|qu[eé]\s+(?:lleva[sn]?|trae[sn]?|tiene[sn]?|incluye[sn]?)(?:\s+(?:la|el|los|las|un|una)?\s*(?:regular(?:es)?|super)?\s*(?:quesadillas?|burritos?|tortas?|mulitas?|sopes?|tacos?|super\s+nachos|nachos?))?)[?!.,\s]*$/i.test(
+      isIngredientFollowupConfirm ||
+      /^[¿¡\s]*(?:(?:and|y|disculp[ae]|excuse\s+me|sorry)[,\s]+)*(?:what(?:'s|\s+does|\s+do|\s+is)\s+(?:it|that|this|(?:the|a|an|your)\s+(?:regular|super|milanesa)?\s*(?:quesadillas?|burritos?|tortas?|mulitas?|sopes?|tacos?|platos?|plates?|super\s+nachos|nachos?))\s+(?:have|come\s+with|include)(?:\s+(?:in|on)\s+(?:it|them))?|what(?:'s|\s+is|\s+comes|\s+goes)\s+(?:in|on)\s+(?:it|that|this|(?:the|a|an|your)?\s*(?:regular|super|milanesa)?\s*(?:quesadillas?|burritos?|tortas?|mulitas?|sopes?|tacos?|platos?|plates?|super\s+nachos|nachos?))|qu[eé]\s+(?:lleva[sn]?|trae[sn]?|tiene[sn]?|incluye[sn]?)(?:\s+(?:la|el|los|las|un|una)?\s*(?:regular(?:es)?|super)?\s*(?:quesadillas?|burritos?|tortas?|mulitas?|sopes?|tacos?|platos?|plates?|super\s+nachos|nachos?)(?:\s+de\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|milanesa|jam[oó]n|salchicha))?)?)[?!.,\s]*$/i.test(
         customerText.trim()
       )
     ) {
@@ -2505,9 +2593,11 @@ export class KoreOrderBrain {
                 ? 'sope'
                 : /nacho/.test(targetText)
                   ? 'super nachos'
-                  : /taco/.test(targetText)
-                    ? 'taco'
-                    : (lastFoodLine?.name || '').toLowerCase()
+                  : /\b(?:platos?|plates?)\b/.test(targetText) && !/taco\s+plate|plato\s+de\s+(?:3|tres)\s+tacos/.test(targetText)
+                    ? (/milanesa/.test(targetText) ? 'plato milanesa' : 'plato')
+                    : /taco/.test(targetText)
+                      ? 'taco'
+                      : (lastFoodLine?.name || '').toLowerCase()
       const desc = /super\s+quesadilla/.test(refName)
         ? this.lang === 'en'
           ? 'Our super quesadilla comes with your choice of meat, melted Monterey Jack cheese, guacamole, and sour cream in a flour tortilla. Onion, cilantro, and salsas come on the side. Anything else?'
@@ -2544,11 +2634,19 @@ export class KoreOrderBrain {
                         ? this.lang === 'en'
                           ? 'Our super nachos come with tortilla chips, your choice of meat, beans, nacho cheese, sour cream, guacamole, and jalapeños. Anything else?'
                           : 'Los super nachos llevan totopos, carne a elegir, frijoles, queso amarillo, crema, guacamole y jalapeños. ¿Algo más?'
-                        : /taco/.test(refName)
-                          ? this.lang === 'en'
-                            ? 'Our regular tacos come with just meat and tortilla — onion, cilantro, and salsas are free on the side. Anything else?'
-                            : 'Los tacos regulares llevan solo carne y tortilla; la cebolla, el cilantro y las salsas van gratis aparte. ¿Algo más?'
-                          : ''
+                        : /plato/.test(refName)
+                          ? /milanesa/.test(refName)
+                            ? this.lang === 'en'
+                              ? 'Our milanesa plate comes with breaded steak, rice, beans, a small side salad of lettuce and tomato, and corn or flour tortillas. Anything else?'
+                              : 'El plato de milanesa lleva milanesa de res, arroz, frijoles, una pequeña ensalada de lechuga y tomate, y tortillas de maíz o de harina. ¿Algo más?'
+                            : this.lang === 'en'
+                              ? 'Our plate comes with your choice of meat, rice, beans, guacamole, a small side salad of lettuce and tomato, and corn or flour tortillas. Anything else?'
+                              : 'El plato lleva carne a elegir, arroz, frijoles, guacamole, una pequeña ensalada de lechuga y tomate, y tortillas de maíz o de harina. ¿Algo más?'
+                          : /taco/.test(refName)
+                            ? this.lang === 'en'
+                              ? 'Our regular tacos come with just meat and tortilla — onion, cilantro, and salsas are free on the side. Anything else?'
+                              : 'Los tacos regulares llevan solo carne y tortilla; la cebolla, el cilantro y las salsas van gratis aparte. ¿Algo más?'
+                            : ''
       if (desc) {
         toolsExecuted.push('fast:dish_ingredients')
         return this.finishTurn(desc, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
@@ -5831,6 +5929,22 @@ export class KoreOrderBrain {
         const advanced = this.advanceSubOrderAndReply(askedTotal, toolsExecuted)
         return this.finishTurn(advanced.reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
+      // v1.6.56 (regla del dueño): ofrecer bebida y/o postre al final si no han pedido alguno de ellos (máx. 1 vez).
+      const closingOffer = this.getMissingClosingDrinkDessertOffer(customerText)
+      if (closingOffer) {
+        toolsExecuted.push('closing:offer_drink_or_dessert')
+        return this.finishTurn(
+          closingOffer.reply,
+          toolsExecuted,
+          false,
+          undefined,
+          true,
+          t0,
+          customerAskedOunces,
+          askedTotal,
+          closingOffer.clipKey
+        )
+      }
       // v1.6.43 (regla del dueño): CERO oferta proactiva de condimentos extras al cerrar — cerrar en 1 paso directo.
       const opts = this.buildToolOpts(customerText)
       const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, opts)
@@ -5950,8 +6064,11 @@ export class KoreOrderBrain {
         lastAskedForCloseCondiments &&
         norm.split(/\s+/).filter(Boolean).length === 1 &&
         !/\b(?:quiero|dame|tienen|want|have|get|give)\b/i.test(customerText)
+      const hasSaladDishInCart = this.order.lines.some((l) => /\b(?:plato|plate|torta|huevo|breakfast)\b/i.test(l.name))
       const unavailReply =
-        isDeclineOrDone || isBareSingleWordAtCloseCond ? null : matchUnavailableNonMenuFast(customerText, this.lang, this.menu)
+        isDeclineOrDone || isBareSingleWordAtCloseCond
+          ? null
+          : matchUnavailableNonMenuFast(customerText, this.lang, this.menu, { hasSaladDishInCart })
       if (unavailReply) {
         const prevKoreText = [...this.history].reverse().find((h) => h.role === 'kore')?.text || ''
         const isRepeatedIcedTeaRefusal =
@@ -6144,6 +6261,10 @@ export class KoreOrderBrain {
         prevKoreBeforeFastSingle.trim()
       )
     if (!this.pending && !looksMultiItemTurn && !awaitingSwitchOrReplaceReply) {
+      const mixedDrinkFast = tryMixedDrinkFastImpl(this.getFastPathsCtx(), customerText, norm, toolsExecuted)
+      if (mixedDrinkFast) {
+        return this.finishTurn(mixedDrinkFast.reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
       const singleFast = this.tryFastPathSingleItem(customerText, norm, toolsExecuted, autoResolvedRegularPrefix)
       if (singleFast) {
         return this.finishTurn(
@@ -8076,19 +8197,21 @@ export class KoreOrderBrain {
           toolsExecuted.push('guard:bean_only_burrito_sku(Burrito Rice/Beans[No Rice])')
         }
 
-        // Inferir tier Regular/Super cuando el cliente enumera receta (#605/#609/#724), es sin carne, o hereda 'regular' de familia CON CARNE (Opción 2)
+        // Inferir tier Regular/Super cuando el cliente enumera receta (#605/#609/#724), es sin carne, o excluye crema/guac (Opción A v1.6.56)
         const rawItem = String(args.item_name || args.name || '')
         const modsNow = Array.isArray(args.modifiers) ? args.modifiers.map(String) : []
         const inferred = inferBurritoTierFromRecipe(rawItem, modsNow, customerText, prevTierAskCount)
+        const exclSuper = !inferred.tier && inferSuperFromExcludedSuperOnlyMod(rawItem, modsNow, customerText)
+        const effectiveTier = inferred.tier || (exclSuper ? 'super' : null)
         const llmRequestedTierClarify = parsed.clarify?.kind === 'tier'
-        if (inferred.tier) {
+        if (effectiveTier) {
           if (inferred.extraMods.length > 0) {
             args.modifiers = mergeModifiersUnique(args.modifiers, inferred.extraMods)
           }
-          if (inferred.tier === 'super' && !/\bsuper\b/i.test(rawItem)) {
+          if (effectiveTier === 'super' && !/\bsuper\b/i.test(rawItem)) {
             args.item_name = `Super ${rawItem}`
           }
-          actionOpts = this.buildToolOpts(`${customerText} ${inferred.tier}`)
+          actionOpts = this.buildToolOpts(`${customerText} ${effectiveTier}`)
         } else if (this.isMeatlessMenuItem(rawItem) && !/\bsuper\b/i.test(`${rawItem} ${customerText}`)) {
           actionOpts = this.buildToolOpts(`${customerText} regular`)
         } else if (!llmRequestedTierClarify) {
@@ -8461,7 +8584,24 @@ export class KoreOrderBrain {
             }
           }
         }
-        if (
+        // v1.6.56 (#685): separar por cláusula "inside" vs "on the side" ("cilantro and onions inside. green sauce on the side")
+        const hasGreenSideClause =
+          /\b(?:green\s+(?:salsa|sauce)|salsa\s+verde)\b[^.!?;]{0,20}\b(?:on\s+the\s+side|aparte)\b/i.test(customerText)
+        const hasRedSideClause =
+          /\b(?:red\s+(?:salsa|sauce)|salsa\s+roja)\b[^.!?;]{0,20}\b(?:on\s+the\s+side|aparte)\b/i.test(customerText)
+        if (hasGreenSideClause || hasRedSideClause) {
+          const salsaNote = hasGreenSideClause && hasRedSideClause
+            ? 'Salsa Verde y Roja aparte'
+            : hasGreenSideClause
+              ? 'Salsa Verde aparte'
+              : 'Salsa Roja aparte'
+          const curNotesStr = typeof args.notes === 'string' ? args.notes : existingLine?.notes || ''
+          args.notes = appendNoteUnique(
+            curNotesStr.replace(/\b(?:inside|adentro)\b/gi, '').replace(/^[,;&\s—-]+|[,;&\s—-]+$/g, '').trim(),
+            salsaNote
+          )
+          toolsExecuted.push(`guard:separated_salsa_on_side(${salsaNote})`)
+        } else if (
           existingLine &&
           /\b(?:adentro|inside)\b/i.test(customerText) &&
           existingLine.notes &&
@@ -8865,12 +9005,31 @@ export class KoreOrderBrain {
           toolsExecuted.push('confirm_order:blocked_question')
           continue
         }
+        // v1.6.56 (#19 21:52:41Z): "A bottle of water" mal escuchado como "About all of it." jamás debe cerrar en falso!
+        if (/\b(?:about\s+all(?:\s+of\s+it)?|bottle(?:\s+of)?\s+water|botella\s+de\s+agua)\b/i.test(normTurnForGuards) && !DONE_PHRASE_RE.test(customerText)) {
+          this.order = { ...this.order, status: 'building' }
+          toolsExecuted.push('confirm_order:blocked_ambiguous_about_all')
+          if (!guardOverrideReply) {
+            guardOverrideReply =
+              this.lang === 'en'
+                ? 'Sorry, did you mean a bottle of water, or is that everything?'
+                : 'Disculpe, ¿se refiere a una botella de agua, o sería todo?'
+          }
+          continue
+        }
         if (this.canAdvanceSubOrder()) {
           const advanced = this.advanceSubOrderAndReply(askedTotal, toolsExecuted)
           hadNonRemoveSuccess = true
           hadSuccessfulMutation = true
           confirmedReadbackReply = advanced.reply
         } else {
+          const closingOfferLlm = this.getMissingClosingDrinkDessertOffer(customerText)
+          if (closingOfferLlm) {
+            this.order = { ...this.order, status: 'building' }
+            toolsExecuted.push('closing:offer_drink_or_dessert')
+            guardOverrideReply = closingOfferLlm.reply
+            continue
+          }
           // v1.6.43 (regla del dueño): CERO oferta proactiva de condimentos extras al confirmar — cerrar directo.
           shouldClose = true
           closeReason = 'order_confirmed'
@@ -9024,6 +9183,47 @@ export class KoreOrderBrain {
       }
     }
 
+    // v1.6.56 (#3 21:07Z / #5 21:20Z): Si el carrito tenía qty>=2 ("2x Torta Asada" / "2x Burrito Asada") y el cliente pidió
+    // modificar SOLO UNO ("in one of them no tomato", "one of them with no rice"), JAMÁS permitir que update_item reduzca qty a 1
+    // perdiendo el producto sin modificar — restaurar el remanente original determinísticamente!
+    const isPartialOneOfThemCue =
+      /\b(?:(?:in|on)\s+(?:one|1)\s+of\s+(?:them|those)|(?:one|1)\s+of\s+(?:them|those)\s+(?:with|without|no|sin|con)|en\s+un[ao]\s+de\s+(?:ellos|ellas)|un[ao]\s+de\s+(?:ellos|ellas)\s+(?:sin|con|no))\b/i.test(
+        normTurnForGuards
+      )
+    const hasExplicitRemovalQtyCue =
+      /\b(?:remove|cancel|delete|drop|take\s+off|only|just|solo|solamente|quita\w*|saca\w*|cancela\w*|borra\w*|elimina\w*)\b/i.test(
+        normTurnForGuards
+      )
+    if (isPartialOneOfThemCue && !hasExplicitRemovalQtyCue) {
+      for (const prevLine of orderBeforeTurn.lines) {
+        if (prevLine.quantity < 2) continue
+        const curLine = this.order.lines.find((l) => l.lineId === prevLine.lineId)
+        if (!curLine || curLine.quantity >= prevLine.quantity) continue
+        const droppedQty = prevLine.quantity - curLine.quantity
+        const prevNormName = normalizeKoreText(prevLine.name)
+        const hasReplacementLine = this.order.lines.some(
+          (l) => !prevLineIds.has(l.lineId) && normalizeKoreText(l.name) === prevNormName
+        )
+        if (hasReplacementLine) continue
+        const restoreRes = applyKoreTool(
+          this.order,
+          this.menu,
+          'add_item',
+          {
+            item_name: prevLine.name,
+            quantity: droppedQty,
+            modifiers: prevLine.modifiers.map((m) => m.name),
+            notes: prevLine.notes || '',
+          },
+          opts
+        )
+        if ((restoreRes.result as Record<string, unknown>).ok === true) {
+          this.order = restoreRes.state
+          toolsExecuted.push(`guard:restored_partial_split_remainder(${droppedQty}x ${prevLine.name})`)
+        }
+      }
+    }
+
     // GUARDIA DE INTEGRIDAD POST-ACCIÓN v1.4.4 (Cero confirmaciones fantasma de modificadores — #8/#9/#10/#34/#36):
     // Si el cliente pidió un modificador en un turno de ajuste y NINGUNA línea cambió de modificadores (actions=[] o update_item no-op),
     // aplicar el modificador deterministamente antes de confirmar oralmente!
@@ -9047,7 +9247,15 @@ export class KoreOrderBrain {
       const targetFoodLine =
         [...this.order.lines].reverse().find((l) => !ANY_DRINK_LINE_RE.test(l.name)) ||
         this.order.lines[this.order.lines.length - 1]
-      if (targetFoodLine) {
+      const postGuardCustMeats = extractCanonicalMeats(customerText)
+      const postGuardLineMeats = targetFoodLine ? extractCanonicalMeats(targetFoodLine.name) : []
+      const hasPostGuardChangeCue = /\b(?:cambi\w*|change|switch|instead|en\s+vez|en\s+lugar|mejor|actually|dije|no\s+dije)\b/i.test(normalizeKoreText(customerText))
+      const postGuardMeatMismatch =
+        postGuardCustMeats.length > 0 &&
+        postGuardLineMeats.length > 0 &&
+        !postGuardCustMeats.some((m) => postGuardLineMeats.includes(m)) &&
+        !hasPostGuardChangeCue
+      if (targetFoodLine && !postGuardMeatMismatch) {
         const missingMods = extractTurnExplicitModifiersForItem(
           customerText,
           targetFoodLine.name,
@@ -10374,6 +10582,7 @@ export class KoreOrderBrain {
       itemHasTortillaChoiceGroup: (n) => self.itemHasTortillaChoiceGroup(n),
       recordTierPreferenceIfMeat: (n) => self.recordTierPreferenceIfMeat(n),
       buildConsolidatedConfirmScript: (a) => self.buildConsolidatedConfirmScript(a),
+      getMissingClosingDrinkDessertOffer: (t) => self.getMissingClosingDrinkDessertOffer(t),
       nextAck: (l) => self.nextAck(l),
       ackForLines: (lines, l) => self.ackForLines(lines, l),
       nextTailPrompt: () => self.nextTailPrompt(),

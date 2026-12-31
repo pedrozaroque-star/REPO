@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.55'
+export const KORE_NATIVE_ENGINE_VERSION = '1.6.56'
 
 export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
 
@@ -40,6 +40,8 @@ export interface KoreOrderBrainSnapshot {
   askedDrinkPrompt: boolean
   askedDessertPrompt?: boolean
   askedCondimentsPrompt?: boolean
+  offeredClosingUpsell?: boolean
+  awaitingClosingUpsellReply?: boolean
   consecutiveFailureTurns: number
   lastAddedLineId: string | null
   lastAddedAtMs: number

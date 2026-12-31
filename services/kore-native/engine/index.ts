@@ -90,14 +90,14 @@ const SILENCE_NUDGE_FINAL_MS = 16_000
 const PENDING_NUDGE_MS = 10_000
 const PENDING_NUDGE_FINAL_MS = 14_000
 const PENDING_NUDGE_RETRY_MS = 4_000
-const CART_IDLE_NUDGE_MS = 14_000
-const CART_IDLE_NUDGE_SECOND_MS = 16_000
+const CART_IDLE_NUDGE_MS = 10_000
+const CART_IDLE_NUDGE_SECOND_MS = 14_000
 const CART_IDLE_WAIT_MOMENT_MS = 20_000
-const CART_IDLE_RETRY_MS = 8_000
+const CART_IDLE_RETRY_MS = 4_000
 const POST_CONFIRM_SUBORDER_WINDOW_MS = 35_000
 const POST_CONFIRM_EDIT_WINDOW_MS = 35_000
 const POST_CONFIRM_CAR2_ROLLOVER_MS = 18_000
-const MAX_CART_IDLE_DEFERRALS = 3
+const MAX_CART_IDLE_DEFERRALS = 2
 export const MAX_EMPTY_CART_VAD_DEFERRALS = 2
 const EMPTY_CART_VAD_RETRY_MS = 4_000
 const MAX_PENDING_NUDGE_DEFERRALS = 1
@@ -632,10 +632,10 @@ const PASSENGER_CHITCHAT_IGNORE_RE =
 
 /** Intención explícita de agregar o editar el ticket recién confirmado (Auto 1). */
 const POST_CONFIRM_EDIT_INTENT_RE =
-  /\b(?:agreg(?:a|ar|ue|uen|ame|arme)|a[ñn]ad(?:e|ir|eme)|se\s+me\s+olvid[oó]|me\s+falt[oó]|cambi(?:a|ar|ame|e)|quit(?:a|ar|ame|e)|elimina(?:r)?|cancel(?:a|ar)|add|forgot|change|remove|make\s+(?:it|that|them)|switch\s+(?:it|that)|instead\s+of|en\s+vez\s+de|can\s+i\s+(?:also|get\s+another|have\s+another|add)|could\s+i\s+(?:also|get\s+another|have\s+another|add)|let\s+me\s+(?:also|add)|one\s+more|un[ao]\s+m[aá]s|otr[ao]\s+m[aá]s)\b/i
+  /\b(?:agreg(?:a|ar|ue|uen|ame|arme)|a[ñn]ad(?:e|ir|eme)|se\s+me\s+olvid[oó]|me\s+falt[oó]|cambi(?:a|ar|ame|e)|quit(?:a|ar|ame|e)|elimina(?:r)?|cancel(?:a|ar)|quiero\s+(?:ordenar|pedir|agarrar|agregar)\s+(?:otra\s+cosa|algo\s+m[aá]s|m[aá]s)|(?:ordenar|pedir)\s+otra\s+cosa|(?:want|need)\s+to\s+(?:order|add)\s+(?:something\s+else|one\s+more|more)|something\s+else\s+too|add|forgot|change|remove|make\s+(?:it|that|them)|switch\s+(?:it|that)|instead\s+of|en\s+vez\s+de|can\s+i\s+(?:also|get\s+another|have\s+another|add)|could\s+i\s+(?:also|get\s+another|have\s+another|add)|let\s+me\s+(?:also|add)|one\s+more|un[ao]\s+m[aá]s|otr[ao]\s+m[aá]s)\b/i
 
 const POST_CONFIRM_CONNECTOR_OR_REQUEST_RE =
-  /\b(?:actually|wait|esp[eé]r(?:e|ame|ate)|perd[oó]n|disculpe|excuse\s+me|also|tambi[eé]n|plus|otra\s+cosa|algo\s+m[aá]s|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|may\s+i\s+(?:get|have)|let\s+me\s+(?:get|have)|i(?:'d\s+like|\s+want|\s+need)|me\s+(?:da|das|puede\s+dar|puedes\s+dar|regala|pone|pones)|dame|reg[aá]lame|ponme|quiero|quisiera|sin\s+\w+|no\s+(?:onions?|cilantro|crema|sour\s+cream|cheese|queso|guac(?:amole)?|salsa|beans?|frijol(?:es)?|rice|arroz|ice|hielo)|con\s+(?:extra|queso|salsa|crema|guac|cebolla)|extra\s+\w+)\b|^(?:(?:oh|ah|uh|um|este|hey)\s*,?\s*)*(?:and\s+(?:a|an|one|two|three|four|five|\d+)|y\s+(?:un|una|unos|unas|dos|tres|cuatro|cinco|\d+))\b/i
+  /\b(?:actually|wait|esp[eé]r(?:e|ame|ate)|perd[oó]n|disculpe|excuse\s+me|also|tambi[eé]n|plus|otra\s+cosa|algo\s+m[aá]s|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|may\s+i\s+(?:get|have)|let\s+me\s+(?:get|have)|i(?:'d\s+like|\s+want|\s+need)|me\s+(?:da|das|puede\s+dar|puedes\s+dar|regala|pone|pones)|dame|reg[aá]lame|ponme|quiero|quer[ií]a|quisiera|sin\s+\w+|no\s+(?:onions?|cilantro|crema|sour\s+cream|cheese|queso|guac(?:amole)?|salsa|beans?|frijol(?:es)?|rice|arroz|ice|hielo)|con\s+(?:extra|queso|salsa|crema|guac|cebolla)|extra\s+\w+)\b|^(?:(?:oh|ah|uh|um|este|hey)\s*,?\s*)*(?:and\s+(?:a|an|one|two|three|four|five|\d+)|y\s+(?:un|una|unos|unas|dos|tres|cuatro|cinco|\d+))\b/i
 
 function isLikelyPostConfirmCartReadback(cleanText: string, existingLineNames?: string[]): boolean {
   if (!existingLineNames || existingLineNames.length === 0) return false
@@ -1124,7 +1124,7 @@ export class KoreLaneRunner {
         Boolean(ev.closingState || this.isClosingTurnPromptActive()) &&
         this.brain.order.lines.length > 0 &&
         !this.brain.pending &&
-        !this.closingUnheardReaskSent
+        (!this.closingUnheardReaskSent || Boolean(ev.suggestedReplyText && ev.suggestedReplyText !== resolveClosingUnheardPrompt(this.brain.lang).text))
       const minCooldownMs = isClosingReaskCandidate ? 1_500 : 9_000
       if (
         !this.sessionActive ||
@@ -1146,7 +1146,7 @@ export class KoreLaneRunner {
             Boolean(ev.closingState || this.isClosingTurnPromptActive()) &&
             this.brain.order.lines.length > 0 &&
             !this.brain.pending &&
-            !this.closingUnheardReaskSent
+            (!this.closingUnheardReaskSent || Boolean(ev.suggestedReplyText && ev.suggestedReplyText !== resolveClosingUnheardPrompt(this.brain.lang).text))
           const cooldownNow = closingNow ? 1_500 : 9_000
           if (
             !this.sessionActive ||
@@ -1166,8 +1166,11 @@ export class KoreLaneRunner {
           if (closingNow) {
             this.closingUnheardReaskSent = true
             this.awaitingClosingUnheardConfirm = true
-            const { text: closingPrompt, clipKey: closingClipKey } = resolveClosingUnheardPrompt(lang)
-            log(`[Lane ${this.lane}] SPEECH_UNHEARD_CLOSING (${durationMs}ms) -> 1-SHOT "${closingPrompt}" (${closingClipKey})`)
+            const defaultClosing = resolveClosingUnheardPrompt(lang)
+            const isCustomSecond = Boolean(ev.suggestedReplyText && ev.suggestedReplyText !== defaultClosing.text)
+            const closingPrompt = isCustomSecond ? String(ev.suggestedReplyText) : defaultClosing.text
+            const closingClipKey = isCustomSecond ? undefined : defaultClosing.clipKey
+            log(`[Lane ${this.lane}] SPEECH_UNHEARD_CLOSING (${durationMs}ms) -> ${isCustomSecond ? '2ND' : '1-SHOT'} "${closingPrompt}" (${closingClipKey || 'tts'})`)
             const uttId = this.nextUtteranceId('unheard-closing')
             this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(closingPrompt))
             this.lastKoreSpokenText = closingPrompt
@@ -1386,6 +1389,7 @@ export class KoreLaneRunner {
       ) {
         return
       }
+      let forcedPendingPastVad = false
       if (this.transcriber.isSpeechActiveRecently(2_500) || this.transcriber.isRescueInFlight()) {
         if (this.pendingNudgeDeferrals < MAX_PENDING_NUDGE_DEFERRALS) {
           this.pendingNudgeDeferrals += 1
@@ -1393,10 +1397,16 @@ export class KoreLaneRunner {
             `[Lane ${this.lane}] Pending silence recovery deferred (speech detected) -> retrying in ${PENDING_NUDGE_RETRY_MS}ms (${this.pendingNudgeDeferrals}/${MAX_PENDING_NUDGE_DEFERRALS})`
           )
           this.armPendingSilenceNudge(expectedEpoch, PENDING_NUDGE_RETRY_MS)
+          return
+        }
+        if (this.interimText.trim().length === 0 && !this.transcriber.isRescueInFlight()) {
+          forcedPendingPastVad = true
+          this.transcriber.flushTurn()
+          log(`[Lane ${this.lane}] Pending silence recovery forcing emit after ${this.pendingNudgeDeferrals}/${MAX_PENDING_NUDGE_DEFERRALS} VAD deferrals`)
         } else {
           log(`[Lane ${this.lane}] Pending silence recovery skipped — max defer retries reached`)
+          return
         }
-        return
       }
       this.pendingNudgeDeferrals = 0
       this.pendingNudgeCount += 1
@@ -1417,7 +1427,10 @@ export class KoreLaneRunner {
           ) {
             return
           }
-          if (this.transcriber.isSpeechActiveRecently(2_500) || this.transcriber.isRescueInFlight()) {
+          if (
+            (!forcedPendingPastVad && (this.transcriber.isSpeechActiveRecently(2_500) || this.transcriber.isRescueInFlight())) ||
+            (forcedPendingPastVad && (this.interimText.trim().length > 0 || this.transcriber.isRescueInFlight()))
+          ) {
             if (this.pendingNudgeDeferrals < MAX_PENDING_NUDGE_DEFERRALS) {
               this.pendingNudgeCount = Math.max(0, this.pendingNudgeCount - 1)
               this.pendingNudgeDeferrals += 1
@@ -1636,11 +1649,11 @@ export class KoreLaneRunner {
           this.armCartIdleNudge(expectedEpoch, retryDelay)
           return
         }
-        if (this.brain.order.lines.length === 0 && this.interimText.trim().length === 0) {
+        if (this.interimText.trim().length === 0 && !this.transcriber.isRescueInFlight()) {
           forcedEmptyCartPastVad = true
           this.transcriber.flushTurn()
           log(
-            `[Lane ${this.lane}] Contextual ice-breaker (${ib.stage}) forcing prompt after ${this.cartIdleDeferrals}/${maxDeferralsHere} empty-cart VAD deferrals`
+            `[Lane ${this.lane}] Contextual ice-breaker (${ib.stage}) forcing prompt after ${this.cartIdleDeferrals}/${maxDeferralsHere} VAD deferrals`
           )
         } else {
           log(`[Lane ${this.lane}] Contextual ice-breaker skipped — max defer retries (${maxDeferralsHere}) reached`)

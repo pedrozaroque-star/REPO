@@ -55,6 +55,7 @@ import {
   extractIceNote,
   extractTurnExplicitModifiersForItem,
   getTierFamily,
+  inferSuperFromExcludedSuperOnlyMod,
   mergeModifiersUnique,
   normalizeDrinkItemName,
   NUMBER_WORD_MAP,
@@ -92,6 +93,7 @@ export interface PendingResolverCtx {
   itemHasTortillaChoiceGroup(itemName: string): boolean
   recordTierPreferenceIfMeat(itemName: string): void
   buildConsolidatedConfirmScript(askedTotal: boolean): string
+  getMissingClosingDrinkDessertOffer?(customerText: string): { reply: string; clipKey?: string } | null
   nextAck(lang: KoreLang): string
   ackForLines(lines: ReadonlyArray<{ name: string; modifiers: unknown[]; notes?: string }>, lang: KoreLang): string
   nextTailPrompt(): string
@@ -214,6 +216,11 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         if (alsoDone) {
           if (ctx.canAdvanceSubOrder()) {
             return ctx.advanceSubOrderAndReply(askedTotal, toolsExecuted)
+          }
+          const closingOffer = ctx.getMissingClosingDrinkDessertOffer?.(customerText)
+          if (closingOffer) {
+            toolsExecuted.push('closing:offer_drink_or_dessert')
+            return { reply: closingOffer.reply, clipKey: closingOffer.clipKey }
           }
           const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
           if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
@@ -776,6 +783,53 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           }
         }
 
+        // v1.6.56 (#2 21:04:50Z): "with Asada? And can you put the guacamole on the side?" en pending=meat de Super Nachos
+        // jamás debe caer al LLM (donde "{On the side}" aterrizó en L3 Super Burrito Carnitas!).
+        if (
+          uniqueMeatLabels.length === 1 &&
+          /nacho/i.test(baseDishNorm) &&
+          MODIFIER_IN_REPLY_RE.test(customerText) &&
+          !/\b(?:burrito|taco|torta|quesadilla|mulita|sope|plato|drink|horchata|jamaica|coke|sprite|fanta)\b/i.test(norm)
+        ) {
+          const nMeat = uniqueMeatLabels[0]
+          const oosMsg = ctx.guardItemArgs(nMeat, p.quantity || 1, [])
+          if (oosMsg) {
+            ctx.pending = null
+            return { reply: oosMsg }
+          }
+          const wantsAllSide = /\b(?:everything|all|todo)\s+(?:on\s+the\s+side|aparte)\b/i.test(norm)
+          const wantsGuacSide = /\b(?:guacamole|guac|aguacate|avocado)\b[^.,;]{0,20}\b(?:on\s+the\s+side|aparte)\b/i.test(norm)
+          const wantsCreamSide = /\b(?:sour\s*cream|crema)\b[^.,;]{0,20}\b(?:on\s+the\s+side|aparte)\b/i.test(norm)
+          const wantsCheeseSide = /\b(?:cheese|queso)\b[^.,;]{0,20}\b(?:on\s+the\s+side|aparte)\b/i.test(norm)
+          const sideParts: string[] = []
+          if (wantsAllSide || wantsCreamSide) sideParts.push('Crema aparte')
+          if (wantsAllSide || wantsGuacSide) sideParts.push('Guacamole aparte')
+          if (wantsAllSide || wantsCheeseSide) sideParts.push('Queso aparte')
+          const nachoMods = mergeModifiersUnique(
+            p.modifiers || [],
+            wantsAllSide || wantsCheeseSide ? ['Queso on the side'] : ['Queso on the chips']
+          )
+          const nachoNotes = sideParts.length > 0 ? appendNoteUnique(p.notes, sideParts.join(' — ')) : p.notes || ''
+          const outNacho = applyKoreTool(
+            ctx.order,
+            ctx.menu,
+            'add_item',
+            { item_name: `Super Nachos ${nMeat}`, quantity: p.quantity || 1, modifiers: nachoMods, notes: nachoNotes },
+            ctx.buildToolOpts(customerText)
+          )
+          if (outNacho.result.ok) {
+            ctx.order = outNacho.state
+            ctx.pending = null
+            toolsExecuted.push(`add_item:nachos_meat_with_side(${p.quantity || 1}x Super Nachos ${nMeat})`)
+            const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+            const spoken = formatKoreSpokenOrderReadback(
+              { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+              { lang: ctx.lang, includeTotal: false }
+            ).itemsReadback
+            return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+          }
+        }
+
         // Respuesta limpia de 1 sola carne (sin modificadores complejos)
         if (uniqueMeatLabels.length === 1 && !MODIFIER_IN_REPLY_RE.test(customerText)) {
           const meatLabel = uniqueMeatLabels[0]
@@ -929,14 +983,30 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               ? cleanBase
               : `${cleanBase} ${meatLabel}`
             const fam = getTierFamily(baseWithMeat)
-            const wantsSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm) || /\bsuper\b/i.test(p.rawDishName) || p.tier === 'super'
-            const wantsReg = /\b(?:regular|normal|sencill[ao])\b/i.test(norm) || p.tier === 'regular'
+            // v1.6.56 (#11 21:38:15Z): "Actually, can I get a regular one and can I get carne asada?"
+            // La elección explícita del turno actual SIEMPRE prevalece sobre p.rawDishName ("Super Quesadilla") / p.tier!
+            const turnWantsSuper = /\b(?:super|supreme|suprem[ao]s?)\b/i.test(norm)
+            const turnWantsReg = /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?)\b/i.test(norm)
+            const pendingWantsSuper = /\bsuper\b/i.test(p.rawDishName) || p.tier === 'super'
+            const pendingWantsReg = p.tier === 'regular'
+            const excludedSuperOnlyMod =
+              !turnWantsSuper &&
+              !turnWantsReg &&
+              !pendingWantsSuper &&
+              !pendingWantsReg &&
+              inferSuperFromExcludedSuperOnlyMod(baseWithMeat, p.modifiers || [], customerText)
             const inheritedTier = fam ? ctx.sessionMeatTierByFamily.get(fam) : undefined
-            const chosenTier: 'super' | 'regular' | null = wantsSuper
-              ? 'super'
-              : wantsReg
-                ? 'regular'
-                : inheritedTier ?? null
+            const chosenTier: 'super' | 'regular' | null = turnWantsReg && !turnWantsSuper
+              ? 'regular'
+              : turnWantsSuper
+                ? 'super'
+                : excludedSuperOnlyMod
+                  ? 'super'
+                  : pendingWantsSuper
+                    ? 'super'
+                    : pendingWantsReg
+                      ? 'regular'
+                      : inheritedTier ?? null
 
             if (fam && !chosenTier && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(baseWithMeat)) {
               ctx.pending = {
@@ -1611,6 +1681,11 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
             if (ctx.canAdvanceSubOrder()) {
               return ctx.advanceSubOrderAndReply(askedTotal, toolsExecuted)
             }
+            const closingOffer = ctx.getMissingClosingDrinkDessertOffer?.(customerText)
+            if (closingOffer) {
+              toolsExecuted.push('closing:offer_drink_or_dessert')
+              return { reply: closingOffer.reply, clipKey: closingOffer.clipKey }
+            }
             const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
             if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
               ctx.order = conf.state
@@ -1866,6 +1941,11 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           if (alsoDone) {
             if (ctx.canAdvanceSubOrder()) {
               return ctx.advanceSubOrderAndReply(askedTotal, toolsExecuted)
+            }
+            const closingOffer = ctx.getMissingClosingDrinkDessertOffer?.(customerText)
+            if (closingOffer) {
+              toolsExecuted.push('closing:offer_drink_or_dessert')
+              return { reply: closingOffer.reply, clipKey: closingOffer.clipKey }
             }
             const conf = applyKoreTool(ctx.order, ctx.menu, 'confirm_order', {}, ctx.buildToolOpts(customerText))
             if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {

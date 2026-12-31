@@ -276,6 +276,31 @@ export function normalizeTacoPlateItemArgs(args: Record<string, unknown>, custom
  * (ej. "rice, beans, cheese, green salsa" sin guacamole ni crema -> Regular + Jack Cheese) para evitar
  * bucles infinitos preguntando "Regular or Super?".
  */
+/**
+ * v1.6.56 (Opción A del dueño): Si piden Burrito / Quesadilla / Mulita CON CARNE excluyendo explícitamente
+ * crema ("sin crema" / "no sour cream") o guacamole ("sin aguacate" / "no guacamole") sin indicar Regular/Super,
+ * asumir directamente **Super** (ya que el Regular NO lleva crema ni guacamole) conservando esa exclusión.
+ * Si el cliente dijo explícitamente "regular"/"normal"/"sencillo", respetar Regular.
+ */
+export function inferSuperFromExcludedSuperOnlyMod(
+  itemName: string,
+  modifiers: string[],
+  customerText: string
+): boolean {
+  const normName = normalizeKoreText(itemName)
+  if (!/^(?:super\s+)?(?:burrito|quesadilla|mulita)\b/i.test(normName)) return false
+  if (/\b(?:huevos?|breakfast|meat\s+only|rice\s*\/?\s*beans?|beans?\s*\/?\s*(?:cheese\s*\/?\s*)?rice|beans?\s*\/?\s*cheese|vegetariano|veggie|quesadilla\s+queso|mulita\s+queso)\b/i.test(normName)) {
+    return false
+  }
+  const combined = normalizeKoreText(`${customerText} ${modifiers.join(' ')}`)
+  if (/\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?|super|supreme|suprem[ao]s?)\b/i.test(combined)) {
+    return false
+  }
+  const excludesCream = /\b(?:no|sin|without)\s+(?:nada\s+de\s+)?(?:(?:sour\s*)?cream|crema)\b/i.test(combined)
+  const excludesGuac = /\b(?:no|sin|without)\s+(?:nada\s+de\s+)?(?:guacamole|guac|aguacate|avocado)\b/i.test(combined)
+  return excludesCream || excludesGuac
+}
+
 export function inferBurritoTierFromRecipe(
   itemName: string,
   modifiers: string[],
@@ -294,6 +319,11 @@ export function inferBurritoTierFromRecipe(
 
   const askedSuperExplicit = /\b(?:super|supreme|suprem[ao])\b/i.test(combined)
   const askedRegularExplicit = /\b(?:regular|normal|sencill[ao])\b/i.test(combined) && !askedSuperExplicit
+
+  // v1.6.56 (Opción A del dueño): "burrito sin crema" / "sin aguacate" sin pedir Regular -> asumir Super!
+  if (!askedRegularExplicit && !askedSuperExplicit && inferSuperFromExcludedSuperOnlyMod(itemName, modifiers, customerText)) {
+    return { tier: 'super', extraMods: [] }
+  }
 
   // v1.6.54 (#15/#16): jamás promover a Super si el cliente dijo explícitamente "Regular" / "normal" / "sencillo"
   if (asksGuac && asksCream) {

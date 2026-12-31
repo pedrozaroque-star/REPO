@@ -2979,7 +2979,7 @@ function resolveModifiers(
       // "No Verdura" / "Sin Ensalada" / "Sin vegetales" en Platos, Desayunos y platillos salados (#763 Super Burrito "sin vegetales")
       if (
         /\b(?:platos?|breakfast|huevos?)\b/i.test(`${item.category} ${item.name}`) &&
-        /^(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:verdura|verduras|vegetal|vegetales|vegetables?|ensalada|salad|veggies?)$/.test(normRestPlain)
+        /^(?:(?:sin|no|without)\s+(?:nada\s+de\s+)?|(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of)\s+)(?:la\s+|the\s+)?(?:verdura|verduras|vegetal|vegetales|vegetables?|ensalada|salad|veggies?)$/.test(normRestPlain)
       ) {
         const noLetRef = scopedRefs.find((r) => toKoreCents(r.option.price) === 0 && /^no\s+(?:lettuce|lechuga)\b/.test(normalizeKoreText(r.option.name)))
         const noTomRef = scopedRefs.find((r) => toKoreCents(r.option.price) === 0 && /^no\s+(?:tomato|tomate)\b/.test(normalizeKoreText(r.option.name)))
@@ -5086,8 +5086,9 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
   // Notas exactas de cremas/azúcares o notas adicionales libres del cliente:
   if (noteStr.trim()) {
     const isStandaloneCebollaLine = line.itemGuid === 'courtesy:item:cebolla_asada' || /^cebolla\s+asada\s*\(cortes[ií]a\)$/i.test(String(line.name || '').trim())
+    const isDrinkLineForHalf = /^(?:medium\s+drinks|large\s+drinks|misc\.?\s+drinks)$/i.test(String(line.category || '').trim())
     const cleanedCustomNote = noteStr
-      .replace(STRIP_SPOKEN_HALF_MEAT_NOTES_RE, '')
+      .replace(isDrinkLineForHalf ? /$^/ : STRIP_SPOKEN_HALF_MEAT_NOTES_RE, '')
       .replace(halfNoteMatch ? /\b(?:mitad\s+y\s+mitad|half\s+and\s+half|50\s*\/\s*50)\b/gi : /$^/, '')
       .replace(/\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/gi, '')
       .replace(/\bCaf[eé]\s+de\s+(?:la\s+)?olla\b/gi, '')
@@ -5176,6 +5177,22 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           if (/jalapeno\s+asado\s+separado/.test(plainNorm)) return lang === 'en' ? 'grilled jalapeños separated from the onions' : 'jalapeño asado separado de la cebolla'
           if (/^a\s+la\s+mexicana$/.test(plainNorm)) return 'a la mexicana'
           if (/^condimentos\s+y\s+salsa\s+aparte$/.test(plainNorm)) return lang === 'en' ? 'condiments and salsa on the side' : 'condimentos y salsa aparte'
+          const mDrinkMix = /^mitad\s+(.+?)\s*\/\s*mitad\s+(.+)$/i.exec(rawSeg.trim())
+          if (mDrinkMix) {
+            const locFlavor = (f: string) => {
+              const fn = normalizeKoreText(f)
+              if (/^pina$|^pineapple$/.test(fn)) return lang === 'en' ? 'pineapple' : 'piña'
+              if (/^tamarindo$|^tamarind$/.test(fn)) return lang === 'en' ? 'tamarind' : 'tamarindo'
+              if (/^jamaica$|^hibiscus$/.test(fn)) return 'jamaica'
+              if (/^horchata$/.test(fn)) return 'horchata'
+              if (/^lemonade$|^limonada$/.test(fn)) return lang === 'en' ? 'lemonade' : 'limonada'
+              if (/^iced\s+tea$|^te\s+helado$|^te$|^tea$/.test(fn)) return 'iced tea'
+              return f.trim().toLowerCase()
+            }
+            const a = locFlavor(mDrinkMix[1])
+            const b = locFlavor(mDrinkMix[2])
+            return lang === 'en' ? `half ${a} and half ${b}` : `mitad ${a} y mitad ${b}`
+          }
           return rawSeg.trim()
         }
         const subjRaw = mPlaced[1].trim()
@@ -5876,7 +5893,7 @@ function sanitizeNotes(value: unknown): string | undefined {
     .replace(/\bpapelitos?\b/gi, 'ensalada')
     .replace(/(?:\s*[;—,-]\s*|\b)(?:or\s+anything(?:\s+like\s+that|\s+else)?|anything\s+else|o\s+(?:algo|nada|cualquier\s+cosa)(?:\s+m[aá]s)?|ni\s+nada)\s*$/gi, '')
     .replace(/\s+/g, ' ')
-    .replace(/^[,;\s—-]+|[,;\s—-]+$/g, '')
+    .replace(/^[,;&\s—-]+|[,;&\s—-]+$/g, '')
     .trim()
     .slice(0, 140)
   return s || undefined
@@ -6933,7 +6950,7 @@ function extractPromotableCondimentsFromNotes(
   }
   // Preservar notas estructuradas del motor (MITAD X / MITAD Y, Café de Olla, conteos exactos Nx, o cláusulas "aparte/on the side")
   if (
-    /\bMITAD\s+[A-ZÁÉÍÓÚÑ]+\s*\/\s*MITAD\b/i.test(rawNotes) ||
+    /\bMITAD\s+[A-ZÁÉÍÓÚÑ ]+\s*\/\s*MITAD\b/i.test(rawNotes) ||
     /\bCAMBIAR\s+ASADA\s+POR\s+POLLO\b/i.test(rawNotes) ||
     /\bHuevo\s+aparte/i.test(rawNotes) ||
     /\b(?:Solo\s+jalape[nñ]os\s+asados|Solo\s+cebolla\s+asada|Solo\s+cilantro|Solo\s+cebolla\b|Jalape[nñ]o\s+asado\s+separado)/i.test(rawNotes) ||
@@ -7549,7 +7566,10 @@ function reconcileBurritoHalfMeatAfterModifiers(params: {
       item.category.trim()
     )
   ) {
-    if (/^(?:2|6|12)\s*lb\s+meat$/i.test(normalizeKoreText(item.name))) {
+    if (
+      /^(?:2|6|12)\s*lb\s+meat$/i.test(normalizeKoreText(item.name)) ||
+      /^(?:medium\s+drinks|large\s+drinks|misc\.?\s+drinks)$/i.test(item.category.trim())
+    ) {
       return { item, modifiers, notes }
     }
     return { item, modifiers, notes: removeHalfMeatNote(notes) }

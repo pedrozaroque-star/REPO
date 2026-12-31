@@ -177,7 +177,8 @@ export const SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES = 9 // v1.6.39 (P0-1 #570/#667): 
 export const SILENT_TAIL_PREROLL_MAX_CHUNKS = 5 // v1.6.39 (P0-1): 200 ms (5 × 40 ms @ 16 kHz PCM16) ventana final limpia justo antes de PLAYBACK_DONE
 export const SILENT_TAIL_MAX_REF_RMS = 0.006 // v1.6.38 (P0-1): solo guarda cuadros donde salida a bocina refRms < 0.006
 export const SILENT_TAIL_MIN_SPEECH_PEAK_RMS = 0.014 // v1.6.38 (P0-1): umbral mínimo de inicio vocal para replay post-unmute
-export const MAX_CONTINUOUS_VAD_MS = 9_500 // v1.6.38 (P1-5 #1522): tope 9.5 s de VAD continuo bajo sirenas/ruido extremo
+export const MAX_CONTINUOUS_VAD_MS = 6_800 // v1.6.56 (#730): tope 6.8 s orden abierta bajo música/ruido (antes 9.5 s)
+export const SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS = 4_200 // v1.6.56 (#730): tope 4.2 s en respuestas cortas/pending/cierre
 
 export function computeRawPcm16Rms(pcm16: Buffer): number {
   const samples = pcm16 ? pcm16.length >> 1 : 0
@@ -311,7 +312,7 @@ export function shouldBlockBareYesRewriteToMenuItem(
 }
 
 const DUAL_EAR_RESCUE_PROMPT_BASE =
-  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor speaker microphone (voices may sound distant or soft). Transcribe ONLY exact words spoken by the human customer, keeping their exact language. NEVER substitute "super" when the customer said "regular", NEVER swap "flour"/"harina" with "corn"/"maíz", NEVER guess "pastor" when the customer said "asada", and NEVER invent menu items, "Flan", "Horchata", "Hola", or restaurant names from pure noise/engine/beeps. Valid meats include: asada, pastor, pollo, carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or veggie/no meat (never barbacoa, birria, suadero, or tripa). Only output [NO_SPEECH] if there is NO intelligible human speech (pure silence, engine, beep, horn, or wind). Pay equal attention to "regular" and "super", "mediana"/"medium" and "grande"/"large", "maíz"/"corn" and "harina"/"flour", "no"/"sí"/"yes"/"solo", and closings ("es todo", "that's it", "that's all", "nothing else").`
+  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor speaker microphone (voices may sound distant or soft). Transcribe ONLY exact words spoken by the human customer, keeping their EXACT spoken language (NEVER translate English like "super nacho" or "carne asada burrito" into Spanish!). NEVER substitute "super" when the customer said "regular", NEVER swap "flour"/"harina" with "corn"/"maíz", NEVER swap "horchata" with "orange Fanta", NEVER guess "pastor" when the customer said "asada" (or vice versa), NEVER turn "a bottle of water" into "about all of it", and NEVER invent random names like "David", menu items, "Flan", "Horchata", "Hola", or restaurant names from pure noise/engine/beeps. Valid meats include: asada, pastor, pollo, carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or veggie/no meat (never barbacoa, birria, suadero, or tripa). Common drinks/extras include: horchata, jamaica, piña/pineapple, tamarindo, champurrado, bottled water, Coke, Diet Coke, Sprite, Fanta, frijolitos/beans. Only output [NO_SPEECH] if there is NO intelligible human speech (pure silence, engine, beep, horn, or wind). Pay equal attention to "regular" and "super", "mediana"/"medium" and "grande"/"large", "maíz"/"corn" and "harina"/"flour", "no"/"sí"/"yes"/"solo", and closings ("es todo", "that's it", "that's all", "that'll be it", "nothing else").`
 
 function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
   const header = Buffer.alloc(44)
@@ -1641,9 +1642,10 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.continuousVadOpenMs,
         this.speechOpenedAtMs > 0 ? now - this.speechOpenedAtMs : 0
       )
-      if (continuousElapsedMs >= MAX_CONTINUOUS_VAD_MS) {
+      const maxVadNowMs = isShortOrClosingNow ? SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS : MAX_CONTINUOUS_VAD_MS
+      if (continuousElapsedMs >= maxVadNowMs) {
         this.opts.onLog?.(
-          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${MAX_CONTINUOUS_VAD_MS}ms) -> forcing flushTurn with Dual-Ear rescue & noise-floor recalibration`
+          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${maxVadNowMs}ms) -> forcing flushTurn with Dual-Ear rescue & noise-floor recalibration`
         )
         // v1.6.40 (A3 #62): Ejecutar flushTurn CON rescate Dual-Ear inmediato ANTES de recalibrar piso ambiental
         this.flushTurn({ immediateDualEarRescue: true })
@@ -1659,9 +1661,10 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.continuousVadOpenMs,
         this.speechOpenedAtMs > 0 ? now - this.speechOpenedAtMs : 0
       )
-      if (continuousElapsedMs >= MAX_CONTINUOUS_VAD_MS) {
+      const maxVadNowMs = isShortOrClosingNow ? SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS : MAX_CONTINUOUS_VAD_MS
+      if (continuousElapsedMs >= maxVadNowMs) {
         this.opts.onLog?.(
-          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${MAX_CONTINUOUS_VAD_MS}ms) -> forcing flushTurn with Dual-Ear rescue & noise-floor recalibration`
+          `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${maxVadNowMs}ms) -> forcing flushTurn with Dual-Ear rescue & noise-floor recalibration`
         )
         this.flushTurn({ immediateDualEarRescue: true })
         this.leveler.recalibrateNoiseFloor(leveled.rawRms)
@@ -1750,6 +1753,24 @@ export class KoreNativeTranscriber extends EventEmitter {
     const cleanSustainedSnrPass = Boolean(
       turnAcousticsSnap && turnAcousticsSnap.snrHp85Db >= 14.0 && peakVoiceRms >= 0.012
     )
+    // v1.6.56 (2:29:51 PM "una botella de agua": dur=5520ms, peakRms=0.0116, snr=9.3dB -> skipped -> 27s mudo!):
+    // permitir rescate en habla sostenida con ruido de motor (>= 10 bloques? usar >= 5 bloques + dur >= 1200ms o >= 10 bloques)
+    const sustainedNoisySpeechPass = Boolean(
+      turnAcousticsSnap &&
+        turnAcousticsSnap.snrHp85Db >= 7.5 &&
+        peakVoiceRms >= 0.009 &&
+        ((voiceBlocks >= 5 && spanFrames >= 30 && rescuedPcm && rescuedPcm.length >= 24_000) ||
+          (voiceBlocks >= 10 && rescuedPcm && rescuedPcm.length >= 16_000))
+    )
+    // v1.6.56 (#794 02:00:55Z "Oh, Coca está bien, por favor. Es todo."): 4 bloques claros con SNR>=12dB y >=500ms audio
+    const cleanMidSpeechPass = Boolean(
+      turnAcousticsSnap &&
+        turnAcousticsSnap.snrHp85Db >= 12.0 &&
+        voiceBlocks >= 4 &&
+        peakVoiceRms >= 0.012 &&
+        rescuedPcm &&
+        rescuedPcm.length >= 16_000
+    )
     const passesDualEarGate = Boolean(
       rescuedPcm &&
         rescueSnrOk &&
@@ -1760,6 +1781,8 @@ export class KoreNativeTranscriber extends EventEmitter {
           (voiceBlocks >= 5 && peakVoiceRms >= 0.028 && rescuedPcm.length >= 8_000) ||
           (voiceBlocks >= 7 && peakVoiceRms >= 0.022 && rescuedPcm.length >= 11_200) ||
           (voiceBlocks >= 8 && cleanSustainedSnrPass && rescuedPcm.length >= 12_800) ||
+          sustainedNoisySpeechPass ||
+          cleanMidSpeechPass ||
           (voiceBlocks >= 12 && peakVoiceRms >= 0.018 && rescuedPcm.length >= 15_360))
     )
 
@@ -1830,9 +1853,23 @@ export class KoreNativeTranscriber extends EventEmitter {
     } else {
       this.flushScheduled = false
       if (rescuedPcm && voiceBlocks >= 2 && peakVoiceRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS) {
+        const snrSkip = turnAcousticsSnap?.snrHp85Db ?? null
         this.opts.onLog?.(
-          `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${trueDurationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}, snr=${turnAcousticsSnap?.snrHp85Db?.toFixed(1) ?? 'n/a'}dB, bytes=${rescuedPcm.length})`
+          `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${trueDurationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}, snr=${snrSkip !== null ? snrSkip.toFixed(1) : 'n/a'}dB, bytes=${rescuedPcm.length})`
         )
+        if (
+          trueDurationMs >= 1_200 &&
+          voiceBlocks >= 4 &&
+          peakVoiceRms >= 0.011 &&
+          (snrSkip === null || snrSkip >= 7.0)
+        ) {
+          this.emit('speech_unheard', {
+            durationMs: trueDurationMs,
+            peakVoiceRms,
+            receivedAtMs: Date.now(),
+            acoustics: turnAcousticsSnap ?? undefined,
+          })
+        }
       }
     }
   }
@@ -1912,12 +1949,22 @@ export class KoreNativeTranscriber extends EventEmitter {
       const elapsed = Date.now() - t0
       const isClosingExp = isClosingTurnExpectation(this.activeExpectation, this.lastAssistantPrompt)
       const emitClosingUnheardOnce = (tag: string): boolean => {
-        if (!isClosingExp || durationMs < 160 || peakVoiceRms < 0.012 || this.closingUnheardCountInCar >= 1) {
+        if (!isClosingExp || durationMs < 160 || peakVoiceRms < 0.012 || this.closingUnheardCountInCar >= 2) {
+          return false
+        }
+        if (this.closingUnheardCountInCar === 1 && (durationMs < 280 || peakVoiceRms < 0.015)) {
           return false
         }
         this.closingUnheardCountInCar += 1
+        const isSecond = this.closingUnheardCountInCar === 2
         const lang = this.activeExpectation?.lang === 'en' ? 'en' : 'es'
-        const suggestedReplyText = lang === 'en' ? 'Will that complete your order?' : '¿Sería todo por hoy?'
+        const suggestedReplyText = isSecond
+          ? lang === 'en'
+            ? "Sorry, I didn't catch that — is that everything, or would you like to add something?"
+            : 'Disculpe, no alcancé a escucharle — ¿sería todo o agregamos algo más?'
+          : lang === 'en'
+            ? 'Will that complete your order?'
+            : '¿Sería todo por hoy?'
         const payload: SpeechUnheardEvent = {
           durationMs,
           peakVoiceRms,
@@ -1928,7 +1975,7 @@ export class KoreNativeTranscriber extends EventEmitter {
           acoustics: acousticsPayload,
         }
         this.opts.onLog?.(
-          `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): ${tag} on closing state -> 1-shot "${suggestedReplyText}"`
+          `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): ${tag} on closing state -> ${isSecond ? '2nd' : '1-shot'} "${suggestedReplyText}"`
         )
         this.emit('speech_unheard', payload)
         return true
@@ -1937,6 +1984,23 @@ export class KoreNativeTranscriber extends EventEmitter {
       if (!raw || /\[NO_SPEECH\]|^SILENCE$|^NONE$/i.test(raw)) {
         if (this.flushWaitingDanglingFinalOnNoiseBlip('[NO_SPEECH]')) return
         if (emitClosingUnheardOnce('[NO_SPEECH]')) return
+        const noSpeechSnr = acousticsPayload?.snrHp85Db ?? null
+        if (
+          durationMs >= 700 &&
+          peakVoiceRms >= 0.018 &&
+          (noSpeechSnr === null || noSpeechSnr >= 10.0)
+        ) {
+          this.opts.onLog?.(
+            `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}, snr=${noSpeechSnr !== null ? noSpeechSnr.toFixed(1) : 'n/a'}dB): [NO_SPEECH] sustained real voice -> emitting speech_unheard`
+          )
+          this.emit('speech_unheard', {
+            durationMs,
+            peakVoiceRms,
+            receivedAtMs: Date.now(),
+            acoustics: acousticsPayload,
+          })
+          return
+        }
         this.opts.onLog?.(
           `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [NO_SPEECH] -> ignored ambient noise`
         )

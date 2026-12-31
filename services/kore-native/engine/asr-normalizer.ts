@@ -473,7 +473,8 @@ export function normalizeAsrOrderPhrases(raw: string): string {
 export function matchUnavailableNonMenuFast(
   customerText: string,
   lang: KoreLang,
-  menuItems?: ReadonlyArray<{ name: string }>
+  menuItems?: ReadonlyArray<{ name: string }>,
+  opts?: { hasSaladDishInCart?: boolean }
 ): string | null {
   const norm = normalizeKoreText(customerText)
   if (!norm) return null
@@ -549,7 +550,15 @@ export function matchUnavailableNonMenuFast(
   const miscHit = /\b(tamales?|churros?|menudo|pozole|gorditas?|ensaladas?|salads?|descafeinado|decaf|cervezas?|beers?|arroz\s+con\s+leche)\b/i.exec(
     norm
   )
-  if (miscHit && !(/^(?:ensaladas?|salads?)$/i.test(miscHit[1]) && /\b(?:sin|no|without|menos)\s+(?:la\s+|the\s+)?(?:ensaladas?|salads?)\b/i.test(norm))) {
+  // v1.6.56 (#794): "En vez de la ensalada, ¿le puede echar extra frijol?" / "sin ensalada" / "ensalada aparte" / con Plato/Torta en carrito
+  // se refiere a la guarnición lateral del Plato (internamente "papelito", NUNCA decir "papelito" al cliente), JAMÁS a una ensalada de menú!
+  const isSideSaladModification =
+    /^(?:ensaladas?|salads?)$/i.test(miscHit ? miscHit[1] : '') &&
+    (Boolean(opts?.hasSaladDishInCart) ||
+      /\b(?:sin|no|without|menos|hold|remove|quit\w*|en\s+vez\s+de|en\s+lugar\s+de|instead\s+of|swap|replace|cambi\w*|extra|mas|more|poc[ao]|light|easy|aparte|on\s+(?:the\s+)?side|side\s+of|plato|plate|torta|huevo|breakfast)\b/i.test(
+        norm
+      ))
+  if (miscHit && !isSideSaladModification) {
     const label = miscHit[1].toLowerCase()
     const stem = normalizeKoreText(label).replace(/(?:es|s)$/, '')
     if (stem.length >= 3 && menuHas(new RegExp(`\\b${stem}\\w*\\b`, 'i'))) {

@@ -45,6 +45,7 @@ import {
   CANONICAL_MEAT_LABEL,
   extractExplicitModifiers,
   extractIceNote,
+  inferSuperFromExcludedSuperOnlyMod,
   isModifierOnlyTurn,
   normalizeDrinkItemName,
   NUMBER_WORD_MAP,
@@ -288,10 +289,12 @@ export function trySwapRecentDishFamilyFastImpl(
             ? 'Sope'
             : 'Taco'
 
-  // Proteger #213 ("una quesadilla regular") y pedidos nuevos con artículo indefinido singular ("un taco", "una torta") sin palabra de corrección.
+  // Proteger #213 ("una quesadilla regular"), #865 ("asada torta" -> "quesadilla" aditivo sin palabra de corrección!)
+  // y cualquier sustantivo singular sin cue ni plural (ej. #580 usa "Pues... ¡Mulitas!", plural + cue).
   if (!hasCue && newDishCap === 'Quesadilla' && /^regular/.test(tierRaw)) return null
   if (!hasCue && /^(?:un|una|uno|a|an|one|1)$/.test(numRaw)) return null
   if (!hasCue && newDishCap === 'Taco') return null
+  if (!hasCue && !dishRaw.endsWith('s')) return null
 
   const nowMs = Date.now()
   const activeSub = ctx.activeSubOrder ?? 1
@@ -1055,13 +1058,17 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
                 : mods
             return tryCommitFastItem(baseName, finalDishMods, '', customerText)
           }
-          // Familia Burrito / Quesadilla / Mulita CON CARNE -> Opción 2 híbrida!
+          // Familia Burrito / Quesadilla / Mulita CON CARNE -> Opción 2 híbrida + v1.6.56 Opción A ("sin crema/aguacate" -> Super)!
           const inheritedTier = ctx.sessionMeatTierByFamily.get(dish.family)
+          const inferredSuperFromExcl =
+            !hasSuperWord && !hasRegularWord && inferSuperFromExcludedSuperOnlyMod(baseName, mods, customerText)
           const chosenTier: 'super' | 'regular' | null = hasSuperWord
             ? 'super'
             : hasRegularWord
               ? 'regular'
-              : inheritedTier ?? null
+              : inferredSuperFromExcl
+                ? 'super'
+                : inheritedTier ?? null
           if (!chosenTier && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(baseName)) {
             ctx.pending = {
               kind: 'tier',
@@ -1152,3 +1159,125 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
 
     return null
   }
+
+const MIX_FLAVOR_MATCHERS: ReadonlyArray<{ sku: string; labelEs: string; labelEn: string; re: RegExp; isCola?: boolean }> = [
+  { sku: 'Coke Zero', labelEs: 'Coke Zero', labelEn: 'Coke Zero', re: /\b(?:coke\s+zero|coca\s+zero|zero\s+coke)\b/i, isCola: true },
+  { sku: 'Diet Coke', labelEs: 'Diet Coke', labelEn: 'Diet Coke', re: /\b(?:diet\s+cokes?|coca\s+de\s+dieta|coca\s+light)\b/i, isCola: true },
+  { sku: 'Horchata', labelEs: 'Horchata', labelEn: 'horchata', re: /\bhorchatas?\b/i },
+  { sku: 'Jamaica', labelEs: 'Jamaica', labelEn: 'jamaica', re: /\b(?:jamaicas?|hibiscus)\b/i },
+  { sku: 'Piña', labelEs: 'Piña', labelEn: 'pineapple', re: /\b(?:pi[ñn]as?|pina|pineapples?)\b/i },
+  { sku: 'Tamarindo', labelEs: 'Tamarindo', labelEn: 'tamarind', re: /\b(?:tamarindos?|tamarinds?)\b/i },
+  { sku: 'Iced Tea', labelEs: 'Iced Tea', labelEn: 'iced tea', re: /\b(?:iced\s+teas?|te\s+helados?|t[eé]|tea)\b/i },
+  { sku: 'Lemonade', labelEs: 'Limonada', labelEn: 'lemonade', re: /\b(?:lemonades?|limonadas?)\b/i },
+  { sku: 'Coke', labelEs: 'Coca-Cola', labelEn: 'Coke', re: /\b(?:cocas?(?:\s*colas?)?|cokes?)\b/i, isCola: true },
+  { sku: 'Sprite', labelEs: 'Sprite', labelEn: 'Sprite', re: /\bsprites?\b/i },
+  { sku: 'Fanta', labelEs: 'Fanta', labelEn: 'Fanta', re: /\bfantas?\b/i },
+]
+
+/**
+ * Fast-Path determinista v1.6.56 (#865 6:41 PM PT): Bebidas mixtas / mitad y mitad ($0.00 extra)
+ * Ej.: "half piña and half jamaica large", "mitad horchata y mitad jamaica grande", "medium Arnold Palmer".
+ */
+export function tryMixedDrinkFastImpl(
+  ctx: FastPathsCtx,
+  customerText: string,
+  norm: string,
+  toolsExecuted: string[]
+): { reply: string } | null {
+  if (!norm || ctx.menu.length === 0) return null
+  if (hasBulkDrinkContainer(customerText)) return null
+  // Ceder al LLM si hay comida, preguntas de precio/ingredientes, o edición/reemplazo
+  if (
+    /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|huevos?|eggs?|flan|cheesecakes?|frijol(?:es)?|beans?|arroz|rice|cafe|coffee|champurrado|cuanto|how\s+much|extra\s+charge|cobran|ingredients?|que\s+lleva|cambia|cambiar|change|quita|quitar|remove|instead|en\s+vez)\b/i.test(
+      norm
+    )
+  ) {
+    return null
+  }
+  const hasArnoldPalmer = /\barnold\s+palmer\b/i.test(norm)
+  const hasMixCue =
+    hasArnoldPalmer ||
+    /\b(?:mitad|half|50\s*\/?\s*50|mezcl\w*|mix(?:ed)?|combinad[oa])\b/i.test(norm)
+  if (!hasMixCue) return null
+
+  let f1: (typeof MIX_FLAVOR_MATCHERS)[number] | null = null
+  let f2: (typeof MIX_FLAVOR_MATCHERS)[number] | null = null
+  if (hasArnoldPalmer) {
+    f1 = MIX_FLAVOR_MATCHERS.find((m) => m.sku === 'Iced Tea')!
+    f2 = MIX_FLAVOR_MATCHERS.find((m) => m.sku === 'Lemonade')!
+  } else {
+    let masked = norm
+    const found: Array<{ idx: number; item: (typeof MIX_FLAVOR_MATCHERS)[number] }> = []
+    for (const matcher of MIX_FLAVOR_MATCHERS) {
+      const m = matcher.re.exec(masked)
+      if (m) {
+        found.push({ idx: m.index, item: matcher })
+        masked = masked.slice(0, m.index) + ' '.repeat(m[0].length) + masked.slice(m.index + m[0].length)
+      }
+    }
+    found.sort((a, b) => a.idx - b.idx)
+    if (found.length !== 2 || found[0].item.sku === found[1].item.sku) return null
+    f1 = found[0].item
+    f2 = found[1].item
+  }
+
+  const wantsLarge = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(norm)
+  const hasStrictMed = /\b(?:mediana?s?|medium|med|22\s*oz|chica?s?|pequen[ao]s?|small)\b/i.test(norm)
+  const hasNonColaRegular =
+    !f1.isCola && !f2.isCola && /\b(?:regular|normal)\b/i.test(norm)
+  const wantsMedium = hasStrictMed || hasNonColaRegular
+  // Si menciona AMBOS tamaños ("a medium X and a large half Y half Z"), ceder al LLM para no fusionar 2 bebidas distintas.
+  if (wantsLarge && wantsMedium) return null
+
+  const qtyHit = /(?:^|\s)(\d{1,2}|dos|tres|cuatro|cinco|two|three|four|five)\s+(?:large|medium|grande|mediana|drink|bebida|agua|arnold|half|mitad)/i.exec(norm)
+  const qty = qtyHit ? NUMBER_WORD_MAP[qtyHit[1].toLowerCase()] ?? (Number.parseInt(qtyHit[1], 10) || 1) : 1
+  const iceNote = extractIceNote(customerText)
+  const mixNote = `Mitad ${f1.sku} / Mitad ${f2.sku}`
+  const fullNotes = [mixNote, iceNote].filter(Boolean).join(' — ')
+
+  if (!wantsLarge && !wantsMedium) {
+    ctx.pending = {
+      kind: 'drink_size',
+      rawDishName: f1.sku,
+      quantity: qty,
+      modifiers: [],
+      notes: fullNotes,
+      askedAtMs: Date.now(),
+    }
+    toolsExecuted.push(`clarify:mixed_drink_size(${f1.sku}/${f2.sku})`)
+    const reply =
+      ctx.lang === 'en'
+        ? `Sure, we can make that half ${f1.labelEn} and half ${f2.labelEn}. Medium or Large?`
+        : `¡Claro! Se la preparamos mitad ${f1.labelEs} y mitad ${f2.labelEs}. ¿La prefiere mediana o grande?`
+    return { reply }
+  }
+
+  const sizeEn = wantsLarge ? 'Large' : 'Medium'
+  const candidates = [f1, f2]
+  for (const primary of candidates) {
+    const skuName = normalizeDrinkItemName(`${sizeEn} ${primary.sku}`, { allowColaRegular: true })
+    const out = applyKoreTool(
+      ctx.order,
+      ctx.menu,
+      'add_item',
+      { item_name: skuName, quantity: qty, modifiers: [], notes: fullNotes },
+      ctx.buildToolOpts(`${customerText} ${skuName}`)
+    )
+    if (out.result.ok) {
+      ctx.order = out.state
+      const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+      if (addedLine) {
+        ctx.lastAddedLineId = addedLine.lineId
+        ctx.lastAddedAtMs = Date.now()
+      }
+      toolsExecuted.push(`add_item:mixed_drink(${qty}x ${skuName} [${mixNote}])`)
+      const spoken = formatKoreSpokenOrderReadback(
+        { ...ctx.order, lines: addedLine ? [addedLine] : [] },
+        { lang: ctx.lang, includeTotal: false }
+      ).itemsReadback
+      const reply = `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}`
+      return { reply }
+    }
+  }
+  return null
+}
