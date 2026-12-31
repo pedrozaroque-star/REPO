@@ -997,10 +997,15 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                                     </p>
                                   )}
                                   <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                                    {proc.start_time && (
+                                    {proc.start_time ? (
                                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
                                         <Clock className="w-3 h-3" />
                                         {formatTimeBadge(proc.start_time)}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/40 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                                        <Clock className="w-3 h-3" />
+                                        {t('procedures.form.all_day')}
                                       </span>
                                     )}
                                     <span className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold ${badge.bg} ${badge.text}`}>
@@ -1081,10 +1086,15 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
                                     </p>
                                   )}
                                   <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                                    {proc.start_time && (
+                                    {proc.start_time ? (
                                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
                                         <Clock className="w-3 h-3" />
                                         {formatTimeBadge(proc.start_time)}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/40 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                                        <Clock className="w-3 h-3" />
+                                        {t('procedures.form.all_day')}
                                       </span>
                                     )}
                                     <span className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold ${badge.bg} ${badge.text}`}>

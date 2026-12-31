@@ -4226,7 +4226,15 @@ export default function AsignacionDiariaTab() {
                                                 </span>
                                               </div>
                                             ) : (
-                                              <div />
+                                              <div className="inline-flex items-center gap-[0.5vh] px-[0.8vh] py-[0.2vh] rounded-md bg-[#FFF7D6] dark:bg-[#FFC72C]/15 border border-[#FFC72C]/70 dark:border-[#FFC72C]/35">
+                                                <Clock className="w-[1.4vh] h-[1.4vh] min-w-[12px] min-h-[12px] text-[#B45309] dark:text-[#FFC72C] flex-shrink-0" />
+                                                <span
+                                                  style={{ fontSize: clockFontStyle }}
+                                                  className="font-extrabold text-[#8A5300] dark:text-[#FFC72C] uppercase tracking-wider"
+                                                >
+                                                  {t('procedures.form.all_day')}
+                                                </span>
+                                              </div>
                                             )}
                                             <CheckCircle2 className="w-[2vh] h-[2vh] min-w-[16px] min-h-[16px] text-[#DA291C]/50 dark:text-[#FFC72C]/60 group-hover:text-[#DA291C] dark:group-hover:text-[#FFC72C] transition-colors flex-shrink-0" />
                                           </div>
@@ -4288,11 +4296,18 @@ export default function AsignacionDiariaTab() {
                                               </span>
                                             </div>
                                             <div className="flex items-center gap-3">
-                                              {expTime && (
+                                              {expTime ? (
                                                 <div className="flex items-center gap-2 bg-[#FFF7D6] dark:bg-[#FFC72C]/15 border border-[#FFC72C] dark:border-[#FFC72C]/40 px-3.5 py-1.5 rounded-xl">
                                                   <Clock className="w-5 h-5 text-[#FE5000] dark:text-[#FFC72C]" />
                                                   <span className="text-base sm:text-lg font-black text-[#8A5300] dark:text-[#FFC72C] uppercase tracking-wider">
                                                     {formatActivityTime(expTime)}
+                                                  </span>
+                                                </div>
+                                              ) : (
+                                                <div className="flex items-center gap-2 bg-[#FFF7D6] dark:bg-[#FFC72C]/15 border border-[#FFC72C] dark:border-[#FFC72C]/40 px-3.5 py-1.5 rounded-xl">
+                                                  <Clock className="w-5 h-5 text-[#FE5000] dark:text-[#FFC72C]" />
+                                                  <span className="text-base sm:text-lg font-black text-[#8A5300] dark:text-[#FFC72C] uppercase tracking-wider">
+                                                    {t('procedures.form.all_day')}
                                                   </span>
                                                 </div>
                                               )}

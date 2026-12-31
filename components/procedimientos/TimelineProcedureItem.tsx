@@ -53,7 +53,7 @@ import {
 
 export interface CatalogProcedure {
   id: string;
-  start_time: string;
+  start_time: string | null;
   duration_minutes: number;
   activity: string;
   shift_type: string;
@@ -71,7 +71,7 @@ export interface CatalogProcedure {
   updated_at?: string;
 }
 
-export const parseTimeTo12Hour = (timeStr: string) => {
+export const parseTimeTo12Hour = (timeStr?: string | null) => {
   if (!timeStr) return { hour12: 8, minute: 0, ampm: 'AM' as const };
   const [h, m] = timeStr.split(':').map(Number);
   const ampm: 'AM' | 'PM' = h >= 12 ? 'PM' : 'AM';
@@ -96,14 +96,14 @@ export const formatSingleTime12h = (hours: number, mins: number) => {
   return `${displayHour}:${displayMin} ${ampm}`;
 };
 
-export const formatTimeString12h = (timeStr?: string | null) => {
-  if (!timeStr) return '—';
+export const formatTimeString12h = (timeStr?: string | null, emptyLabel = '—') => {
+  if (!timeStr) return emptyLabel;
   const [h, m] = String(timeStr).split(':').map(Number);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return '—';
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return emptyLabel;
   return formatSingleTime12h(h, m);
 };
 
-const getTimeData = (timeStr: string, durationMin?: number) => {
+const getTimeData = (timeStr?: string | null, durationMin?: number) => {
   if (!timeStr) return { start: '', end: '' };
   const [h, m] = timeStr.split(':').map(Number);
   if (!Number.isFinite(h) || !Number.isFinite(m)) return { start: '', end: '' };
@@ -451,7 +451,7 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
                       <option key={sib.id} value={sIdx}>
                         {t('procedures.move_popover.before_item')
                           .replace('{pos}', String(sIdx + 1))
-                          .replace('{time}', formatTimeString12h(sib.start_time))
+                          .replace('{time}', formatTimeString12h(sib.start_time, t('procedures.form.all_day')))
                           .replace(
                             '{title}',
                             sib.activity.length > 48
@@ -480,8 +480,8 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-medium">
                       <Clock className="w-3.5 h-3.5 flex-shrink-0" />
                       {t('procedures.move_popover.time_adjust_preview')
-                        .replace('{from}', formatTimeString12h(movePreviewPlan.previousStartTime))
-                        .replace('{to}', formatTimeString12h(movePreviewPlan.newStartTime))}
+                        .replace('{from}', formatTimeString12h(movePreviewPlan.previousStartTime, t('procedures.form.all_day')))
+                        .replace('{to}', formatTimeString12h(movePreviewPlan.newStartTime, t('procedures.form.all_day')))}
                     </span>
                   ) : (
                     <span className="text-emerald-700 dark:text-emerald-400 font-medium">
@@ -525,70 +525,106 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
         {/* Main Row */}
         <div className="p-3 sm:p-5 flex flex-col sm:flex-row gap-3 sm:gap-4">
           {/* Time Column */}
-          <div className="flex-shrink-0 sm:w-32 flex flex-row sm:flex-col items-center sm:items-start gap-2 sm:gap-0.5">
+          <div className="flex-shrink-0 sm:w-36 flex flex-row sm:flex-col items-center sm:items-start gap-2 sm:gap-1">
             {isEditing ? (
               <div onClick={(e) => e.stopPropagation()} className="flex flex-col gap-1.5 w-full">
-                <div className="flex gap-1 items-center justify-start">
-                  <select
-                    className="w-12 border border-slate-300 dark:border-slate-600 rounded-lg p-1 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 outline-none"
-                    value={parseTimeTo12Hour(editForm.start_time || '08:00:00').hour12}
-                    onChange={(e) => {
-                      const { minute, ampm } = parseTimeTo12Hour(editForm.start_time || '08:00:00');
-                      const newTime = format12HourTo24Hour(Number(e.target.value), minute, ampm);
-                      onEditFieldChange('start_time', newTime);
+                {/* Toggle Horario fijo vs Todo el día */}
+                <div className="flex bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 border border-slate-300 dark:border-slate-700 w-full max-w-[140px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!editForm.start_time) {
+                        onEditFieldChange('start_time', '08:00:00');
+                      }
                     }}
+                    className={`flex-1 px-1.5 py-1 rounded-md text-[10px] font-bold transition-all text-center whitespace-nowrap ${
+                      editForm.start_time
+                        ? 'bg-[#DA291C] text-white shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                    }`}
                   >
-                    {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
-                      <option key={h} value={h}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="text-slate-400 font-bold">:</span>
-                  <select
-                    className="w-12 border border-slate-300 dark:border-slate-600 rounded-lg p-1 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 outline-none"
-                    value={parseTimeTo12Hour(editForm.start_time || '08:00:00').minute}
-                    onChange={(e) => {
-                      const { hour12, ampm } = parseTimeTo12Hour(editForm.start_time || '08:00:00');
-                      const newTime = format12HourTo24Hour(hour12, Number(e.target.value), ampm);
-                      onEditFieldChange('start_time', newTime);
-                    }}
+                    {t('procedures.form.fixed_time')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEditFieldChange('start_time', null)}
+                    className={`flex-1 px-1.5 py-1 rounded-md text-[10px] font-bold transition-all text-center whitespace-nowrap ${
+                      !editForm.start_time
+                        ? 'bg-[#DA291C] text-white shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                    }`}
                   >
-                    {Array.from({ length: 60 }, (_, i) => i).map((m) => (
-                      <option key={m} value={m}>
-                        {String(m).padStart(2, '0')}
-                      </option>
-                    ))}
-                  </select>
+                    {t('procedures.form.all_day')}
+                  </button>
                 </div>
 
-                {/* AM/PM Selector */}
-                <div className="flex bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 border border-slate-300 dark:border-slate-700 w-[86px]">
-                  {(['AM', 'PM'] as const).map((ap) => {
-                    const currentAmpm = parseTimeTo12Hour(editForm.start_time || '08:00:00').ampm;
-                    const active = currentAmpm === ap;
-                    return (
-                      <button
-                        key={ap}
-                        type="button"
-                        onClick={() => {
-                          const { hour12, minute } = parseTimeTo12Hour(
-                            editForm.start_time || '08:00:00'
-                          );
-                          const newTime = format12HourTo24Hour(hour12, minute, ap);
+                {editForm.start_time ? (
+                  <>
+                    <div className="flex gap-1 items-center justify-start">
+                      <select
+                        className="w-12 border border-slate-300 dark:border-slate-600 rounded-lg p-1 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 outline-none"
+                        value={parseTimeTo12Hour(editForm.start_time).hour12}
+                        onChange={(e) => {
+                          const { minute, ampm } = parseTimeTo12Hour(editForm.start_time);
+                          const newTime = format12HourTo24Hour(Number(e.target.value), minute, ampm);
                           onEditFieldChange('start_time', newTime);
                         }}
-                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold transition-all w-1/2 text-center ${
-                          active
-                            ? 'bg-[#DA291C] text-white shadow-2xs'
-                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
-                        }`}
                       >
-                        {ap}
-                      </button>
-                    );
-                  })}
-                </div>
+                        {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-slate-400 font-bold">:</span>
+                      <select
+                        className="w-12 border border-slate-300 dark:border-slate-600 rounded-lg p-1 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 outline-none"
+                        value={parseTimeTo12Hour(editForm.start_time).minute}
+                        onChange={(e) => {
+                          const { hour12, ampm } = parseTimeTo12Hour(editForm.start_time);
+                          const newTime = format12HourTo24Hour(hour12, Number(e.target.value), ampm);
+                          onEditFieldChange('start_time', newTime);
+                        }}
+                      >
+                        {Array.from({ length: 60 }, (_, i) => i).map((m) => (
+                          <option key={m} value={m}>
+                            {String(m).padStart(2, '0')}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* AM/PM Selector */}
+                    <div className="flex bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 border border-slate-300 dark:border-slate-700 w-[86px]">
+                      {(['AM', 'PM'] as const).map((ap) => {
+                        const currentAmpm = parseTimeTo12Hour(editForm.start_time).ampm;
+                        const active = currentAmpm === ap;
+                        return (
+                          <button
+                            key={ap}
+                            type="button"
+                            onClick={() => {
+                              const { hour12, minute } = parseTimeTo12Hour(editForm.start_time);
+                              const newTime = format12HourTo24Hour(hour12, minute, ap);
+                              onEditFieldChange('start_time', newTime);
+                            }}
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold transition-all w-1/2 text-center ${
+                              active
+                                ? 'bg-[#DA291C] text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {ap}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-2 py-1 leading-tight">
+                    🔄 {t('procedures.form.all_day')}
+                  </div>
+                )}
 
                 <div className="flex items-center mt-0.5 gap-1">
                   <input
@@ -603,10 +639,17 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
               </div>
             ) : (
               <>
-                <div className="flex items-center gap-1.5 text-[#DA291C] dark:text-orange-400 font-bold text-sm sm:text-base whitespace-nowrap">
-                  <Clock className="w-4 h-4 flex-shrink-0" />
-                  {timeData.start || '—'}
-                </div>
+                {timeData.start ? (
+                  <div className="flex items-center gap-1.5 text-[#DA291C] dark:text-orange-400 font-bold text-sm sm:text-base whitespace-nowrap">
+                    <Clock className="w-4 h-4 flex-shrink-0" />
+                    {timeData.start}
+                  </div>
+                ) : (
+                  <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold text-xs whitespace-nowrap">
+                    <Clock className="w-3.5 h-3.5 flex-shrink-0" />
+                    {t('procedures.form.all_day')}
+                  </div>
+                )}
                 {timeData.end && (
                   <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
                     <ChevronRight className="w-3 h-3" />

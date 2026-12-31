@@ -489,8 +489,8 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
 
         const subMessage = plan.timeAdjusted
           ? t('procedures.toast.time_adjusted')
-              .replace('{from}', formatTimeString12h(plan.previousStartTime))
-              .replace('{to}', formatTimeString12h(plan.newStartTime))
+              .replace('{from}', formatTimeString12h(plan.previousStartTime, t('procedures.form.all_day')))
+              .replace('{to}', formatTimeString12h(plan.newStartTime, t('procedures.form.all_day')))
           : undefined;
 
         showToast({
@@ -1106,80 +1106,114 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                 />
               </div>
 
-              {/* Hora de inicio */}
+              {/* Hora de inicio (Horario fijo vs Todo el día) */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                  {t('procedures.form.start_time')}
-                </label>
-                <div className="flex gap-1.5 items-center">
-                  <select
-                    className="w-16 border border-slate-300 dark:border-slate-700 rounded-xl p-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
-                    value={parseTimeTo12Hour(createForm.start_time || '08:00:00').hour12}
-                    onChange={(e) => {
-                      const { minute, ampm } = parseTimeTo12Hour(
-                        createForm.start_time || '08:00:00'
-                      );
-                      handleCreateChange(
-                        'start_time',
-                        format12HourTo24Hour(Number(e.target.value), minute, ampm)
-                      );
-                    }}
-                  >
-                    {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
-                      <option key={h} value={h}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="text-slate-400 font-bold">:</span>
-                  <select
-                    className="w-16 border border-slate-300 dark:border-slate-700 rounded-xl p-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
-                    value={parseTimeTo12Hour(createForm.start_time || '08:00:00').minute}
-                    onChange={(e) => {
-                      const { hour12, ampm } = parseTimeTo12Hour(
-                        createForm.start_time || '08:00:00'
-                      );
-                      handleCreateChange(
-                        'start_time',
-                        format12HourTo24Hour(hour12, Number(e.target.value), ampm)
-                      );
-                    }}
-                  >
-                    {Array.from({ length: 60 }, (_, i) => i).map((m) => (
-                      <option key={m} value={m}>
-                        {String(m).padStart(2, '0')}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex bg-slate-100 dark:bg-slate-800 rounded-xl p-1 border border-slate-300 dark:border-slate-700">
-                    {(['AM', 'PM'] as const).map((ap) => {
-                      const active =
-                        parseTimeTo12Hour(createForm.start_time || '08:00:00').ampm === ap;
-                      return (
-                        <button
-                          key={ap}
-                          type="button"
-                          onClick={() => {
-                            const { hour12, minute } = parseTimeTo12Hour(
-                              createForm.start_time || '08:00:00'
-                            );
-                            handleCreateChange(
-                              'start_time',
-                              format12HourTo24Hour(hour12, minute, ap)
-                            );
-                          }}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
-                            active
-                              ? 'bg-[#DA291C] text-white shadow-2xs'
-                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
-                          }`}
-                        >
-                          {ap}
-                        </button>
-                      );
-                    })}
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                    {t('procedures.form.start_time')}
+                  </label>
+                  <div className="flex bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 border border-slate-300 dark:border-slate-700">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!createForm.start_time) {
+                          const cat = (createForm.shift_type || 'Regular') as CatalogShiftType;
+                          handleCreateChange(
+                            'start_time',
+                            DEFAULT_SHIFT_START_TIME[cat] || '08:00:00'
+                          );
+                        }
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition-all ${
+                        createForm.start_time
+                          ? 'bg-[#DA291C] text-white shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {t('procedures.form.fixed_time')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCreateChange('start_time', null)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition-all ${
+                        !createForm.start_time
+                          ? 'bg-[#DA291C] text-white shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {t('procedures.form.all_day')}
+                    </button>
                   </div>
                 </div>
+
+                {createForm.start_time ? (
+                  <div className="flex gap-1.5 items-center">
+                    <select
+                      className="w-16 border border-slate-300 dark:border-slate-700 rounded-xl p-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
+                      value={parseTimeTo12Hour(createForm.start_time).hour12}
+                      onChange={(e) => {
+                        const { minute, ampm } = parseTimeTo12Hour(createForm.start_time);
+                        handleCreateChange(
+                          'start_time',
+                          format12HourTo24Hour(Number(e.target.value), minute, ampm)
+                        );
+                      }}
+                    >
+                      {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-slate-400 font-bold">:</span>
+                    <select
+                      className="w-16 border border-slate-300 dark:border-slate-700 rounded-xl p-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
+                      value={parseTimeTo12Hour(createForm.start_time).minute}
+                      onChange={(e) => {
+                        const { hour12, ampm } = parseTimeTo12Hour(createForm.start_time);
+                        handleCreateChange(
+                          'start_time',
+                          format12HourTo24Hour(hour12, Number(e.target.value), ampm)
+                        );
+                      }}
+                    >
+                      {Array.from({ length: 60 }, (_, i) => i).map((m) => (
+                        <option key={m} value={m}>
+                          {String(m).padStart(2, '0')}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex bg-slate-100 dark:bg-slate-800 rounded-xl p-1 border border-slate-300 dark:border-slate-700">
+                      {(['AM', 'PM'] as const).map((ap) => {
+                        const active = parseTimeTo12Hour(createForm.start_time).ampm === ap;
+                        return (
+                          <button
+                            key={ap}
+                            type="button"
+                            onClick={() => {
+                              const { hour12, minute } = parseTimeTo12Hour(createForm.start_time);
+                              handleCreateChange(
+                                'start_time',
+                                format12HourTo24Hour(hour12, minute, ap)
+                              );
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                              active
+                                ? 'bg-[#DA291C] text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {ap}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="w-full rounded-xl px-3 py-2.5 text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                    🔄 {t('procedures.form.all_day_hint')}
+                  </div>
+                )}
               </div>
 
               {/* Duración */}
