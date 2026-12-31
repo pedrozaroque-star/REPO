@@ -7090,6 +7090,11 @@ export const dictionaries: Record<Language, Dictionary> = {
             twoPotsSavedOne: 'Modo 1 Olla activo',
             twoPotsSavedTwo: 'Modo 2 Ollas activo',
             miniSubPot1Pot2: 'Olla 1 y Olla 2',
+            gloveQuestionPot1: '¿CÓMO ESTÁ OLLA 1?',
+            gloveQuestionPot2: '¿CÓMO ESTÁ OLLA 2?',
+            gloveQuestionBothPots: '¿CÓMO ESTÁN LAS 2 OLLAS?',
+            targetBothPotsLabel: 'AMBAS',
+            tapPotToSelectAria: 'Seleccionar {pot} para ajustar nivel',
         },
         // CAJA FUERTE (Cash Safe)
         safe: {
@@ -22099,6 +22104,11 @@ export const dictionaries: Record<Language, Dictionary> = {
             twoPotsSavedOne: '1 Pot mode active',
             twoPotsSavedTwo: '2 Pots mode active',
             miniSubPot1Pot2: 'Pot 1 & Pot 2',
+            gloveQuestionPot1: 'HOW IS POT 1?',
+            gloveQuestionPot2: 'HOW IS POT 2?',
+            gloveQuestionBothPots: 'HOW ARE BOTH POTS?',
+            targetBothPotsLabel: 'BOTH',
+            tapPotToSelectAria: 'Select {pot} to adjust level',
         },
         // CASH SAFE
         safe: {

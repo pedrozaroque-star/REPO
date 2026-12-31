@@ -1302,6 +1302,7 @@ export default function BodegaPWA() {
     action:
       | 'ENSURE_INIT'
       | 'CALIBRATE_LEVEL'
+      | 'CALIBRATE_POT'
       | 'START_COOKING'
       | 'CANCEL_COOKING'
       | 'COMPLETE_COOKING'
@@ -2206,9 +2207,17 @@ export default function BodegaPWA() {
     })
   }
 
-  const handleChampCalibrateLevel = (level: ChampurradoCalibratableLevel) => {
+  const handleChampCalibrateLevel = (level: ChampurradoCalibratableLevel, targetPot?: 0 | 1 | 2) => {
     recordUserActivity()
     playSubtleConfirmTick()
+    if (targetPot !== undefined && activeStoreHasDriveThru) {
+      void postChampurradoEvent({
+        action: 'CALIBRATE_POT',
+        level,
+        bags: targetPot,
+      })
+      return
+    }
     void postChampurradoEvent({
       action: 'CALIBRATE_LEVEL',
       level,

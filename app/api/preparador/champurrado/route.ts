@@ -57,6 +57,7 @@ const CHAMPURRADO_STATE_SELECT_COLUMNS =
 const ALLOWED_POST_ACTIONS = new Set([
   'ENSURE_INIT',
   'CALIBRATE_LEVEL',
+  'CALIBRATE_POT',
   'START_COOKING',
   'CANCEL_COOKING',
   'COMPLETE_COOKING',
@@ -373,6 +374,14 @@ export async function POST(request: NextRequest) {
           )
         }
         parsedBags = n
+      } else if (action === 'CALIBRATE_POT') {
+        if (!Number.isInteger(n) || (n !== 0 && n !== 1 && n !== 2)) {
+          return NextResponse.json(
+            { ok: false, error: 'Olla destino inválida (0=Ambas, 1=Olla 1, 2=Olla 2).' },
+            { status: 400 }
+          )
+        }
+        parsedBags = n
       } else {
         if (!Number.isInteger(n) || (n !== 1 && n !== 2 && n !== 3)) {
           return NextResponse.json(
@@ -387,9 +396,9 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (action === 'CALIBRATE_LEVEL' && !normalizedLevel && parsedBags === null) {
+    if ((action === 'CALIBRATE_LEVEL' && !normalizedLevel && parsedBags === null) || (action === 'CALIBRATE_POT' && (!normalizedLevel || parsedBags === null))) {
       return NextResponse.json(
-        { ok: false, error: 'CALIBRATE_LEVEL requiere level (FULL/THREE_QUARTERS/HALF/LOW/EMPTY).' },
+        { ok: false, error: 'La calibración requiere level (FULL/THREE_QUARTERS/HALF/LOW/EMPTY) y olla destino válida.' },
         { status: 400 }
       )
     }
@@ -438,6 +447,20 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           )
         }
+      }
+    }
+
+    if (action === 'CALIBRATE_POT' && (parsedBags === 0 || parsedBags === 2)) {
+      const { data: storeRow, error: storeErr } = await supabaseAdmin
+        .from('stores')
+        .select('has_drive_thru')
+        .eq('id', numericStoreId)
+        .maybeSingle()
+      if (storeErr || !storeRow?.has_drive_thru) {
+        return NextResponse.json(
+          { ok: false, error: 'La calibración de Olla 2 / Ambas solo está disponible en sucursales con Drive-Thru.' },
+          { status: 400 }
+        )
       }
     }
 

@@ -73,12 +73,19 @@ import {
   type ChampurradoVisualDirective,
 } from '@/lib/champurrado-control'
 
+export type ChampurradoCalibrationTargetPot = 0 | 1 | 2
+
 export interface ChampurradoMasterPanelProps {
   directive: ChampurradoVisualDirective
   selectedBags: ChampurradoBagBatchOption
   onSelectBags: (bags: ChampurradoBagBatchOption) => void
   onStartBoiling: (bags: ChampurradoBagBatchOption) => void | Promise<void>
-  onCalibrateLevel: (level: ChampurradoCalibratableLevel) => void | Promise<void>
+  onCalibrateLevel: (
+    level: ChampurradoCalibratableLevel,
+    targetPot?: ChampurradoCalibrationTargetPot
+  ) => void | Promise<void>
+  /** Olla seleccionada opcionalmente de forma controlada (`1`=Olla 1, `2`=Olla 2, `0`=Ambas). */
+  selectedPotTarget?: ChampurradoCalibrationTargetPot
   onDiscardExpiredPot?: () => void | Promise<void>
   onAckBulkOrder?: () => void | Promise<void>
   timerDurationMin?: number
@@ -577,10 +584,14 @@ export function ChampurradoPotSvg({
 export function ChampurradoDualPotSvg({
   directive,
   size = 'hero',
+  selectedPotTarget,
+  onSelectPot,
   className = '',
 }: {
   directive: ChampurradoVisualDirective
   size?: 'hero' | 'mini'
+  selectedPotTarget?: ChampurradoCalibrationTargetPot
+  onSelectPot?: (pot: 1 | 2) => void
   className?: string
 }) {
   const { t } = useLanguage()
@@ -693,13 +704,30 @@ export function ChampurradoDualPotSvg({
         {pots.map((pot) => {
           const tone = getChipTone(pot.fresh, pot.boiling)
           const footerLabel = formatCompactPotFreshText(pot.fresh, pot.freshMin, pot.boiling, t)
-          return (
-            <div key={pot.num} className="min-w-0 flex flex-col items-center justify-center gap-1.5">
+          const isSelected =
+            selectedPotTarget === 0 || selectedPotTarget === pot.num
+          const interactiveClass = onSelectPot
+            ? `cursor-pointer touch-manipulation active:scale-[0.98] transition-all rounded-xl p-1 border-2 ${
+                isSelected
+                  ? 'border-[#2563EB] bg-[#EFF6FF] dark:bg-[#142442]/65 dark:border-[#3B82F6] shadow-xs'
+                  : 'border-transparent hover:border-[#D8D0C2] hover:bg-[#FAF8F4] dark:hover:border-[#343944] dark:hover:bg-[#1B1E24]'
+              }`
+            : 'p-1'
+          const inner = (
+            <>
               <span
-                style={{ fontSize: 'clamp(0.7rem, 0.92vw, 0.96rem)' }}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F5F2EB] dark:bg-[#1C1F26] border border-[#E5DED0] dark:border-[#2C3038] font-black uppercase tracking-wide text-[#4A453E] dark:text-[#E5E7EB] leading-none shrink-0"
+                style={{ fontSize: 'clamp(0.68rem, 0.9vw, 0.94rem)' }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-black uppercase tracking-wide leading-none shrink-0 ${
+                  onSelectPot && isSelected
+                    ? 'bg-[#2563EB] border-[#1D4ED8] text-white'
+                    : 'bg-[#F5F2EB] dark:bg-[#1C1F26] border-[#E5DED0] dark:border-[#2C3038] text-[#4A453E] dark:text-[#E5E7EB]'
+                }`}
               >
-                <span className={`w-2 h-2 rounded-full shrink-0 ${tone.dot}`} />
+                {onSelectPot && isSelected ? (
+                  <Check className="w-3 h-3 stroke-[3] shrink-0" />
+                ) : (
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${tone.dot}`} />
+                )}
                 <span>{pot.label}</span>
               </span>
               <div className="w-full aspect-[220/260] max-h-[195px] xl:max-h-[235px] 2xl:max-h-[290px] flex items-center justify-center">
@@ -719,6 +747,22 @@ export function ChampurradoDualPotSvg({
               >
                 {footerLabel}
               </span>
+            </>
+          )
+          return onSelectPot ? (
+            <button
+              key={pot.num}
+              type="button"
+              aria-pressed={isSelected}
+              aria-label={t('champurradoMaestro.tapPotToSelectAria', { pot: pot.label })}
+              onClick={() => onSelectPot(pot.num)}
+              className={`min-w-0 flex flex-col items-center justify-center gap-1.5 ${interactiveClass}`}
+            >
+              {inner}
+            </button>
+          ) : (
+            <div key={pot.num} className={`min-w-0 flex flex-col items-center justify-center gap-1.5 ${interactiveClass}`}>
+              {inner}
             </div>
           )
         })}
@@ -1002,6 +1046,7 @@ export function ChampurradoMasterPanel({
   onSelectBags,
   onStartBoiling,
   onCalibrateLevel,
+  selectedPotTarget: controlledPotTarget,
   onDiscardExpiredPot,
   onAckBulkOrder,
   timerDurationMin = 15,
@@ -1022,12 +1067,38 @@ export function ChampurradoMasterPanel({
   const { t } = useLanguage()
   const { bindInstantTap } = useKitchenTapGuard()
   const [confirmingOnePot, setConfirmingOnePot] = useState(false)
+  const [internalPotTarget, setInternalPotTarget] = useState<ChampurradoCalibrationTargetPot>(1)
 
   const isTwoPots = Boolean(directive.isTwoPots)
+  const activePotTarget: ChampurradoCalibrationTargetPot =
+    controlledPotTarget !== undefined ? controlledPotTarget : internalPotTarget
 
   useEffect(() => {
-    if (!isTwoPots || !hasDriveThru) setConfirmingOnePot(false)
+    if (!isTwoPots || !hasDriveThru) {
+      setConfirmingOnePot(false)
+      setInternalPotTarget(1)
+    }
   }, [isTwoPots, hasDriveThru])
+
+  const levelToCalibrationBtn = (lvl: ChampurradoPotLevel): ChampurradoCalibratableLevel => {
+    if (lvl === 'FULL') return 'FULL'
+    if (lvl === 'THREE_QUARTERS') return 'THREE_QUARTERS'
+    if (lvl === 'HALF') return 'HALF'
+    if (lvl === 'LOW' || lvl === 'ALMOST_EMPTY') return 'LOW'
+    return 'EMPTY'
+  }
+
+  const p1BtnLevel = levelToCalibrationBtn(directive.pot1Level ?? directive.potLevel)
+  const p2BtnLevel = levelToCalibrationBtn(directive.pot2Level ?? 'EMPTY')
+  const highlightedCalibrationBtn: ChampurradoCalibratableLevel | null = isTwoPots
+    ? activePotTarget === 1
+      ? p1BtnLevel
+      : activePotTarget === 2
+        ? p2BtnLevel
+        : p1BtnLevel === p2BtnLevel
+          ? p1BtnLevel
+          : null
+    : directive.activeCalibrationButton
 
   if (loading) {
     return (
@@ -1548,7 +1619,14 @@ export function ChampurradoMasterPanel({
             {pedestalTopLabel}
           </span>
           {isTwoPots ? (
-            <ChampurradoDualPotSvg directive={directive} size="hero" />
+            <ChampurradoDualPotSvg
+              directive={directive}
+              size="hero"
+              selectedPotTarget={activePotTarget}
+              onSelectPot={(pot) => {
+                setInternalPotTarget(pot)
+              }}
+            />
           ) : (
             <>
               <div className="flex-1 min-h-0 w-full flex items-center justify-center">
@@ -1879,15 +1957,54 @@ export function ChampurradoMasterPanel({
 
       {/* BARRA INFERIOR CON GUANTE: 5 BOTONES GRANDES Y LEGIBLES A 3 METROS */}
       <div className="flex flex-col gap-1 shrink-0">
-        <span
-          style={{ fontSize: 'clamp(0.76rem, 1.05vw, 0.98rem)' }}
-          className="font-black uppercase tracking-wider text-[#5C574F] dark:text-[#9CA3AF] leading-none"
-        >
-          {t('champurradoMaestro.gloveQuestionTitle')}
-        </span>
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <span
+            style={{ fontSize: 'clamp(0.72rem, 1.02vw, 0.96rem)' }}
+            className="font-black uppercase tracking-wider text-[#5C574F] dark:text-[#9CA3AF] leading-none truncate"
+          >
+            {isTwoPots
+              ? activePotTarget === 1
+                ? t('champurradoMaestro.gloveQuestionPot1')
+                : activePotTarget === 2
+                  ? t('champurradoMaestro.gloveQuestionPot2')
+                  : t('champurradoMaestro.gloveQuestionBothPots')
+              : t('champurradoMaestro.gloveQuestionTitle')}
+          </span>
+          {isTwoPots && (
+            <div className="flex items-center gap-1 shrink-0">
+              {(
+                [
+                  { target: 1 as const, label: t('champurradoMaestro.pot1Label') },
+                  { target: 2 as const, label: t('champurradoMaestro.pot2Label') },
+                  { target: 0 as const, label: t('champurradoMaestro.targetBothPotsLabel') },
+                ] as const
+              ).map((chip) => {
+                const isChipActive = activePotTarget === chip.target
+                return (
+                  <button
+                    key={chip.target}
+                    type="button"
+                    aria-pressed={isChipActive}
+                    {...bindInstantTap(`champurrado:select-pot-${chip.target}`, () => {
+                      setInternalPotTarget(chip.target)
+                    })}
+                    style={{ fontSize: 'clamp(0.66rem, 0.86vw, 0.88rem)' }}
+                    className={`px-2 lg:px-2.5 py-1 rounded-lg border font-black uppercase tracking-wide leading-none cursor-pointer touch-manipulation active:translate-y-[1px] transition-colors ${
+                      isChipActive
+                        ? 'bg-[#2563EB] border-[#1D4ED8] text-white'
+                        : 'bg-white hover:bg-[#FAF8F4] border-[#D8D0C2] text-[#4A453E] dark:bg-[#181A1F] dark:border-[#343944] dark:text-[#E5E7EB]'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
         <div className="grid grid-cols-5 gap-1.5 lg:gap-2">
           {GLOVE_LEVEL_BUTTONS.map((btn) => {
-            const isActive = directive.activeCalibrationButton === btn.level
+            const isActive = highlightedCalibrationBtn === btn.level
             const isEmptyBtn = btn.level === 'EMPTY'
 
             let btnClass =
@@ -1915,7 +2032,7 @@ export function ChampurradoMasterPanel({
                 type="button"
                 disabled={mutating}
                 {...bindInstantTap(`champurrado:cal-${btn.level}`, () => {
-                  void onCalibrateLevel(btn.level)
+                  void onCalibrateLevel(btn.level, isTwoPots ? activePotTarget : undefined)
                 })}
                 style={{ fontSize: 'clamp(0.76rem, 1.12vw, 1.22rem)' }}
                 className={`h-10 lg:h-11 xl:h-12 2xl:h-[56px] rounded-xl px-1 font-black uppercase tracking-tight leading-[1.05] flex items-center justify-center text-center select-none touch-manipulation cursor-pointer active:translate-y-[1px] transition-colors disabled:opacity-50 ${btnClass}`}
