@@ -52,6 +52,8 @@
  *   5) P1.6/P1.7/P1.8b: soporte opcional `baselinePresetSec`, `lastSyncedSlotIdx`/`openShiftMin` (nunca asume bloques atrasados del cron como `0`), y validación post-descarte de `hasUrgentBulkShortfall` en `EXPIRED_6H`.
  *   6) Eficiencia diurna (menos viajes a estufa, `>4h` antes del cierre): en `chooseNormalBatchBags`, si `!isClosingWindow && !isNearClosingApproach && sumBaseHistBags > 0`, eleva `desired` a `3` cuando `netDemand6h >= 3.00` o a `2` cuando `netDemand6h >= 2.00`, siempre acotado por `maxFit` (olla física) y `maxBy6hNet` (`6h` FIFO).
  *   7) FIX `96 oz` Bulk Alert (`isPrepAmber`): un pedido grande `96 oz` / `192 oz` ya descontado por webhook conserva la franja visual con botón `OK`, pero NO fuerza `PREP_AMBER` ni alarma sonora mientras la olla siga sobrada (solo dispara alarma cuando `hasUrgentBulkShortfall`, nivel `LOW`/`EMPTY` o `runway` corto).
+ * - [2026-12-30] Soporte `2 OLLAS` Drive-Thru (`potCapacityBags = 6.0`): `computeTwoPotVisualSplit()` reparte
+ *   honestamente `pot1Bags`/`pot2Bags` (`0..3B` cada olla) con reloj FIFO independiente por olla y `boilingTargetPot: 1 | 2`.
  */
 
 import {
@@ -313,6 +315,40 @@ export interface ChampurradoVisualDirective {
   isClosingWindow: boolean
   /** `true` cuando ya alcanza hasta cerrar o en los últimos `<= 55 min` antes de cerrar (`NO PREPARAR MÁS`). */
   isHardCloseBrake: boolean
+  /** Capacidad total configurada en bolsas (`3` = 1 Olla estándar, `6` = 2 Ollas Drive-Thru). */
+  potCapacityBags?: number
+  /** `true` cuando la tienda opera en modo `2 OLLAS` (`potCapacityBags >= 5.5`). */
+  isTwoPots?: boolean
+  /** Bolsas estimadas en Olla 1 (serving / lote más antiguo, `0..3B`). */
+  pot1Bags?: number
+  /** Bolsas estimadas en Olla 2 (reserva / lote más reciente, `0..3B`). */
+  pot2Bags?: number
+  pot1Level?: ChampurradoPotLevel
+  pot2Level?: ChampurradoPotLevel
+  pot1PctVisual?: number
+  pot2PctVisual?: number
+  pot1FreshnessState?: ChampurradoFreshnessState
+  pot1FreshnessRemainingMin?: number
+  pot2FreshnessState?: ChampurradoFreshnessState
+  pot2FreshnessRemainingMin?: number
+  /** Olla destino de la estufa al hervir (`1` si Olla 1 está vacía/baja, `2` al rellenar Olla 2). */
+  boilingTargetPot?: 1 | 2
+}
+
+export interface TwoPotVisualSplit {
+  potCapacityBags: number
+  isTwoPots: boolean
+  pot1Bags: number
+  pot2Bags: number
+  pot1Level: ChampurradoPotLevel
+  pot2Level: ChampurradoPotLevel
+  pot1PctVisual: number
+  pot2PctVisual: number
+  pot1FreshnessState: ChampurradoFreshnessState
+  pot1FreshnessRemainingMin: number
+  pot2FreshnessState: ChampurradoFreshnessState
+  pot2FreshnessRemainingMin: number
+  boilingTargetPot: 1 | 2
 }
 
 export interface ToastChampurradoSelectionInput {
@@ -1318,6 +1354,131 @@ function evaluatePotFreshness6h(params: {
   }
 }
 
+/**
+ * Reparte honestamente el nivel total y la frescura FIFO de 6h entre Olla 1 (servicio / lote más antiguo)
+ * y Olla 2 (reserva / lote más reciente) para tiendas Drive-Thru en modo `2 OLLAS` (`potCapacityBags >= 5.5`).
+ * Jamás inventa líquido fantasma ni supera la capacidad física de cada olla (`3B`).
+ */
+export function computeTwoPotVisualSplit(params: {
+  potCapacityBags: number
+  currentBags: number
+  activeBatchBags: number
+  queuedBatchBags: number
+  freshnessState: ChampurradoFreshnessState
+  freshnessRemainingMin: number
+  isPreOpeningColdStart: boolean
+  live: ChampurradoLiveStateRow | null
+  nowMs: number
+  calibratedBy?: string | null
+}): TwoPotVisualSplit {
+  const cap = clampNum(Number(params.potCapacityBags) || DEFAULT_POT_CAPACITY_BAGS, 1.0, 6.0)
+  const isTwoPots = cap >= 5.5
+  const safeCurrent = clampNum(Number(params.currentBags) || 0, 0, cap)
+  const safeActive = Math.max(0, Number(params.activeBatchBags) || 0)
+  const safeQueued = Math.max(0, Number(params.queuedBatchBags) || 0)
+  const calTag = params.isPreOpeningColdStart ? 'EMPTY' : params.calibratedBy
+
+  if (!isTwoPots) {
+    const p1 = classifyPotLevelVisual(safeCurrent, cap, calTag)
+    const isEmpty = params.isPreOpeningColdStart || safeCurrent <= 0.02
+    return {
+      potCapacityBags: cap,
+      isTwoPots: false,
+      pot1Bags: safeCurrent,
+      pot2Bags: 0,
+      pot1Level: p1.potLevel,
+      pot2Level: 'EMPTY',
+      pot1PctVisual: p1.potFillPercentVisual,
+      pot2PctVisual: 0,
+      pot1FreshnessState: isEmpty ? 'EMPTY_NO_BATCH' : params.freshnessState,
+      pot1FreshnessRemainingMin: isEmpty ? 0 : params.freshnessRemainingMin,
+      pot2FreshnessState: 'EMPTY_NO_BATCH',
+      pot2FreshnessRemainingMin: 0,
+      boilingTargetPot: 1,
+    }
+  }
+
+  const perPotCap = Math.max(1, cap / 2)
+  let pot1Bags = 0
+  let pot2Bags = 0
+
+  if (!params.isPreOpeningColdStart && safeCurrent > 0.001) {
+    if (safeQueued > 0.02) {
+      pot1Bags = Math.min(perPotCap, Math.max(0, Math.min(safeCurrent, safeActive)))
+      pot2Bags = Math.min(perPotCap, Math.max(0, safeCurrent - pot1Bags))
+    } else {
+      pot1Bags = Math.min(perPotCap, safeCurrent)
+      pot2Bags = Math.min(perPotCap, Math.max(0, safeCurrent - perPotCap))
+    }
+  }
+
+  const p1 = classifyPotLevelVisual(pot1Bags, perPotCap, pot1Bags <= 0.02 ? 'EMPTY' : calTag)
+  const p2 = classifyPotLevelVisual(pot2Bags, perPotCap, pot2Bags <= 0.02 ? 'EMPTY' : calTag)
+
+  const pot1Empty = pot1Bags <= 0.02
+  const pot2Empty = pot2Bags <= 0.02
+
+  const pot1FreshnessState: ChampurradoFreshnessState = pot1Empty
+    ? 'EMPTY_NO_BATCH'
+    : params.freshnessState
+  const pot1FreshnessRemainingMin = pot1Empty ? 0 : params.freshnessRemainingMin
+
+  let pot2FreshnessState: ChampurradoFreshnessState = 'EMPTY_NO_BATCH'
+  let pot2FreshnessRemainingMin = 0
+
+  if (!pot2Empty) {
+    if (safeQueued > 0.02 && params.live) {
+      let qExpMs = NaN
+      if (params.live.queued_batch_expires_at) {
+        qExpMs = Date.parse(params.live.queued_batch_expires_at)
+      } else if (params.live.queued_batch_prepared_at) {
+        const prepMs = Date.parse(params.live.queued_batch_prepared_at)
+        if (Number.isFinite(prepMs)) qExpMs = prepMs + CHAMPURRADO_MAX_SHELF_LIFE_MIN * 60_000
+      }
+
+      if (Number.isFinite(qExpMs)) {
+        const diffMs = qExpMs - params.nowMs
+        if (diffMs <= 0) {
+          pot2FreshnessState = 'EXPIRED_6H'
+          pot2FreshnessRemainingMin = 0
+        } else {
+          const rem = Math.min(
+            CHAMPURRADO_MAX_SHELF_LIFE_MIN,
+            Math.max(1, Math.ceil(diffMs / 60_000))
+          )
+          pot2FreshnessState =
+            rem <= CHAMPURRADO_EXPIRING_SOON_THRESHOLD_MIN ? 'EXPIRING_SOON' : 'FRESH'
+          pot2FreshnessRemainingMin = rem
+        }
+      } else {
+        pot2FreshnessState = params.freshnessState
+        pot2FreshnessRemainingMin = params.freshnessRemainingMin
+      }
+    } else {
+      pot2FreshnessState = params.freshnessState
+      pot2FreshnessRemainingMin = params.freshnessRemainingMin
+    }
+  }
+
+  const boilingTargetPot: 1 | 2 = pot1Bags <= 0.15 ? 1 : 2
+
+  return {
+    potCapacityBags: cap,
+    isTwoPots: true,
+    pot1Bags: Math.round(pot1Bags * 1000) / 1000,
+    pot2Bags: Math.round(pot2Bags * 1000) / 1000,
+    pot1Level: p1.potLevel,
+    pot2Level: p2.potLevel,
+    pot1PctVisual: p1.potFillPercentVisual,
+    pot2PctVisual: p2.potFillPercentVisual,
+    pot1FreshnessState,
+    pot1FreshnessRemainingMin,
+    pot2FreshnessState,
+    pot2FreshnessRemainingMin,
+    boilingTargetPot,
+  }
+}
+
 // ============================================================================
 // 5. EVALUADOR PRINCIPAL DE DIRECTIVA VISUAL V2 (CERO DECIMALES, FIFO 6H, RUSH Y CLIMA)
 // ============================================================================
@@ -1554,6 +1715,24 @@ export function evaluateChampurradoVisualDirective(
     nowMs,
   })
 
+  const twoPotMeta = computeTwoPotVisualSplit({
+    potCapacityBags,
+    currentBags,
+    activeBatchBags,
+    queuedBatchBags,
+    freshnessState,
+    freshnessRemainingMin,
+    isPreOpeningColdStart: isPreOpeningColdStart || isUnverifiedMorningAutoInit,
+    live,
+    nowMs,
+    calibratedBy: live?.calibrated_by,
+  })
+
+  const withTwoPotMeta = (base: ChampurradoVisualDirective): ChampurradoVisualDirective => ({
+    ...base,
+    ...twoPotMeta,
+  })
+
   // 5. Evaluar aviso pendiente de pedido grande (`Caja 96 oz` / `Pack 192 oz`)
   let unackedBulkBoxes = 0
   let unackedBulkOrderLabel: string | null = null
@@ -1744,7 +1923,7 @@ export function evaluateChampurradoVisualDirective(
   // PRIORIDAD A: Si `#3` ya está HIRVIENDO en estufa (`BOILING_BLUE` — Escena 4)
   // ==========================================================================
   if (isBoiling) {
-    return {
+    return withTwoPotMeta({
       potLevel,
       activeCalibrationButton,
       potFillPercentVisual,
@@ -1765,12 +1944,12 @@ export function evaluateChampurradoVisualDirective(
       shouldTriggerAlert: false,
       isClosingWindow,
       isHardCloseBrake: false,
-    }
+    })
   }
 
   // Si la sucursal está cerrada todo el día o ya cerró su turno hoy
   if (boundaries.isClosedAllDay || (minutesToClose !== null && minutesToClose <= 0)) {
-    return {
+    return withTwoPotMeta({
       potLevel,
       activeCalibrationButton,
       potFillPercentVisual,
@@ -1791,7 +1970,7 @@ export function evaluateChampurradoVisualDirective(
       shouldTriggerAlert: false,
       isClosingWindow: false,
       isHardCloseBrake: true,
-    }
+    })
   }
 
   // ==========================================================================
@@ -1810,7 +1989,7 @@ export function evaluateChampurradoVisualDirective(
         (sumBaseHistBags > 0 && postDiscardNeededToClose < CHAMPURRADO_CLOSING_MIN_DEFICIT_BAGS))
 
     if (blockNewBoilForClosing) {
-      return {
+      return withTwoPotMeta({
         potLevel,
         activeCalibrationButton,
         potFillPercentVisual,
@@ -1831,13 +2010,13 @@ export function evaluateChampurradoVisualDirective(
         shouldTriggerAlert: true,
         isClosingWindow: true,
         isHardCloseBrake: true,
-      }
+      })
     }
 
     const replacementBags: ChampurradoBagBatchOption = isClosingWindow
       ? chooseClosingBatchBags(queuedBatchBags, postDiscardNeededToClose)
       : chooseNormalBatchBags(true)
-    return {
+    return withTwoPotMeta({
       potLevel,
       activeCalibrationButton,
       potFillPercentVisual,
@@ -1858,7 +2037,7 @@ export function evaluateChampurradoVisualDirective(
       shouldTriggerAlert: true,
       isClosingWindow,
       isHardCloseBrake: false,
-    }
+    })
   }
 
   // ==========================================================================
@@ -1882,7 +2061,7 @@ export function evaluateChampurradoVisualDirective(
         (sumBaseHistBags > 0 && Math.max(demandAfterExpiryToClose, bulkFloorDemand) < CHAMPURRADO_CLOSING_MIN_DEFICIT_BAGS)
 
       if (skipRenewalForClosing) {
-        return {
+        return withTwoPotMeta({
           potLevel,
           activeCalibrationButton,
           potFillPercentVisual,
@@ -1903,12 +2082,12 @@ export function evaluateChampurradoVisualDirective(
           shouldTriggerAlert: false,
           isClosingWindow: true,
           isHardCloseBrake: true,
-        }
+        })
       }
       const expiringNetNeed =
         Math.max(demandAfterExpiryToClose, bulkFloorDemand) - queuedBatchBags
       const expiringClosingBags = chooseClosingBatchBags(queuedBatchBags, expiringNetNeed)
-      return {
+      return withTwoPotMeta({
         potLevel,
         activeCalibrationButton,
         potFillPercentVisual,
@@ -1929,11 +2108,11 @@ export function evaluateChampurradoVisualDirective(
         shouldTriggerAlert: true,
         isClosingWindow: true,
         isHardCloseBrake: false,
-      }
+      })
     }
 
     const renewalBags = chooseNormalBatchBags(true)
-    return {
+    return withTwoPotMeta({
       potLevel,
       activeCalibrationButton,
       potFillPercentVisual,
@@ -1954,7 +2133,7 @@ export function evaluateChampurradoVisualDirective(
       shouldTriggerAlert: true,
       isClosingWindow: false,
       isHardCloseBrake: false,
-    }
+    })
   }
 
   // ==========================================================================
@@ -1972,7 +2151,7 @@ export function evaluateChampurradoVisualDirective(
       (minutesToClose <= hardBrakeCutoff && !hasUrgentBulkShortfall) ||
       netDeficitToClose < effectiveClosingMinDeficit
     ) {
-      return {
+      return withTwoPotMeta({
         potLevel,
         activeCalibrationButton,
         potFillPercentVisual,
@@ -1993,7 +2172,7 @@ export function evaluateChampurradoVisualDirective(
         shouldTriggerAlert: false,
         isClosingWindow: true,
         isHardCloseBrake: true,
-      }
+      })
     }
 
     const shouldPrepLastBagNow =
@@ -2005,7 +2184,7 @@ export function evaluateChampurradoVisualDirective(
 
     if (shouldPrepLastBagNow) {
       const closingBags = chooseClosingBatchBags(currentBags, netDeficitToClose)
-      return {
+      return withTwoPotMeta({
         potLevel,
         activeCalibrationButton,
         potFillPercentVisual,
@@ -2026,10 +2205,10 @@ export function evaluateChampurradoVisualDirective(
         shouldTriggerAlert: true,
         isClosingWindow: true,
         isHardCloseBrake: false,
-      }
+      })
     }
 
-    return {
+    return withTwoPotMeta({
       potLevel,
       activeCalibrationButton,
       potFillPercentVisual,
@@ -2050,7 +2229,7 @@ export function evaluateChampurradoVisualDirective(
       shouldTriggerAlert: false,
       isClosingWindow: true,
       isHardCloseBrake: false,
-    }
+    })
   }
 
   // ==========================================================================
@@ -2059,7 +2238,7 @@ export function evaluateChampurradoVisualDirective(
   if (isMorningFirstPotPending) {
     const openBatch = chooseMorningOpeningBags()
     const isUrgentOpen = minutesToOpen === null || minutesToOpen <= leadTimeMin
-    return {
+    return withTwoPotMeta({
       potLevel,
       activeCalibrationButton,
       potFillPercentVisual,
@@ -2080,7 +2259,7 @@ export function evaluateChampurradoVisualDirective(
       shouldTriggerAlert: true,
       isClosingWindow: false,
       isHardCloseBrake: false,
-    }
+    })
   }
 
   // ==========================================================================
@@ -2095,7 +2274,7 @@ export function evaluateChampurradoVisualDirective(
       potLevel !== 'ALMOST_EMPTY' &&
       netNeededUntilClose < CHAMPURRADO_CLOSING_MIN_DEFICIT_BAGS
     ) {
-      return {
+      return withTwoPotMeta({
         potLevel,
         activeCalibrationButton,
         potFillPercentVisual,
@@ -2116,7 +2295,7 @@ export function evaluateChampurradoVisualDirective(
         shouldTriggerAlert: false,
         isClosingWindow: false,
         isHardCloseBrake: false,
-      }
+      })
     }
   }
 
@@ -2143,7 +2322,7 @@ export function evaluateChampurradoVisualDirective(
     (hasMeaningfulUpcomingDemand && sumBaseHistBags > 0 && runwayMinutes <= leadTimeMin)
 
   if (isUrgentRed) {
-    return {
+    return withTwoPotMeta({
       potLevel,
       activeCalibrationButton,
       potFillPercentVisual,
@@ -2164,7 +2343,7 @@ export function evaluateChampurradoVisualDirective(
       shouldTriggerAlert: true,
       isClosingWindow: false,
       isHardCloseBrake: false,
-    }
+    })
   }
 
   const isPrepAmber =
@@ -2175,7 +2354,7 @@ export function evaluateChampurradoVisualDirective(
       runwayMinutes <= leadTimeMin + CHAMPURRADO_PRE_ALERT_WINDOW_MIN)
 
   if (isPrepAmber) {
-    return {
+    return withTwoPotMeta({
       potLevel,
       activeCalibrationButton,
       potFillPercentVisual,
@@ -2196,10 +2375,10 @@ export function evaluateChampurradoVisualDirective(
       shouldTriggerAlert: true,
       isClosingWindow: false,
       isHardCloseBrake: false,
-    }
+    })
   }
 
-  return {
+  return withTwoPotMeta({
     potLevel,
     activeCalibrationButton,
     potFillPercentVisual,
@@ -2220,5 +2399,5 @@ export function evaluateChampurradoVisualDirective(
     shouldTriggerAlert: false,
     isClosingWindow: false,
     isHardCloseBrake: false,
-  }
+  })
 }

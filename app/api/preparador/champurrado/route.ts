@@ -33,6 +33,9 @@
  *      para reflejar honestamente que no existe verificación física en DB todavía (y jamás silenciar `MORNING_OPEN`).
  *   3) Deduplica `actorLabel` evitando `"Aaron Chay:Aaron Chay"` cuando `body.actor` coincide con `staffIdentity`.
  *   4) Registra `todayBucketsRes.error` con `console.warn` y expone `todayBucketsDegraded`.
+ * - [2026-12-30] Soporte `2 OLLAS` persistente exclusivo Drive-Thru (`stores.champurrado_two_pots` + `has_drive_thru`):
+ *   `SET_POT_CAPACITY` con `3` (1 olla) o `6` (2 ollas) permitido para cuentas de tableta autenticadas de la sucursal
+ *   (capacidades intermedias `1, 2, 4, 5` siguen restringidas a gerencia), bloqueando `>3` fuera de tiendas Drive-Thru.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -131,12 +134,16 @@ function parsePositiveIntegerStoreId(raw: unknown): number | null {
   return num
 }
 
-function buildVirtualDefaultLiveState(storeId: number, businessDate: string) {
+function buildVirtualDefaultLiveState(
+  storeId: number,
+  businessDate: string,
+  defaultPotCapacityBags: number = DEFAULT_POT_CAPACITY_BAGS
+) {
   const nowIso = new Date().toISOString()
   return {
     store_id: storeId,
     business_date: businessDate,
-    pot_capacity_bags: DEFAULT_POT_CAPACITY_BAGS,
+    pot_capacity_bags: defaultPotCapacityBags,
     current_bags: DEFAULT_OPENING_BASE_BAGS,
     calibrated_at: null,
     calibrated_by: 'AUTO_INIT',
@@ -241,6 +248,17 @@ export async function GET(request: NextRequest) {
     const numericStoreId = auth.canonicalNumericId ?? storeId
     const { businessDate } = resolveBeanBusinessContext(Date.now())
 
+    // Lectura escalar ligera de flags de la sucursal (Drive-Thru + persistencia 2 Ollas)
+    const storeFlagsRes = await supabaseAdmin
+      .from('stores')
+      .select('has_drive_thru, champurrado_two_pots')
+      .eq('id', numericStoreId)
+      .maybeSingle()
+
+    const storeHasDriveThru = Boolean(storeFlagsRes.data?.has_drive_thru)
+    const storeTwoPots = storeHasDriveThru && Boolean(storeFlagsRes.data?.champurrado_two_pots)
+    const defaultPotCap = storeTwoPots ? 6 : DEFAULT_POT_CAPACITY_BAGS
+
     // GET 100% de solo lectura (concurrencia acotada <= 3 lecturas escalares, 0 escrituras — Ley #1 y #2)
     const [stateRes, todayBucketsRes, seasonalDailyBags] = await Promise.all([
       supabaseAdmin
@@ -269,7 +287,7 @@ export async function GET(request: NextRequest) {
     const initialized = Boolean(row)
     const liveState = initialized
       ? serializeLiveStateRow(row, numericStoreId, businessDate)
-      : buildVirtualDefaultLiveState(numericStoreId, businessDate)
+      : buildVirtualDefaultLiveState(numericStoreId, businessDate, defaultPotCap)
 
     const todayBucketsDegraded = Boolean(todayBucketsRes.error)
     if (todayBucketsRes.error) {
@@ -290,6 +308,8 @@ export async function GET(request: NextRequest) {
       ok: true,
       businessDate,
       initialized,
+      hasDriveThru: storeHasDriveThru,
+      twoPotsEnabled: storeTwoPots,
       liveState,
       todayActualBuckets,
       todayBucketsDegraded,
@@ -374,6 +394,13 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    if (action === 'SET_POT_CAPACITY' && parsedBags === null) {
+      return NextResponse.json(
+        { ok: false, error: 'SET_POT_CAPACITY requiere bags (entero entre 1 y 6).' },
+        { status: 400 }
+      )
+    }
+
     const user = await getServerUser(request)
     const auth = await authorizeStoreScope(user, String(storeId), supabaseAdmin, {
       action: 'complete_checklist',
@@ -386,19 +413,34 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const numericStoreId = auth.canonicalNumericId ?? storeId
+
     if (action === 'SET_POT_CAPACITY') {
+      const isStandardOneOrTwoPotsToggle = parsedBags === 3 || parsedBags === 6
       const roleLower = String(user?.role || '')
         .trim()
         .toLowerCase()
-      if (!MANAGER_CAPACITY_EDIT_ROLES.has(roleLower)) {
+      if (!isStandardOneOrTwoPotsToggle && !MANAGER_CAPACITY_EDIT_ROLES.has(roleLower)) {
         return NextResponse.json(
-          { ok: false, error: 'Solo Manager, Asistente, Supervisor o Admin puede ajustar la capacidad de olla.' },
+          { ok: false, error: 'Solo Manager, Asistente, Supervisor o Admin puede ajustar capacidades personalizadas de olla.' },
           { status: 403 }
         )
       }
+      if (parsedBags !== null && parsedBags > 3) {
+        const { data: storeRow, error: storeErr } = await supabaseAdmin
+          .from('stores')
+          .select('has_drive_thru')
+          .eq('id', numericStoreId)
+          .maybeSingle()
+        if (storeErr || !storeRow?.has_drive_thru) {
+          return NextResponse.json(
+            { ok: false, error: 'La opción de 2 Ollas solo está disponible en sucursales con Drive-Thru.' },
+            { status: 400 }
+          )
+        }
+      }
     }
 
-    const numericStoreId = auth.canonicalNumericId ?? storeId
     const { businessDate } = resolveBeanBusinessContext(Date.now())
 
     let durationSec = 900

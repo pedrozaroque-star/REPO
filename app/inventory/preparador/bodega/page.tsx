@@ -754,7 +754,7 @@ export default function BodegaPWA() {
     const fetchStores = async () => {
       const { data } = await supabase
         .from('stores')
-        .select('id, name, code, opening_time, closing_time, weekly_hours, latitude, longitude')
+        .select('id, name, code, opening_time, closing_time, weekly_hours, latitude, longitude, has_drive_thru')
         .eq('is_active', true)
         .order('name')
       if (data && data.length > 0) {
@@ -1307,6 +1307,7 @@ export default function BodegaPWA() {
       | 'COMPLETE_COOKING'
       | 'ACK_BULK_ALERT'
       | 'DISCARD_EXPIRED_POT'
+      | 'SET_POT_CAPACITY'
     level?: ChampurradoCalibratableLevel
     bags?: number
     duration_sec?: number
@@ -2227,6 +2228,22 @@ export default function BodegaPWA() {
     champSnoozedSeverityRef.current = ''
     setChampAlarmSnoozeUntilMs(0)
     void postChampurradoEvent({ action: 'DISCARD_EXPIRED_POT' })
+  }
+
+  const activeStoreHasDriveThru = Boolean(activeStoreRecord?.has_drive_thru === true)
+
+  const handleChampToggleTwoPots = (nextTwoPots: boolean) => {
+    if (!isToday) return
+    if (nextTwoPots && !activeStoreHasDriveThru) {
+      showChampError(t('champurradoMaestro.twoPotsOnlyDtError'))
+      return
+    }
+    recordUserActivity()
+    playSubtleConfirmTick()
+    void postChampurradoEvent({
+      action: 'SET_POT_CAPACITY',
+      bags: nextTwoPots ? 6 : 3,
+    })
   }
 
   // Solicitudes de línea en vivo (columnas explícitas sin SELECT *, LED Realtime real, backoff en horas cerradas/SUBSCRIBED)
@@ -3215,6 +3232,8 @@ export default function BodegaPWA() {
                       playSubtleConfirmTick()
                       setShowChampTimesModal(true)
                     }}
+                    hasDriveThru={activeStoreHasDriveThru}
+                    onToggleTwoPots={activeStoreHasDriveThru ? handleChampToggleTwoPots : undefined}
                     alarmActive={isChampBoilAlarmActive}
                     alarmUrgent={isChampBoilAlarmUrgent}
                     alarmSnoozed={isChampAlarmSnoozed}

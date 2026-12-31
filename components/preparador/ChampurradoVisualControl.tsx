@@ -38,9 +38,12 @@
  * - FIX (2026-12-29, P1.8c): Calibración responsiva real a `1024×640` / `1152×720` (Samsung Galaxy Tab S10 FE):
  *   evita recorte horizontal de `3 BOLSAS`/`3 GALLONS` (`whitespace-nowrap` eliminado + escala `clamp`),
  *   habilita `overflow-y-auto` de seguridad ante banners simultáneos y corrige el pill `CIERRE · NO MÁS` en `SAFE_GREEN`.
+ * - [2026-12-30] Modo `2 OLLAS` Drive-Thru (`ChampurradoDualPotSvg`): dibuja 2 ollas comerciales lado a lado
+ *   (`OLLA 1` servicio / `OLLA 2` reserva) con niveles y relojes FIFO 6h independientes + botón táctil `2 Ollas`
+ *   junto a `Tiempos` (exclusivo `hasDriveThru`, confirmación inline al bajar de 2 a 1 con Olla 2 con producto).
  */
 
-import React, { useId } from 'react'
+import React, { useEffect, useId, useState } from 'react'
 import {
   Ban,
   BellOff,
@@ -65,6 +68,7 @@ import {
   CHAMPURRADO_BAG_OPTIONS,
   type ChampurradoBagBatchOption,
   type ChampurradoCalibratableLevel,
+  type ChampurradoFreshnessState,
   type ChampurradoPotLevel,
   type ChampurradoVisualDirective,
 } from '@/lib/champurrado-control'
@@ -82,6 +86,10 @@ export interface ChampurradoMasterPanelProps {
   bagTimerMinutes?: Record<ChampurradoBagBatchOption, number>
   /** Abre el modal sencillo de ajuste de tiempos `1 / 2 / 3 Bolsas` directo en la tableta. */
   onOpenAdjustTimes?: () => void
+  /** `true` exclusivamente en sucursales con Drive-Thru (`stores.has_drive_thru === true`). */
+  hasDriveThru?: boolean
+  /** Activa o desactiva el modo persistente de `2 OLLAS` (`SET_POT_CAPACITY` 6 vs 3). */
+  onToggleTwoPots?: (nextTwoPots: boolean) => void | Promise<void>
   /** Alarma sonora/visual activa de poner Champurrado en Cronómetro #3. */
   alarmActive?: boolean
   alarmUrgent?: boolean
@@ -177,13 +185,82 @@ function formatFreshBucketText(
  * marcas grandes legibles (`LLENA`, `¾`, `MEDIA`, `POCA` sin solapar el badge central),
  * líquido chocolate caliente y flamas vivas + vapor cuando `directive.isBoiling === true`.
  */
-export function ChampurradoPotSvg({
-  directive,
-  size = 'hero',
+function getCompactPotBadgeKey(
+  potLevel: ChampurradoPotLevel,
+  isBoiling: boolean,
+  isExpired6h: boolean
+): string {
+  if (isBoiling) return 'champurradoMaestro.potStoveShort'
+  if (isExpired6h) return 'champurradoMaestro.potExpiredShort'
+  switch (potLevel) {
+    case 'FULL':
+      return 'champurradoMaestro.badgeFull'
+    case 'THREE_QUARTERS':
+      return 'champurradoMaestro.potBadgeThreeQShort'
+    case 'HALF':
+      return 'champurradoMaestro.potBadgeMediaShort'
+    case 'LOW':
+      return 'champurradoMaestro.potBadgePocaShort'
+    case 'ALMOST_EMPTY':
+      return 'champurradoMaestro.potBadgeAlmostShort'
+    case 'EMPTY':
+      return 'champurradoMaestro.potEmptyShort'
+  }
+}
+
+function formatCompactPotFreshText(
+  freshnessState: ChampurradoFreshnessState,
+  remainingMinRaw: number,
+  isBoiling: boolean,
+  t: (key: string, params?: Record<string, string | number>) => string
+): string {
+  if (freshnessState === 'EXPIRED_6H') return t('champurradoMaestro.potExpiredShort')
+  if (isBoiling) return t('champurradoMaestro.potStoveShort')
+  if (freshnessState === 'EXPIRING_SOON') {
+    const mins = Math.max(1, Math.min(360, Math.round(Number(remainingMinRaw) || 1)))
+    return t('champurradoMaestro.potSoonShort', { mins })
+  }
+  if (freshnessState === 'FRESH') {
+    const safeMins = Math.max(1, Math.min(360, Math.round(Number(remainingMinRaw) || 360)))
+    const hours = Math.floor(safeMins / 60)
+    const mins = safeMins % 60
+    if (hours >= 1 && mins >= 1) return t('champurradoMaestro.potFreshHMShort', { hours, mins })
+    if (hours >= 1) return t('champurradoMaestro.potFreshHShort', { hours })
+    return t('champurradoMaestro.potFreshMShort', { mins })
+  }
+  return t('champurradoMaestro.potEmptyShort')
+}
+
+function DualPotsMiniIcon({ className = 'w-4 h-3.5 shrink-0' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 28 20" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} aria-hidden="true">
+      <rect x="2" y="5" width="10" height="12" rx="2" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="2" />
+      <path d="M1 8H2M12 8H13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <rect x="16" y="5" width="10" height="12" rx="2" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="2" />
+      <path d="M15 8H16M26 8H27" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <rect x="3.5" y="10.5" width="7" height="5" rx="1" fill="#6E3D23" />
+      <rect x="17.5" y="10.5" width="7" height="5" rx="1" fill="#6E3D23" />
+    </svg>
+  )
+}
+
+function SingleSteelPotSvg({
+  potLevel,
+  pctVisual,
+  boiling,
+  expired6h,
+  expiringSoon,
+  variant = 'hero',
+  potNumberTag,
   className = '',
 }: {
-  directive: ChampurradoVisualDirective
-  size?: 'hero' | 'mini'
+  potLevel: ChampurradoPotLevel
+  pctVisual: number
+  boiling: boolean
+  expired6h: boolean
+  expiringSoon: boolean
+  variant?: 'hero' | 'dual' | 'mini'
+  potNumberTag?: 1 | 2
   className?: string
 }) {
   const { t } = useLanguage()
@@ -192,31 +269,26 @@ export function ChampurradoPotSvg({
   const liquidGradId = `champ-liquid-${rawUid}`
   const cavityClipId = `champ-clip-${rawUid}`
 
-  const isMini = size === 'mini'
-  const boiling = Boolean(directive.isBoiling)
-  const isExpired6h = directive.freshnessState === 'EXPIRED_6H'
-  const isExpiringSoon = directive.freshnessState === 'EXPIRING_SOON'
+  const isMini = variant === 'mini'
+  const isDual = variant === 'dual'
 
-  // Altura visual entera 0..100 exclusivamente para geometría SVG (jamás renderizada como texto %)
-  const clampedVisualPct = Math.min(
-    100,
-    Math.max(0, Math.round(Number(directive.potFillPercentVisual) || 0))
-  )
-  // Mantener siempre el nivel líquido real de la olla (sin relleno fantasma de 58% cuando la primera tanda aún hierve en 0)
-  const effectivePct = clampedVisualPct
-
+  const clampedVisualPct = Math.min(100, Math.max(0, Math.round(Number(pctVisual) || 0)))
   const cavTop = 46
   const cavBottom = 212
   const cavH = cavBottom - cavTop // 166
-  const isVisuallyEmpty = directive.potLevel === 'EMPTY' || effectivePct <= 2
-  const fillH = isVisuallyEmpty ? 0 : Math.max(18, Math.round((cavH * effectivePct) / 100))
+  const isVisuallyEmpty = potLevel === 'EMPTY' || clampedVisualPct <= 2
+  const fillH = isVisuallyEmpty ? 0 : Math.max(18, Math.round((cavH * clampedVisualPct) / 100))
   const fillTop = cavBottom - fillH
 
-  const badgeLabel = t(getPotBadgeKey(directive.potLevel, boiling, isExpired6h))
-  const badgeColors = getPotBadgePalette(directive.potLevel, boiling, isExpired6h, isExpiringSoon)
+  const badgeLabel = t(
+    isDual
+      ? getCompactPotBadgeKey(potLevel, boiling, expired6h)
+      : getPotBadgeKey(potLevel, boiling, expired6h)
+  )
+  const badgeColors = getPotBadgePalette(potLevel, boiling, expired6h, expiringSoon)
 
-  const width = isMini ? 78 : 232
-  const height = isMini ? 92 : 274
+  const width = isMini ? 78 : isDual ? 132 : 232
+  const height = isMini ? 92 : isDual ? 156 : 274
 
   return (
     <svg
@@ -226,7 +298,7 @@ export function ChampurradoPotSvg({
       xmlns="http://www.w3.org/2000/svg"
       className={`select-none shrink-0 ${className}`}
       role="img"
-      aria-label={badgeLabel}
+      aria-label={potNumberTag ? `${t(potNumberTag === 1 ? 'champurradoMaestro.pot1Label' : 'champurradoMaestro.pot2Label')}: ${badgeLabel}` : badgeLabel}
     >
       <defs>
         <linearGradient id={steelGradId} x1="0" y1="0" x2="1" y2="0">
@@ -244,16 +316,14 @@ export function ChampurradoPotSvg({
         </clipPath>
       </defs>
 
-      {/* 3 ondas verticales de vapor cuando hierve en estufa */}
       {boiling && (
-        <g stroke="#B5AA96" strokeWidth="3.4" strokeLinecap="round" fill="none" opacity="0.9">
+        <g stroke="#B5AA96" strokeWidth="3.8" strokeLinecap="round" fill="none" opacity="0.92">
           <path d="M78 32 C72 23, 84 15, 78 6" />
           <path d="M110 30 C104 20, 116 12, 110 3" />
           <path d="M142 32 C136 23, 148 15, 142 6" />
         </g>
       )}
 
-      {/* Asas laterales comerciales remachadas en acero inoxidable */}
       <path
         d="M35 78 L16 78 C11 78, 9 82, 9 88 L9 106 C9 112, 11 116, 16 116 L35 116"
         fill="none"
@@ -284,7 +354,6 @@ export function ChampurradoPotSvg({
         strokeLinecap="round"
       />
 
-      {/* Cuerpo cilíndrico inoxidable y base difusora */}
       <rect
         x="33"
         y="42"
@@ -306,10 +375,8 @@ export function ChampurradoPotSvg({
         strokeWidth="2.2"
       />
 
-      {/* Cavidad interior crema cálida */}
       <rect x="38" y="46" width="144" height="166" rx="13" fill="#EFEAE0" />
 
-      {/* Líquido Champurrado caliente con transición suave */}
       <g clipPath={`url(#${cavityClipId})`}>
         {!isVisuallyEmpty && (
           <>
@@ -344,7 +411,6 @@ export function ChampurradoPotSvg({
         <rect x="45" y="50" width="9" height="156" rx="4.5" fill="#FFFFFF" opacity="0.2" />
       </g>
 
-      {/* Labio superior metálico */}
       <rect
         x="29"
         y="36"
@@ -356,65 +422,71 @@ export function ChampurradoPotSvg({
         strokeWidth="2.5"
       />
 
-      {/* 4 Marcas grabadas grandes alineadas al borde sin chocar jamás con el badge central (y=106..142) */}
       {!isMini && (
         <g
           fontFamily="Segoe UI, -apple-system, Arial, sans-serif"
-          fontSize="12.5"
+          fontSize={isDual ? '13.5' : '12.5'}
           fontWeight="900"
           fill="#4A453E"
           style={{
             paintOrder: 'stroke',
             stroke: 'rgba(255,250,242,0.92)',
-            strokeWidth: '3.4px',
+            strokeWidth: '3.6px',
             strokeLinejoin: 'round',
           }}
         >
-          <text x="44" y="65">
-            {t('champurradoMaestro.markFull')}
-          </text>
-          <line x1="160" y1="61" x2="174" y2="61" stroke="#EBE5D8" strokeWidth="3.6" strokeLinecap="round" />
-          <line x1="160" y1="61" x2="174" y2="61" stroke="#6E665A" strokeWidth="2" strokeLinecap="round" />
+          {!isDual && (
+            <text x="44" y="65">
+              {t('champurradoMaestro.markFull')}
+            </text>
+          )}
+          <line x1="158" y1="61" x2="174" y2="61" stroke="#EBE5D8" strokeWidth="3.6" strokeLinecap="round" />
+          <line x1="158" y1="61" x2="174" y2="61" stroke="#6E665A" strokeWidth="2.2" strokeLinecap="round" />
 
-          <text x="44" y="94">
-            {t('champurradoMaestro.markThreeQuarters')}
-          </text>
-          <line x1="160" y1="90" x2="174" y2="90" stroke="#EBE5D8" strokeWidth="3.6" strokeLinecap="round" />
-          <line x1="160" y1="90" x2="174" y2="90" stroke="#6E665A" strokeWidth="2" strokeLinecap="round" />
+          {!isDual && (
+            <text x="44" y="94">
+              {t('champurradoMaestro.markThreeQuarters')}
+            </text>
+          )}
+          <line x1="158" y1="90" x2="174" y2="90" stroke="#EBE5D8" strokeWidth="3.6" strokeLinecap="round" />
+          <line x1="158" y1="90" x2="174" y2="90" stroke="#6E665A" strokeWidth="2.2" strokeLinecap="round" />
 
-          <text x="44" y="164">
-            {t('champurradoMaestro.markHalf')}
-          </text>
-          <line x1="160" y1="160" x2="174" y2="160" stroke="#EBE5D8" strokeWidth="3.6" strokeLinecap="round" />
-          <line x1="160" y1="160" x2="174" y2="160" stroke="#6E665A" strokeWidth="2" strokeLinecap="round" />
+          {!isDual && (
+            <text x="44" y="164">
+              {t('champurradoMaestro.markHalf')}
+            </text>
+          )}
+          <line x1="158" y1="160" x2="174" y2="160" stroke="#EBE5D8" strokeWidth="3.6" strokeLinecap="round" />
+          <line x1="158" y1="160" x2="174" y2="160" stroke="#6E665A" strokeWidth="2.2" strokeLinecap="round" />
 
-          <text x="44" y="194">
-            {t('champurradoMaestro.markLow')}
-          </text>
-          <line x1="160" y1="190" x2="174" y2="190" stroke="#EBE5D8" strokeWidth="3.6" strokeLinecap="round" />
-          <line x1="160" y1="190" x2="174" y2="190" stroke="#6E665A" strokeWidth="2" strokeLinecap="round" />
+          {!isDual && (
+            <text x="44" y="194">
+              {t('champurradoMaestro.markLow')}
+            </text>
+          )}
+          <line x1="158" y1="190" x2="174" y2="190" stroke="#EBE5D8" strokeWidth="3.6" strokeLinecap="round" />
+          <line x1="158" y1="190" x2="174" y2="190" stroke="#6E665A" strokeWidth="2.2" strokeLinecap="round" />
         </g>
       )}
 
-      {/* Badge central flotante de alto contraste (y=106..142, libre de las 4 marcas) */}
       {!isMini && (
         <g>
           <rect
-            x="43"
-            y="106"
-            width="134"
-            height="36"
-            rx="10"
+            x={isDual ? '46' : '43'}
+            y={isDual ? '100' : '106'}
+            width={isDual ? '128' : '134'}
+            height={isDual ? '46' : '36'}
+            rx="11"
             fill={badgeColors.bg}
             stroke={badgeColors.border}
-            strokeWidth="2.4"
+            strokeWidth={isDual ? '3' : '2.4'}
           />
           <text
             x="110"
-            y="130"
+            y={isDual ? '130' : '130'}
             textAnchor="middle"
             fontFamily="Segoe UI, -apple-system, Arial, sans-serif"
-            fontSize="15.5"
+            fontSize={isDual ? '20' : '15.5'}
             fontWeight="900"
             fill={badgeColors.text}
           >
@@ -423,7 +495,23 @@ export function ChampurradoPotSvg({
         </g>
       )}
 
-      {/* 3 flamas vivas de quemador cuando hierve en estufa */}
+      {isMini && potNumberTag && (
+        <g>
+          <circle cx="110" cy="128" r="34" fill="#FFFFFF" fillOpacity="0.92" stroke="#6E665A" strokeWidth="5" />
+          <text
+            x="110"
+            y="144"
+            textAnchor="middle"
+            fontFamily="Segoe UI, -apple-system, Arial, sans-serif"
+            fontSize="44"
+            fontWeight="900"
+            fill="#171614"
+          >
+            {potNumberTag}
+          </text>
+        </g>
+      )}
+
       {boiling && (
         <g>
           <rect x="46" y="223" width="128" height="4" rx="2" fill="#4B5563" />
@@ -454,6 +542,189 @@ export function ChampurradoPotSvg({
         </g>
       )}
     </svg>
+  )
+}
+
+/**
+ * SVG A — Gran Olla Champurradera Comercial de Acero Inoxidable (modo estándar `1 OLLA`).
+ */
+export function ChampurradoPotSvg({
+  directive,
+  size = 'hero',
+  className = '',
+}: {
+  directive: ChampurradoVisualDirective
+  size?: 'hero' | 'mini'
+  className?: string
+}) {
+  return (
+    <SingleSteelPotSvg
+      potLevel={directive.potLevel}
+      pctVisual={directive.potFillPercentVisual}
+      boiling={Boolean(directive.isBoiling)}
+      expired6h={directive.freshnessState === 'EXPIRED_6H'}
+      expiringSoon={directive.freshnessState === 'EXPIRING_SOON'}
+      variant={size}
+      className={className}
+    />
+  )
+}
+
+/**
+ * SVG A2 — Par de Ollas Comerciales lado a lado para sucursales Drive-Thru en modo `2 OLLAS`:
+ * `OLLA 1` (servicio / reloj FIFO más antiguo) y `OLLA 2` (reserva / reloj FIFO nuevo).
+ */
+export function ChampurradoDualPotSvg({
+  directive,
+  size = 'hero',
+  className = '',
+}: {
+  directive: ChampurradoVisualDirective
+  size?: 'hero' | 'mini'
+  className?: string
+}) {
+  const { t } = useLanguage()
+  const isMini = size === 'mini'
+  const boiling = Boolean(directive.isBoiling)
+  const targetPot: 1 | 2 = directive.boilingTargetPot === 2 ? 2 : 1
+
+  const p1Level: ChampurradoPotLevel = directive.pot1Level ?? directive.potLevel
+  const p2Level: ChampurradoPotLevel = directive.pot2Level ?? 'EMPTY'
+  const p1Pct = directive.pot1PctVisual ?? directive.potFillPercentVisual
+  const p2Pct = directive.pot2PctVisual ?? 0
+  const p1Fresh: ChampurradoFreshnessState = directive.pot1FreshnessState ?? directive.freshnessState
+  const p1FreshMin = directive.pot1FreshnessRemainingMin ?? directive.freshnessRemainingMin
+  const p2Fresh: ChampurradoFreshnessState = directive.pot2FreshnessState ?? 'EMPTY_NO_BATCH'
+  const p2FreshMin = directive.pot2FreshnessRemainingMin ?? 0
+
+  const p1Boiling = boiling && targetPot === 1
+  const p2Boiling = boiling && targetPot === 2
+  const p1Expired = p1Fresh === 'EXPIRED_6H'
+  const p2Expired = p2Fresh === 'EXPIRED_6H'
+  const p1Soon = p1Fresh === 'EXPIRING_SOON'
+  const p2Soon = p2Fresh === 'EXPIRING_SOON'
+
+  if (isMini) {
+    return (
+      <div className={`inline-flex items-end gap-0.5 shrink-0 ${className}`}>
+        <SingleSteelPotSvg
+          potLevel={p1Level}
+          pctVisual={p1Pct}
+          boiling={p1Boiling}
+          expired6h={p1Expired}
+          expiringSoon={p1Soon}
+          variant="mini"
+          potNumberTag={1}
+          className="w-[48px] h-[57px] lg:w-[58px] lg:h-[69px] 2xl:w-[70px] 2xl:h-[83px]"
+        />
+        <SingleSteelPotSvg
+          potLevel={p2Level}
+          pctVisual={p2Pct}
+          boiling={p2Boiling}
+          expired6h={p2Expired}
+          expiringSoon={p2Soon}
+          variant="mini"
+          potNumberTag={2}
+          className="w-[48px] h-[57px] lg:w-[58px] lg:h-[69px] 2xl:w-[70px] 2xl:h-[83px]"
+        />
+      </div>
+    )
+  }
+
+  const getChipTone = (fresh: ChampurradoFreshnessState, isPotBoiling: boolean) => {
+    if (fresh === 'EXPIRED_6H') {
+      return {
+        chip: 'bg-[#FDECE8] border-[#E7B5AA] text-[#9A2711] dark:bg-[#3A1614] dark:border-[#7F1D1D] dark:text-[#FCA5A5]',
+        dot: 'bg-[#C8371A]',
+      }
+    }
+    if (isPotBoiling) {
+      return {
+        chip: 'bg-[#E8F0FE] border-[#93C5FD] text-[#1E3A8A] dark:bg-[#142442] dark:border-[#1D4ED8] dark:text-[#93C5FD]',
+        dot: 'bg-[#2563EB] animate-pulse',
+      }
+    }
+    if (fresh === 'EXPIRING_SOON') {
+      return {
+        chip: 'bg-[#FEF3C7] border-[#E5B84B] text-[#92400E] dark:bg-[#33230B] dark:border-[#6E4912] dark:text-[#FCD34D]',
+        dot: 'bg-[#D97706]',
+      }
+    }
+    if (fresh === 'FRESH') {
+      return {
+        chip: 'bg-[#E6F4EA] border-[#B7DFC2] text-[#14532D] dark:bg-[#122E1F] dark:border-[#1E4D33] dark:text-[#86EFAC]',
+        dot: 'bg-[#15803D] dark:bg-[#22C55E]',
+      }
+    }
+    return {
+      chip: 'bg-[#F5F2EB] border-[#D8D0C2] text-[#5C574F] dark:bg-[#1C1F26] dark:border-[#343944] dark:text-[#9CA3AF]',
+      dot: 'bg-[#9CA3AF]',
+    }
+  }
+
+  const pots = [
+    {
+      num: 1 as const,
+      label: t('champurradoMaestro.pot1Label'),
+      level: p1Level,
+      pct: p1Pct,
+      boiling: p1Boiling,
+      fresh: p1Fresh,
+      freshMin: p1FreshMin,
+      expired: p1Expired,
+      soon: p1Soon,
+    },
+    {
+      num: 2 as const,
+      label: t('champurradoMaestro.pot2Label'),
+      level: p2Level,
+      pct: p2Pct,
+      boiling: p2Boiling,
+      fresh: p2Fresh,
+      freshMin: p2FreshMin,
+      expired: p2Expired,
+      soon: p2Soon,
+    },
+  ]
+
+  return (
+    <div className={`w-full flex-1 min-h-0 flex flex-col justify-center gap-2 ${className}`}>
+      <div className="w-full grid grid-cols-2 gap-1.5 lg:gap-2 items-center">
+        {pots.map((pot) => {
+          const tone = getChipTone(pot.fresh, pot.boiling)
+          const footerLabel = formatCompactPotFreshText(pot.fresh, pot.freshMin, pot.boiling, t)
+          return (
+            <div key={pot.num} className="min-w-0 flex flex-col items-center justify-center gap-1.5">
+              <span
+                style={{ fontSize: 'clamp(0.7rem, 0.92vw, 0.96rem)' }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F5F2EB] dark:bg-[#1C1F26] border border-[#E5DED0] dark:border-[#2C3038] font-black uppercase tracking-wide text-[#4A453E] dark:text-[#E5E7EB] leading-none shrink-0"
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 ${tone.dot}`} />
+                <span>{pot.label}</span>
+              </span>
+              <div className="w-full aspect-[220/260] max-h-[195px] xl:max-h-[235px] 2xl:max-h-[290px] flex items-center justify-center">
+                <SingleSteelPotSvg
+                  potLevel={pot.level}
+                  pctVisual={pot.pct}
+                  boiling={pot.boiling}
+                  expired6h={pot.expired}
+                  expiringSoon={pot.soon}
+                  variant="dual"
+                  className="w-full h-full max-w-full max-h-full"
+                />
+              </div>
+              <span
+                style={{ fontSize: 'clamp(0.68rem, 0.86vw, 0.9rem)' }}
+                className={`w-full px-1 py-1 rounded-lg border font-black uppercase tracking-tight text-center leading-none truncate shrink-0 ${tone.chip}`}
+              >
+                {footerLabel}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+      <div aria-hidden="true" className="h-[3px] w-full rounded-full bg-[#D8D0C2] dark:bg-[#2C3038] shrink-0" />
+    </div>
   )
 }
 
@@ -668,27 +939,47 @@ export function ChampurradoMiniPrepCard({
         </span>
       </div>
 
-      <div className="flex items-center gap-2 my-1 min-w-0">
-        <ChampurradoPotSvg
-          directive={directive}
-          size="mini"
-          className="w-[56px] h-[66px] lg:w-[66px] lg:h-[78px] 2xl:w-[86px] 2xl:h-[100px]"
-        />
-        <div className="min-w-0 flex-1">
-          <div
-            style={{ fontSize: 'clamp(1.08rem, 1.55vw, 1.85rem)' }}
-            className="font-black uppercase leading-[1.06] tracking-tight break-words"
-          >
-            {levelLabel}
-          </div>
-          <div
-            style={{ fontSize: 'clamp(0.82rem, 1.04vw, 1.15rem)' }}
-            className={`font-extrabold leading-snug mt-0.5 ${subClass}`}
-          >
-            {subText}
+      {directive.isTwoPots ? (
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-1 my-1 min-w-0 text-center">
+          <ChampurradoDualPotSvg directive={directive} size="mini" />
+          <div className="min-w-0 w-full">
+            <div
+              style={{ fontSize: 'clamp(0.95rem, 1.28vw, 1.55rem)' }}
+              className="font-black uppercase leading-[1.05] tracking-tight whitespace-nowrap truncate"
+            >
+              {levelLabel}
+            </div>
+            <div
+              style={{ fontSize: 'clamp(0.72rem, 0.92vw, 1.02rem)' }}
+              className={`font-extrabold leading-tight mt-0.5 whitespace-nowrap truncate ${subClass}`}
+            >
+              {subText}
+            </div>
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex items-center gap-2 my-1 min-w-0">
+          <ChampurradoPotSvg
+            directive={directive}
+            size="mini"
+            className="w-[56px] h-[66px] lg:w-[66px] lg:h-[78px] 2xl:w-[86px] 2xl:h-[100px]"
+          />
+          <div className="min-w-0 flex-1">
+            <div
+              style={{ fontSize: 'clamp(1.08rem, 1.55vw, 1.85rem)' }}
+              className="font-black uppercase leading-[1.06] tracking-tight break-words"
+            >
+              {levelLabel}
+            </div>
+            <div
+              style={{ fontSize: 'clamp(0.82rem, 1.04vw, 1.15rem)' }}
+              className={`font-extrabold leading-snug mt-0.5 ${subClass}`}
+            >
+              {subText}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="w-full pt-1.5 border-t border-[#EAE2D3] dark:border-[#2C3038] flex items-center justify-between text-xs lg:text-sm font-black text-[#B45309] dark:text-[#FCD34D]">
         <span className="truncate">{t('champurradoMaestro.openRecipeHint')}</span>
@@ -716,6 +1007,8 @@ export function ChampurradoMasterPanel({
   timerDurationMin = 15,
   bagTimerMinutes,
   onOpenAdjustTimes,
+  hasDriveThru = false,
+  onToggleTwoPots,
   alarmActive = false,
   alarmUrgent = false,
   alarmSnoozed = false,
@@ -728,6 +1021,13 @@ export function ChampurradoMasterPanel({
 }: ChampurradoMasterPanelProps) {
   const { t } = useLanguage()
   const { bindInstantTap } = useKitchenTapGuard()
+  const [confirmingOnePot, setConfirmingOnePot] = useState(false)
+
+  const isTwoPots = Boolean(directive.isTwoPots)
+
+  useEffect(() => {
+    if (!isTwoPots || !hasDriveThru) setConfirmingOnePot(false)
+  }, [isTwoPots, hasDriveThru])
 
   if (loading) {
     return (
@@ -824,12 +1124,16 @@ export function ChampurradoMasterPanel({
 
   // Color lateral e indicadores del pedestal izquierdo (con chip vivo de frescura 6h)
   let stageAccentHex = '#15803D'
-  let pedestalTopLabel = t('champurradoMaestro.pedestalCurrentPot')
+  let pedestalTopLabel = isTwoPots
+    ? t('champurradoMaestro.pedestalTwoPots')
+    : t('champurradoMaestro.pedestalCurrentPot')
   let pedestalTopClass = 'text-[#5C574F] dark:text-[#9CA3AF]'
 
   if (isBoiling && !isExpired6h) {
     stageAccentHex = '#2563EB'
-    pedestalTopLabel = t('champurradoMaestro.pedestalActiveStove')
+    pedestalTopLabel = isTwoPots
+      ? t('champurradoMaestro.pedestalTwoPotsStove')
+      : t('champurradoMaestro.pedestalActiveStove')
     pedestalTopClass = 'text-[#1D4ED8] dark:text-[#93C5FD]'
   } else if (isUrgentRed || isExpired6h) {
     stageAccentHex = '#C8371A'
@@ -914,19 +1218,96 @@ export function ChampurradoMasterPanel({
         ? t('champurradoMaestro.calmSubThreeQuarters')
         : t('champurradoMaestro.calmSubHalf')
 
+  const handlePressTwoPotsToggle = () => {
+    if (!hasDriveThru || !onToggleTwoPots || mutating) return
+    if (isTwoPots) {
+      if ((directive.pot2Bags ?? 0) > 0.05) {
+        setConfirmingOnePot(true)
+        return
+      }
+      setConfirmingOnePot(false)
+      void onToggleTwoPots(false)
+    } else {
+      setConfirmingOnePot(false)
+      void onToggleTwoPots(true)
+    }
+  }
+
   const renderAdjustTimesButton = () => {
-    if (!onOpenAdjustTimes) return null
+    const showTwoPotsBtn = Boolean(hasDriveThru && onToggleTwoPots)
+    if (!onOpenAdjustTimes && !showTwoPotsBtn) return null
     return (
-      <button
-        type="button"
-        aria-label={t('champurradoMaestro.adjustTimesAria')}
-        {...bindInstantTap('champurrado:open-adjust-times', () => onOpenAdjustTimes())}
-        style={{ fontSize: 'clamp(0.78rem, 1.05vw, 0.98rem)' }}
-        className="ml-auto px-2.5 lg:px-3 py-1 rounded-lg border-[1.5px] border-b-[3px] bg-white hover:bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614] dark:bg-[#181A1F] dark:hover:bg-[#23272F] dark:border-[#343944] dark:border-b-[#090A0C] dark:text-[#F5F2EB] font-black uppercase tracking-wide inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation shrink-0"
-      >
-        <Clock className="w-3.5 h-3.5 lg:w-4 lg:h-4 text-[#2563EB] dark:text-[#93C5FD] shrink-0" />
-        <span>{t('champurradoMaestro.adjustTimesBtn')}</span>
-      </button>
+      <div className="ml-auto flex items-center gap-1.5 shrink-0">
+        {showTwoPotsBtn && (
+          <button
+            type="button"
+            disabled={mutating}
+            aria-pressed={isTwoPots}
+            aria-label={t('champurradoMaestro.twoPotsToggleAria')}
+            {...bindInstantTap('champurrado:toggle-two-pots', handlePressTwoPotsToggle)}
+            style={{ fontSize: 'clamp(0.72rem, 0.96vw, 0.92rem)' }}
+            className={`px-2 lg:px-2.5 py-1 rounded-lg border-[1.5px] border-b-[3px] font-black uppercase tracking-wide inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation shrink-0 disabled:opacity-50 ${
+              isTwoPots
+                ? 'bg-[#E8F0FE] hover:bg-[#DBEAFE] border-[#2563EB] border-b-[#1E3A8A] text-[#1E3A8A] dark:bg-[#142442] dark:hover:bg-[#1B315A] dark:border-[#3B82F6] dark:border-b-[#1E3A8A] dark:text-[#93C5FD]'
+                : 'bg-white hover:bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614] dark:bg-[#181A1F] dark:hover:bg-[#23272F] dark:border-[#343944] dark:border-b-[#090A0C] dark:text-[#F5F2EB]'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                isTwoPots ? 'bg-[#15803D] dark:bg-[#22C55E]' : 'bg-[#B5AA96] dark:bg-[#6B7280]'
+              }`}
+            />
+            <DualPotsMiniIcon />
+            <span className="whitespace-nowrap">{t('champurradoMaestro.twoPotsToggleBtn')}</span>
+          </button>
+        )}
+        {onOpenAdjustTimes && (
+          <button
+            type="button"
+            aria-label={t('champurradoMaestro.adjustTimesAria')}
+            {...bindInstantTap('champurrado:open-adjust-times', () => onOpenAdjustTimes())}
+            style={{ fontSize: 'clamp(0.72rem, 0.96vw, 0.92rem)' }}
+            className="px-2 lg:px-2.5 py-1 rounded-lg border-[1.5px] border-b-[3px] bg-white hover:bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614] dark:bg-[#181A1F] dark:hover:bg-[#23272F] dark:border-[#343944] dark:border-b-[#090A0C] dark:text-[#F5F2EB] font-black uppercase tracking-wide inline-flex items-center gap-1 cursor-pointer active:translate-y-[1px] touch-manipulation shrink-0"
+          >
+            <Clock className="w-3.5 h-3.5 lg:w-4 lg:h-4 text-[#2563EB] dark:text-[#93C5FD] shrink-0" />
+            <span className="whitespace-nowrap">{t('champurradoMaestro.adjustTimesBtn')}</span>
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  const renderConfirmOnePotBar = () => {
+    if (!confirmingOnePot || !isTwoPots || !onToggleTwoPots) return null
+    return (
+      <div className="rounded-xl border-[1.5px] border-[#D97706] bg-[#FEF3C7] dark:bg-[#33230B] dark:border-[#F59E0B] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <span
+          style={{ fontSize: 'clamp(0.76rem, 0.98vw, 0.96rem)' }}
+          className="font-black text-[#92400E] dark:text-[#FCD34D] leading-tight"
+        >
+          {t('champurradoMaestro.confirmOnePotTitle')}
+        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={mutating}
+            {...bindInstantTap('champurrado:confirm-one-pot-yes', () => {
+              setConfirmingOnePot(false)
+              void onToggleTwoPots(false)
+            })}
+            className="h-8 px-2.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white text-xs font-black uppercase cursor-pointer touch-manipulation disabled:opacity-50"
+          >
+            {t('champurradoMaestro.confirmOnePotYes')}
+          </button>
+          <button
+            type="button"
+            {...bindInstantTap('champurrado:confirm-one-pot-cancel', () => setConfirmingOnePot(false))}
+            className="h-8 px-2.5 rounded-lg bg-white dark:bg-[#181A1F] border border-[#D8D0C2] dark:border-[#343944] text-[#171614] dark:text-[#F5F2EB] text-xs font-black uppercase cursor-pointer touch-manipulation"
+          >
+            {t('champurradoMaestro.confirmOnePotCancel')}
+          </button>
+        </div>
+      </div>
     )
   }
 
@@ -1142,7 +1523,11 @@ export function ChampurradoMasterPanel({
       {/* ESCENARIO PRINCIPAL 100% FLUIDO CALIBRADO A SAMSUNG GALAXY TAB S10 FE (1024×640 / 1152×720) */}
       <div
         style={{ borderLeftWidth: '5px', borderLeftColor: stageAccentHex }}
-        className="relative w-full flex-1 min-h-[260px] rounded-2xl border border-b-[3px] p-2 lg:p-2.5 2xl:p-3 grid grid-cols-1 sm:grid-cols-[clamp(132px,14.5vw,220px)_minmax(0,1fr)] gap-2 lg:gap-2.5 2xl:gap-3.5 items-stretch bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] dark:bg-[#1B1D21] dark:border-[#2C3038] dark:border-b-[#090A0C]"
+        className={`relative w-full flex-1 min-h-[260px] rounded-2xl border border-b-[3px] p-2 lg:p-2.5 2xl:p-3 grid grid-cols-1 gap-2 lg:gap-2.5 2xl:gap-3.5 items-stretch bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] dark:bg-[#1B1D21] dark:border-[#2C3038] dark:border-b-[#090A0C] ${
+          isTwoPots
+            ? 'sm:grid-cols-[clamp(206px,22.4vw,336px)_minmax(0,1fr)]'
+            : 'sm:grid-cols-[clamp(132px,14.5vw,220px)_minmax(0,1fr)]'
+        }`}
       >
         {showBoilAlarmBanner && !alarmSnoozed && (
           <div
@@ -1162,14 +1547,20 @@ export function ChampurradoMasterPanel({
           >
             {pedestalTopLabel}
           </span>
-          <div className="flex-1 min-h-0 w-full flex items-center justify-center">
-            <ChampurradoPotSvg
-              directive={directive}
-              size="hero"
-              className="h-full max-h-[215px] xl:max-h-[252px] 2xl:max-h-[308px] w-auto max-w-full"
-            />
-          </div>
-          {renderPotFreshnessFooterChip()}
+          {isTwoPots ? (
+            <ChampurradoDualPotSvg directive={directive} size="hero" />
+          ) : (
+            <>
+              <div className="flex-1 min-h-0 w-full flex items-center justify-center">
+                <ChampurradoPotSvg
+                  directive={directive}
+                  size="hero"
+                  className="h-full max-h-[215px] xl:max-h-[252px] 2xl:max-h-[308px] w-auto max-w-full"
+                />
+              </div>
+              {renderPotFreshnessFooterChip()}
+            </>
+          )}
         </div>
 
         {/* Columna Derecha: Cartel de Cocina Legible a 3 Metros */}
@@ -1198,6 +1589,7 @@ export function ChampurradoMasterPanel({
                 </span>
                 {renderAdjustTimesButton()}
               </div>
+              {renderConfirmOnePotBar()}
 
               <div className="flex-1 min-h-[84px] rounded-2xl border-2 bg-white border-[#B7DFC2] dark:bg-[#141619] dark:border-[#1E4D33] px-3 py-2 flex flex-col items-center justify-center text-center gap-1 overflow-hidden">
                 <h3
@@ -1228,15 +1620,15 @@ export function ChampurradoMasterPanel({
                   {...bindInstantTap('champurrado:manual-boil', () => {
                     void onStartBoiling(selectedBags)
                   })}
-                  style={{ fontSize: 'clamp(0.84rem, 1.15vw, 1.18rem)' }}
-                  className="h-10 lg:h-11 2xl:h-[52px] rounded-xl border border-[#3B82F6] border-b-[4px] border-b-[#172554] bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-black uppercase flex items-center justify-center gap-2 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50"
+                  style={{ fontSize: isTwoPots ? 'clamp(0.61rem, 0.84vw, 1.02rem)' : 'clamp(0.84rem, 1.15vw, 1.18rem)' }}
+                  className="h-10 lg:h-11 2xl:h-[52px] px-1.5 rounded-xl border border-[#3B82F6] border-b-[4px] border-b-[#172554] bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-black uppercase flex items-center justify-center gap-1 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50"
                 >
                   {mutating ? (
-                    <Loader2 className="w-4 h-4 lg:w-5 lg:h-5 animate-spin shrink-0" />
+                    <Loader2 className="w-3.5 h-3.5 lg:w-4 lg:h-4 animate-spin shrink-0" />
                   ) : (
-                    <Play className="w-4 h-4 lg:w-5 lg:h-5 fill-current shrink-0" />
+                    <Play className="w-3.5 h-3.5 lg:w-4 lg:h-4 fill-current shrink-0" />
                   )}
-                  <span>
+                  <span className="whitespace-nowrap">
                     {safeTimerMin === 15
                       ? t('champurradoMaestro.manualBoilBtn15')
                       : t('champurradoMaestro.manualBoilBtn', { minutes: safeTimerMin })}
@@ -1256,6 +1648,7 @@ export function ChampurradoMasterPanel({
                 </span>
                 {renderAdjustTimesButton()}
               </div>
+              {renderConfirmOnePotBar()}
 
               {isExpired6h && (
                 <div className="rounded-xl border-[1.5px] bg-[#FDECE8] border-[#C8371A] dark:bg-[#3A1614] dark:border-[#EF4444] px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0">
@@ -1401,6 +1794,7 @@ export function ChampurradoMasterPanel({
                 )}
                 {renderAdjustTimesButton()}
               </div>
+              {renderConfirmOnePotBar()}
 
               {isExpired6h && onDiscardExpiredPot && (
                 <button
