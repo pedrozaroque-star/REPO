@@ -50,6 +50,7 @@ import {
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import KoreTorre1LiveStrip from '@/components/drive-thru/KoreTorre1LiveStrip'
 
 export interface ToastMatchSummary {
   orderGuid: string
@@ -773,6 +774,8 @@ export default function KorePrivateAudioVault() {
           </button>
         </div>
       </div>
+
+      <KoreTorre1LiveStrip storeId={storeId} laneNum={lane === '2' ? 2 : 1} />
 
       {error && (
         <div className="flex items-center gap-2.5 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-medium">
