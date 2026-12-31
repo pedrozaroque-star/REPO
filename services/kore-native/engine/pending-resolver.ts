@@ -84,6 +84,7 @@ export interface PendingResolverCtx {
   activeSubOrder?: 1 | 2 | 3 | 4
   autoDefaultRegular: boolean
   hadCorrectionOrEditInSession?: boolean
+  offeredClosingUpsell?: boolean
   canAdvanceSubOrder(): boolean
   advanceSubOrderAndReply(askedTotal: boolean, toolsExecuted: string[]): { reply: string }
   getSessionNow(): Date
@@ -140,9 +141,28 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       return { reply }
     }
 
-    // Si el cliente rechaza explícitamente el ítem pendiente ("Mejor no", "Never mind", "No gracias"), limpiar pending zombi
+    // Si el cliente rechaza explícitamente el ítem pendiente ("Mejor no", "Never mind", "No, gracias"), limpiar pending zombi
     if (REJECT_PENDING_RE.test(customerText)) {
       ctx.pending = null
+      toolsExecuted.push(`pending:rejected(${p.kind})`)
+      if (ctx.offeredClosingUpsell && ctx.order.lines.length > 0 && !ctx.canAdvanceSubOrder()) {
+        const conf = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'confirm_order',
+          {},
+          ctx.buildToolOpts(`${customerText} ${ctx.lang === 'en' ? "that's all" : 'es todo'}`)
+        )
+        if ((conf.result as Record<string, unknown>).ok === true && conf.state.status === 'confirmed') {
+          ctx.order = conf.state
+          toolsExecuted.push('confirm_order:after_rejected_closing_upsell')
+          return {
+            reply: ctx.buildConsolidatedConfirmScript(askedTotal),
+            shouldCloseSession: true,
+            closeReason: 'order_confirmed',
+          }
+        }
+      }
       const reply =
         ctx.lang === 'en'
           ? 'No problem at all. Anything else I can get for you?'

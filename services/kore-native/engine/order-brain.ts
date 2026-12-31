@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.6.58` (2026-12-30, Cero Pendientes de Software + Fix Forense Orden `#1049`, `#1101`/`#1100` 9:07 PM y Lote Live `ee1e5ef2`/`aad18897`/`4fcae733`/`7922ae26`): (1) **Agilidad y Oído Orden `#1049`**: extensión de cola vocal suave `+28` cuadros (`1.12 s`, `rms >= max(0.0028, nf*1.42)`) + nivelación suave por bloques (`activeRms < 0.016`) en `transcriber.ts` para finales bajos (`"...de milanesa?"` en Turno 1), `shouldRescueUnderTranscribedStub` rescata stubs de 1 palabra desde `>= 22` bloques vocales (`880 ms`, `"buche"` `32` bloques -> `"cuatro tacos de buche"` en `Dual-Ear`), mantiene `MAX_CONTINUOUS_VAD_MS = 6,800 ms` tras preguntas abiertas `"¿Algo más?"`/`"What else?"` (cero corte a `4.2 s` de `"No, van a ser cuatro... cuatro tacos de buche"`), omite la espera muerta de `1,550 ms` de coalescencia cuando `fromRescue` termina en silencio, y agrega `tryUpdateRecentQuantityFastImpl` (`0 ms`, `"No, van a ser cuatro..."` / `"hacer cuatro"` / `"cuatro, cuatro tacos de buche"` ajusta `1x -> 4x Taco Buche` al instante sin LLM); (2) **Cierres suaves `#1101`/`#1100` (9:06–9:07 PM) y Drenaje de Bocina HME/WASAPI (`ee1e5ef2`/`aad18897`)**: `cleanSoftTwoBlockClosePass` permite rescate `Dual-Ear` desde `voiceBlocks >= 2` (`SNR >= 10.5 dB`, `peakRms >= 0.0065`) para `"Es todo."` y `"No, thank you."` suaves, `DONE_PHRASE_RE` acepta `"Todo, (eso) es todo."` en `0 ms`, y `SILENT_TAIL_MAX_SPEAKER_LEAK_RMS = 0.095` purga colas `>= -20.4 dBFS` post-TTS evitando falsos `SPEECH_UNHEARD`; (3) **Preservación `pending.tier` (`4fcae733`) y rechazo de bebida de cierre (`7922ae26`)**: `mergeMatchingPendingTier` + retención de `priorTierPending` ante `update_item` lateral conservan `4x Mulita Asada` (`"¿Me da lechuga aparte?"`), y `"No, gracias"` en `drink_size` tras `offeredClosingUpsell` cancela la bebida pendiente y confirma la orden sin ciclar `"Antes de cerrar, ¿mediana o grande?"`; (4) **Dual-Ear WAV Real `#900`/`#865`/`d7823306`/`v1640`/`v1650`, Cero Traslape TTS `#794`/`a596feb6`, Vocab `100/100` y Fix Café `v1644`**: `postUnmuteEchoGuardSeq` (`160 ms`), `reverifyHalfTeaAguaFinal` (`#865`), `isSuspiciousNonDomainInterim` (`d7823306`), `shouldSkipPrimedStateList`, `prewarmPhraseInBackground` + `waitForCurrentPlaybackDrain(6_500)` + `queuedCustomerTurns`, y `isBareCoffeeCondimentsSideNote` con `endulzantes`/`splenda`.
  * - `v1.6.57` (2026-12-30, Fixes 3 abandonos en vivo `v1.6.56` — `24c66411`, `a596feb6`, `d7823306` en `#6 LA Central` Torre 1): (1) **Oído sin sesgo (`24c66411`)**: `shouldUseCleanUnprimedReverifyPrompt` usa transcripción limpia sin lista para `dish`, `dish_for_meat` y `nachos_placement`; `cleanMidSpeechPass` acepta `peakVoiceRms >= 0.0105` con `snrHp85Db >= 14.0`; y `4.2 s` VAD no recorta tras `hello_reassure_with_cart`; (2) **Hielo en bebida pendiente y cero `{Sin hielo}` en comida (`a596feb6`)**: `pending-resolver.ts` guarda `"no hielo"`/`"sin hielo"`/`"poco hielo"` en `pending.notes` manteniendo `drink_size` abierto (`Jamaica`), y `update_item` bloquea/redirige cualquier nota/modificador de hielo sobre platillos de comida (`Super Nachos Cabeza`); (3) **Anti-duplicado en recapitulación (`a596feb6`)**: detecta recaps demostrativos de ítems ya en carrito (`"Ese champurrado, los nachos de cabeza y"`) y ecos sueltos post-`remove_item`/recap (`"Champurrado"`, `"sí. Nachos de cabeza."`); (4) **Cierre tras doble `"Thank you"` (`d7823306`)**: `getMissingClosingDrinkDessertOffer` omite la oferta tardía tras dos agradecimientos consecutivos cerrando directo; (5) **Copy `drink_prompt` limpio** en `index.ts`.
  * - `v1.6.53` (2026-12-30, Auditoría Maestra 259/259 Torre 1 + 5 carros live v1.6.52): (1) P0 Receta Oficial Frijoles/Manteca (`s5#9 #707`, decisión Bodega 2026-12-17): Rule 9 + `FAST-PATH #1e7` `0 ms` (molidos/refritos = manteca de cerdo, NO vegetarianos; enteros/de la olla = aceite vegetal actualmente, próximamente manteca sin fecha exacta; cero `chicken broth`), (2) P0 `coffee_flow` + `"NO, CAFÉ!"` (`s8#30 #1363` live v1.6.52): bare `"café"`/`"coffee"` ya NO confirma café negro (pregunta si desea quitarlo o dejarlo negro); `wantsRemoveCoffee` acepta `"no, café"`/`"not coffee"`, (3) P0 `phantom_mod_claim` completo (`s8#20 #1321`, `s8#23 #1333`, `s8#26 #1344`, `s6#970`): `no_tomato`, `no_lettuce` (compuesto `"sin tomate ni lechuga"`), `no_ice`, `cheese_added`, coma en `cilantro_y_cebolla` y guardia por línea `cheeseOnDishRe`, (4) `englishFraming` agrega `half`, `grilled`, `refried`, `side of` (`s8#28 #1362` EN→ES).
  * - `v1.6.52` (2026-12-29, Auditoría completa día 222 autos Torre 1 + pruebas Roque 16:18/16:21 + 19 cafés + 5 fallos v1.6.51): (1) P0 horarios/festivos deterministas `0 ms` (HOY explícito Comedor vs Drive-Thru, fechas cortas "el 31" sin "de diciembre", fin de repetición "¿Cuántos tacos...?"), (2) P0 guardia anti-mentira `jack_cheese_claimed` (23:27:21 "with jack cheese" sin modificador en DB), (3) P0 tamaño de bebida huérfano ("so a medium", 22:42:49) pregunta bebida en vez de silencio de 18s, (4) P0 negaciones explícitas ("No coffee." 18:11:54 -> remove_item; "I did not say taco" / "no taco" 22:19:33 -> remove_item; regla "a la carte" ≠ Taco), (5) P0 downgrade Champurrado To-Go Box -> vaso individual (22:28:17), (6) P0 `INVALID_DRIVER_CUSTOMER_NAME_WORD_RE` bloquea "Sí"/saludos (22:21:11), (7) P1 cafés: `Splenda` en fast-path, guion natural Regular vs Olla, y cola `queuedCoffeeLineId` (22:48:06).
@@ -165,6 +166,7 @@ import {
   tryFastPathSingleItemImpl,
   tryMixedDrinkFastImpl,
   trySwapRecentDishFamilyFastImpl,
+  tryUpdateRecentQuantityFastImpl,
 } from './fast-paths'
 import {
   ALREADY_HAS_CHEESE_ITEM_RE,
@@ -3713,8 +3715,12 @@ export class KoreOrderBrain {
       }
     }
 
-    // ─── FAST-PATH #2e2: Corrección inmediata de platillo recién mal escuchado (#30 + v1.6.39 P1-1 #580: "2x Super Burrito Asada" -> "Pues... ¡Mulitas!" / "Mulitas") ───
+    // ─── FAST-PATH #2e2: Corrección inmediata de cantidad (#1049: "1x Taco Buche" -> "No, van a ser cuatro... cuatro tacos de [buche]") o de familia (#30 + v1.6.39 P1-1 #580) ───
     if (!this.pending && this.order.lines.length > 0) {
+      const fastQtyFix = tryUpdateRecentQuantityFastImpl(this.getFastPathsCtx(), customerText, norm, toolsExecuted)
+      if (fastQtyFix) {
+        return this.finishTurn(fastQtyFix.reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
       const fastDishSwap = trySwapRecentDishFamilyFastImpl(this.getFastPathsCtx(), customerText, norm, toolsExecuted)
       if (fastDishSwap) {
         this.syncSessionMeatTierFromOrder()
@@ -6477,6 +6483,54 @@ export class KoreOrderBrain {
    * `"Regular/Super burritos"` dispare erróneamente `"¿Lo prefiere Regular o Super?"`),
    * y solo cae a heurísticas de mensaje si el código no es uno de los conocidos.
    */
+  /**
+   * v1.6.58 (4fcae733): Si ya existe un `pending.kind === 'tier'` para la misma familia y carne (ej. `4x Mulita Asada`
+   * mientras el cliente hace una pregunta lateral `"¿Me da lechuga aparte?"` o agrega `"no arroz"`), conserva su
+   * `quantity` (>1), `modifiers` y `notes` aunque el LLM omita `quantity` en `add_item` o `parsed.clarify`.
+   */
+  private mergeMatchingPendingTier(
+    prior: PendingClarification | null,
+    rawItem: string,
+    rawQtyArg: number,
+    rescuedQty: number,
+    turnMods: string[],
+    turnNotes: string,
+    customerText: string
+  ): { quantity: number; modifiers: string[]; notes: string; tierAskCount: number } {
+    if (!prior || prior.kind !== 'tier') {
+      return { quantity: rescuedQty, modifiers: turnMods, notes: turnNotes, tierAskCount: 1 }
+    }
+    const priorFam = getTierFamily(prior.rawDishName)
+    const nextFam = getTierFamily(rawItem)
+    const priorMeats = extractCanonicalMeats(prior.rawDishName)
+    const nextMeats = extractCanonicalMeats(rawItem)
+    const sameMeat =
+      nextMeats.length === 0 ||
+      priorMeats.length === 0 ||
+      nextMeats.every((m) => priorMeats.includes(m))
+    if (!priorFam || priorFam !== nextFam || !sameMeat) {
+      return { quantity: rescuedQty, modifiers: turnMods, notes: turnNotes, tierAskCount: 1 }
+    }
+    const explicitSingleInTurn =
+      /\b(?:solo\s+un[ao]?|solamente\s+un[ao]?|nom[aá]s\s+un[ao]?|just\s+one|only\s+one|make\s+it\s+one)\b/i.test(
+        customerText
+      )
+    const quantity =
+      rawQtyArg > 1
+        ? rawQtyArg
+        : rescuedQty > 1
+          ? rescuedQty
+          : explicitSingleInTurn
+            ? 1
+            : Math.max(1, prior.quantity || 1)
+    return {
+      quantity,
+      modifiers: mergeModifiersUnique(prior.modifiers || [], turnMods),
+      notes: appendNoteUnique(prior.notes || '', turnNotes),
+      tierAskCount: (prior.tierAskCount ?? 1) + 1,
+    }
+  }
+
   private buildSafeReplyFromToolError(
     errCode: string,
     errMessage: string,
@@ -6524,17 +6578,25 @@ export class KoreOrderBrain {
             ? 'Could you confirm which exact item you would like?'
             : '¿Me podría confirmar qué platillo exacto le gustaría?'
         }
-        const prevCount = this.pending?.kind === 'tier' ? (this.pending.tierAskCount ?? 1) : 0
+        const mergedTier = this.mergeMatchingPendingTier(
+          this.pending,
+          rawItem,
+          rawQtyArg,
+          rescuedPendingQty,
+          rescuedPendingMods,
+          typeof args.notes === 'string' ? args.notes : '',
+          customerText
+        )
         this.pending = {
           kind: 'tier',
           rawDishName: rawItem,
-          quantity: rescuedPendingQty,
-          modifiers: rescuedPendingMods,
-          notes: typeof args.notes === 'string' ? args.notes : '',
-          tierAskCount: prevCount + 1,
+          quantity: mergedTier.quantity,
+          modifiers: mergedTier.modifiers,
+          notes: mergedTier.notes,
+          tierAskCount: mergedTier.tierAskCount,
           askedAtMs: Date.now(),
         }
-        return formatRegularOrSuperQuestion(rawItem, rescuedPendingQty, this.lang)
+        return formatRegularOrSuperQuestion(rawItem, mergedTier.quantity, this.lang)
       }
 
       case 'clarify_drink_size': {
@@ -6752,15 +6814,25 @@ export class KoreOrderBrain {
     }
     if (lowMsg.includes('regular') && lowMsg.includes('super')) {
       if (!this.autoDefaultRegular && !this.isMeatlessMenuItem(rawItem) && this.itemHasSuperCounterpart(rawItem)) {
+        const mergedFallbackTier = this.mergeMatchingPendingTier(
+          this.pending,
+          rawItem,
+          rawQtyArg,
+          rescuedPendingQty,
+          rescuedPendingMods,
+          typeof args.notes === 'string' ? args.notes : '',
+          customerText
+        )
         this.pending = {
           kind: 'tier',
           rawDishName: rawItem,
-          quantity: Number(args.quantity ?? 1),
-          modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : [],
-          notes: typeof args.notes === 'string' ? args.notes : '',
+          quantity: mergedFallbackTier.quantity,
+          modifiers: mergedFallbackTier.modifiers,
+          notes: mergedFallbackTier.notes,
+          tierAskCount: mergedFallbackTier.tierAskCount,
           askedAtMs: Date.now(),
         }
-        return formatRegularOrSuperQuestion(rawItem, Number(args.quantity ?? 1), this.lang)
+        return formatRegularOrSuperQuestion(rawItem, mergedFallbackTier.quantity, this.lang)
       }
     }
     if (
@@ -7739,7 +7811,7 @@ export class KoreOrderBrain {
 
       // Fix #863: JAMÁS cerrar/confirmar en silencio si quedó un pending activo de carne ("dos mulitas"), tier o bebida (salvo rechazo explícito).
       const explicitRejectPendingOnClose =
-        /\b(?:olvida|olvidalo|quital[ao]s?|sin\s+(?:el|la|los|las)\s+(?:mulitas?|tacos?|burritos?|quesadillas?|tortas?|sopes?|nachos?|platos?|vampiros?|bebidas?|aguas?|horchatas?|jamaicas?|tamarindos?|pi[nñ]as?|refrescos?|sodas?|cocas?|sprites?|fantas?|caf[eé]s?|champurrados?|flanes?|cheesecakes?|postres?)|cancel|never\s*mind|skip|leave\s+(?:it|them)\s+off|no\s+(?:la|lo|las|los)\s+quiero|mejor\s+no)\b/i.test(
+        /\b(?:olvida|olvidalo|quital[ao]s?|sin\s+(?:el|la|los|las)\s+(?:mulitas?|tacos?|burritos?|quesadillas?|tortas?|sopes?|nachos?|platos?|vampiros?|bebidas?|aguas?|horchatas?|jamaicas?|tamarindos?|pi[nñ]as?|refrescos?|sodas?|cocas?|sprites?|fantas?|caf[eé]s?|champurrados?|flanes?|cheesecakes?|postres?)|cancel|never\s*mind|skip|leave\s+(?:it|them)\s+off|no\s+(?:la|lo|las|los)\s+quiero|mejor\s+no|no\s+(?:muchas\s+)?gracias|no\s+thank(?:s|\s+you))\b/i.test(
           normTurnForGuards
         )
       if (
@@ -9310,8 +9382,28 @@ export class KoreOrderBrain {
             if (matchesLine) fulfilledPriorMeatInTurn = true
             return matchesLine
           })()
+          const addedFulfilledPriorTier = (() => {
+            if (!priorTierPending) return true
+            if (/\b(?:olvida|olvidalo|never\s*mind|cancel|no\s+quiero\s+(?:el|la|los|las)|mejor\s+no)\b/i.test(normTurnForGuards)) {
+              return true
+            }
+            const tierFam = getTierFamily(priorTierPending.rawDishName)
+            if (!tierFam) return true
+            const tierMeats = extractCanonicalMeats(priorTierPending.rawDishName)
+            return this.order.lines.some((l) => {
+              if (getTierFamily(l.name) !== tierFam) return false
+              if (tierMeats.length > 0) {
+                const lineNorm = normalizeKoreText(l.name)
+                if (!tierMeats.every((mt) => lineNorm.includes(normalizeKoreText(mt)))) return false
+              }
+              const prevQ = prevQtyByLine.get(l.lineId) ?? 0
+              return !prevLineIds.has(l.lineId) || upgradedLineIdsInTurn.has(l.lineId) || l.quantity > prevQ
+            })
+          })()
           if (priorMeatPending && !addedFulfilledPriorMeat) {
             this.pending = { ...priorMeatPending, askedAtMs: Date.now() }
+          } else if (priorTierPending && !addedFulfilledPriorTier) {
+            this.pending = { ...priorTierPending, askedAtMs: Date.now() }
           } else {
             this.pending = null
           }
@@ -9511,11 +9603,26 @@ export class KoreOrderBrain {
 
       if (!blockMeatlessTier) {
         const rawClarifyQty = Number(parsed.clarify.quantity ?? 1)
-        const rescuedClarifyQty = rawClarifyQty > 1 ? rawClarifyQty : extractExplicitQuantityNearDish(customerText, clarifyItem)
-        const rescuedClarifyMods = mergeModifiersUnique(
+        const baseRescuedClarifyQty =
+          rawClarifyQty > 1 ? rawClarifyQty : extractExplicitQuantityNearDish(customerText, clarifyItem)
+        const baseRescuedClarifyMods = mergeModifiersUnique(
           parsed.clarify.modifiers,
           extractTurnExplicitModifiersForItem(customerText, clarifyItem, this.findMenuItem(clarifyItem))
         )
+        const mergedClarifyTier =
+          clarifyKind === 'tier'
+            ? this.mergeMatchingPendingTier(
+                priorTierPending,
+                clarifyItem,
+                rawClarifyQty,
+                baseRescuedClarifyQty,
+                baseRescuedClarifyMods,
+                '',
+                customerText
+              )
+            : null
+        const rescuedClarifyQty = mergedClarifyTier ? mergedClarifyTier.quantity : baseRescuedClarifyQty
+        const rescuedClarifyMods = mergedClarifyTier ? mergedClarifyTier.modifiers : baseRescuedClarifyMods
         const rawTierStr = String(parsed.clarify.tier || '').trim().toLowerCase()
         const normalizedClarifyTier: 'regular' | 'super' | undefined =
           rawTierStr === 'super' ? 'super' : rawTierStr === 'regular' ? 'regular' : undefined
@@ -9561,7 +9668,8 @@ export class KoreOrderBrain {
           drinkSize: inferredDrinkSize,
           tier: normalizedClarifyTier,
           modifiers: rescuedClarifyMods,
-          tierAskCount: clarifyKind === 'tier' ? prevTierAskCount + 1 : undefined,
+          ...(mergedClarifyTier?.notes ? { notes: mergedClarifyTier.notes } : {}),
+          tierAskCount: clarifyKind === 'tier' ? (mergedClarifyTier ? mergedClarifyTier.tierAskCount : prevTierAskCount + 1) : undefined,
           askedAtMs: Date.now(),
         }
         if (clarifyKind === 'drink_size' && deferredSwitchReplaceLineId) {
@@ -10761,6 +10869,7 @@ export class KoreOrderBrain {
       get activeSplitOrderIndex() { return self.activeSplitOrderIndex },
       get activeSubOrder() { return self.activeSubOrder },
       get autoDefaultRegular() { return self.autoDefaultRegular },
+      get offeredClosingUpsell() { return self.offeredClosingUpsell },
       get hadCorrectionOrEditInSession() { return self.hadCorrectionOrEditInSession },
       set hadCorrectionOrEditInSession(v) { self.hadCorrectionOrEditInSession = Boolean(v) },
       canAdvanceSubOrder: () => self.canAdvanceSubOrder(),

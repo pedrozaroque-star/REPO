@@ -981,6 +981,7 @@ export class KoreLaneRunner {
   private interimText = ''
   private latenciesMs: number[] = []
   private processingQueue: Promise<void> = Promise.resolve()
+  private queuedCustomerTurns = 0
 
   constructor(
     private readonly lane: KoreLaneNum,
@@ -1107,8 +1108,12 @@ export class KoreLaneRunner {
       }
       this.cancelPendingClose()
       const turnEpoch = this.sessionEpoch
+      this.queuedCustomerTurns += 1
       this.processingQueue = this.processingQueue
-        .then(() => this.handleCustomerUtterance(text, lang, receivedAtMs, turnEpoch))
+        .then(async () => {
+          this.queuedCustomerTurns = Math.max(0, this.queuedCustomerTurns - 1)
+          await this.handleCustomerUtterance(text, lang, receivedAtMs, turnEpoch)
+        })
         .catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err)
           log(`[Lane ${this.lane}] handleCustomerUtterance failed (recovered): ${msg}`)
@@ -2039,6 +2044,19 @@ export class KoreLaneRunner {
     if (this.activeUtteranceId && ev.utteranceId && ev.utteranceId !== this.activeUtteranceId) {
       return
     }
+    if (this.speakingDrainResolvers.length > 0) {
+      if (this.speakingWatchdog) {
+        clearTimeout(this.speakingWatchdog)
+        this.speakingWatchdog = null
+      }
+      this.koreSpeaking = false
+      this.activeUtteranceId = null
+      const resolvers = this.speakingDrainResolvers.splice(0)
+      for (const fn of resolvers) fn()
+      this.emitSnapshot()
+      this.maybeScheduleDeferredClose(this.sessionEpoch, ev.utteranceId)
+      return
+    }
     this.clearSpeakingAndUnmute(`playback_done:${ev.utteranceId}`)
     this.emitSnapshot()
     this.maybeScheduleDeferredClose(this.sessionEpoch, ev.utteranceId)
@@ -2433,6 +2451,14 @@ export class KoreLaneRunner {
       (this.transcriber as { getLastTurnAcoustics?: () => PullCloserAcousticsInput | null }).getLastTurnAcoustics?.() ??
       null
     const cartLineCountBeforeTurn = this.brain.order.lines.length
+    const serializeCartLinesForTts = () =>
+      this.brain.order.lines
+        .map(
+          (l) =>
+            `${l.lineId}:${l.name}:${l.quantity}:${l.modifiers.map((m) => `${m.quantity}x${m.name}`).join('+')}:${l.notes || ''}`
+        )
+        .join('|')
+    const cartFingerprintBeforeTurn = serializeCartLinesForTts()
     const customerTurnIndex = this.brain.history.filter((h) => h.role === 'customer').length + 1
     let res: Awaited<ReturnType<KoreOrderBrain['processCustomerTurn']>>
     try {
@@ -2532,13 +2558,47 @@ export class KoreLaneRunner {
     let spokenUtteranceId: string | null = null
     let waitingForSpeakerDrain = false
 
+    if (
+      this.queuedCustomerTurns > 0 &&
+      !res.shouldCloseSession &&
+      !res.shouldHandoffToCashier &&
+      res.replyText
+    ) {
+      const cartFingerprintAfterTurn = serializeCartLinesForTts()
+      if (cartFingerprintBeforeTurn === cartFingerprintAfterTurn) {
+        log(
+          `[Lane ${this.lane}] Suppressed intermediate clarification TTS (queuedTurns=${this.queuedCustomerTurns}): "${res.replyText}"`
+        )
+        return
+      }
+      if (!this.brain.pending) {
+        const trimmedQueuedAck = res.replyText
+          .replace(
+            /\s+(?:¿\s*(?:qu[eé]\s+m[aá]s\s+le\s+pongo|algo\s+m[aá]s(?:\s+para\s+su\s+orden)?)\s*\?|(?:anything\s+else(?:\s+for\s+you)?|what\s+else)\s*\?)\s*$/i,
+            ''
+          )
+          .trim()
+        if (trimmedQueuedAck && trimmedQueuedAck !== res.replyText) {
+          res = { ...res, replyText: trimmedQueuedAck, clipKey: undefined }
+        }
+      }
+    }
+
     if (this.cfg.mode === 'live' && this.voice && !this.isCashierTakeoverActive() && res.replyText) {
-      // Fix Orden #867 (v1.5.5): si Kora todavía está terminando de confirmar los platillos del turno anterior
-      // (ej. "...and 1 al pastor taco"), esperar su drenaje natural hasta 2.8 s antes de hablar la siguiente respuesta
-      // para no auto-cortarse a media frase (y mantener 0 colisiones de audio #727!).
+      // v1.6.58 (#794 / a596feb6): drenar frase previa completa hasta 6.5 s (cero corte a media palabra en 2.8 s)
+      // mientras pre-sintetizamos en paralelo la siguiente respuesta a dynamicRamCache (0 ms hueco muerto, 0 falso unmute).
       if (this.koreSpeaking) {
-        await this.waitForCurrentPlaybackDrain(2_800)
-        if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
+        const prewarmPromise = this.voice
+          .prewarmPhraseInBackground(res.replyText, res.lang, res.clipKey)
+          .catch(() => false)
+        await this.waitForCurrentPlaybackDrain(6_500)
+        await Promise.race([prewarmPromise, new Promise<boolean>((r) => setTimeout(() => r(false), 250))])
+        if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) {
+          if (!this.koreSpeaking && this.transcriber.isMuted) {
+            this.clearSpeakingAndUnmute('drain_aborted')
+          }
+          return
+        }
         if (this.koreSpeaking) {
           this.voice.cancelCurrent()
           this.audioIo?.flushOut(this.lane)

@@ -65,7 +65,7 @@ async function waitForMicrotasks(): Promise<void> {
 
 async function main() {
   // T1: versión + shouldUseCleanUnprimedReverifyPrompt
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.6.57')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.6\.(?:5[7-9]|[6-9]\d)\b/)
   assert.equal(shouldUseCleanUnprimedReverifyPrompt('dish', 8_000), true)
   assert.equal(shouldUseCleanUnprimedReverifyPrompt('dish_for_meat', 8_000), true)
   assert.equal(shouldUseCleanUnprimedReverifyPrompt('nachos_placement', 8_000), true)

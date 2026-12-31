@@ -35,6 +35,7 @@ import { AudioTranscriptionConfigMode, GoogleGenAI, Modality, type Session } fro
 import { findUnavailableMeatsInText, normalizeKoreText } from '../../../lib/drive-thru-kore-order'
 import { BARE_NO_DRINK_REPLY_RE, DONE_PHRASE_RE, isGreetingEchoTranscript, THANKS_ONLY_RE } from './asr-normalizer'
 import {
+  AMBIGUOUS_ANYTHING_ELSE_PROMPT_RE,
   buildContextualEarSpec,
   isClosingTurnExpectation,
   isOutOfContextForActiveState,
@@ -67,7 +68,14 @@ export function isDanglingFinalFragment(text: string): boolean {
   if (!clean || clean.length > 95) return false
   if (SHORT_TERMINAL_INTERIM_RE.test(clean)) return false
   if (COMPLETE_SIZE_OR_QTY_REPLY_RE.test(clean)) return false
-  return DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean)
+  const words = clean.split(/\s+/).filter(Boolean)
+  const endsBareSalsaAfterMods =
+    words.length >= 4 &&
+    /\b(?:no|sin|without|con|with)\s+\w+/i.test(clean) &&
+    /\b(?:cebollas?|onions?|cilantro|crema|cream|queso|cheese|aguacate|guacamole|frijol(?:es)?|beans?|arroz|rice|todo|everything)\s+(?:salsa|sauce)\s*[.!?]*$/i.test(
+      clean
+    )
+  return DANGLING_CLAUSE_END_RE.test(clean) || OPEN_STARTER_ONLY_RE.test(clean) || endsBareSalsaAfterMods
 }
 
 const DANGLING_FINAL_COALESCE_MS = 1_550
@@ -177,6 +185,7 @@ export const SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES = 9 // v1.6.39 (P0-1 #570/#667): 
 export const SILENT_TAIL_PREROLL_MAX_CHUNKS = 5 // v1.6.39 (P0-1): 200 ms (5 × 40 ms @ 16 kHz PCM16) ventana final limpia justo antes de PLAYBACK_DONE
 export const SILENT_TAIL_MAX_REF_RMS = 0.006 // v1.6.38 (P0-1): solo guarda cuadros donde salida a bocina refRms < 0.006
 export const SILENT_TAIL_MIN_SPEECH_PEAK_RMS = 0.014 // v1.6.38 (P0-1): umbral mínimo de inicio vocal para replay post-unmute
+export const SILENT_TAIL_MAX_SPEAKER_LEAK_RMS = 0.095 // v1.6.58 (ee1e5ef2/aad18897): >= -20.4 dBFS tras TTS activo = sangrado físico bocina HME/WASAPI (cliente real <= 0.070)
 export const MAX_CONTINUOUS_VAD_MS = 6_800 // v1.6.56 (#730): tope 6.8 s orden abierta bajo música/ruido (antes 9.5 s)
 export const SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS = 4_200 // v1.6.56 (#730): tope 4.2 s en respuestas cortas/pending/cierre
 
@@ -249,20 +258,57 @@ export function isStaleCarryoverInterim(
   return false
 }
 
+const SINGLE_WORD_PENDING_EXPECTATION_KINDS = new Set<ActiveEarExpectation['kind']>([
+  'tier',
+  'drink_size',
+  'drink_flavor',
+  'tortilla',
+  'salsa_color',
+  'meat',
+  'nachos_placement',
+  'condiment_placement',
+  'coffee_type',
+  'coffee_condiments',
+  'high_qty',
+  'sopes_confirm',
+  'burrito_confirm',
+])
+
 /**
- * v1.6.32 (#994): Detecta un fragmento severamente incompleto de Live ASR (ej. "chiles" o "y cebolla y"
- * tras >= 1.6 s de voz activa continua = >= 40 bloques de energía vocal), para rescatar la frase completa
- * con el Oído Dual sin añadir 0 ms a turnos normales.
+ * v1.6.32 (#994) + v1.6.58 (#1049): Detecta un fragmento severamente incompleto de Live ASR:
+ * - 1 palabra no terminal (ej. `"buche"` cuando el cliente dijo `"Ah, cuatro tacos de buche"` con `32` bloques = `1.28 s`
+ *   de energía vocal activa; una palabra real aislada como `"tacos"` dura `~8` bloques = `320 ms`) -> rescate desde `>= 22` bloques
+ *   (`>= 880 ms` de voz activa), salvo saludos cortos o respuestas esperadas a un `pending` puntual.
+ * - 2 palabras cortas (`<= 18` chars, ej. `"y cebolla"`) -> rescate desde `>= 30` bloques (`>= 1.20 s` de voz activa).
  */
-export function shouldRescueUnderTranscribedStub(text: string, activeVoiceBlocks: number): boolean {
-  if (activeVoiceBlocks < 40) return false
+export function shouldRescueUnderTranscribedStub(
+  text: string,
+  activeVoiceBlocks: number,
+  activeExpectation?: ActiveEarExpectation | null
+): boolean {
+  if (activeVoiceBlocks < 22) return false
   const clean = String(text || '').trim()
   if (!clean || clean.length > 18) return false
   if (DONE_PHRASE_RE.test(clean) || BARE_NO_DRINK_REPLY_RE.test(clean) || THANKS_ONLY_RE.test(clean)) {
     return false
   }
+  if (/^(?:hola|hello|hi|hey|ready|listo|s[ií]|yes|yeah|no|ok|okay|buenos?\s+d[ií]as|buenas?\s+(?:tardes|noches))[.!?]*$/i.test(clean)) {
+    return false
+  }
   const words = clean.split(/\s+/).filter(Boolean)
-  return words.length <= 2
+  if (words.length === 1) {
+    if (activeExpectation && SINGLE_WORD_PENDING_EXPECTATION_KINDS.has(activeExpectation.kind)) {
+      const spec = buildContextualEarSpec(activeExpectation)
+      if (spec?.matchesChoice(normalizeKoreText(clean))) {
+        return activeVoiceBlocks >= 40
+      }
+    }
+    return activeVoiceBlocks >= 22
+  }
+  if (words.length === 2) {
+    return activeVoiceBlocks >= 30
+  }
+  return false
 }
 
 export const CLEAN_UNPRIMED_DRINK_REVERIFY_MIN_BYTES = 64_000 // ~2.0s @ 16 kHz mono PCM16 incl. ~560ms padding (~1.44s voz real)
@@ -275,7 +321,10 @@ export function shouldSkipPrimedStateList(
   durationMs: number
 ): boolean {
   if (!stateLabel) return true
-  // Solo omitir la lista larga en `drink_or_dessert` (incl. durationMs >= 1_400); preservar hints cortos en tortilla/close_condiments/salsa_color/drink_size.
+  if (stateLabel === 'dish' || stateLabel === 'dish_for_meat' || stateLabel === 'nachos_placement') {
+    return true
+  }
+  // Omitir la lista larga en `drink_or_dessert` (incl. durationMs >= 1_200); preservar hints cortos en tortilla/close_condiments/salsa_color/drink_size/tier.
   return stateLabel === 'drink_or_dessert' && durationMs >= 1_200
 }
 
@@ -315,7 +364,21 @@ export function shouldBlockBareYesRewriteToMenuItem(
 }
 
 const DUAL_EAR_RESCUE_PROMPT_BASE =
-  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor speaker microphone (voices may sound distant or soft). Transcribe ONLY exact words spoken by the human customer, keeping their EXACT spoken language (NEVER translate English like "super nacho" or "carne asada burrito" into Spanish!). NEVER substitute "super" when the customer said "regular", NEVER swap "flour"/"harina" with "corn"/"maíz", NEVER swap "horchata" with "orange Fanta", NEVER guess "pastor" when the customer said "asada" (or vice versa), NEVER turn "a bottle of water" into "about all of it", and NEVER invent random names like "David", menu items, "Flan", "Horchata", "Hola", or restaurant names from pure noise/engine/beeps. Valid meats include: asada, pastor, pollo, carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, or veggie/no meat (never barbacoa, birria, suadero, or tripa). Common drinks/extras include: horchata, jamaica, piña/pineapple, tamarindo, champurrado, bottled water, Coke, Diet Coke, Sprite, Fanta, frijolitos/beans. Only output [NO_SPEECH] if there is NO intelligible human speech (pure silence, engine, beep, horn, or wind). Pay equal attention to "regular" and "super", "mediana"/"medium" and "grande"/"large", "maíz"/"corn" and "harina"/"flour", "no"/"sí"/"yes"/"solo", and closings ("es todo", "that's it", "that's all", "that'll be it", "nothing else").`
+  `You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor speaker microphone at Tacos Gavilan (tacos, cuatro tacos, burritos, super burrito, torta, sope, quesadilla, mulita, nachos, plato; meats: asada, pastor, pollo, carnitas, cabeza, lengua, buche, chorizo, milanesa, jamón, salchicha, cubana, veggie/no meat; drinks/extras: horchata, jamaica ("har-my-ka"), piña/pineapple ("half piña, half jamaica" — do NOT confuse with "half tea"), tamarindo, champurrado, Café de olla, Water/bottled water, Coke, Diet Coke, Coke Zero, Sprite, Fanta, Lemonade, Iced Tea, frijolitos/beans; closings: "es todo", "that's it", "that's all", "that'll be all"). Transcribe ONLY exact words spoken by the human customer in their exact language. NEVER swap "flour"/"harina" with "corn"/"maíz", and NEVER invent words or names not spoken.`
+
+const VALID_DOMAIN_INTERIM_WORD_RE =
+  /\b(?:tacos?|burritos?|burros?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|huevos?|eggs?|breakfast|flans?|cheesecakes?|asada|steak|beef|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|milanesa|cubana|jam[oó]n|ham|salchicha|sausage|veggie|vegetariano|horchatas?|jamaicas?|hibiscus|tamarindos?|pi[ñn]as?|pineapple|aguas?|champurrados?|caf[eé]s?|coffees?|olla|cocas?|cokes?|diet|zero|sprites?|fantas?|lemonades?|limonadas?|teas?|waters?|botellas?|bottles?|sodas?|refrescos?|drinks?|bebidas?|postres?|desserts?|arroz|rice|frijol(?:es|itos)?|beans?|quesos?|cheeses?|cremas?|cream(?:ers?)?|guacamole|aguacates?|avocados?|cebollas?|onions?|cilantro|salsas?|sauces?|verde|green|roja|red|lim[oó]n(?:es)?|limes?|lemons?|chiles?|jalape[ñn]os?|ensalada|salad|tortillas?|ma[ií]z|corn|harina|flour|hielo|ice|az[uú]car(?:es)?|sugars?|splenda|regular(?:es)?|normales?|sencill[oa]s?|s[uú]per|supreme|mediana?s?|medianos?|medium|grandes?|large|chica?s?|small|aparte|side|adentro|inside|encima|top|todo|all|everything|it|nothing|nada|solamente|solo|eso|set|done|good|fine|gracias|thanks|thank|please|favor|s[ií]|si|yes|yeah|yep|no|nope|ok|okay|hola|hi|hello|buenos|buenas|mande|what|huh|how|cu[aá]nto|total|price|precio|doordash|uber|grubhub|postmates|pickup|delivery|orden(?:es)?|orders?|person|persona|cajera|manager|representative|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b/i
+
+export function isSuspiciousNonDomainInterim(text: string): boolean {
+  const clean = String(text || '').trim()
+  if (!clean) return false
+  const words = clean.split(/\s+/).filter(Boolean)
+  if (words.length === 0 || words.length > 4) return false
+  if (DONE_PHRASE_RE.test(clean) || THANKS_ONLY_RE.test(clean) || BARE_NO_DRINK_REPLY_RE.test(clean)) {
+    return false
+  }
+  return !VALID_DOMAIN_INTERIM_WORD_RE.test(clean)
+}
 
 function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
   const header = Buffer.alloc(44)
@@ -623,6 +686,8 @@ export function normalizeRescueSpanPcm16(pcm16: Buffer): { pcm: Buffer; appliedG
   if (slicePeak < 1e-4) return { pcm: pcm16, appliedGain: 1.0 }
 
   let activeRms = slicePeak * 0.35
+  let hpFloor = 0.003
+  let p95BlockRms = slicePeak * 0.5
   if (totalBlocks > 0) {
     const blockRms = new Float64Array(totalBlocks)
     for (let b = 0; b < totalBlocks; b++) {
@@ -635,7 +700,8 @@ export function normalizeRescueSpanPcm16(pcm16: Buffer): { pcm: Buffer; appliedG
       blockRms[b] = Math.sqrt(sq / blockSamples)
     }
     const sorted = Array.from(blockRms).sort((a, b) => a - b)
-    const hpFloor = Math.max(0.0008, sorted[Math.floor(sorted.length * 0.2)] || 0.0012)
+    hpFloor = Math.max(0.0008, sorted[Math.floor(sorted.length * 0.2)] || 0.0012)
+    p95BlockRms = Math.max(0.002, sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] || activeRms)
     const vadThresh = Math.max(0.0030, hpFloor * 1.85)
     let activeSq = 0
     let activeCount = 0
@@ -650,21 +716,48 @@ export function normalizeRescueSpanPcm16(pcm16: Buffer): { pcm: Buffer; appliedG
     }
   }
 
-  const rawDesiredGain = Math.max(1.0, Math.min(RESCUE_MAX_GAIN, RESCUE_TARGET_RMS / Math.max(1e-4, activeRms)))
-  const linearPeakCap = 0.90 / slicePeak
-  const appliedGain = Math.max(1.0, Math.min(rawDesiredGain, Math.max(1.0, linearPeakCap * 1.15)))
+  const dynamicMaxGain = hpFloor <= 0.0025 ? 8.5 : RESCUE_MAX_GAIN
+  const rawDesiredGain = Math.max(1.0, Math.min(dynamicMaxGain, RESCUE_TARGET_RMS / Math.max(1e-4, activeRms)))
+  // v1.6.58 (#1049 Turn 1): acotar por energía vocal real (p95BlockRms) en lugar de un click aislado de 1 muestra;
+  // el limitador suave Math.tanh (>0.88) protege 100% contra clipping sin ahogar voces lejanas/bajas.
+  const blockPeakCap = 0.34 / Math.max(1e-4, p95BlockRms)
+  const appliedGain = Math.max(1.0, Math.min(rawDesiredGain, Math.max(1.0, blockPeakCap)))
   if (appliedGain <= 1.05) {
     return { pcm: pcm16, appliedGain: 1.0 }
   }
 
   const out = Buffer.allocUnsafe(samples * 2)
-  for (let i = 0; i < samples; i++) {
-    const scaled = (pcm16.readInt16LE(i * 2) / 32768) * appliedGain
-    const lim =
-      Math.abs(scaled) <= 0.88
-        ? scaled
-        : Math.sign(scaled) * (0.88 + 0.10 * Math.tanh((Math.abs(scaled) - 0.88) / 0.10))
-    out.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(lim * 32767))), i * 2)
+  const allowSoftTailLift = hpFloor <= 0.0028 && totalBlocks >= 20 && activeRms < 0.016
+  const softSpeechGate = Math.max(0.00225, hpFloor * 1.18)
+  let prevGain = appliedGain
+  for (let b = 0; b <= totalBlocks; b++) {
+    const startSample = b * blockSamples
+    const endSample = Math.min(samples, startSample + blockSamples)
+    if (startSample >= endSample) break
+    let targetBlockGain = appliedGain
+    if (allowSoftTailLift && b < totalBlocks) {
+      let sq = 0
+      for (let i = startSample; i < endSample; i++) {
+        const v = pcm16.readInt16LE(i * 2) / 32768
+        sq += v * v
+      }
+      const bRms = Math.sqrt(sq / (endSample - startSample))
+      if (bRms >= softSpeechGate && bRms * appliedGain < 0.058) {
+        targetBlockGain = Math.min(16.0, appliedGain * 2.15, 0.062 / Math.max(1e-4, bRms))
+      }
+    }
+    const nextGain = prevGain * 0.55 + targetBlockGain * 0.45
+    const spanLen = Math.max(1, endSample - startSample)
+    for (let i = startSample; i < endSample; i++) {
+      const g = prevGain + ((nextGain - prevGain) * (i - startSample)) / spanLen
+      const scaled = (pcm16.readInt16LE(i * 2) / 32768) * g
+      const lim =
+        Math.abs(scaled) <= 0.88
+          ? scaled
+          : Math.sign(scaled) * (0.88 + 0.10 * Math.tanh((Math.abs(scaled) - 0.88) / 0.10))
+      out.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(lim * 32767))), i * 2)
+    }
+    prevGain = nextGain
   }
   return { pcm: out, appliedGain }
 }
@@ -830,6 +923,14 @@ export function cleanTranscriptFragment(raw: string): string {
   const stripped = String(raw || '')
     .replace(/\u0000/g, '')
     .replace(STRIP_INLINE_NOISE_TAG_RE, ' ')
+    .replace(
+      /\b(uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten)(tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|horchatas?|jamaicas?|tamarindos?|champurrados?)\b/gi,
+      '$1 $2'
+    )
+    .replace(
+      /\b(?:un|una)\s+(dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce)\s+(tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?)\b/gi,
+      '$1 $2'
+    )
     .replace(/^[.,!?;:…\-—~*\s]+/, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
@@ -901,6 +1002,7 @@ export class KoreNativeTranscriber extends EventEmitter {
   private lastTurnAcoustics: TurnAcousticMetrics | null = null
   private liveWsInterimAcceptedInTurn = false
   private maxVadProtectedRescueSeq = -1
+  private postUnmuteEchoGuardSeq = -1
 
   constructor(private readonly opts: KoreNativeTranscriberOptions) {
     super()
@@ -950,6 +1052,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     if (clearRingBuffer) {
       this.unmutedRingChunks = []
       this.unmutedRingBaseSeq = 0
+      this.postUnmuteEchoGuardSeq = -1
     }
     this.firstVoiceFrameSeq = -1
     this.lastVoiceFrameSeq = -1
@@ -1004,10 +1107,32 @@ export class KoreNativeTranscriber extends EventEmitter {
       const firstVoiceIdx = Math.max(0, this.firstVoiceFrameSeq - this.unmutedRingBaseSeq)
       const lastVoiceIdx = Math.min(ringLen - 1, this.lastVoiceFrameSeq - this.unmutedRingBaseSeq)
       if (lastVoiceIdx >= firstVoiceIdx) {
-        const sliceStartIdx = Math.max(0, firstVoiceIdx - RESCUE_SPAN_PRE_ONSET_FRAMES)
-        const sliceEndIdx = Math.min(ringLen - 1, lastVoiceIdx + RESCUE_SPAN_POST_TAIL_FRAMES)
+        let sliceStartIdx = Math.max(0, firstVoiceIdx - RESCUE_SPAN_PRE_ONSET_FRAMES)
+        if (this.postUnmuteEchoGuardSeq >= 0 && this.firstVoiceFrameSeq >= this.postUnmuteEchoGuardSeq) {
+          const guardIdx = Math.max(0, this.postUnmuteEchoGuardSeq - this.unmutedRingBaseSeq)
+          if (guardIdx <= firstVoiceIdx) {
+            sliceStartIdx = Math.max(sliceStartIdx, guardIdx)
+          }
+        }
+        // v1.6.58 (#1049 Turn 1): extender cola vocal hasta +28 cuadros (1.12 s) si el cliente baja el volumen al final
+        // de la oración ("...de milanesa?" a rms=0.0033 vs nf=0.0021, justo debajo de vadSpeech=0.0046).
+        const softTailMinRms = Math.max(0.0028, this.leveler.getNoiseFloorRms() * 1.42)
+        const maxSoftScanIdx = Math.min(ringLen - 1, lastVoiceIdx + 28)
+        let effectiveLastVoiceIdx = lastVoiceIdx
+        for (let scanIdx = lastVoiceIdx + 1; scanIdx <= maxSoftScanIdx; scanIdx++) {
+          if (computeRawPcm16Rms(this.unmutedRingChunks[scanIdx]) >= softTailMinRms) {
+            effectiveLastVoiceIdx = scanIdx
+          }
+        }
+        const hadSoftTrailingSpeech = effectiveLastVoiceIdx > lastVoiceIdx
+        const postTailFrames = hadSoftTrailingSpeech
+          ? Math.max(RESCUE_SPAN_POST_TAIL_FRAMES, 18)
+          : isShortAnswerOrClosingExpectation(this.activeExpectation, this.lastAssistantPrompt)
+            ? Math.max(RESCUE_SPAN_POST_TAIL_FRAMES, 10)
+            : RESCUE_SPAN_POST_TAIL_FRAMES
+        const sliceEndIdx = Math.min(ringLen - 1, effectiveLastVoiceIdx + postTailFrames)
         const sliced = this.unmutedRingChunks.slice(sliceStartIdx, sliceEndIdx + 1)
-        const spanFrames = lastVoiceIdx - firstVoiceIdx + 1
+        const spanFrames = effectiveLastVoiceIdx - firstVoiceIdx + 1
         return {
           rescuedPcm: sliced.length > 0 ? Buffer.concat(sliced) : null,
           spanFrames,
@@ -1040,6 +1165,15 @@ export class KoreNativeTranscriber extends EventEmitter {
     if (typeof refRms !== 'number' || !Number.isFinite(refRms)) return
     if (refRms < SILENT_TAIL_MAX_REF_RMS) {
       if (this.sawActiveRefInMuteWindow) {
+        // v1.6.58 (ee1e5ef2 / aad18897): si la bocina HME/WASAPI sigue sonando fuerte (>= 0.095 RMS) tras vaciarse refPlayQueue,
+        // es audio propio de Kore (cliente exterior real <= 0.070 RMS) -> reiniciar drenaje para cero falso SPEECH_UNHEARD.
+        if (computeRawPcm16Rms(rawPcm16) >= SILENT_TAIL_MAX_SPEAKER_LEAK_RMS) {
+          this.silentRefDrainFrames = 0
+          if (this.mutedSilentTailChunks.length > 0) {
+            this.mutedSilentTailChunks = []
+          }
+          return
+        }
         this.silentRefDrainFrames += 1
         if (this.silentRefDrainFrames <= SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES) {
           return
@@ -1183,7 +1317,10 @@ export class KoreNativeTranscriber extends EventEmitter {
           for (const cleanFr of cleanPreRoll) {
             this.pushCleanFrameToRing(cleanFr)
           }
+          this.postUnmuteEchoGuardSeq = this.unmutedRingBaseSeq + this.unmutedRingChunks.length + 4
         }
+      } else {
+        this.postUnmuteEchoGuardSeq = this.unmutedRingBaseSeq + 4
       }
     }
   }
@@ -1550,6 +1687,12 @@ export class KoreNativeTranscriber extends EventEmitter {
     const isShortOrClosingNow =
       !isHelloReassurePrompt &&
       isShortAnswerOrClosingExpectation(this.activeExpectation, this.lastAssistantPrompt)
+    // v1.6.58 (#1049): "¿Algo más?" / "What else?" / "¿Qué más le pongo?" son turnos ABIERTOS de pedido post-ítem #1
+    // (donde el cliente dicta o corrige frases de 4.5-6.0 s como "No, van a ser cuatro... cuatro tacos de buche");
+    // mantener 6,800 ms ahí (y siempre que Live ASR ya lleve >= 4 palabras activas), reservando 4,200 ms a pending cortos y cierres sí/no.
+    const isOpenAnythingElsePrompt = AMBIGUOUS_ANYTHING_ELSE_PROMPT_RE.test((this.lastAssistantPrompt || '').trim())
+    const activeInterimWordCount = this.lastInterim.trim() ? this.lastInterim.trim().split(/\s+/).length : 0
+    const useShortMaxVadCap = isShortOrClosingNow && !isOpenAnythingElsePrompt && activeInterimWordCount < 4
     const isTurn1EmptyCart =
       this.lastTurnFinalText.trim().length === 0 && !isShortOrClosingNow
     const baseFlushMs = opts?.silenceFlushMs ?? 1_080
@@ -1596,7 +1739,9 @@ export class KoreNativeTranscriber extends EventEmitter {
     const chunkCopy = Buffer.from(cleanPcm16)
     const frameSeq = this.pushCleanFrameToRing(chunkCopy)
     const frameDurationMs = Math.max(10, Math.round(((cleanPcm16.length >> 1) / 16_000) * 1000))
-    if (leveled.vadSpeech) {
+    const inPostUnmuteDecayGuard =
+      this.postUnmuteEchoGuardSeq >= 0 && frameSeq < this.postUnmuteEchoGuardSeq
+    if (leveled.vadSpeech && !inPostUnmuteDecayGuard) {
       if (!this.speechOpen) {
         if (!this.liveWsInterimAcceptedInTurn) {
           this.lastInterim = ''
@@ -1645,7 +1790,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.continuousVadOpenMs,
         this.speechOpenedAtMs > 0 ? now - this.speechOpenedAtMs : 0
       )
-      const maxVadNowMs = isShortOrClosingNow ? SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS : MAX_CONTINUOUS_VAD_MS
+      const maxVadNowMs = useShortMaxVadCap ? SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS : MAX_CONTINUOUS_VAD_MS
       if (continuousElapsedMs >= maxVadNowMs) {
         this.opts.onLog?.(
           `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${maxVadNowMs}ms) -> forcing flushTurn with Dual-Ear rescue & noise-floor recalibration`
@@ -1664,7 +1809,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.continuousVadOpenMs,
         this.speechOpenedAtMs > 0 ? now - this.speechOpenedAtMs : 0
       )
-      const maxVadNowMs = isShortOrClosingNow ? SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS : MAX_CONTINUOUS_VAD_MS
+      const maxVadNowMs = useShortMaxVadCap ? SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS : MAX_CONTINUOUS_VAD_MS
       if (continuousElapsedMs >= maxVadNowMs) {
         this.opts.onLog?.(
           `[Transcriber] Max continuous VAD (${Math.round(continuousElapsedMs)}ms >= ${maxVadNowMs}ms) -> forcing flushTurn with Dual-Ear rescue & noise-floor recalibration`
@@ -1774,6 +1919,17 @@ export class KoreNativeTranscriber extends EventEmitter {
         rescuedPcm &&
         rescuedPcm.length >= 16_000
     )
+    // v1.6.58 (#1101 21:07 "Es todo." blocks=2, peakRms=0.0070, snr=11.5dB & #1100 21:06 "No, thank you." blocks=2, peakRms=0.0104, snr=12.6dB):
+    // rescatar cierres/respuestas cortas suaves de 2 bloques vocales con SNR limpio (>= 10.5 dB) y >= 0.0065 RMS post-HPF.
+    const cleanSoftTwoBlockClosePass = Boolean(
+      isShortAnswerState &&
+        voiceBlocks >= 2 &&
+        rescuedPcm &&
+        rescuedPcm.length >= 16_000 &&
+        turnAcousticsSnap &&
+        turnAcousticsSnap.snrHp85Db >= 10.5 &&
+        peakVoiceRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS
+    )
     const passesDualEarGate = Boolean(
       rescuedPcm &&
         rescueSnrOk &&
@@ -1781,6 +1937,7 @@ export class KoreNativeTranscriber extends EventEmitter {
           voiceBlocks >= 3 &&
           rescuedPcm.length >= 4_800 &&
           (peakVoiceRms >= Math.max(SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS, 0.014) || cleanShortSnrPass)) ||
+          cleanSoftTwoBlockClosePass ||
           (voiceBlocks >= 5 && peakVoiceRms >= 0.028 && rescuedPcm.length >= 8_000) ||
           (voiceBlocks >= 7 && peakVoiceRms >= 0.022 && rescuedPcm.length >= 11_200) ||
           (voiceBlocks >= 8 && cleanSustainedSnrPass && rescuedPcm.length >= 12_800) ||
@@ -1816,6 +1973,22 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.speechOpen = false
         this.clearInterimTimer()
         if (turnAcousticsSnap) this.lastTurnAcoustics = turnAcousticsSnap
+        if (rescuedPcm && passesDualEarGate && isSuspiciousNonDomainInterim(snapshotInterim)) {
+          this.opts.onLog?.(
+            `[Transcriber] Suspicious non-domain fallback interim "${snapshotInterim}" -> verifying via Dual-Ear rescue`
+          )
+          const seq = ++this.rescueSeq
+          void this.runMultimodalRescue(
+            expectedEpoch,
+            seq,
+            rescuedPcm,
+            trueDurationMs,
+            peakVoiceRms,
+            turnAcousticsSnap ?? undefined,
+            false
+          )
+          return
+        }
         this.lastPromotedFallback = { text: snapshotInterim, atMs: Date.now() }
         this.opts.onLog?.(`[Transcriber] Post-flush fallback promoted interim -> final: "${snapshotInterim}"`)
         this.handleFinalWithSemanticCoalesce(snapshotInterim, null)
@@ -1929,11 +2102,15 @@ export class KoreNativeTranscriber extends EventEmitter {
         : activeSpec?.stateLabel === 'drink_or_dessert'
           ? ' Keep the speaker exact language (English if spoken in English, Spanish if spoken in Spanish). Do NOT guess or substitute a drink from memory — transcribe only what you clearly hear.'
           : ''
+      const rescuePromptText =
+        activeSpec?.stateLabel === 'tier' && durationMs <= 1_800
+          ? 'You are a strict verbatim bilingual (Spanish and English) drive-thru speech transcriber listening to an outdoor speaker microphone. Current conversation context: Context: The customer was just asked "Regular or Super?". Expected tier answers if acoustically matching: "regular", "normal", "sencillo", "super", "supreme", or modifiers ("no sour cream", "sin crema"), or another menu item. Transcribe ONLY exact words spoken by the human customer (no quotes, timestamps, or commentary). Return [NO_SPEECH] ONLY if there is no human voice.'
+          : `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} No timestamps, quotes, or commentary. Return [NO_SPEECH] ONLY when audio has no human voice (pure silence, engine, traffic, beep, or horn). Return [UNINTELLIGIBLE] ONLY if zero words are recognizable.`
       const resp = await this.rescueAi.models.generateContent({
         model: RESCUE_ASR_MODEL,
         contents: [
           { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          `${DUAL_EAR_RESCUE_PROMPT_BASE}${stateContextLine} Pay equal attention to "regular" vs "super", "flour"/"harina" vs "corn"/"maíz", "asada" vs "pastor", "no"/"sí"/"yes"/"solo", sizes, and numbers before dishes. NEVER invent words that were not spoken. No timestamps, quotes, or commentary. Return [NO_SPEECH] ONLY when audio has no intelligible human voice (pure silence, engine, traffic, beep, or horn). Do NOT discard soft real customer phrases like "yes", "sí", "that's it", "regular", "flour", drinks, or items. Return [UNINTELLIGIBLE] if a human voice cannot be deciphered reliably.`,
+          rescuePromptText,
         ],
         config: {
           temperature: 0,
@@ -2224,7 +2401,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     const merges = prev ? prev.merges + 1 : 0
     const startedAtMs = prev ? prev.startedAtMs : now
 
-    if (merges < 2 && now - startedAtMs < MAX_COALESCE_WINDOW_MS && isDanglingFinalFragment(mergedText)) {
+    const silentPostRescue = fromRescue && !this.speechOpen && this.lastInterim.trim().length === 0
+    if (!silentPostRescue && merges < 2 && now - startedAtMs < MAX_COALESCE_WINDOW_MS && isDanglingFinalFragment(mergedText)) {
       this.pendingCoalescedFinal = { text: mergedText, lang: mergedLang, startedAtMs, merges }
       const expectedEpoch = this.connEpoch
       const delay = Math.min(DANGLING_FINAL_COALESCE_MS, Math.max(200, MAX_COALESCE_WINDOW_MS - (now - startedAtMs)))
@@ -2266,7 +2444,18 @@ export class KoreNativeTranscriber extends EventEmitter {
       rawSnap &&
       rawSnap.length >= 16_000 &&
       !this.reverifyInFlight &&
-      shouldRescueUnderTranscribedStub(mergedText, finalVoiceBlocks)
+      /\bhalf\s+tea\b/i.test(mergedText) &&
+      !/\biced\s+tea\b/i.test(mergedText) &&
+      /\b(?:jamaica|horchata|tamarindo)\b/i.test(mergedText)
+    ) {
+      void this.reverifyHalfTeaAguaFinal(this.connEpoch, mergedText, mergedLang, rawSnap, now)
+      return
+    }
+    if (
+      rawSnap &&
+      rawSnap.length >= 16_000 &&
+      !this.reverifyInFlight &&
+      shouldRescueUnderTranscribedStub(mergedText, finalVoiceBlocks, this.activeExpectation)
     ) {
       void this.reverifyUnderTranscribedFinal(this.connEpoch, mergedText, mergedLang, rawSnap, finalVoiceBlocks, now)
       return
@@ -2313,7 +2502,8 @@ export class KoreNativeTranscriber extends EventEmitter {
         candidate &&
         candidate.length <= 220 &&
         !/\[NO_SPEECH\]|\[UNINTELLIGIBLE\]/i.test(candidate) &&
-        candWords >= origWords + 2
+        candWords >= origWords + 1 &&
+        normalizeKoreText(candidate) !== normalizeKoreText(originalText)
       ) {
         this.opts.onLog?.(
           `[Transcriber] Under-transcribed stub rescue (${voiceBlocks * 40}ms voice, ${Date.now() - t0}ms): "${originalText}" -> "${candidate}"`
@@ -2321,8 +2511,54 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.emitFinalTranscript(candidate, lang, receivedAtMs)
         return
       }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      this.opts.onLog?.(`[Transcriber] Under-transcribed stub rescue error (${Date.now() - t0}ms): ${msg}`)
+    } finally {
+      clearTimeout(timer)
+      this.reverifyInFlight = false
+    }
+    if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
+    this.emitFinalTranscript(originalText, lang, receivedAtMs)
+  }
+
+  private async reverifyHalfTeaAguaFinal(
+    expectedEpoch: number,
+    originalText: string,
+    lang: KoreLang | null,
+    pcm16: Buffer,
+    receivedAtMs: number
+  ): Promise<void> {
+    const reverifyTurnSeq = this.turnSeq
+    this.reverifyInFlight = true
+    const t0 = Date.now()
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), RESCUE_ASR_TIMEOUT_MS)
+    try {
+      const { pcm: normPcm } = normalizeRescueSpanPcm16(pcm16)
+      const wavB64 = wrapPcm16MonoToWav(normPcm, 16_000).toString('base64')
+      const resp = await this.rescueAi.models.generateContent({
+        model: RESCUE_ASR_MODEL,
+        contents: [
+          { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
+          `${DUAL_EAR_RESCUE_PROMPT_BASE} Listen carefully to the flavor after "half": in English-accented orders, "piña" (agua fresca) is often spoken softly as "pee-nya"/"peenya" (e.g. "half piña, half jamaica") whereas "tea" has a sharp /t/ ("half tea"). Transcribe ONLY the exact spoken words. No timestamps, quotes, or commentary.`,
+        ],
+        config: { temperature: 0, maxOutputTokens: 96, abortSignal: ac.signal },
+      })
+      if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
+      const candidate = cleanTranscriptFragment(
+        String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
+      )
+      if (candidate && /\b(?:pi[ñn]a|pineapple)\b/i.test(candidate) && !/\b(?:iced\s+tea|\btea\b)\b/i.test(candidate)) {
+        const patched = originalText.replace(/\bhalf\s+tea\b/gi, 'half piña')
+        this.opts.onLog?.(
+          `[Transcriber] Phonetic half-agua rescue (${Date.now() - t0}ms): "${originalText}" -> "${patched}"`
+        )
+        this.emitFinalTranscript(patched, lang, receivedAtMs)
+        return
+      }
     } catch {
-      // Safe fallback to original transcript on timeout/error
+      // fallback to originalText
     } finally {
       clearTimeout(timer)
       this.reverifyInFlight = false

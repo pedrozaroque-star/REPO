@@ -73,7 +73,7 @@ const TIER_OR_SIZE_CLIPPED_FRAGMENT_RE =
   /^(?:ular|gular|egular|uper|diana|iana|ande|rande)[.!?]*$/i
 
 /** Preguntas abiertas donde un `"Yes."`/`"Sí."` aislado sigue siendo ambiguo (ej. `131428`: `"Anything else?"` + `"That's it."`). */
-const AMBIGUOUS_ANYTHING_ELSE_PROMPT_RE =
+export const AMBIGUOUS_ANYTHING_ELSE_PROMPT_RE =
   /(?:¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?|¿\s*qu[eé]\s+m[aá]s\s+le\s+(?:pongo|agrego)|anything\s+else(?:\s+(?:for\s+(?:you|your\s+order)|i\s+can\s+get\s+you))?|what\s+else(?:\s+can\s+i\s+get\s+you)?)\s*\?\s*$/i
 
 /**

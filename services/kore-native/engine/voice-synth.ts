@@ -2015,6 +2015,44 @@ export class KoreVoiceSynth {
   }
 
   /**
+   * v1.6.58: Pre-sintetiza y guarda en `dynamicRamCache` + `ssdVault` MIENTRAS la bocina drena el turno previo,
+   * SIN tocar `activeCancelToken` ni `activeAbortCtrl` (cero corte a media frase y `ttfa <= 2 ms` al terminar el drenaje).
+   */
+  public async prewarmPhraseInBackground(
+    text: string,
+    langHint?: KoreLang,
+    clipKey?: string
+  ): Promise<boolean> {
+    const cleanText = String(text || '').replace(/\s+/g, ' ').trim()
+    if (!cleanText) return false
+    const exactPrewarmKey = clipKey || PREWARMED_KEY_BY_LOWER_TEXT.get(cleanText.toLowerCase())
+    if (exactPrewarmKey && this.ramClips.has(exactPrewarmKey)) return true
+    const lang = inferSpokenLang(cleanText, langHint)
+    if (this.lookupDynamicOrVaultClip(cleanText, lang)) return true
+    const stitch = !clipKey ? splitReplyForTwoPartCacheStitch(cleanText) : null
+    const canStitchTail = Boolean(stitch && this.ramClips.has(stitch.tailKey))
+    if (canStitchTail && stitch && this.lookupDynamicOrVaultClip(stitch.head, lang)) {
+      return true
+    }
+    const textToPrewarm = canStitchTail && stitch ? stitch.head : cleanText
+    if (!textToPrewarm || textToPrewarm.length > MAX_DYNAMIC_CACHE_CHARS) return false
+    const vHash = computePhoneVaultHash(textToPrewarm, lang, this.voiceName)
+    const effectiveRate = getEffectivePlaybackRateForClip(this.speechRate, exactPrewarmKey, cleanText)
+    const isCalmTurn = effectiveRate < this.speechRate || CALM_PACE_PHRASE_RE.test(cleanText)
+    try {
+      const synth = await this.synthesizeToBuffer(textToPrewarm, lang, isCalmTurn)
+      if (!synth.completedNormally || synth.pcm.length < MIN_VALID_CLIP_BYTES) return false
+      const trimmed = trimTrailingSilencePcm24k(synth.pcm)
+      if (trimmed.length < MIN_VALID_CLIP_BYTES) return false
+      if (!isVerifiedFemalePitch(trimmed, 24000, false).ok) return false
+      this.saveToVault(lang, vHash, trimmed, true)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
    * Reproduce en `lane` 100% verbatim respetando presupuesto total `<= 14 s < 18 s` watchdog.
    * Acepta `utteranceId` pre-generado desde `KoreLaneRunner` y `lang` para prosodia ES/EN nativa.
    */

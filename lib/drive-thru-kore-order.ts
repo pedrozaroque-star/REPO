@@ -6990,7 +6990,7 @@ function extractPromotableCondimentsFromNotes(
     // jamás un extra (+1x Liquid Creamer, +1x Sugar in the Raw) encima de los modificadores ya contados.
     const isBareCoffeeCondimentsSideNote =
       Boolean(noteOpts?.isCoffeeItem) &&
-      /^(?:(?:las?\s+)?cremas?\s+y\s+(?:(?:el|la)\s+)?azucar(?:es)?|cream(?:ers?)?\s+(?:and|&)\s+sugars?)\s+(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side)$/.test(
+      /^(?:(?:las?\s+)?cremas?\s+y\s+(?:(?:el|la|los)\s+)?(?:azucar(?:es)?|endulzantes?|splendas?)|cream(?:ers?)?\s+(?:and|&)\s+(?:sugars?|sweeteners?|splendas?))\s+(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side)$/.test(
         normCoffeeNote
       )
     if (isBareCoffeeCondimentsSideNote) {

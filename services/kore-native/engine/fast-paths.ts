@@ -244,6 +244,142 @@ const BARE_DISH_FAMILY_CORRECTION_RE =
   /^[¿¡.,!?\s]*(?:(no(?:\s*,?\s*no)*|pues|perd[oó]n|disculp[ae]|dije|era[n]?|son|quise\s+decir|mejor|sorry|actually|instead|i\s+meant|change(?:\s+(?:it|them))?(?:\s+to)?|make\s+(?:it|them)|not\s+[a-záéíóúñ]+)[\s.,!¡¿…]+)*(?:(un|una|uno|a|an|one|dos|tres|cuatro|cinco|seis|two|three|four|five|six|[1-6])\s+)?(?:(super|supreme|suprem[ao]s?|regular(?:es)?)\s+)?(mulitas?|quesadillas?|burritos?|tortas?|sopes?|tacos?)(?:\s+(super|supreme|suprem[ao]s?|regular(?:es)?))?(?:\s*,?\s*\4)?[?.…,!¡\s]*$/i
 
 /**
+ * v1.6.58 (#1049): Corrección determinista inmediata (`0 ms`) de cantidad sobre la línea recién agregada
+ * (ej. `1x Taco Buche` -> `"No, van a ser cuatro... cuatro tacos de buche"` o truncado `"No, van a ser cuatro. Por mucho. Cuatro tacos de"`,
+ * `"No, eran cuatro"`, `"Son cuatro"`, `"Make it four"`, `"cuatro, cuatro tacos de buche"`), evitando caer al LLM (`~1.3 s`)
+ * + TTS frío (`~0.9 s`) ni preguntar erróneamente `"¿De qué carne le gustaría los otros tres tacos?"`.
+ */
+const EXPLICIT_QTY_CORRECTION_LEAD_RE =
+  /^[¿¡.,!?\s]*(?:(?:(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|sorry|actually|oh)\s*[,!?.…]*\s*)?(?:(?:van\s+)?a\s+ser|hacer|haz(?:l[ao]s?|me)?|o\s+sea|es\s+decir|que\s+sean|sean|eran|son|quiero|dame|deme|me\s+das?|dije|quise\s+decir|mejor|solo|solamente|nom[aá]s|no\s+m[aá]s|make\s+(?:it|that|them)|i\s+(?:said|meant|want)|change\s+(?:it|that|them)\s+to|only|just)\s+(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|sorry|actually)\s*[,!?.…\s]+(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\s*[,!?.…\s]+\3\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|champurrados?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|cocas?|cokes?|sprites?|fantas?)\b)/i
+
+export function tryUpdateRecentQuantityFastImpl(
+  ctx: FastPathsCtx,
+  customerText: string,
+  norm: string,
+  toolsExecuted: string[]
+): { reply: string } | null {
+  if (ctx.pending || ctx.order.lines.length < 1 || !norm) return null
+  const rawTrimmed = customerText.trim()
+  if (CUSTOMER_QUESTION_RE.test(rawTrimmed) || CUSTOMER_QUESTION_RE.test(norm)) return null
+  if (
+    /^[¿¡.,!?\s]*(?:(?:s[ií]|si|yes|yeah|ok|okay)\s*[,!?.]*\s*)?(?:y|e|and|plus)\b/i.test(rawTrimmed) ||
+    /\b(?:otr[oa]s?|m[aá]s|more|also|tambi[eé]n|adem[aá]s|another|second|segund[ao]|agrega|agr[eé]gale|add|otra\s+orden|separate|separad[oa]s?|quita|quitar|remove|borra|elimina|cancel|mitad|half)\b/i.test(
+      norm
+    ) ||
+    /\b(?:y|e|and|plus)\s+(?:un[ao]?|dos|tres|cuatro|cinco|seis|one|two|three|four|five|six|\d+|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|aguas?|horchatas?|jamaicas?|champurrados?|cocas?|cokes?)\b/i.test(
+      norm
+    ) ||
+    /\b(?:no|not)\s*[.!?]*$/i.test(norm) ||
+    ADDITIVE_QTY_CUE_RE.test(norm)
+  ) {
+    return null
+  }
+  if (
+    /\b(?:sin|without|extra|aparte|on\s+the\s+side|cebollas?|onions?|cilantro|salsas?|crema|sour\s+cream|queso|cheese|aguacate|guacamole|arroz|rice|frijol(?:es)?|beans?|lechuga|lettuce|tomate|tomato|hielo|ice)\b/i.test(
+      norm
+    )
+  ) {
+    return null
+  }
+
+  const m = EXPLICIT_QTY_CORRECTION_LEAD_RE.exec(rawTrimmed)
+  if (!m) return null
+  const rawNumToken = (m[1] || m[2] || m[3] || '').toLowerCase()
+  const nextQty = /^(?:un|una|uno|one|1)$/.test(rawNumToken)
+    ? 1
+    : NUMBER_WORD_MAP[rawNumToken] ?? Number.parseInt(rawNumToken, 10)
+  if (!Number.isFinite(nextQty) || nextQty < 1 || nextQty > 24) return null
+
+  const nowMs = Date.now()
+  const activeSub = ctx.activeSubOrder ?? 1
+  const prevTurnLines =
+    ctx.lastTurnAddedLineIds.size > 0 && nowMs - ctx.lastTurnAddedAtMs <= 35_000
+      ? ctx.order.lines.filter((l) => ctx.lastTurnAddedLineIds.has(l.lineId) && (l.subOrder ?? 1) === activeSub)
+      : []
+  let targetLine = prevTurnLines.length === 1 ? prevTurnLines[0] : null
+  if (!targetLine && ctx.lastAddedLineId && nowMs - ctx.lastAddedAtMs <= 35_000) {
+    const lastLine = ctx.order.lines[ctx.order.lines.length - 1]
+    if (lastLine && lastLine.lineId === ctx.lastAddedLineId && (lastLine.subOrder ?? 1) === activeSub) {
+      targetLine = lastLine
+    }
+  }
+  if (!targetLine || targetLine.quantity === nextQty) return null
+
+  // Todos los números explícitos en la frase deben coincidir con nextQty (evita secuestrar "dos de asada y dos de buche")
+  const allNumMatches = norm.match(/\b(?:\d+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\b/gi) || []
+  for (const tok of allNumMatches) {
+    const low = tok.toLowerCase()
+    const val = /^(?:un|una|uno|one|1)$/.test(low) ? 1 : NUMBER_WORD_MAP[low] ?? Number.parseInt(low, 10)
+    if (Number.isFinite(val) && val !== nextQty) return null
+  }
+
+  const targetNorm = normalizeKoreText(targetLine.name)
+  const familyTokens: Array<[RegExp, string]> = [
+    [/\btacos?\b/i, 'taco'],
+    [/\bburritos?\b/i, 'burrito'],
+    [/\bquesadillas?\b/i, 'quesadilla'],
+    [/\bmulitas?\b/i, 'mulita'],
+    [/\btortas?\b/i, 'torta'],
+    [/\bsopes?\b/i, 'sope'],
+    [/\bnachos?\b/i, 'nacho'],
+    [/\bplatos?\b/i, 'plato'],
+    [/\bchampurrados?\b/i, 'champurrado'],
+    [/\bhorchatas?\b/i, 'horchata'],
+    [/\bjamaicas?\b/i, 'jamaica'],
+    [/\btamarindos?\b/i, 'tamarindo'],
+    [/\bpi[ñn]as?\b/i, 'pina'],
+    [/\b(?:cocas?|cokes?)\b/i, 'coke'],
+    [/\bsprites?\b/i, 'sprite'],
+    [/\bfantas?\b/i, 'fanta'],
+    [/\b(?:caf[eé]s?|coffees?)\b/i, 'cafe'],
+    [/\bflan(?:es)?\b/i, 'flan'],
+    [/\bcheesecakes?\b/i, 'cheesecake'],
+  ]
+  for (const [re, key] of familyTokens) {
+    if (re.test(norm)) {
+      const targetHasKey = key === 'cafe' ? /\b(?:coffee|cafe)\b/.test(targetNorm) : targetNorm.includes(key)
+      if (!targetHasKey) return null
+    }
+  }
+  if (/\bsupers?\b/i.test(norm) && !/\bsuper\b/.test(targetNorm)) return null
+  if (/\bregular(?:es)?\b/i.test(norm) && /\bsuper\b/.test(targetNorm)) return null
+
+  const turnMeats = Object.entries(CANONICAL_MEAT_LABEL)
+    .filter(([k]) => new RegExp(`\\b${k.replace(/\s+/g, '\\s+')}\\b`, 'i').test(norm))
+    .map(([, v]) => v)
+  if (turnMeats.length > 0) {
+    for (const mt of turnMeats) {
+      if (!targetNorm.includes(normalizeKoreText(mt))) return null
+    }
+  }
+
+  const out = applyKoreTool(
+    ctx.order,
+    ctx.menu,
+    'update_item',
+    { line_id: targetLine.lineId, quantity: nextQty },
+    ctx.buildToolOpts(customerText)
+  )
+  if (!out.result.ok) return null
+
+  ctx.order = out.state
+  ctx.hadCorrectionOrEditInSession = true
+  ctx.lastAddedLineId = targetLine.lineId
+  ctx.lastAddedAtMs = Date.now()
+  toolsExecuted.push(`update_item:fast_qty_correction(${targetLine.lineId}:${targetLine.quantity}->${nextQty}x ${targetLine.name})`)
+  const updatedLine = ctx.order.lines.find((l) => l.lineId === targetLine.lineId)
+  const spoken = formatKoreSpokenOrderReadback(
+    { ...ctx.order, lines: updatedLine ? [updatedLine] : [] },
+    { lang: ctx.lang, includeTotal: false }
+  ).itemsReadback
+  const reply =
+    ctx.lang === 'en'
+      ? `Got it, I updated that to ${spoken}. ${ctx.nextTailPrompt()}`
+      : `Muy bien, lo ajusté a ${spoken}. ${ctx.nextTailPrompt()}`
+  return { reply }
+}
+
+/**
  * v1.6.39 (P1-1 #580): Reemplazo inmediato en sitio (`0 ms`) cuando el turno anterior acaba de agregar 1 platillo con carne
  * (ej. `2x Super Burrito Asada`) y el cliente corrige la familia del platillo (`"Pues... ¡Mulitas!"`, `"Mulitas"`,
  * `"No, mulitas"`, `"Super mulitas"`, `"Quesadillas"`, `"Burritos"`, `"Tortas"`, `"Sopes"`) sin conector aditivo ni otra carne.
