@@ -16,6 +16,9 @@
  * - Refactor puro y verbatim; cero cambios de reglas de negocio.
  * - `v1.6.38` (2026-12-27, `P1-4` `#243`): `"poco arroz"` / `"poquito arroz"` / `"light rice"` / `"easy rice"` / `"menos arroz"`
  *   extrae `'Poco arroz'` (nota `$0.00`) antes de evaluar `'No Rice'` y jamás se mapea a `[No Rice]`.
+ * - `v1.7.0` (`§D.1–§D.4`): soporte `"de res"` -> `Asada`, `"light on beans/rice"`, verbos de exclusión (`quitar`, `no tenga`,
+ *   `que no lleve`, `no le eche`), lechuga de cortesía (`$0.00`), elección inline de tortillas en Platos/Huevos (`#167 #30`),
+ *   exención `Torta de Huevo con queso` (`+$1.99`, `#163 #30`), café 50/50 y `mergeLineNotesPreservingClauses` (`#167 #26`).
  */
 
 import { type KoreMenuItem, normalizeKoreText } from '../../../lib/drive-thru-kore-order'
@@ -92,7 +95,13 @@ export function stripRedundantCheeseModifier(
   const wantsExtraGuac = EXPLICIT_EXTRA_GUAC_RE.test(customerText)
   const explicitJackCheeseInTurn = /\b(?:jack|monterey|derretido|melted)\b/i.test(customerText)
   const explicitQuesoFrescoInTurn = /\b(?:queso\s+fresco|fresh\s+cheese)\b/i.test(customerText)
-  const isSopeItem = /\bsopes?\b/i.test(normalizeKoreText(itemName))
+  const normItemName = normalizeKoreText(itemName)
+  const isSopeItem = /\bsopes?\b/i.test(normItemName)
+  const isEggTortaWithExplicitCheese =
+    /\btorta\s+de\s+huevos?\b/i.test(normItemName) &&
+    /\b(?:(?:con|with|y|and|add|extra)\s+(?:jack\s+)?(?:queso|cheese)|egg\s+and\s+cheese|huevos?\s+(?:con|y)\s+queso)\b/i.test(
+      normalizeKoreText(customerText)
+    )
 
   return modifiers.filter((m) => {
     const nm = normalizeKoreText(m)
@@ -104,9 +113,12 @@ export function stripRedundantCheeseModifier(
       !wantsExtraCheese &&
       (nm === 'jack cheese' || nm === 'cheese' || nm === 'queso' || nm === 'queso jack')
     ) {
+      if (isEggTortaWithExplicitCheese) {
+        return true
+      }
       // En Tortas/Sopes que ya incluyen queso fresco/cotija, SOLO cobrar Jack Cheese (+$1.99)
       // cuando el cliente pide explícitamente "jack" / "derretido" / "extra queso" (NUNCA por "con queso" genérico, #25!).
-      if (inc && !inc.jackCheese && explicitJackCheeseInTurn && !ALREADY_HAS_CHEESE_ITEM_RE.test(normalizeKoreText(itemName))) {
+      if (inc && !inc.jackCheese && explicitJackCheeseInTurn && !ALREADY_HAS_CHEESE_ITEM_RE.test(normItemName)) {
         return true
       }
       return false
@@ -144,14 +156,20 @@ export function isModifierOnlyTurn(customerText: string): boolean {
 }
 
 export const CANONICAL_MEAT_LABEL: Record<string, string> = {
-  asada: 'Asada',
   'carne asada': 'Asada',
+  'carne de res': 'Asada',
+  'de res': 'Asada',
+  asada: 'Asada',
   steak: 'Asada',
-  pastor: 'Pastor',
   'al pastor': 'Pastor',
+  adobada: 'Pastor',
+  pastor: 'Pastor',
   pollo: 'Pollo',
   chicken: 'Pollo',
+  'beef head': 'Cabeza',
   cabeza: 'Cabeza',
+  'beef tongue': 'Lengua',
+  tongue: 'Lengua',
   lengua: 'Lengua',
   buche: 'Buche',
   chorizo: 'Chorizo',
@@ -164,20 +182,29 @@ export const CANONICAL_MEAT_LABEL: Record<string, string> = {
   weenie: 'Salchicha',
 }
 
-/** Extrae las carnes canónicas presentes en un texto o nombre de platillo (ej. "chicken burrito" -> ["Pollo"]). */
+/** Extrae las carnes canónicas presentes en un texto o nombre de platillo (ej. "chicken burrito" -> ["Pollo"], "¡De res!" -> ["Asada"]). */
 export function extractCanonicalMeats(raw: string): string[] {
-  // v1.6.55 (#3 20:09:37Z): excluir acompañantes que contienen "asada/asado" ("cebolla asada", "chiles asados", "jalapeños asados")
-  const norm = normalizeKoreText(raw)
+  // v1.6.55 (#3 20:09:37Z) + v1.7.0: excluir acompañantes con "asada/asado" y combinaciones donde "res/beef" no es Asada pura
+  let masked = normalizeKoreText(raw)
     .replace(/\b(?:cebollas?|cebollitas?|chiles?|jalapenos?)\s+asad[ao]s?\b/g, ' ')
+    .replace(/\b(?:milanesas?|caldos?)\s+de\s+res\b/g, ' ')
+    .replace(/\bbeef\s+tripes?\b/g, ' ')
+    .replace(/\b(?:ground|roast|corned)\s+beef\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-  if (!norm) return []
+  if (!masked) return []
   const found: string[] = []
-  for (const [k, label] of Object.entries(CANONICAL_MEAT_LABEL)) {
+  const orderedEntries = Object.entries(CANONICAL_MEAT_LABEL).sort((a, b) => b[0].length - a[0].length)
+  for (const [k, label] of orderedEntries) {
     const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    if (new RegExp(`\\b${escaped}\\b`, 'i').test(norm) && !found.includes(label)) {
-      found.push(label)
+    const re = new RegExp(`\\b${escaped}\\b`, 'gi')
+    if (re.test(masked)) {
+      if (!found.includes(label)) found.push(label)
+      masked = masked.replace(re, ' ')
     }
+  }
+  if (/\b(?:res|beef)\b/i.test(masked) && !/\b(?:tripa|tripe|birria|suadero|barbacoa)\b/i.test(masked)) {
+    if (!found.includes('Asada')) found.push('Asada')
   }
   return found
 }
@@ -373,28 +400,35 @@ export function inferBurritoTierFromRecipe(
 }
 
 export const LIGHT_RICE_CUE_RE =
-  /\b(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|menos|(?:no|sin)\s+(?:mucho|tanto)|not\s+(?:too\s+)?much|light|easy(?:\s+on(?:\s+the)?)?|a?\s*little(?:\s+bit(?:\s+of)?)?|less)\s+(?:de\s+)?(?:arroz|rice)\b/gi
+  /\b(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|menos|(?:no|sin)\s+(?:mucho|tanto)|not\s+(?:too\s+)?much|(?:light|easy)(?:\s+on(?:\s+the)?)?|a?\s*little(?:\s+bit(?:\s+of)?)?|less)\s+(?:de\s+)?(?:arroz|rice)\b/gi
 
 export const LIGHT_BEANS_CUE_RE =
-  /\b(?:(?:un\s+)?(?:poquit[oa]s?|poc[oa]s?|pizca\s+de)|menos|(?:no|sin)\s+(?:muchos?|tantos?)|not\s+(?:too\s+)?(?:much|many)|light|easy(?:\s+on(?:\s+the)?)?|a?\s*little(?:\s+bit(?:\s+of)?)?|less)\s+(?:de\s+)?(?:frijol(?:es)?|beans?)\b/gi
+  /\b(?:(?:un\s+)?(?:poquit[oa]s?|poc[oa]s?|pizca\s+de)|menos|(?:no|sin)\s+(?:muchos?|tantos?)|not\s+(?:too\s+)?(?:much|many)|(?:light|easy)(?:\s+on(?:\s+the)?)?|a?\s*little(?:\s+bit(?:\s+of)?)?|less)\s+(?:de\s+)?(?:frijol(?:es)?|beans?)\b/gi
+
+const MOD_EXCLUSION_VERB_SRC =
+  '(?:sin|no|without|quitar(?:le)?|quita(?:le|me|nle)?|quita|que\\s+no\\s+(?:tenga|lleve|traiga)|no\\s+(?:tenga|lleve|traiga)|no\\s+le\\s+(?:eche|eches|echen|ponga|pongas|pongan)|take\\s+off(?:\\s+the)?|hold(?:\\s+the)?|leave\\s+off(?:\\s+the)?)'
+
+const MOD_EXCLUSION_DET_SRC = '(?:nada\\s+de\\s+|el\\s+|la\\s+|los\\s+|las\\s+|the\\s+|any\\s+)?'
 
 export const EXPLICIT_MODIFIER_RULES: ReadonlyArray<{ re: RegExp; mod: string }> = [
   { re: LIGHT_RICE_CUE_RE, mod: 'Poco arroz' },
   { re: LIGHT_BEANS_CUE_RE, mod: 'Pocos frijoles' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:(?:sour\s*)?cream|crema)\b/gi, mod: 'No Sour Cream' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:queso|cheese)\b/gi, mod: 'No Cheese' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:guacamole|guac|aguacate|avocado)\b/gi, mod: 'No Guacamole' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:arroz|rice)\b/gi, mod: 'No Rice' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:frijol(?:es)?|beans?)\b/gi, mod: 'No Beans' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:cebollas?|onions?)\b/gi, mod: 'No Onions' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:cilantro)\b/gi, mod: 'No Cilantro' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:tomates?|jitomates?|tomato(?:es)?)\b/gi, mod: 'No Tomato' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:mayonesa|mayo|mayonnaise)\b/gi, mod: 'No Mayo' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:lechuga|lettuce)\b/gi, mod: 'No Lettuce' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:(?:sour\\s*)?cream|crema)\\b`, 'gi'), mod: 'No Sour Cream' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:jack\\s+)?(?:queso|cheese)\\b`, 'gi'), mod: 'No Cheese' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:guacamole|guac|aguacate|avocado)\\b`, 'gi'), mod: 'No Guacamole' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:arroz|rice)\\b`, 'gi'), mod: 'No Rice' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:frijol(?:es)?|beans?)\\b`, 'gi'), mod: 'No Beans' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:cebollas?|onions?)\\b`, 'gi'), mod: 'No Onions' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:cilantro)\\b`, 'gi'), mod: 'No Cilantro' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:tomates?|jitomates?|tomato(?:es)?)\\b`, 'gi'), mod: 'No Tomato' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:mayonesa|mayo|mayonnaise)\\b`, 'gi'), mod: 'No Mayo' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:lechuga|lettuce)\\b`, 'gi'), mod: 'No Lettuce' },
+  { re: /\b(?:lechuga\s+(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado)|lettuce\s+on\s+the\s+side|side\s+of\s+lettuce)\b/gi, mod: 'Lechuga aparte' },
+  { re: /\b(?:con|with|add|agregar?|pon(?:er|le|me)?|extra)\s+(?:la\s+|some\s+)?(?:lechuga|lettuce)\b/gi, mod: 'Con Lechuga' },
   { re: /\b(?:(?:con|with)\s+)?(?:salsa\s+verde|green\s+(?:salsa|sauce))\b/gi, mod: 'Salsa Verde' },
   { re: /\b(?:(?:con|with)\s+)?(?:salsa\s+roja|red\s+(?:salsa|sauce))\b/gi, mod: 'Salsa Roja' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:chiles|jalape[ñn]os?)\b/gi, mod: 'No Jalapeños' },
-  { re: /\b(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:salsa|chile)\b/gi, mod: 'Sin Salsa' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:chiles|jalapenos?)\\b`, 'gi'), mod: 'No Jalapeños' },
+  { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:(?:hot\\s+)?(?:salsas?|sauces?)|chile)\\b`, 'gi'), mod: 'Sin Salsa' },
   { re: /\b(?:(?:con|with)\s+)?(?:onions?\s*(?:and|&|y|,)\s*cilantro|cebollas?\s*(?:y|e|&|,)\s*cilantro|cilantro\s*(?:y|e|&|,|and)\s*(?:cebollas?|onions?))\b/gi, mod: 'Onions & Cilantro' },
 ]
 
@@ -404,27 +438,41 @@ export const EXPLICIT_MODIFIER_RULES: ReadonlyArray<{ re: RegExp; mod: string }>
  */
 export function extractExplicitModifiers(text: string): { mods: string[]; remaining: string } {
   const mods: string[] = []
-  // Pre-normalizar orden posnominal "arroz poco/poquito" ANTES de que normalizeKoreText elimine comas ("sin arroz, poquito frijol" conserva su coma)
-  const preFolded = String(text || '')
+  // Pre-normalizar orden posnominal y comas en listas de exclusión ANTES de que normalizeKoreText elimine comas
+  const chainedExclIngPat =
+    '(?:sour\\s+cream|crema|jack\\s+cheese|queso|cheese|guacamole|guac|aguacate|avocado|arroz|rice|frijol(?:es)?|beans?|cebollas?|onions?|cilantro|tomates?|jitomates?|tomato(?:es)?|mayonesa|mayo|lechuga|lettuce|chiles?|jalapenos?|hot\\s+sauce|salsas?|sauces?)'
+  let preFolded = String(text || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/(?<!\b(?:sin|without)\s+)\b(arroz|rice)\s+(?:poquit[oa]|poc[oa]|light|easy)\b/gi, 'poco arroz')
     .replace(/(?<!\b(?:sin|without)\s+)\b(frijol(?:es)?|beans?)\s+(?:poquit[oa]s?|poc[oa]s?|light|easy)\b/gi, 'pocos frijoles')
+  // Expandir listas con coma o conjunción tras verbos de exclusión ("no le eche tomate, queso y lechuga", "sin tomate, queso ni lechuga")
+  const preChainRe = new RegExp(
+    `\\b(${MOD_EXCLUSION_VERB_SRC})\\s+${MOD_EXCLUSION_DET_SRC}(${chainedExclIngPat})(?:\\s*,\\s*|\\s+(?:ni|or|y|and)\\s+)(?!con\\b|with\\b|extra\\b|add\\b|poc[oa]s?\\b|poquit[oa]s?\\b|light\\b|easy\\b)${MOD_EXCLUSION_DET_SRC}(?=${chainedExclIngPat}\\b)`,
+    'gi'
+  )
+  for (let pass = 0; pass < 3; pass++) {
+    preFolded = preFolded.replace(preChainRe, '$1 $2 sin ')
+  }
   let work = normalizeKoreText(preFolded)
-    // v1.6.37 (SH-1): expandir negaciones encadenadas ("sin crema ni cebolla", "no sour cream or onion") sin convertir "ni poco arroz" en "sin poco arroz"
-    .replace(
-      /\b(sin|no|without)\s+(nada\s+de\s+)?(sour\s+cream|crema|queso|cheese|guacamole|guac|aguacate|avocado|arroz|rice|frijol(?:es)?|beans?|cebollas?|onions?|cilantro|tomates?|jitomates?|tomato(?:es)?|mayonesa|mayo|lechuga|lettuce)\s+(?:ni|or|and\s+no|y\s+sin)\s+(?!sin\b|no\b|without\b|poc[oa]s?\b|poquit[oa]s?\b|light\b|easy\b)/gi,
-      '$1 $2$3 $1 '
-    )
+  const postChainRe = new RegExp(
+    `\\b(${MOD_EXCLUSION_VERB_SRC})\\s+${MOD_EXCLUSION_DET_SRC}(${chainedExclIngPat})\\s+(?:ni|or|and\\s+no|y\\s+sin)\\s+(?!sin\\b|no\\b|without\\b|poc[oa]s?\\b|poquit[oa]s?\\b|light\\b|easy\\b)`,
+    'gi'
+  )
+  for (let pass = 0; pass < 3; pass++) {
+    work = work.replace(postChainRe, '$1 $2 sin ')
+  }
   // Quitar primero negaciones explícitas para no agregarlas como positivas
-  const negGreenSalsa = /\b(?:sin|no|without)\s+(?:salsa\s+verde|green\s+(?:salsa|sauce))\b/i.test(work)
-  const negRedSalsa = /\b(?:sin|no|without)\s+(?:salsa\s+roja|red\s+(?:salsa|sauce))\b/i.test(work)
-  const negOnionsCilantro = /\b(?:sin|no|without)\s+(?:(?:onions?|cebollas?)(?:\s*(?:and|&|y|,)\s*cilantro)?|cilantro)\b/i.test(work)
+  const negGreenSalsa = new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:salsa\\s+verde|green\\s+(?:salsa|sauce))\\b`, 'i').test(work)
+  const negRedSalsa = new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:salsa\\s+roja|red\\s+(?:salsa|sauce))\\b`, 'i').test(work)
+  const negOnionsCilantro = new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:(?:onions?|cebollas?)(?:\\s*(?:and|&|y|,)\\s*cilantro)?|cilantro)\\b`, 'i').test(work)
+  const negLettuce = new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:lechuga|lettuce)\\b`, 'i').test(work)
 
   for (const rule of EXPLICIT_MODIFIER_RULES) {
     if (rule.mod === 'Salsa Verde' && negGreenSalsa) continue
     if (rule.mod === 'Salsa Roja' && negRedSalsa) continue
     if (rule.mod === 'Onions & Cilantro' && negOnionsCilantro) continue
+    if ((rule.mod === 'Con Lechuga' || rule.mod === 'Lechuga aparte') && negLettuce) continue
     if (rule.mod === 'No Rice' && mods.includes('Poco arroz')) continue
     if (rule.mod === 'No Beans' && mods.includes('Pocos frijoles')) continue
     rule.re.lastIndex = 0
@@ -830,7 +878,143 @@ export function extractTurnExplicitModifiersForItem(
     pushMod('Onions & Cilantro')
   }
 
+  // 9) v1.7.0 (#167 #30): Elección inline de Tortillas en platillos con grupo Tortillas (Platos, Huevos, Chilaquiles)
+  const hasTortillaChoiceGroup = Boolean(
+    menuItem?.modifierGroups?.some((g) => /tortilla/i.test(g.name)) ||
+      (/^(?:plato\b|huevos\b|chilaquiles\b)/i.test(normItem) && !/\btaco\s+plate\b/i.test(normItem))
+  )
+  if (hasTortillaChoiceGroup) {
+    const alreadyHasTortillaMod = out.some((m) =>
+      /^(?:corn\s+tortilla|flour\s+tortilla|half\s+flour\/corn|no\s+tortillas?)$/i.test(normalizeKoreText(m))
+    )
+    if (!alreadyHasTortillaMod) {
+      const wantsNoTort = /\b(?:sin|no|without)\s+tortillas?\b/i.test(work)
+      const wantsHalfTort =
+        /\b(?:mitad\s+(?:de\s+)?(?:harina|maiz)\s+(?:y\s+)?mitad\s+(?:de\s+)?(?:maiz|harina)|half\s+(?:flour|corn)\s+(?:and\s+)?half\s+(?:corn|flour)|tortillas?\s+mitad\s+y\s+mitad)\b/i.test(
+          work
+        )
+      const wantsCornTort =
+        /\b(?:(?:con\s+|with\s+)?tortillas?\s+de\s+maiz|corn\s+tortillas?|(?:con|de)\s+maiz)\b/i.test(work)
+      const wantsFlourTort =
+        /\b(?:(?:con\s+|with\s+)?tortillas?\s+de\s+harina|flour\s+tortillas?|(?:con|de)\s+harina)\b/i.test(work)
+      if (wantsNoTort) pushMod('No Tortillas')
+      else if (wantsHalfTort || (wantsCornTort && wantsFlourTort)) pushMod('Half Flour/Corn')
+      else if (wantsCornTort) pushMod('Corn Tortilla')
+      else if (wantsFlourTort) pushMod('Flour Tortilla')
+    }
+  }
+
   return stripRedundantCheeseModifier(itemName, out, customerText, menuItem)
+}
+
+/**
+ * v1.7.0 (§D.1): Detecta mezcla 50/50 de Café de olla (o canela) y Café regular ($3.79 base Café de olla + nota `[Mitad Regular]`).
+ */
+export function extractHalfCoffeeMix(text: string): boolean {
+  const norm = normalizeKoreText(text)
+  if (!norm) return false
+  const hasHalfCue = /\b(?:mitad|half|50\s*\/?\s*50|mezcl\w*|mix(?:ed)?|combinad[oa])\b/i.test(norm)
+  if (!hasHalfCue) return false
+  const hasOlla = /\b(?:de\s+(?:la\s+)?olla|olla|canela|cinnamon)\b/i.test(norm)
+  const hasReg = /\b(?:regular|normal|americano)\b/i.test(norm)
+  const hasColdDrink =
+    /\b(?:horchatas?|jamaicas?|tamarindos?|pinas?|pineapples?|cocas?|cokes?|sprites?|fantas?|lemonades?|limonadas?|iced\s+teas?|champurrados?)\b/i.test(
+      norm
+    )
+  return hasOlla && hasReg && !hasColdDrink
+}
+
+/**
+ * v1.7.0 (§D.3, #167 #26, #163 #30): Fusiona notas de línea cláusula por cláusula sin sobrescribir notas previas
+ * de ingredientes distintos (ej. conserva `"Guacamole aparte"` al agregar `"Cebolla y cilantro adentro"`) y reporta
+ * exclusiones contradictorias a limpiar (ej. quita `[No Onions]` cuando se agrega `"Cebolla adentro"`).
+ */
+export function mergeLineNotesPreservingClauses(
+  existingNotes: unknown,
+  incomingNotes: unknown
+): { mergedNotes: string; removeConflictingModifiers: string[] } {
+  const splitClauses = (raw: unknown): string[] =>
+    typeof raw === 'string'
+      ? raw
+          .split(/\s*(?:—|;|,|\|)\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : []
+
+  const classifyClauseTopic = (clauseNorm: string): string | null => {
+    if (/\b(?:hielo|ice)\b/.test(clauseNorm)) return 'ice'
+    if (/\b(?:guacamole|guac|aguacate|avocado)\b/.test(clauseNorm) && !/\bcrema\b/.test(clauseNorm)) return 'guac'
+    if (/\b(?:crema|sour\s+cream)\b/.test(clauseNorm) && !/\b(?:guacamole|guac|aguacate)\b/.test(clauseNorm)) return 'cream'
+    if (/\bcrema\b/.test(clauseNorm) && /\b(?:guacamole|guac|aguacate)\b/.test(clauseNorm)) return 'cream_guac'
+    if (/\b(?:cebollas?|onions?|cilantro)\b/.test(clauseNorm)) return 'onion_cilantro'
+    if (/\b(?:arroz|rice)\b/.test(clauseNorm)) return 'rice'
+    if (/\b(?:frijol(?:es)?|beans?)\b/.test(clauseNorm)) return 'beans'
+    if (/\b(?:queso|cheese)\b/.test(clauseNorm)) return 'cheese'
+    if (/\b(?:salsas?|sauces?)\b/.test(clauseNorm)) return 'salsa'
+    return null
+  }
+
+  const baseClauses = splitClauses(existingNotes)
+  const addClauses = splitClauses(incomingNotes)
+  const outClauses = [...baseClauses]
+
+  for (const inc of addClauses) {
+    const incNorm = normalizeKoreText(inc)
+    if (!incNorm) continue
+    if (outClauses.some((c) => normalizeKoreText(c) === incNorm)) continue
+    const incTopic = classifyClauseTopic(incNorm)
+    if (incTopic) {
+      for (let i = outClauses.length - 1; i >= 0; i--) {
+        const curTopic = classifyClauseTopic(normalizeKoreText(outClauses[i]))
+        if (
+          curTopic === incTopic ||
+          (incTopic === 'cream_guac' && (curTopic === 'cream' || curTopic === 'guac'))
+        ) {
+          outClauses.splice(i, 1)
+        }
+      }
+    }
+    outClauses.push(inc)
+  }
+
+  const mergedNotes = outClauses.join(' — ')
+  const combinedNorm = normalizeKoreText(addClauses.length > 0 ? addClauses.join(' ') : mergedNotes)
+  const removeConflictingModifiers: string[] = []
+  const pushConflict = (...names: string[]) => {
+    for (const n of names) {
+      if (!removeConflictingModifiers.includes(n)) removeConflictingModifiers.push(n)
+    }
+  }
+
+  if (/\b(?:cebollas?|onions?)\b/.test(combinedNorm) && !/\b(?:sin|no|without)\s+(?:cebollas?|onions?)\b/.test(combinedNorm)) {
+    pushConflict('No Onions', 'No Onion', 'Sin cebolla', 'Sin Cebolla')
+  }
+  if (/\bcilantro\b/.test(combinedNorm) && !/\b(?:sin|no|without)\s+cilantro\b/.test(combinedNorm)) {
+    pushConflict('No Cilantro', 'Sin cilantro', 'Sin Cilantro')
+  }
+  if (
+    /\b(?:guacamole|guac|aguacate|avocado)\b/.test(combinedNorm) &&
+    !/\b(?:sin|no|without)\s+(?:guacamole|guac|aguacate|avocado)\b/.test(combinedNorm)
+  ) {
+    pushConflict('No Guacamole', 'Sin guacamole', 'Sin Guacamole')
+  }
+  if (
+    /\b(?:crema|sour\s+cream)\b/.test(combinedNorm) &&
+    !/\b(?:sin|no|without)\s+(?:crema|sour\s+cream)\b/.test(combinedNorm)
+  ) {
+    pushConflict('No Sour Cream', 'Sin crema', 'Sin Crema')
+  }
+  if (/\b(?:arroz|rice)\b/.test(combinedNorm) && !/\b(?:sin|no|without)\s+(?:arroz|rice)\b/.test(combinedNorm)) {
+    pushConflict('No Rice', 'Sin arroz', 'Sin Arroz')
+  }
+  if (/\b(?:frijol(?:es)?|beans?)\b/.test(combinedNorm) && !/\b(?:sin|no|without)\s+(?:frijol(?:es)?|beans?)\b/.test(combinedNorm)) {
+    pushConflict('No Beans', 'Sin frijoles', 'Sin Frijoles')
+  }
+  if (/\b(?:queso|cheese)\b/.test(combinedNorm) && !/\b(?:sin|no|without)\s+(?:queso|cheese)\b/.test(combinedNorm)) {
+    pushConflict('No Cheese', 'Sin queso', 'Sin Queso')
+  }
+
+  return { mergedNotes, removeConflictingModifiers }
 }
 
 export const NUMBER_WORD_MAP: Record<string, number> = {

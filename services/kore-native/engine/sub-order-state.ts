@@ -22,6 +22,9 @@
  *   manteniendo 100 % de retrocompatibilidad con `stripSplitTag` y etiquetas legacy en `line.notes`.
  * - `v1.6.38` (`P1-1`, `#213`): agrega *negative lookahead* `(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)` tras `ordenes`/`órdenes`/`orders`/`pedidos`
  *   para que frases de porciones/acompañamientos (`"dos órdenes de frijoles"`, `"una orden de arroz"`, `"two orders of tacos"`) jamás abran la Orden #2.
+ * - `v1.7.0` (`§D.2`, `#153 #6`): `stripMenuPortionOrderPhrases` limpia porciones de menú con calificadores intermedios
+ *   (`"dos órdenes chicas de frijoles"`, `"una orden más de arroz"`, `"una orden de tortillas"`, `"una orden de carne"`),
+ *   frases de recolección (`"vengo por una orden"`) y `"por separado"` de salsas/ingredientes antes de evaluar sub-órdenes.
  */
 
 import {
@@ -93,8 +96,34 @@ export function makeSubOrderState(expected: number, active: number): SubOrderSta
   }
 }
 
+/**
+ * Limpia frases donde "orden / órdenes / order / orders" o "por separado" se refieren a porciones de menú
+ * ("una orden de arroz", "dos órdenes chicas de frijoles", "una orden de tortillas", "una orden de carne"),
+ * recolección de pedidos ("vengo por una orden") o salsas/ingredientes aparte ("crema y guacamole por separado"),
+ * evitando falsos positivos en `expectedSubOrders` (#153 #6, #174 #27).
+ */
+export function stripMenuPortionOrderPhrases(raw: string): string {
+  return String(raw || '')
+    .replace(
+      /\b(?:vengo\s+por|recoger|recojo|levantar|traigo|tengo|para\s+recoger|picking\s+up|pick\s+up)\s+(?:una?\s+|la\s+|mi\s+|an?\s+|the\s+|my\s+)?(?:[oó]rden|pedido|order)\b/gi,
+      ' '
+    )
+    .replace(
+      /\b(?:(?:\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|another|otr[ao]s?)\s+)?(?:[oó]rdenes|[oó]rden|orders?|pedidos?)(?:\s+(?:chica?s?|peque[ñn][ao]s?|mediana?s?|grandes?|m[aá]s|mas|extras?|aparte|adicional(?:es)?|regular(?:es)?|small|medium|large|more|side)){0,2}\s*,?\s*(?:de|del|of)\s+[a-záéíóúñ]+\b/gi,
+      ' '
+    )
+    .replace(
+      /\b(?:salsas?|crema|sour\s+cream|guacamole|guac|aguacate|queso|cheese|cebollas?|onions?|cilantro|limon(?:es)?|limes?|chiles?|jalape[ñn]os?|tortillas?|carnes?|arroz|rice|frijol(?:es)?|beans?|papas?|chips|todo|everything|all|toppings?|ingredientes?)\s+(?:en\s+[a-záéíóúñ]+\s+)?por\s+separado\b/gi,
+      ' '
+    )
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 /** Detecta si el cliente anunció explícitamente cuántas órdenes separadas va a hacer (`2..4`). */
-export function detectRequestedSubOrderCount(norm: string): SubOrderNum | null {
+export function detectRequestedSubOrderCount(rawNorm: string): SubOrderNum | null {
+  const norm = stripMenuPortionOrderPhrases(rawNorm)
+  if (!norm) return null
   if (/\b(?:cuatro|4|four)\s+(?:[oó]rdenes|orders|pedidos)\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)(?:\s+(?:separad[oa]s?|por\s+separado|separate))?\b/i.test(norm)) {
     return 4
   }
@@ -110,7 +139,9 @@ export function detectRequestedSubOrderCount(norm: string): SubOrderNum | null {
   return null
 }
 
-function detectExplicitTargetSubOrder(norm: string): SubOrderNum | null {
+function detectExplicitTargetSubOrder(rawNorm: string): SubOrderNum | null {
+  const norm = stripMenuPortionOrderPhrases(rawNorm)
+  if (!norm) return null
   if (/\b(?:cuarta\s+[oó]rden|fourth\s+order|[oó]rden\s*(?:#\s*)?(?:4|cuatro)|order\s*(?:#\s*)?(?:4|four))\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)/i.test(norm)) return 4
   if (/\b(?:tercera\s+[oó]rden|third\s+order|[oó]rden\s*(?:#\s*)?(?:3|tres)|order\s*(?:#\s*)?(?:3|three))\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)/i.test(norm)) return 3
   if (/\b(?:segunda\s+[oó]rden|second\s+order|[oó]rden\s*(?:#\s*)?(?:2|dos)|order\s*(?:#\s*)?(?:2|two))\b(?!\s+(?:de|del|of)\s+[a-záéíóúñ]+)/i.test(norm)) return 2
@@ -120,10 +151,11 @@ function detectExplicitTargetSubOrder(norm: string): SubOrderNum | null {
 
 export function applySplitOrderCue(
   current: SubOrderState,
-  norm: string,
+  rawNorm: string,
   orderStatus: KoreOrderState['status'],
   hasExistingLines = false
 ): { next: SubOrderState; justOpenedSecondSplitOrder: boolean; reopenOrder: boolean } {
+  const norm = stripMenuPortionOrderPhrases(rawNorm)
   const curExpected = clampSubOrderNum(current.expectedSubOrders, current.splitOrdersRequested ? 2 : 1)
   const curActive = clampSubOrderNum(current.activeSubOrder, current.activeSplitOrderIndex ?? 1)
 

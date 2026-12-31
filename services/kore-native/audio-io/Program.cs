@@ -31,7 +31,7 @@ namespace TegKoreAudioIO;
 ///   Node -> AudioIO (stdin):
 ///     0x10 PCM_OUT          (lane=1|2)  PCM16 LE 24 kHz mono (streaming TTS o clips RAM)
 ///     0x11 FLUSH_OUT        (lane=0|1|2) Corte inmediato con fade-out 4 ms anti-POP + emite 0x05 si había voz activa
-///     0x12 UTTERANCE_END    (lane=1|2)  UTF-8 utteranceId (ignorado si blockedByCts o sin audio activo)
+///     0x12 UTTERANCE_END    (lane=1|2)  UTF-8 utteranceId (garantiza 0x04 PLAYBACK_DONE o 0x05 PLAYBACK_ABORTED inmediato)
 ///     0x13 PING             (lane=0)    Solicita 0x03 STATUS inmediato
 /// </summary>
 internal static class Program
@@ -53,17 +53,23 @@ internal static class Program
     private const int TARGET_IN_RATE = 16000;
     private const int TARGET_IN_CHUNK_SAMPLES = 640; // 40 ms @ 16 kHz = 1280 bytes
     private const int SOURCE_OUT_RATE = 24000;
-    private const int HME_PLAYBACK_TAIL_MS = 60;
+    private const int HME_PLAYBACK_TAIL_MS = 85;
+    private const int HME_VOX_PRIMER_SAMPLES_24K = 480; // 20 ms @ 24 kHz = 960 bytes (-65 dBFS comfort-dither)
+    private const int HME_VOX_PRIMER_FADEIN_SAMPLES_24K = 96; // 4 ms @ 24 kHz raised-cosine fade-in
+    private const int HME_VOX_PRIMER_PEAK_PCM16 = 18; // ±18 / 32768 = -65.2 dBFS
     private const int FLUSH_FADEOUT_MS = 4;
     private const int MAX_QUEUE_SECONDS = 15;
     private const int MAX_PCM_IN_QUEUE = 64;
 
     private const int VEHICLE_ARRIVE_DEBOUNCE_MS = 800;
-    private const int VEHICLE_DEPART_DEBOUNCE_MS = 700;
-    private const int CTS_RELEASE_HOLD_MS = 200;
+    private const int VEHICLE_DEPART_DEBOUNCE_MS = 2200;
+    private const int CTS_ASSERT_DEBOUNCE_MS = 120;
+    private const int CTS_RELEASE_HOLD_MS = 250;
     private const int COM_OPEN_SETTLE_MS = 80;
     private const int COM_POLL_INTERVAL_MS = 10;
     private const int WASAPI_LATENCY_MS = 20;
+
+    internal static readonly byte[] HmeVoxPrimerPcm24k = BuildHmeVoxPrimerPcm24k();
 
     // GUID canónico de KSDATAFORMAT_SUBTYPE_IEEE_FLOAT (Windows 11 WASAPI Shared WaveFormatExtensible)
     internal static readonly Guid MEDIASUBTYPE_IEEE_FLOAT = new("00000003-0000-0010-8000-00aa00389b71");
@@ -125,6 +131,61 @@ internal static class Program
     {
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(obj);
         SendFrame(type, lane, bytes);
+    }
+
+    private static void SendPlaybackAborted(byte lane, string utteranceId, string reason, int playedMs)
+    {
+        SendJson(MSG_PLAYBACK_ABORTED, lane, new
+        {
+            lane,
+            utteranceId,
+            reason,
+            playedMs,
+            tsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        });
+    }
+
+    /// <summary>
+    /// Construye determinísticamente 20 ms (480 muestras @ 24 kHz = 960 bytes) de dither triangular TPDF a -65 dBFS
+    /// (pico ±18 unidades PCM16 con fade-in coseno elevado de 4 ms / 96 muestras) para abrir el expansor VOX de HME J7
+    /// antes de la primera consonante oclusiva sin generar clic ni tono audible.
+    /// </summary>
+    private static byte[] BuildHmeVoxPrimerPcm24k()
+    {
+        byte[] buf = new byte[HME_VOX_PRIMER_SAMPLES_24K * 2];
+        uint rng = 0x54471700u;
+        static double NextUnit(ref uint s)
+        {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            return (s & 0x00FFFFFFu) / (double)0x00FFFFFFu;
+        }
+
+        short maxAbs = 0;
+        int maxIdx = HME_VOX_PRIMER_FADEIN_SAMPLES_24K;
+        for (int i = 0; i < HME_VOX_PRIMER_SAMPLES_24K; i++)
+        {
+            double tpdf = NextUnit(ref rng) - NextUnit(ref rng); // [-1.0, +1.0] distribución triangular
+            double env = i < HME_VOX_PRIMER_FADEIN_SAMPLES_24K
+                ? 0.5 * (1.0 - Math.Cos(Math.PI * i / HME_VOX_PRIMER_FADEIN_SAMPLES_24K))
+                : 1.0;
+            int val = (int)Math.Round(tpdf * HME_VOX_PRIMER_PEAK_PCM16 * env);
+            short clamped = (short)Math.Clamp(val, -HME_VOX_PRIMER_PEAK_PCM16, HME_VOX_PRIMER_PEAK_PCM16);
+            if (i >= HME_VOX_PRIMER_FADEIN_SAMPLES_24K && Math.Abs((int)clamped) > maxAbs)
+            {
+                maxAbs = (short)Math.Abs((int)clamped);
+                maxIdx = i;
+            }
+            BitConverter.TryWriteBytes(buf.AsSpan(i * 2, 2), clamped);
+        }
+        if (maxAbs < HME_VOX_PRIMER_PEAK_PCM16)
+        {
+            short cur = BitConverter.ToInt16(buf, maxIdx * 2);
+            short target = cur < 0 ? (short)(-HME_VOX_PRIMER_PEAK_PCM16) : (short)HME_VOX_PRIMER_PEAK_PCM16;
+            BitConverter.TryWriteBytes(buf.AsSpan(maxIdx * 2, 2), target);
+        }
+        return buf;
     }
 
     private static int Main(string[] args)
@@ -255,7 +316,7 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         var serialState = new SerialVehicleMonitor(
             invertCts, invertDsr, invertDcd,
-            VEHICLE_ARRIVE_DEBOUNCE_MS, VEHICLE_DEPART_DEBOUNCE_MS, CTS_RELEASE_HOLD_MS);
+            VEHICLE_ARRIVE_DEBOUNCE_MS, VEHICLE_DEPART_DEBOUNCE_MS, CTS_RELEASE_HOLD_MS, CTS_ASSERT_DEBOUNCE_MS);
 
         var audioManager = new WasapiAudioSupervisor(
             deviceFilter: deviceFilter,
@@ -271,14 +332,7 @@ internal static class Program
                 playedMs,
                 tsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             }),
-            onPlaybackAborted: (lane, utteranceId, reason, playedMs) => SendJson(MSG_PLAYBACK_ABORTED, lane, new
-            {
-                lane,
-                utteranceId,
-                reason,
-                playedMs,
-                tsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-            })
+            onPlaybackAborted: (lane, utteranceId, reason, playedMs) => SendPlaybackAborted(lane, utteranceId, reason, playedMs)
         );
         audioManager.Start(cts.Token);
 
@@ -359,12 +413,18 @@ internal static class Program
                     case CMD_UTTERANCE_END:
                         if (lane == 1 || lane == 2)
                         {
+                            string uttId = payload.Length > 0 ? Encoding.UTF8.GetString(payload) : "";
                             bool blockedByCts = serialState.HeadsetTalkActive &&
                                                 ((lane == 1 && ctsProtectLane1) || (lane == 2 && ctsProtectLane2));
-                            // Ignorar CMD_UTTERANCE_END bajo CTS activo o si no hay audio activo (evita PLAYBACK_DONE fantasma)
-                            if (blockedByCts || !audioManager.IsPlaying(lane)) break;
-                            string uttId = payload.Length > 0 ? Encoding.UTF8.GetString(payload) : "";
-                            audioManager.MarkUtteranceEnd(lane, uttId);
+                            // v1.7.0 (§A.1): JAMÁS hacer break silencioso cuando blockedByCts o !IsPlaying:
+                            // todo CMD_UTTERANCE_END garantiza una respuesta terminal en ControlOutQueue.
+                            if (blockedByCts || !audioManager.IsPlaying(lane) || !audioManager.MarkUtteranceEnd(lane, uttId))
+                            {
+                                bool ctsNow = blockedByCts || (serialState.HeadsetTalkActive &&
+                                              ((lane == 1 && ctsProtectLane1) || (lane == 2 && ctsProtectLane2)));
+                                SendPlaybackAborted(lane, uttId, ctsNow ? "cts_headset" : "flush", 0);
+                                break;
+                            }
                         }
                         break;
                     case CMD_PING:
@@ -476,11 +536,16 @@ internal static class Program
 
                     var delta = monitor.ApplySample(rawCts, rawDsr, rawDcd, clock.ElapsedMilliseconds);
 
+                    if (delta.TransientCtsSpikeMs > 0)
+                    {
+                        Log($"[DEBUG] Ignored transient COM3 CTS glitch ({delta.TransientCtsSpikeMs}ms < {CTS_ASSERT_DEBOUNCE_MS}ms) — 0 audio interruption.");
+                    }
+
                     if (delta.HeadsetTalkBecameActive)
                     {
                         if (ctsProtectLane1) audio.Flush(1, "cts_headset");
                         if (ctsProtectLane2) audio.Flush(2, "cts_headset");
-                        Log($"HARDWARE FAIL-SAFE: CTS /A1 Talk ACTIVE -> FLUSH_OUT (L1={ctsProtectLane1}, L2={ctsProtectLane2}) immediately.");
+                        Log($"HARDWARE FAIL-SAFE: CTS /A1 Talk ACTIVE (>={CTS_ASSERT_DEBOUNCE_MS}ms sustained) -> FLUSH_OUT (L1={ctsProtectLane1}, L2={ctsProtectLane2}) immediately.");
                     }
 
                     if (delta.Changed || !sentInitial)
@@ -907,7 +972,15 @@ internal static class Program
                     RenderChannels = mixFmt.Channels;
                     UpdateStereoVerified();
 
-                    var ren = new DualLaneStereoRenderer(outRate, _onPlaybackDone, _onPlaybackAborted);
+                    var ren = new DualLaneStereoRenderer(
+                        outRate,
+                        _onPlaybackDone,
+                        _onPlaybackAborted,
+                        () =>
+                        {
+                            try { return renderDev.AudioClient.CurrentPadding; }
+                            catch { return 0; }
+                        });
                     var output = new WasapiOut(renderDev, AudioClientShareMode.Shared, false, WASAPI_LATENCY_MS);
                     output.PlaybackStopped += (_, e) =>
                     {
@@ -944,7 +1017,7 @@ internal static class Program
 
         public bool IsPlaying(byte lane) => _renderer?.IsPlaying(lane) ?? false;
         public void EnqueuePcm16Mono24k(byte lane, byte[] payload) => _renderer?.EnqueuePcm16Mono24k(lane, payload);
-        public void MarkUtteranceEnd(byte lane, string utteranceId) => _renderer?.MarkUtteranceEnd(lane, utteranceId);
+        public bool MarkUtteranceEnd(byte lane, string utteranceId) => _renderer?.MarkUtteranceEnd(lane, utteranceId) ?? false;
         public void Flush(byte lane, string reason) => _renderer?.Flush(lane, reason);
 
         public void Dispose()
@@ -1114,6 +1187,7 @@ internal static class Program
             public float LastOutputSample;
             public string? PendingEndUtteranceId;
             public int TailSamplesRemaining;
+            public bool DrainingTail;
             public long PlayedSamples;
             public long FlushGeneration;
             public bool Playing;
@@ -1131,6 +1205,7 @@ internal static class Program
         private readonly int _maxQueuedSamples;
         private readonly Action<byte, string, int> _onPlaybackDone;
         private readonly Action<byte, string, string, int> _onPlaybackAborted;
+        private readonly Func<int>? _getHardwarePaddingFrames;
         private readonly LaneQueue _lane1;
         private readonly LaneQueue _lane2;
 
@@ -1139,7 +1214,8 @@ internal static class Program
         public DualLaneStereoRenderer(
             int outSampleRate,
             Action<byte, string, int> onPlaybackDone,
-            Action<byte, string, string, int> onPlaybackAborted)
+            Action<byte, string, string, int> onPlaybackAborted,
+            Func<int>? getHardwarePaddingFrames = null)
         {
             _outRate = outSampleRate;
             _tailSamples = (int)(outSampleRate * (HME_PLAYBACK_TAIL_MS / 1000.0));
@@ -1147,6 +1223,7 @@ internal static class Program
             _maxQueuedSamples = outSampleRate * MAX_QUEUE_SECONDS;
             _onPlaybackDone = onPlaybackDone;
             _onPlaybackAborted = onPlaybackAborted;
+            _getHardwarePaddingFrames = getHardwarePaddingFrames;
             _lane1 = new LaneQueue(outSampleRate);
             _lane2 = new LaneQueue(outSampleRate);
             WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(outSampleRate, 2);
@@ -1164,17 +1241,28 @@ internal static class Program
             var q = lane == 2 ? _lane2 : _lane1;
 
             // Capturar generación antes de remuestrear para descartar chunks obsoletos si COM3/Flush corre en paralelo
+            // y detectar transición idle -> playing para anteponer 20 ms (-65 dBFS) de primer HME VOX (§A.2).
             long genBefore;
+            bool prependVoxPrimer;
             lock (q.Lock)
             {
                 genBefore = q.FlushGeneration;
+                prependVoxPrimer = !q.Playing && q.Blocks.Count == 0;
+            }
+
+            byte[] pcmToResample = pcm16Bytes;
+            if (prependVoxPrimer)
+            {
+                pcmToResample = new byte[HmeVoxPrimerPcm24k.Length + pcm16Bytes.Length];
+                Buffer.BlockCopy(HmeVoxPrimerPcm24k, 0, pcmToResample, 0, HmeVoxPrimerPcm24k.Length);
+                Buffer.BlockCopy(pcm16Bytes, 0, pcmToResample, HmeVoxPrimerPcm24k.Length, pcm16Bytes.Length);
             }
 
             // Remuestreo FUERA de `q.Lock` (no bloquea jamás el hilo real-time WASAPI Read)
             float[] resampled;
             lock (q.ResampleLock)
             {
-                resampled = q.Resampler.ResamplePcm16(pcm16Bytes);
+                resampled = q.Resampler.ResamplePcm16(pcmToResample);
             }
             if (resampled.Length == 0) return;
 
@@ -1188,19 +1276,22 @@ internal static class Program
                 }
                 q.Blocks.Enqueue(resampled);
                 q.QueuedSamples += resampled.Length;
+                q.DrainingTail = false;
                 q.Playing = true;
                 q.FadingOut = false;
             }
         }
 
-        public void MarkUtteranceEnd(byte lane, string utteranceId)
+        public bool MarkUtteranceEnd(byte lane, string utteranceId)
         {
             var q = lane == 2 ? _lane2 : _lane1;
             lock (q.Lock)
             {
-                if (!q.Playing) return;
+                if (!q.Playing) return false;
                 q.PendingEndUtteranceId = utteranceId;
+                q.DrainingTail = false;
                 q.TailSamplesRemaining = _tailSamples;
+                return true;
             }
         }
 
@@ -1243,6 +1334,7 @@ internal static class Program
                 q.CurrentOffset = 0;
                 q.PendingEndUtteranceId = null;
                 q.TailSamplesRemaining = 0;
+                q.DrainingTail = false;
                 q.PlayedSamples = 0;
                 q.Playing = false;
                 q.FadingOut = false;
@@ -1326,6 +1418,14 @@ internal static class Program
 
                 if (q.Current == null && q.Blocks.Count == 0 && q.PendingEndUtteranceId != null)
                 {
+                    if (!q.DrainingTail)
+                    {
+                        q.DrainingTail = true;
+                        int hwPad = _getHardwarePaddingFrames != null
+                            ? Math.Clamp(_getHardwarePaddingFrames(), 0, _outRate / 5)
+                            : 0;
+                        q.TailSamplesRemaining = _tailSamples + hwPad;
+                    }
                     int silentFrames = frames - idx;
                     q.TailSamplesRemaining -= Math.Max(1, silentFrames);
                     if (q.TailSamplesRemaining <= 0)
@@ -1334,6 +1434,7 @@ internal static class Program
                         finishedMs = (int)(q.PlayedSamples * 1000L / _outRate);
                         q.PendingEndUtteranceId = null;
                         q.TailSamplesRemaining = 0;
+                        q.DrainingTail = false;
                         q.PlayedSamples = 0;
                         q.Playing = false;
                     }
@@ -1348,6 +1449,7 @@ internal static class Program
     {
         public bool Changed { get; init; }
         public bool HeadsetTalkBecameActive { get; init; }
+        public int TransientCtsSpikeMs { get; init; }
     }
 
     internal readonly struct SerialSnapshot
@@ -1366,8 +1468,10 @@ internal static class Program
         private readonly int _arriveMs;
         private readonly int _departMs;
         private readonly int _ctsReleaseHoldMs;
+        private readonly int _ctsAssertDebounceMs;
 
         private bool _headsetTalkActive;
+        private long _ctsHighSinceMs = -1;
         private long _ctsLowSinceMs = -1;
         private bool? _car1Present;
         private bool? _car2Present;
@@ -1394,7 +1498,14 @@ internal static class Program
             }
         }
 
-        public SerialVehicleMonitor(bool invertCts, bool invertDsr, bool invertDcd, int arriveMs, int departMs, int ctsReleaseHoldMs = 200)
+        public SerialVehicleMonitor(
+            bool invertCts,
+            bool invertDsr,
+            bool invertDcd,
+            int arriveMs,
+            int departMs,
+            int ctsReleaseHoldMs = 250,
+            int ctsAssertDebounceMs = 120)
         {
             _invertCts = invertCts;
             _invertDsr = invertDsr;
@@ -1402,6 +1513,7 @@ internal static class Program
             _arriveMs = arriveMs;
             _departMs = departMs;
             _ctsReleaseHoldMs = ctsReleaseHoldMs;
+            _ctsAssertDebounceMs = Math.Max(0, ctsAssertDebounceMs);
         }
 
         /// <summary>Limpia HeadsetTalkActive si COM3 se desconecta (preservando Car1/Car2 para no romper debounce al reconectar).</summary>
@@ -1409,6 +1521,7 @@ internal static class Program
         {
             lock (_lock)
             {
+                _ctsHighSinceMs = -1;
                 _ctsLowSinceMs = -1;
                 if (_headsetTalkActive)
                 {
@@ -1425,21 +1538,47 @@ internal static class Program
             {
                 bool changed = false;
                 bool talkBecameActive = false;
+                int transientSpikeMs = 0;
 
-                // CTS: ataque INMEDIATO (0 ms fail-safe), liberación con hold anti-rebote de 200 ms
+                // v1.7.0 (§A.3): CTS rising-edge debounce (>= 120 ms continuos antes de activar HeadsetTalkActive)
+                // + liberación con hold anti-rebote (250 ms), filtrando picos inductivos de 0-20 ms con 0 cortes.
                 bool talkSample = _invertCts ? !rawCts : rawCts;
                 if (talkSample)
                 {
                     _ctsLowSinceMs = -1;
                     if (!_headsetTalkActive)
                     {
-                        _headsetTalkActive = true;
-                        talkBecameActive = true;
-                        changed = true;
+                        if (_ctsAssertDebounceMs <= 0)
+                        {
+                            _headsetTalkActive = true;
+                            _ctsHighSinceMs = -1;
+                            talkBecameActive = true;
+                            changed = true;
+                        }
+                        else if (_ctsHighSinceMs < 0)
+                        {
+                            _ctsHighSinceMs = nowMs;
+                        }
+                        else if (nowMs - _ctsHighSinceMs >= _ctsAssertDebounceMs)
+                        {
+                            _headsetTalkActive = true;
+                            _ctsHighSinceMs = -1;
+                            talkBecameActive = true;
+                            changed = true;
+                        }
+                    }
+                }
+                else if (!_headsetTalkActive)
+                {
+                    if (_ctsHighSinceMs >= 0)
+                    {
+                        transientSpikeMs = (int)Math.Max(1L, nowMs - _ctsHighSinceMs);
+                        _ctsHighSinceMs = -1;
                     }
                 }
                 else if (_headsetTalkActive)
                 {
+                    _ctsHighSinceMs = -1;
                     if (_ctsLowSinceMs < 0)
                     {
                         _ctsLowSinceMs = nowMs;
@@ -1466,7 +1605,12 @@ internal static class Program
                     changed = true;
                 }
 
-                return new SerialDelta { Changed = changed, HeadsetTalkBecameActive = talkBecameActive };
+                return new SerialDelta
+                {
+                    Changed = changed,
+                    HeadsetTalkBecameActive = talkBecameActive,
+                    TransientCtsSpikeMs = transientSpikeMs
+                };
             }
         }
 
@@ -1644,7 +1788,17 @@ internal static class Program
         if (aborts.Count(a => a.lane == 2) != 1 || aborts[0].reason != "cts_headset")
             throw new Exception($"Double PLAYBACK_ABORTED guard failed: count={aborts.Count(a => a.lane == 2)}");
 
-        // 5. Guardia estéreo Mono + COM3 CTS release hold 200 ms + debounce + --invert-cts
+        // 5. Guardia estéreo Mono + HME VOX primer 20 ms (-65 dBFS) + COM3 CTS debounce 120 ms + release hold 250 ms
+        if (HmeVoxPrimerPcm24k.Length != 960 || BitConverter.ToInt16(HmeVoxPrimerPcm24k, 0) != 0)
+            throw new Exception($"HME VOX primer invalid length/fade-in: len={HmeVoxPrimerPcm24k.Length}");
+        int primerPeak = 0;
+        for (int i = 0; i < HmeVoxPrimerPcm24k.Length; i += 2)
+            primerPeak = Math.Max(primerPeak, Math.Abs((int)BitConverter.ToInt16(HmeVoxPrimerPcm24k, i)));
+        if (primerPeak != HME_VOX_PRIMER_PEAK_PCM16)
+            throw new Exception($"HME VOX primer peak mismatch: {primerPeak} != {HME_VOX_PRIMER_PEAK_PCM16}");
+        if (renderer.MarkUtteranceEnd(1, "idle-utt"))
+            throw new Exception("MarkUtteranceEnd on idle lane must return false so CMD_UTTERANCE_END emits PLAYBACK_ABORTED");
+
         var monoFmt = WaveFormat.CreateIeeeFloatWaveFormat(48000, 1);
         byte[] monoBytes = new byte[16 * 4];
         for (int i = 0; i < 16; i++) BitConverter.TryWriteBytes(monoBytes.AsSpan(i * 4, 4), 0.5f);
@@ -1652,17 +1806,30 @@ internal static class Program
         if (mL.Any(v => MathF.Abs(v - 0.5f) > 0.001f) || mR.Any(v => MathF.Abs(v) > 0.0001f))
             throw new Exception("Mono stereo-guard failed");
 
-        var mon = new SerialVehicleMonitor(false, false, false, 1100, 1500, 200);
+        var mon = new SerialVehicleMonitor(false, false, false, 800, 2200, 250, 120);
         mon.ApplySample(false, false, false, 0);
-        var dOn = mon.ApplySample(true, false, false, 50); // ataque inmediato 0 ms
-        if (!dOn.HeadsetTalkBecameActive || !mon.HeadsetTalkActive) throw new Exception("CTS instant attack failed");
-        mon.ApplySample(false, false, false, 100);
-        mon.ApplySample(false, false, false, 200); // solo 100 ms bajo < 200 ms hold -> sigue true!
-        if (!mon.HeadsetTalkActive) throw new Exception("CTS 200ms release hold released too early");
-        mon.ApplySample(false, false, false, 310); // 210 ms >= 200 ms -> libera!
-        if (mon.HeadsetTalkActive) throw new Exception("CTS failed to release after 200ms hold");
+        // Pico eléctrico transitorio de 20 ms (< 120 ms) -> ignorado con 0 cortes!
+        var dSpikeOn = mon.ApplySample(true, false, false, 20);
+        if (dSpikeOn.HeadsetTalkBecameActive || mon.HeadsetTalkActive)
+            throw new Exception("CTS transient 0ms spike falsely triggered HeadsetTalkActive");
+        var dSpikeOff = mon.ApplySample(false, false, false, 40);
+        if (dSpikeOff.TransientCtsSpikeMs != 20 || mon.HeadsetTalkActive)
+            throw new Exception($"CTS transient 20ms spike not tracked properly: spikeMs={dSpikeOff.TransientCtsSpikeMs}");
+        // Pulso sostenido >= 120 ms -> activa HeadsetTalkActive!
+        mon.ApplySample(true, false, false, 100);
+        var dMid = mon.ApplySample(true, false, false, 210); // 110 ms < 120 ms -> aún no
+        if (dMid.HeadsetTalkBecameActive || mon.HeadsetTalkActive)
+            throw new Exception("CTS triggered before 120ms assert debounce");
+        var dOn = mon.ApplySample(true, false, false, 220); // 120 ms >= 120 ms -> activa!
+        if (!dOn.HeadsetTalkBecameActive || !mon.HeadsetTalkActive)
+            throw new Exception("CTS failed to assert at 120ms sustained");
+        mon.ApplySample(false, false, false, 300);
+        mon.ApplySample(false, false, false, 480); // solo 180 ms bajo < 250 ms hold -> sigue true!
+        if (!mon.HeadsetTalkActive) throw new Exception("CTS 250ms release hold released too early");
+        mon.ApplySample(false, false, false, 560); // 260 ms >= 250 ms -> libera!
+        if (mon.HeadsetTalkActive) throw new Exception("CTS failed to release after 250ms hold");
 
-        Console.WriteLine($"SELF_TEST_OK: wf_extensible_float32, wdl_push_antialiasing({attenDb:F1}dB@14kHz), wdl_24k_44k_zero_clicks(maxDelta={maxDelta:F4},drift={driftPct:F2}%), fadeout_4ms+single_abort, mono_guard, cts_200ms_hold.");
+        Console.WriteLine($"SELF_TEST_OK: wf_extensible_float32, wdl_push_antialiasing({attenDb:F1}dB@14kHz), wdl_24k_44k_zero_clicks(maxDelta={maxDelta:F4},drift={driftPct:F2}%), vox_primer_20ms_-65dBFS, tail_85ms, fadeout_4ms+single_abort, mono_guard, cts_120ms_assert_250ms_hold.");
         return 0;
     }
 

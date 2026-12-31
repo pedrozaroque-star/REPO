@@ -21,6 +21,10 @@
  *   `P1-3` blindaje `drink_size` contra palabras de carne (`"asada"`, `#1509`); `P1-4` soporte `"no meat"` / `"sin carne"` en `meat`
  *   (`Super Burrito Beans/Rice/Cheese` `$9.49`, `#146`), preservación de `p.quantity` en `dish_for_meat` (`6 -> 6x Taco Asada`, `#156`)
  *   y extracción de `"Poco arroz"` / `"Light rice"` limpiando `[No Rice]` contradictorio (`#243`).
+ * - `v1.7.0` (`§D.1–§D.4`): cadenas `drink_flavor -> drink_size` preservando `quantity/drinkSize/replaceLineId` y Fanta naranja vs fresa;
+ *   conteo parcial de carnes (`2 < 3 -> "¿Y el tercer burrito?"`), guardia `"Pork"` / número suelto `"four"` (`#174 #34`), `"¡De res!"` -> `Asada`,
+ *   `Super Nachos No Carne`, `"¿Qué es eso de super?"` sin upgrade ciego, modificadores/cambio de carne/queso pagado co-ocurrentes en `tier`
+ *   y `tortilla`, `replaceLineId` en sitio (`update_item`), y café 50/50 en `coffee_type`.
  */
 
 import {
@@ -52,6 +56,7 @@ import {
   extractCanonicalMeats,
   extractExplicitModifiers,
   extractExplicitQuantityNearDish,
+  extractHalfCoffeeMix,
   extractIceNote,
   extractTurnExplicitModifiersForItem,
   getTierFamily,
@@ -121,10 +126,36 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
     // Excepción Orden #883: si el cliente eligió tamaño/tier Y preguntó el total en la misma frase ("Mediana, ¿cuánto va a ser?"),
     // dejar pasar para agregar el platillo y dar el total exacto con impuesto en 0 ms (sin preguntas de ingredientes).
     const asksIngredientsOrDifference =
-      /\b(?:qu[eé]\s+(?:lleva|llevan|trae|traen|tiene|tienen|hay|incluye|contiene|es)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|what'?s\s+(?:in|on)|what\s+(?:is|comes|goes|do\s+you\s+put)\s+(?:in|on)|comes?\s+with|includes?|diferencia|difference)\b/i.test(
+      /\b(?:qu[eé]\s+(?:lleva|llevan|trae|traen|tiene|tienen|hay|incluye|contiene|es)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|what'?s\s+(?:in|on)|what\s+(?:is|comes|goes|makes|do\s+you\s+put)(?:\s+it)?(?:\s+(?:in|on|super))?|comes?\s+with|includes?|diferencia|difference)\b/i.test(
         customerText
       )
-    if (CUSTOMER_QUESTION_RE.test(customerText) && (!askedTotal || asksIngredientsOrDifference)) return null
+    // v1.7.0 (§D.4): "¿Qué es eso de super?" / "What makes it super?" / "What's the difference?" -> explicar sin hacer upgrade ciego y mantener pending!
+    if (
+      p.kind === 'tier' &&
+      asksIngredientsOrDifference &&
+      /\b(?:super|regular|diferencia|difference|lleva|trae|tiene|incluye|ponen|comes?\s+with|what'?s\s+in|what\s+is)\b/i.test(customerText)
+    ) {
+      ctx.pending = { ...p, askedAtMs: Date.now() }
+      toolsExecuted.push('faq:tier_difference_keep_pending')
+      const fam = getTierFamily(p.rawDishName || '') || (/\bquesadilla\b/i.test(p.rawDishName || '') ? 'quesadilla' : /\bmulita\b/i.test(p.rawDishName || '') ? 'mulita' : 'burrito')
+      const askAgain = formatRegularOrSuperQuestion(p.rawDishName, p.quantity || 1, ctx.lang)
+      const reply =
+        fam === 'burrito'
+          ? ctx.lang === 'en'
+            ? `Our regular burrito comes with your meat, rice, beans, onions, cilantro, and salsa, while the Super adds Jack cheese, sour cream, and guacamole. ${askAgain}`
+            : `El burrito regular lleva su carne, arroz, frijoles, cebolla, cilantro y salsa; el super agrega además queso Jack, crema y guacamole. ${askAgain}`
+          : ctx.lang === 'en'
+            ? `The regular ${fam} comes with melted Jack cheese, your meat, onions, cilantro, and salsa, while the Super adds sour cream and guacamole. ${askAgain}`
+            : `La ${fam} regular lleva queso Jack derretido, su carne, cebolla, cilantro y salsa; la super agrega además crema y guacamole. ${askAgain}`
+      return { reply }
+    }
+    const pendingQuestionProbe =
+      !/[?¿]|\b(?:qu[eé]|cu[aá]l(?:es)?|tienen?|manejan?|llevan?|son|hay|opciones|options|what|which|do\s+you|are\s+(?:they|your|the)|does\s+it)\b/i.test(
+        customerText
+      )
+        ? customerText.replace(/\bvegetarian[oa]s?\b/gi, ' veggie ')
+        : customerText
+    if (CUSTOMER_QUESTION_RE.test(pendingQuestionProbe) && (!askedTotal || asksIngredientsOrDifference)) return null
 
     // Fix v1.5.9 (P5): un "No." aislado en pending='tier' es ambiguo ("¿no Super/solo Regular?" vs "quitar platillo"); aclarar en vez de borrar!
     if (p.kind === 'tier' && /^(?:no|nope|nah)[.!?]*$/i.test(customerText.trim())) {
@@ -389,18 +420,34 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const targetName = normalizeDrinkItemName(`${sizeEn} ${cleanDrinkBase}`, { allowColaRegular: true })
         const notes = appendNoteUnique(p.notes, iceNote)
         const effectiveQty = wantsSingleCap ? 1 : p.quantity || 1
-        const out = applyKoreTool(
-          ctx.order,
-          ctx.menu,
-          'add_item',
-          { item_name: targetName, quantity: effectiveQty, modifiers: p.modifiers || [], notes },
-          ctx.buildToolOpts(`${targetName} ${sizeCue}`)
-        )
+        const replaceTarget = p.replaceLineId ? ctx.order.lines.find((l) => l.lineId === p.replaceLineId) : undefined
+        const out = replaceTarget
+          ? applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'update_item',
+              { line_id: replaceTarget.lineId, item_name: targetName, quantity: effectiveQty, modifiers: p.modifiers || [], notes },
+              ctx.buildToolOpts(`${targetName} ${sizeCue}`)
+            )
+          : applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'add_item',
+              { item_name: targetName, quantity: effectiveQty, modifiers: p.modifiers || [], notes },
+              ctx.buildToolOpts(`${targetName} ${sizeCue}`)
+            )
         if (out.result.ok) {
           ctx.order = out.state
           ctx.pending = null
-          toolsExecuted.push(`add_item(${effectiveQty}x ${targetName})`)
-          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          if (replaceTarget) ctx.hadCorrectionOrEditInSession = true
+          toolsExecuted.push(
+            replaceTarget
+              ? `update_item:replace(${replaceTarget.lineId}->${effectiveQty}x ${targetName})`
+              : `add_item(${effectiveQty}x ${targetName})`
+          )
+          const addedLine = replaceTarget
+            ? ctx.order.lines.find((l) => l.lineId === replaceTarget.lineId)
+            : ctx.order.lines[ctx.order.lines.length - 1]
           const spoken = formatKoreSpokenOrderReadback(
             { ...ctx.order, lines: addedLine ? [addedLine] : [] },
             { lang: ctx.lang, includeTotal: false }
@@ -412,65 +459,119 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       return null
     }
 
-    // 0b) Respuesta de sabor de bebida fría / Agua Fresca ("horchata", "jamaica", "coca", "sprite", etc.) -> 0 ms!
+    // 0b) Respuesta de sabor de bebida fría / Agua Fresca ("horchata", "jamaica", "coca", "sprite", "naranja/fresa" en Fanta) -> 0 ms!
     if (p.kind === 'drink_flavor') {
       if (
         EXTRA_DISH_ONLY_RE.test(
           customerText.replace(
-            /\b(?:horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|pinas?|aguas?\s+frescas?|coca(?:\s*cola)?s?|cokes?|diet\s*coke|coca\s+zero|sprites?|lemonades?|limonadas?|iced\s*teas?|fantas?)\b/gi,
+            /\b(?:horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|pinas?|aguas?\s+frescas?|coca(?:\s*cola)?s?|cokes?|diet\s*coke|coca\s+zero|sprites?|lemonades?|limonadas?|iced\s*teas?|fantas?|naranja|orange|fresa|strawberry)\b/gi,
             ''
           )
         )
       ) {
         return null
       }
+      const isPendingFanta = /^fanta$/i.test(normalizeKoreText(p.rawDishName || ''))
+      const iceNote = appendNoteUnique(p.notes, extractIceNote(customerText))
+      const wantsLg = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(norm)
+      const hasStrictMed = /\b(?:mediana?s?|medium|med|22\s*oz|chica?s?|pequen[ao]s?|small)\b/i.test(norm)
+      // Si el cliente respondió "Fanta" sin indicar naranja vs fresa -> preguntar sabor de Fanta conservando cantidad/tamaño!
+      if (
+        !isPendingFanta &&
+        /\bfantas?\b/i.test(norm) &&
+        !/\b(?:orange|naranja|strawberry|fresa|roja)\b/i.test(norm)
+      ) {
+        const hasRegNonCola = /\b(?:regular|normal)\b/i.test(norm)
+        const fantaSize: 'large' | 'medium' | undefined =
+          wantsLg !== (hasStrictMed || hasRegNonCola)
+            ? wantsLg
+              ? 'large'
+              : 'medium'
+            : p.drinkSize
+        ctx.pending = {
+          ...p,
+          kind: 'drink_flavor',
+          rawDishName: 'Fanta',
+          quantity: p.quantity || 1,
+          ...(fantaSize ? { drinkSize: fantaSize } : {}),
+          notes: iceNote,
+          askedAtMs: Date.now(),
+        }
+        toolsExecuted.push(`clarify:fanta_flavor(${p.quantity || 1}x)`)
+        return {
+          reply:
+            ctx.lang === 'en'
+              ? 'Would you like Orange Fanta or Strawberry Fanta?'
+              : '¿La Fanta la prefiere de naranja o de fresa?',
+        }
+      }
       const flavorHit =
-        /\bhorchatas?\b/i.test(norm)
-          ? 'Horchata'
-          : /\bjamaicas?\b/i.test(norm)
-            ? 'Jamaica'
-            : /\btamarindos?\b/i.test(norm)
-              ? 'Tamarindo'
-              : /\b(?:pinas?|pineapple)\b/i.test(norm)
-                ? 'Piña'
-                : /\b(?:coca\s*zero|coke\s*zero)\b/i.test(norm)
-                  ? 'Coke Zero'
-                  : /\b(?:diet\s*coke|coca\s+(?:de\s+)?dieta|coca\s+light)\b/i.test(norm)
-                    ? 'Diet Coke'
-                    : /\b(?:coca(?:\s*cola)?s?|cokes?)\b/i.test(norm)
-                      ? 'Coke'
-                      : /\bsprites?\b/i.test(norm)
-                        ? 'Sprite'
-                        : /\b(?:lemonades?|limonadas?)\b/i.test(norm)
-                          ? 'Lemonade'
-                          : /\b(?:iced\s*teas?|te\s+helado)\b/i.test(norm)
-                            ? 'Iced Tea'
-                            : /\b(?:strawberry\s*fanta|fanta\s+(?:de\s+)?fresa)\b/i.test(norm)
-                              ? 'Strawberry Fanta'
-                              : /\b(?:orange\s*fanta|fanta\s+(?:de\s+)?naranja|fantas?)\b/i.test(norm)
-                                ? 'Orange Fanta'
-                                : null
+        isPendingFanta && /\b(?:strawberry|fresa|roja)\b/i.test(norm)
+          ? 'Strawberry Fanta'
+          : isPendingFanta && /\b(?:orange|naranja|amarilla)\b/i.test(norm)
+            ? 'Orange Fanta'
+            : /\bhorchatas?\b/i.test(norm)
+              ? 'Horchata'
+              : /\bjamaicas?\b/i.test(norm)
+                ? 'Jamaica'
+                : /\btamarindos?\b/i.test(norm)
+                  ? 'Tamarindo'
+                  : /\b(?:pinas?|pineapple)\b/i.test(norm)
+                    ? 'Piña'
+                    : /\b(?:coca\s*zero|coke\s*zero)\b/i.test(norm)
+                      ? 'Coke Zero'
+                      : /\b(?:diet\s*coke|coca\s+(?:de\s+)?dieta|coca\s+light)\b/i.test(norm)
+                        ? 'Diet Coke'
+                        : /\b(?:coca(?:\s*cola)?s?|cokes?)\b/i.test(norm)
+                          ? 'Coke'
+                          : /\bsprites?\b/i.test(norm)
+                            ? 'Sprite'
+                            : /\b(?:lemonades?|limonadas?)\b/i.test(norm)
+                              ? 'Lemonade'
+                              : /\b(?:iced\s*teas?|te\s+helado)\b/i.test(norm)
+                                ? 'Iced Tea'
+                                : /\b(?:strawberry\s*fanta|fanta\s+(?:de\s+)?(?:fresa|roja)|fanta\s+strawberry)\b/i.test(norm)
+                                  ? 'Strawberry Fanta'
+                                  : /\b(?:orange\s*fanta|fanta\s+(?:de\s+)?naranja|fanta\s+orange)\b/i.test(norm)
+                                    ? 'Orange Fanta'
+                                    : null
       if (flavorHit) {
-        const iceNote = appendNoteUnique(p.notes, extractIceNote(customerText))
-        const wantsLg = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(norm)
-        const wantsMed = /\b(?:mediana?s?|medium|med|22\s*oz|regular|normal)\b/i.test(norm)
+        const isColaHit = /^(?:Coke|Diet Coke|Coke Zero)$/i.test(flavorHit)
+        const wantsMed = hasStrictMed || (!isColaHit && /\b(?:regular|normal)\b/i.test(norm))
         const resolvedDrinkSize: 'large' | 'medium' | null =
           wantsLg !== wantsMed ? (wantsLg ? 'large' : 'medium') : (p.drinkSize ?? null)
+        const effectiveDrinkQty = p.quantity || 1
         if (resolvedDrinkSize) {
           const isLg = resolvedDrinkSize === 'large'
           const targetName = `${isLg ? 'Large' : 'Medium'} ${flavorHit}`
-          const out = applyKoreTool(
-            ctx.order,
-            ctx.menu,
-            'add_item',
-            { item_name: targetName, quantity: p.quantity || 1, notes: iceNote },
-            ctx.buildToolOpts(`${targetName} ${isLg ? 'grande' : 'mediana'}`)
-          )
+          const replaceTarget = p.replaceLineId ? ctx.order.lines.find((l) => l.lineId === p.replaceLineId) : undefined
+          const out = replaceTarget
+            ? applyKoreTool(
+                ctx.order,
+                ctx.menu,
+                'update_item',
+                { line_id: replaceTarget.lineId, item_name: targetName, quantity: effectiveDrinkQty, notes: iceNote },
+                ctx.buildToolOpts(`${targetName} ${isLg ? 'grande' : 'mediana'}`)
+              )
+            : applyKoreTool(
+                ctx.order,
+                ctx.menu,
+                'add_item',
+                { item_name: targetName, quantity: effectiveDrinkQty, notes: iceNote },
+                ctx.buildToolOpts(`${targetName} ${isLg ? 'grande' : 'mediana'}`)
+              )
           if (out.result.ok) {
             ctx.order = out.state
             ctx.pending = null
-            toolsExecuted.push(`add_item(${p.quantity || 1}x ${targetName})`)
-            const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+            if (replaceTarget) ctx.hadCorrectionOrEditInSession = true
+            toolsExecuted.push(
+              replaceTarget
+                ? `update_item:replace(${replaceTarget.lineId}->${effectiveDrinkQty}x ${targetName})`
+                : `add_item(${effectiveDrinkQty}x ${targetName})`
+            )
+            const addedLine = replaceTarget
+              ? ctx.order.lines.find((l) => l.lineId === replaceTarget.lineId)
+              : ctx.order.lines[ctx.order.lines.length - 1]
             const spoken = formatKoreSpokenOrderReadback(
               { ...ctx.order, lines: addedLine ? [addedLine] : [] },
               { lang: ctx.lang, includeTotal: false }
@@ -481,13 +582,14 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           ctx.pending = {
             kind: 'drink_size',
             rawDishName: flavorHit,
-            quantity: p.quantity || 1,
+            quantity: effectiveDrinkQty,
+            ...(p.replaceLineId ? { replaceLineId: p.replaceLineId } : {}),
             notes: iceNote,
             askedAtMs: Date.now(),
           }
           return {
-            reply: formatDrinkSizeQuestion(flavorHit, p.quantity || 1, ctx.lang),
-            clipKey: pickDrinkSizeClipKey(flavorHit, p.quantity || 1, ctx.lang),
+            reply: formatDrinkSizeQuestion(flavorHit, effectiveDrinkQty, ctx.lang),
+            clipKey: pickDrinkSizeClipKey(flavorHit, effectiveDrinkQty, ctx.lang),
           }
         }
       }
@@ -578,25 +680,12 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const isQuesadillaBase = /\bquesadilla\b/i.test(baseDishNorm)
         const isMulitaBase = /\bmulita\b/i.test(baseDishNorm)
         const isSopeBase = /\bsope\b/i.test(baseDishNorm)
+        const isNachosBase = /\bnachos?\b/i.test(baseDishNorm)
         const isTacoPlateBase = /\btaco\s+plate\b/i.test(baseDishNorm)
 
-        // Rellenos sin carne (Orden #719 "No, solo arroz y frijoles" y #724 "solo queso") -> 0 preguntas extra!
-        const matchedMeats = Object.entries(CANONICAL_MEAT_LABEL).filter(([k]) =>
-          new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(norm)
-        )
-        const uniqueMeatLabels = Array.from(new Set(matchedMeats.map(([, v]) => v)))
-        if (findUnavailableMeatsInText(customerText).length === 0) {
-          if (/\bbeef\s+head\b/i.test(norm) && !uniqueMeatLabels.includes('Cabeza')) uniqueMeatLabels.push('Cabeza')
-          if (/\b(?:beef\s+)?tongue\b/i.test(norm) && !uniqueMeatLabels.includes('Lengua')) uniqueMeatLabels.push('Lengua')
-          const scrubbedBeef = norm.replace(/\bbeef\s+(?:head|tongue|tripe)\b/gi, ' ')
-          if (
-            /\bbeef\b/i.test(scrubbedBeef) &&
-            !/\b(?:ground|roast|corned)\s+beef\b/i.test(scrubbedBeef) &&
-            !uniqueMeatLabels.includes('Asada')
-          ) {
-            uniqueMeatLabels.push('Asada')
-          }
-        }
+        // Rellenos sin carne (Orden #719 "No, solo arroz y frijoles" y #724 "solo queso") y sinónimos canónicos ("¡De res!", "beef") -> 0 preguntas extra!
+        const uniqueMeatLabels =
+          findUnavailableMeatsInText(customerText).length === 0 ? extractCanonicalMeats(customerText) : []
 
         if (uniqueMeatLabels.length === 0) {
           // Carnes no manejadas (#1362: "tripa", "suadero", "birria", etc.) -> informar amablemente manteniendo `this.pending` activo!
@@ -606,9 +695,35 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
             const unavailLabel = formatUnavailableMeatLabel(unavailInMeatReply[0])
             const reply =
               ctx.lang === 'en'
-                ? `Sorry, we don't carry ${unavailLabel}. Which other meat would you like?`
-                : `Disculpe, no manejamos ${unavailLabel}. ¿De qué otra carne le gustaría?`
+                ? `Sorry, we don't carry ${unavailLabel}. We have carne asada, al pastor, chicken, carnitas, cabeza, lengua, buche, or chorizo — which meat would you like?`
+                : `Disculpe, no manejamos ${unavailLabel}. Tenemos asada, al pastor, pollo, carnitas, cabeza, lengua, buche o chorizo — ¿de cuál carne le gustaría?`
             return { reply }
+          }
+          // v1.7.0 (§D.2, #174 #34): "Pork" / "Puerco" / "Cerdo" genérico -> preguntar al pastor, carnitas o chorizo sin multiplicar cantidad!
+          if (/\b(?:pork|puerco|cerdo|cochinito)\b/i.test(norm)) {
+            ctx.pending = { ...p, askedAtMs: Date.now() }
+            toolsExecuted.push('clarify:generic_pork_meat_options')
+            return {
+              reply:
+                ctx.lang === 'en'
+                  ? 'For pork, would you like al pastor, carnitas, or chorizo?'
+                  : 'De cerdo manejamos al pastor, carnitas o chorizo. ¿De cuál prefiere?',
+            }
+          }
+          // v1.7.0 (§D.2, #174 #34): número suelto sin carne (ej. ASR oyó "four" por "Pork") -> JAMÁS caer al LLM ni multiplicar 1x -> 4x Pastor!
+          if (
+            /^(?:(?:uh|um|eh|este|oh|ah|por\s+favor|please)\s+)*(?:\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:por\s+favor|please))?[.!?]*$/i.test(
+              norm
+            )
+          ) {
+            ctx.pending = { ...p, askedAtMs: Date.now() }
+            toolsExecuted.push('guard:blocked_bare_number_in_pending_meat')
+            return {
+              reply:
+                ctx.lang === 'en'
+                  ? 'Sorry, which meat would you like? We have carne asada, chicken, al pastor, carnitas, cabeza, lengua, buche, or chorizo.'
+                  : 'Disculpe, ¿de qué carne le gustaría? Tenemos asada, pollo, al pastor, carnitas, cabeza, lengua, buche o chorizo.',
+            }
           }
 
           const isSuperBase =
@@ -652,6 +767,11 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
             meatlessTarget = isSuperBase ? 'Super Mulita Queso' : 'Mulita Queso'
           } else if (isSopeBase && (hasCheese || hasBeans || hasNoMeatCue || hasVeggie)) {
             meatlessTarget = hasCheese && !hasBeans ? 'Sope Queso' : 'Sope Frijol'
+          } else if (isNachosBase && (hasNoMeatCue || hasVeggie || (hasCheese && !hasBeans && !hasRice))) {
+            meatlessTarget = 'Super Nachos No Carne'
+            if (!meatlessMods.some((m) => /queso\s+on\s+the\s+(?:chips|side)/i.test(m))) {
+              meatlessMods.push('Queso on the chips')
+            }
           } else if (isTacoBase && (hasVeggie || hasNoMeatCue)) {
             meatlessTarget = 'Taco Vegetariano'
           } else if (isTacoPlateBase && (hasVeggie || hasNoMeatCue)) {
@@ -707,13 +827,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
             const splitEntries: Array<{ meat: string; qty: number; explicitSku?: string }> = []
             let splitValid = true
             for (const seg of splitRawParts) {
-              const segMeats = Array.from(
-                new Set(
-                  Object.entries(CANONICAL_MEAT_LABEL)
-                    .filter(([k]) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(seg))
-                    .map(([, v]) => v)
-                )
-              )
+              const segMeats = findUnavailableMeatsInText(seg).length === 0 ? extractCanonicalMeats(seg) : []
               const segWantsNoMeatOrCheese =
                 segMeats.length === 0 &&
                 /\b(?:no\s+meat|without\s+meat|sin\s+carne|meatless|solo\s+queso|puro\s+queso|plain\s+cheese|only\s+cheese|just\s+cheese|cheese\s+only|queso|cheese)\b/i.test(
@@ -752,6 +866,10 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
                 }
               }
               const mergedByKey = new Map<string, { meat: string; qty: number; explicitSku?: string }>()
+              for (const prev of p.partialSelectedMeats || []) {
+                const pk = prev.explicitSku || prev.meat
+                mergedByKey.set(pk, { ...prev })
+              }
               for (const entry of splitEntries) {
                 const k = entry.explicitSku || entry.meat
                 const cur = mergedByKey.get(k)
@@ -759,12 +877,61 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
                 else mergedByKey.set(k, { ...entry })
               }
               const combinedMeats = Array.from(mergedByKey.values())
+              const totalCombinedQty = combinedMeats.reduce((acc, e) => acc + e.qty, 0)
               const cleanBase = p.rawDishName.replace(/\bsuper\s+/gi, '').trim()
+              const wantsSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm) || /\bsuper\b/i.test(p.rawDishName) || p.tier === 'super'
+              const wantsReg = /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?)\b/i.test(norm) || p.tier === 'regular'
+              // v1.7.0 (§D.2): si pidió N piezas ("tres burritos") y solo especificó M < N ("uno de cabeza y uno de pollo" = 2 < 3),
+              // guardar las M seleccionadas y preguntar por la(s) faltante(s) en vez de truncar la orden!
+              if (totalCombinedQty < (p.quantity || 1)) {
+                const remaining = (p.quantity || 1) - totalCombinedQty
+                ctx.pending = {
+                  ...p,
+                  quantity: p.quantity || 1,
+                  ...(wantsSuper ? { tier: 'super' } : wantsReg ? { tier: 'regular' } : {}),
+                  partialSelectedMeats: combinedMeats,
+                  askedAtMs: Date.now(),
+                }
+                toolsExecuted.push(`clarify:partial_multi_meat_split(${totalCombinedQty}/${p.quantity})`)
+                const dishNounLow = cleanBase.toLowerCase()
+                const isFem = isSpanishFeminineDish(cleanBase)
+                const stagedEs = combinedMeats
+                  .map((e) => {
+                    const qWord = e.qty === 1 ? (isFem ? 'una' : 'uno') : String(e.qty)
+                    const mWord = e.meat === 'Pastor' ? 'al pastor' : `de ${e.meat.toLowerCase()}`
+                    return `${qWord} ${mWord}`
+                  })
+                  .join(' y ')
+                const stagedEn = combinedMeats
+                  .map((e) => `${e.qty === 1 ? 'one' : String(e.qty)} ${e.meat.toLowerCase()}`)
+                  .join(' and ')
+                const ordEs =
+                  remaining === 1 && p.quantity === 3
+                    ? isFem
+                      ? `la tercera ${dishNounLow}`
+                      : `el tercer ${dishNounLow}`
+                    : remaining === 1
+                      ? isFem
+                        ? `la otra ${dishNounLow}`
+                        : `el otro ${dishNounLow}`
+                      : isFem
+                        ? `las otras ${remaining} ${dishNounLow}s`
+                        : `los otros ${remaining} ${dishNounLow}s`
+                const ordEn =
+                  remaining === 1 && p.quantity === 3
+                    ? `the third ${dishNounLow}`
+                    : remaining === 1
+                      ? `the other ${dishNounLow}`
+                      : `the other ${remaining} ${dishNounLow}s`
+                const reply =
+                  ctx.lang === 'en'
+                    ? `Got it, ${stagedEn} — and which meat would you like for ${ordEn}?`
+                    : `Anotado, ${stagedEs} — ¿y ${ordEs}, de qué carne ${remaining > 1 ? (isFem ? 'las' : 'los') : isFem ? 'la' : 'lo'} prefiere?`
+                return { reply }
+              }
               const sampleMeatEntry = combinedMeats.find((e) => !e.explicitSku) || combinedMeats[0]
               const sampleWithMeat = sampleMeatEntry.explicitSku || `${cleanBase} ${sampleMeatEntry.meat}`
               const fam = getTierFamily(sampleWithMeat)
-              const wantsSuper = /\b(?:super|supreme|suprem[ao])\b/i.test(norm) || /\bsuper\b/i.test(p.rawDishName) || p.tier === 'super'
-              const wantsReg = /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?)\b/i.test(norm) || p.tier === 'regular'
               const inheritedTier = fam ? ctx.sessionMeatTierByFamily.get(fam) : undefined
               const chosenTier: 'super' | 'regular' | null = wantsSuper ? 'super' : wantsReg ? 'regular' : inheritedTier ?? null
               if (fam && !chosenTier && !ctx.autoDefaultRegular && ctx.itemHasSuperCounterpart(sampleWithMeat)) {
@@ -872,8 +1039,21 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           }
         }
 
-        // Respuesta limpia de 1 sola carne (sin modificadores complejos)
-        if (uniqueMeatLabels.length === 1 && !MODIFIER_IN_REPLY_RE.test(customerText)) {
+        // Respuesta de 1 sola carne (con o sin exclusiones/modificadores simples como "de asada sin cebolla")
+        const simpleMeatModsCheck =
+          uniqueMeatLabels.length === 1 && MODIFIER_IN_REPLY_RE.test(customerText) && !EXTRA_ITEM_IN_REPLY_RE.test(customerText)
+            ? extractExplicitModifiers(
+                norm
+                  .replace(/\b(?:carne\s+asada|carne\s+de\s+res|de\s+res|al\s+pastor|adobada|asada|pastor|pollo|chicken|beef\s+head|cabeza|beef\s+tongue|tongue|lengua|buche|chorizo|carnitas|steak|beef|res)\b/gi, ' ')
+                  .replace(/\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|de|of|with|con)\b/gi, ' ')
+              )
+            : null
+        const canResolveSingleMeatWithSimpleMods =
+          !MODIFIER_IN_REPLY_RE.test(customerText) ||
+          Boolean(simpleMeatModsCheck && simpleMeatModsCheck.mods.length > 0 && !simpleMeatModsCheck.remaining)
+        if (uniqueMeatLabels.length === 1 && canResolveSingleMeatWithSimpleMods) {
+          const coMeatMods = simpleMeatModsCheck ? simpleMeatModsCheck.mods : []
+          const mergedPendingMeatMods = mergeModifiersUnique(p.modifiers || [], coMeatMods)
           const meatLabel = uniqueMeatLabels[0]
           const oosMsg = ctx.guardItemArgs(meatLabel, p.quantity || 1, [])
           if (oosMsg) {
@@ -1056,7 +1236,8 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
                 rawDishName: baseWithMeat,
                 quantity: effectiveQty,
                 meat: meatLabel,
-                modifiers: p.modifiers || [],
+                ...(p.replaceLineId ? { replaceLineId: p.replaceLineId } : {}),
+                modifiers: mergedPendingMeatMods,
                 notes: p.notes || '',
                 tierAskCount: 1,
                 askedAtMs: Date.now(),
@@ -1067,19 +1248,35 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               }
             }
             const targetName = chosenTier === 'super' ? `Super ${baseWithMeat}` : baseWithMeat
-            const out = applyKoreTool(
-              ctx.order,
-              ctx.menu,
-              'add_item',
-              { item_name: targetName, quantity: effectiveQty, modifiers: p.modifiers || [], notes: p.notes || '' },
-              ctx.buildToolOpts(`${targetName} ${chosenTier || ''}`.trim())
-            )
+            const replaceTarget = p.replaceLineId ? ctx.order.lines.find((l) => l.lineId === p.replaceLineId) : undefined
+            const out = replaceTarget
+              ? applyKoreTool(
+                  ctx.order,
+                  ctx.menu,
+                  'update_item',
+                  { line_id: replaceTarget.lineId, item_name: targetName, quantity: effectiveQty, modifiers: mergedPendingMeatMods, notes: p.notes || '' },
+                  ctx.buildToolOpts(`${targetName} ${chosenTier || ''}`.trim())
+                )
+              : applyKoreTool(
+                  ctx.order,
+                  ctx.menu,
+                  'add_item',
+                  { item_name: targetName, quantity: effectiveQty, modifiers: mergedPendingMeatMods, notes: p.notes || '' },
+                  ctx.buildToolOpts(`${targetName} ${chosenTier || ''}`.trim())
+                )
             if (out.result.ok) {
               ctx.order = out.state
               ctx.pending = null
+              if (replaceTarget) ctx.hadCorrectionOrEditInSession = true
               if (chosenTier) ctx.recordTierPreferenceIfMeat(targetName)
-              toolsExecuted.push(`add_item(${effectiveQty}x ${targetName})`)
-              const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+              toolsExecuted.push(
+                replaceTarget
+                  ? `update_item:replace(${replaceTarget.lineId}->${effectiveQty}x ${targetName})`
+                  : `add_item(${effectiveQty}x ${targetName})`
+              )
+              const addedLine = replaceTarget
+                ? ctx.order.lines.find((l) => l.lineId === replaceTarget.lineId)
+                : ctx.order.lines[ctx.order.lines.length - 1]
               const spoken = formatKoreSpokenOrderReadback(
                 { ...ctx.order, lines: addedLine ? [addedLine] : [] },
                 { lang: ctx.lang, includeTotal: false }
@@ -1415,12 +1612,18 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               : '¿Para qué platillo me indicaba las tortillas?',
           }
         }
+        const targetMenuItem =
+          ctx.menu.find((m) => normalizeKoreText(m.name) === normalizeKoreText(targetDishName)) || null
+        const coTortillaMods = extractTurnExplicitModifiersForItem(customerText, targetDishName, targetMenuItem).filter(
+          (cm) => !/^(?:corn\s+tortilla|flour\s+tortilla|half\s+flour\/corn|no\s+tortillas?)$/i.test(normalizeKoreText(cm))
+        )
+        const allTortillaMods = mergeModifiersUnique([mod], coTortillaMods)
         const out = p.lineId
           ? applyKoreTool(
               ctx.order,
               ctx.menu,
               'update_item',
-              { line_id: p.lineId, add_modifiers: [mod] },
+              { line_id: p.lineId, add_modifiers: allTortillaMods },
               ctx.buildToolOpts(customerText)
             )
           : applyKoreTool(
@@ -1430,10 +1633,10 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               {
                 item_name: p.rawDishName,
                 quantity: p.quantity || 1,
-                modifiers: mergeModifiersUnique(p.modifiers, [mod]),
+                modifiers: mergeModifiersUnique(p.modifiers, allTortillaMods),
                 notes: p.notes || '',
               },
-              ctx.buildToolOpts(`${p.rawDishName} ${mod}`)
+              ctx.buildToolOpts(`${p.rawDishName} ${mod} ${customerText}`)
             )
         if (out.result.ok) {
           ctx.order = out.state
@@ -1755,8 +1958,28 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       return null
     }
 
-    // A3) Confirmación de tipo de café pendiente ("regular" / "de la olla") -> agrega el café en 0 ms para que el siguiente turno ("cuatro y cuatro") lo actualice!
+    // A3) Confirmación de tipo de café pendiente ("regular" / "de la olla" / 50-50 "mitad de olla y mitad regular") -> 0 ms!
     if (p.kind === 'coffee_type' || p.kind === 'coffee_type_and_condiments') {
+      if (extractHalfCoffeeMix(customerText)) {
+        const outMix = applyKoreTool(
+          ctx.order,
+          ctx.menu,
+          'add_item',
+          { item_name: 'Café de olla', quantity: p.quantity || 1, notes: 'Mitad Regular' },
+          ctx.buildToolOpts(`Café de olla ${customerText}`)
+        )
+        if (outMix.result.ok) {
+          ctx.order = outMix.state
+          ctx.pending = null
+          toolsExecuted.push(`add_item:half_coffee(${p.quantity || 1}x Café de olla [Mitad Regular])`)
+          const ack = ctx.nextAck(ctx.lang)
+          const reply =
+            ctx.lang === 'en'
+              ? `${ack}, half Café de Olla and half regular coffee. ${ctx.nextTailPrompt()}`
+              : `${ack}, café mitad de la olla y mitad regular. ${ctx.nextTailPrompt()}`
+          return { reply }
+        }
+      }
       const wantsOlla = /\b(?:de\s+(?:la\s+)?olla|olla|cinnamon|canela)\b/i.test(norm)
       const wantsReg = /\b(?:regular|normal|americano|black|negro)\b/i.test(norm)
       const askedExplicitSize = /\b(?:large|larger|bigger|medium|med|small|smaller|grande|mediano|mediana|chico|chica)\b/i.test(norm)
@@ -1786,10 +2009,13 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
               ? 'our coffee comes in one size only — '
               : 'nuestro café viene en un solo tamaño — '
             : ''
-          const reply =
-            ctx.lang === 'en'
-              ? `${ack}, ${oneSizeNote}${wantsOlla ? 'Café de Olla' : 'regular coffee'}. How many creamers and sugars would you like?`
-              : `${ack}, ${oneSizeNote}${wantsOlla ? 'café de la olla' : 'café regular'}. ¿Cuántas cremas y sobres de azúcar va a querer?`
+          const reply = wantsOlla
+            ? ctx.lang === 'en'
+              ? `${ack}, ${oneSizeNote}Café de Olla. Would you like it as is, or with creamer?`
+              : `${ack}, ${oneSizeNote}café de la olla. ¿Lo prefiere así solo o con crema?`
+            : ctx.lang === 'en'
+              ? `${ack}, ${oneSizeNote}regular coffee. How many creamers and sugars would you like?`
+              : `${ack}, ${oneSizeNote}café regular. ¿Cuántas cremas y sobres de azúcar va a querer?`
           return { reply }
         }
       }
@@ -1829,36 +2055,78 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       return null
     }
 
-    // B) Regular vs Super — negaciones ("No super, regular"), `Meat Only Super Burrito`, y modificadores explícitos ("Super, sin crema y con salsa verde")
+    // B) Regular vs Super — negaciones ("No super, regular"), `Meat Only Super Burrito`, cambio de carne co-ocurrente, queso pagado ("Regular, con queso") y `replaceLineId`
     if (p.kind === 'tier') {
       const wantsLightRiceTier =
-        /\b(?:poco|poquito|menos|light|easy|less)\s+(?:de\s+)?(?:arroz|rice)\b/i.test(customerText) &&
+        /\b(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|menos|(?:light|easy)(?:\s+on(?:\s+the)?)?|less)\s+(?:de\s+)?(?:arroz|rice)\b/i.test(customerText) &&
         !/\b(?:sin|no|without|nada\s+de)\s+(?:arroz|rice)\b/i.test(customerText)
       const wantsLightBeansTier =
-        /\b(?:pocos?|poquitos?|menos|light|easy|less)\s+(?:de\s+)?(?:frijol(?:es)?|beans?)\b/i.test(customerText) &&
+        /\b(?:(?:un\s+)?(?:poquit[oa]s?|poc[oa]s?|pizca\s+de)|menos|(?:light|easy)(?:\s+on(?:\s+the)?)?|less)\s+(?:de\s+)?(?:frijol(?:es)?|beans?)\b/i.test(customerText) &&
         !/\b(?:sin|no|without|nada\s+de)\s+(?:frijol(?:es)?|beans?)\b/i.test(customerText)
+      const tierTurnMeats =
+        findUnavailableMeatsInText(customerText).length === 0 ? extractCanonicalMeats(customerText) : []
+      let effectiveRawDishName = p.rawDishName
+      if (tierTurnMeats.length === 1 && (!p.partialSelectedMeats || p.partialSelectedMeats.length < 2)) {
+        const newMeat = tierTurnMeats[0]
+        const prevMeats = extractCanonicalMeats(effectiveRawDishName)
+        if (prevMeats.length === 1) {
+          effectiveRawDishName = effectiveRawDishName
+            .replace(new RegExp(`\\b${prevMeats[0]}\\b`, 'i'), newMeat)
+            .replace(/\s{2,}/g, ' ')
+            .trim()
+        } else if (prevMeats.length === 0 && /\b(?:burrito|quesadilla|mulita)\b/i.test(effectiveRawDishName)) {
+          effectiveRawDishName = `${effectiveRawDishName} ${newMeat}`.trim()
+        }
+      }
       const tierTextForModCheck = customerText
-        .replace(/\b(?:con\s+|with\s+)?(?:poco|poquito|menos|light|easy|less)\s+(?:de\s+)?(?:arroz|rice)\b/gi, ' ')
-        .replace(/\b(?:con\s+|with\s+)?(?:pocos?|poquitos?|menos|light|easy|less)\s+(?:de\s+)?(?:frijol(?:es)?|beans?)\b/gi, ' ')
+        .replace(/\b(?:con\s+|with\s+)?(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|menos|(?:light|easy)(?:\s+on(?:\s+the)?)?|less)\s+(?:de\s+)?(?:arroz|rice)\b/gi, ' ')
+        .replace(/\b(?:con\s+|with\s+)?(?:(?:un\s+)?(?:poquit[oa]s?|poc[oa]s?|pizca\s+de)|menos|(?:light|easy)(?:\s+on(?:\s+the)?)?|less)\s+(?:de\s+)?(?:frijol(?:es)?|beans?)\b/gi, ' ')
         .trim()
+      const regularPreviewName = effectiveRawDishName.replace(/\bsuper\s+/gi, '').replace(/\s{2,}/g, ' ').trim()
+      const regularPreviewItem =
+        ctx.menu.find((m) => normalizeKoreText(m.name) === normalizeKoreText(regularPreviewName)) || null
       let extraMods: string[] = []
-      if (MODIFIER_IN_REPLY_RE.test(tierTextForModCheck)) {
-        const extracted = extractExplicitModifiers(tierTextForModCheck)
-        // v1.6.54 (08:41 AM): si el cliente dio modificadores ("con queso adentro y cilantro y cebolla") sin decir Regular/Super,
-        // guardar los modificadores en ctx.pending para no perderlos aunque se delegue al LLM o se vuelva a preguntar!
+      const hasInlinePaidOrTurnModCue =
+        MODIFIER_IN_REPLY_RE.test(tierTextForModCheck) ||
+        /\b(?:(?:con|with|add|extra)\s+(?:jack\s+)?(?:queso|cheese)|(?:queso|cheese)\s+(?:adentro|inside)|doble\s+carne|double\s+meat|extra\s+carne|tortillas?\s+dorad[ao]s?|grilled|toasted)\b/i.test(
+          tierTextForModCheck
+        )
+      if (hasInlinePaidOrTurnModCue) {
+        const turnMods = extractTurnExplicitModifiersForItem(tierTextForModCheck, regularPreviewName, regularPreviewItem)
         const inlineCheese =
-          /\b(?:con|with)\s+(?:jack\s+)?(?:queso|cheese)\b|\b(?:queso|cheese)\s+(?:adentro|inside)\b/i.test(tierTextForModCheck) &&
-          !/\b(?:sin|no|without)\s+(?:jack\s+)?(?:queso|cheese)\b/i.test(tierTextForModCheck)
-        const partialMods = inlineCheese && !extracted.mods.includes('Jack Cheese') ? [...extracted.mods, 'Jack Cheese'] : extracted.mods
-        if (partialMods.length > 0 && !/\b(?:supers?|supreme|suprem[ao]s?|regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|small|grandes?|large)\b/i.test(norm)) {
+          /\b(?:(?:con|with|add|extra)\s+(?:jack\s+)?(?:queso|cheese)|(?:queso|cheese)\s+(?:adentro|inside))\b/i.test(
+            tierTextForModCheck
+          ) && !/\b(?:sin|no|without)\s+(?:jack\s+)?(?:queso|cheese)\b/i.test(tierTextForModCheck)
+        const partialMods =
+          inlineCheese &&
+          !turnMods.includes('Jack Cheese') &&
+          !/\b(?:quesadilla|mulita)\b/i.test(regularPreviewName)
+            ? [...turnMods, 'Jack Cheese']
+            : turnMods
+        if (
+          (partialMods.length > 0 || effectiveRawDishName !== p.rawDishName) &&
+          !/\b(?:supers?|supreme|suprem[ao]s?|regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|small|grandes?|large)\b/i.test(
+            norm
+          )
+        ) {
           ctx.pending = {
             ...p,
+            rawDishName: effectiveRawDishName,
+            ...(tierTurnMeats.length === 1 ? { meat: tierTurnMeats[0] } : {}),
             modifiers: mergeModifiersUnique(p.modifiers || [], partialMods),
             askedAtMs: Date.now(),
           }
         }
-        // Si hay modificadores complejos no reconocidos (ej. "tortilla dorada", "mitad pastor", "aparte"), delegar al LLM
-        if (extracted.mods.length === 0 || extracted.remaining.length > 0) {
+        // Si mencionó colocación "aparte / on the side" o mitad de segunda carne que requiere parsing más profundo, delegar al LLM
+        if (/\b(?:aparte|on\s+the\s+side|al\s+lado|a\s+un\s+lado|mitad|half)\b/i.test(tierTextForModCheck)) {
+          return null
+        }
+        const extracted = extractExplicitModifiers(
+          tierTextForModCheck
+            .replace(/\b(?:carne\s+asada|carne\s+de\s+res|de\s+res|al\s+pastor|adobada|asada|pastor|pollo|chicken|beef\s+head|cabeza|beef\s+tongue|tongue|lengua|buche|chorizo|carnitas|steak|beef|res)\b/gi, ' ')
+            .replace(/\b(?:burritos?|quesadillas?|mulitas?|de|of|adentro|inside|jack|queso|cheese|crema|sour\s+cream|guacamole|guac|aguacate|avocado|doble\s+carne|double\s+meat|extra\s+carne|tortillas?\s+dorad[ao]s?|dorad[ao]s?|grilled|toasted)\b/gi, ' ')
+        )
+        if (partialMods.length === 0 || extracted.remaining.length > 0) {
           return null
         }
         extraMods = partialMods
@@ -1941,36 +2209,75 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         let targetName: string
         if (chosenTier === 'regular') {
           // Quitar "Super" en cualquier posición ("Meat Only Super Burrito Asada" -> "Meat Only Burrito Asada")
-          targetName = p.rawDishName.replace(/\bsuper\s+/gi, '').replace(/\s{2,}/g, ' ').trim()
+          targetName = effectiveRawDishName.replace(/\bsuper\s+/gi, '').replace(/\s{2,}/g, ' ').trim()
         } else {
-          if (/\bsuper\b/i.test(p.rawDishName)) {
-            targetName = p.rawDishName
-          } else if (/^meat\s+only\s+/i.test(p.rawDishName)) {
-            targetName = p.rawDishName.replace(/^meat\s+only\s+/i, 'Meat Only Super ')
+          if (/\bsuper\b/i.test(effectiveRawDishName)) {
+            targetName = effectiveRawDishName
+          } else if (/^meat\s+only\s+/i.test(effectiveRawDishName)) {
+            targetName = effectiveRawDishName.replace(/^meat\s+only\s+/i, 'Meat Only Super ')
           } else {
-            targetName = `Super ${p.rawDishName}`
+            targetName = `Super ${effectiveRawDishName}`
           }
         }
 
-        const mergedMods = cleanTierMods(mergeModifiersUnique(p.modifiers || [], extraMods))
-        const out = applyKoreTool(
-          ctx.order,
-          ctx.menu,
-          'add_item',
-          {
-            item_name: targetName,
-            quantity: p.quantity,
-            modifiers: mergedMods,
-            notes: resolvedTierNotes,
-          },
-          ctx.buildToolOpts(`${targetName} ${chosenTier} ${customerText}`)
-        )
+        const rawMergedMods = cleanTierMods(mergeModifiersUnique(p.modifiers || [], extraMods))
+        // Si eligió Super y no pidió explícitamente "extra queso/crema/guacamole", evitar sobrecobro redundante en Super
+        const targetMenuItem =
+          ctx.menu.find((m) => normalizeKoreText(m.name) === normalizeKoreText(targetName)) || null
+        const mergedMods =
+          chosenTier === 'super'
+            ? rawMergedMods.filter((m) => {
+                const nm = normalizeKoreText(m)
+                if (
+                  (nm === 'jack cheese' || nm === 'queso') &&
+                  !/\b(?:extra|doble|double|more|mas)\s+(?:jack\s+)?(?:cheese|queso)\b/i.test(norm) &&
+                  targetMenuItem?.recipeMeta?.included?.jackCheese
+                ) {
+                  return false
+                }
+                return true
+              })
+            : rawMergedMods
+        const replaceTarget = p.replaceLineId ? ctx.order.lines.find((l) => l.lineId === p.replaceLineId) : undefined
+        const out = replaceTarget
+          ? applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'update_item',
+              {
+                line_id: replaceTarget.lineId,
+                item_name: targetName,
+                quantity: p.quantity,
+                modifiers: mergedMods,
+                notes: resolvedTierNotes,
+              },
+              ctx.buildToolOpts(`${targetName} ${chosenTier} ${customerText}`)
+            )
+          : applyKoreTool(
+              ctx.order,
+              ctx.menu,
+              'add_item',
+              {
+                item_name: targetName,
+                quantity: p.quantity,
+                modifiers: mergedMods,
+                notes: resolvedTierNotes,
+              },
+              ctx.buildToolOpts(`${targetName} ${chosenTier} ${customerText}`)
+            )
         if (out.result.ok) {
           ctx.order = out.state
           ctx.pending = null
+          if (replaceTarget) ctx.hadCorrectionOrEditInSession = true
           ctx.recordTierPreferenceIfMeat(targetName)
-          toolsExecuted.push(`add_item(${p.quantity}x ${targetName})`)
-          const addedLine = ctx.order.lines[ctx.order.lines.length - 1]
+          toolsExecuted.push(
+            replaceTarget
+              ? `update_item:replace(${replaceTarget.lineId}->${p.quantity}x ${targetName})`
+              : `add_item(${p.quantity}x ${targetName})`
+          )
+          const addedLine = replaceTarget
+            ? ctx.order.lines.find((l) => l.lineId === replaceTarget.lineId)
+            : ctx.order.lines[ctx.order.lines.length - 1]
           const spoken = formatKoreSpokenOrderReadback(
             { ...ctx.order, lines: addedLine ? [addedLine] : [] },
             { lang: ctx.lang, includeTotal: false }

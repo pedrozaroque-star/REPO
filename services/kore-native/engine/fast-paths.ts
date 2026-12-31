@@ -16,6 +16,9 @@
  * - `v1.6.39` (2026-12-27): `P1-1` (`#580`) `trySwapRecentDishFamilyFastImpl` reemplaza en sitio (`0 ms`) el platillo recién agregado ante corrección escueta de familia (`"Pues... ¡Mulitas!"`, `"Mulitas"`, `"No, mulitas"`, `"Super mulitas"`, `"Quesadillas"`, `"Burritos"`, `"Tortas"`, `"Sopes"`) conservando cantidad, tier `Regular`/`Super`, carne y modificadores compatibles sin preguntar `"¿de qué carne?"`; `P1-1` (`#575`) limpia arranques `"we have / we'll take / may i have"` en `tryFastPathSingleItemImpl`.
  * - `v1.6.38` (2026-12-27): `P1-3` soporte `0 ms` para `"a second"` / `"una segunda"` / `"one more"` / `"uno más"` / `"another one"` (`#1388`);
  *   `P1-4` `"una quesadilla regular"` / `"a regular quesadilla"` sin carne -> `Quesadilla Queso` (`$5.49`, `#213` sin heredar carne previa) y bloqueo estricto de preguntas de ingredientes (`#2`).
+ * - `v1.7.0` (`§D.2–§D.4`): blindaje `update_item:fast_qty` ante verbos aditivos (`"dame"`, `"can I get"`, `"dos más"`), mención de
+ *   `Champurrado To-Go Box (96oz)` (`$27.89`) al pedir tamaño grande, `"Fanta"` sin sabor -> naranja vs fresa, `"una soda mediana"` /
+ *   `"tres bebidas"` -> `pending='drink_flavor'`, `Super Nachos No Carne` (`$7.69`), `Torta de Huevo (con queso)` y mezclas 50/50 `"con/with"`.
  */
 
 import {
@@ -43,6 +46,7 @@ import {
 } from './asr-normalizer'
 import {
   CANONICAL_MEAT_LABEL,
+  extractCanonicalMeats,
   extractExplicitModifiers,
   extractIceNote,
   inferSuperFromExcludedSuperOnlyMod,
@@ -80,6 +84,7 @@ export interface FastPathsCtx {
   activeSubOrder: 1 | 2 | 3 | 4
   autoDefaultRegular: boolean
   hadCorrectionOrEditInSession: boolean
+  offeredChampurradoBoxLineId?: string | null
   getSessionNow(): Date
   findMenuItem(itemName: string): KoreMenuItem | null
   buildToolOpts(latestCustomerText: string): KoreToolOptions
@@ -531,9 +536,13 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
     if (!norm || ctx.menu.length === 0) return null
 
     // Exclusiones estrictas (siempre al LLM / FAQ para cero regresiones — v1.6.38 #2 blindaje doble sobre raw y norm + interrogativos)
+    const scrubVeggieDishOrder = (s: string) =>
+      /[?¿]|\b(?:qu[eé]|cu[aá]l(?:es)?|tienen?|manejan?|llevan?|son|hay|opciones|options|what|which|do\s+you|are\s+(?:they|your|the)|does\s+it)\b/i.test(s)
+        ? s
+        : s.replace(/\b(?:(?:tacos?|burritos?)\s+vegetarian[oa]s?|vegetarian\s+(?:tacos?|burritos?))\b/gi, ' veggie ')
     if (
-      CUSTOMER_QUESTION_RE.test(customerText) ||
-      CUSTOMER_QUESTION_RE.test(norm) ||
+      CUSTOMER_QUESTION_RE.test(scrubVeggieDishOrder(customerText)) ||
+      CUSTOMER_QUESTION_RE.test(scrubVeggieDishOrder(norm)) ||
       /^(?:what|which|how|where|when|who|does|do\s+(?:the|your|they)|are\s+(?:the|your|there)|is\s+(?:the|there|that)|qu[eé]\s+(?:lleva|trae|tiene|viene|incluye|contiene|es|son|hay)|cu[aá]l(?:es)?|con\s+qu[eé]|de\s+qu[eé]\s+(?:viene|son|es|estan))\b/i.test(
         norm
       )
@@ -552,9 +561,17 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       return null
     }
     const trimmedLeadConnector = customerText.replace(/^[¿¡.,!?\s]*(?:(?:hola|hi|hello|si|sí|yes|ok|okay)\s*[,!?.]*\s*)?(?:y|and)\s+/i, '')
-    if (
-      /\b(?:cambia|cambiar|change|quita|quitar|remove|mejor|instead|en\s+vez|dije|no\s+dije|actually|never\s*mind|cancel|borra|elimina|otro\s+igual|same|make\s+that|hazlo|doordash|door\s+dash|uber\s*eats|grubhub|postmates|picking\s+up|recoger|driver|repartidor|delivery|order\s+for|vasos?\s+de\s+agua|cups?\s+of\s+water|water\s+cup|caf[eé]s?|coffees?|crema\s+y\s+az[uú]car|creamers?|sugars?|es\s+todo|ser[ií]a\s+todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|nothing\s+else|all\s+set|mitad|half|separad[ao]s?|aparte|on\s+the\s+side|bolsa|orden\s+\d+|order\s+\d+|con\s+todo|with\s+everything|everything|dorad[ao]|tostad[ao]|well\s+done|aluminio|partid[ao]|cut\s+in|extra\s+meat|doble\s+carne|meat\s+only|pura\s+carne|puro\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)|plato|plate|quesabirria|vampiro|alambre|desayuno|huevo|egg|chilaquiles|machaca|party\s+tray|charola|catering|combo|plus|adem[aá]s|y\s+me\s+das?|and\s+give\s+me|y\s+quiero|and\s+i\s+want|agua\s+fresca)\b/i.test(
+    const isEggTortaCandidate =
+      /\b(?:tortas?\s+(?:de\s+)?huevos?|egg\s+(?:and\s+cheese\s+)?tortas?)\b/i.test(trimmedLeadConnector) &&
+      !/\b(?:jam[oó]n|ham|chorizo|salchicha|sausage|tocino|bacon|machaca|mexicana|asada|pastor|pollo|chicken|carnitas|cabeza|lengua|buche)\b/i.test(
         trimmedLeadConnector
+      )
+    const scrubEggTortaForGate = isEggTortaCandidate
+      ? trimmedLeadConnector.replace(/\b(?:huevos?|eggs?)\b/gi, ' ')
+      : trimmedLeadConnector
+    if (
+      /\b(?:cambia|cambiar|change|quita|quitar|remove|mejor|instead|en\s+vez|dije|no\s+dije|actually|never\s*mind|cancel|borra|elimina|otro\s+igual|same|make\s+that|hazlo|doordash|door\s+dash|uber\s*eats|grubhub|postmates|picking\s+up|recoger|driver|repartidor|delivery|order\s+for|vasos?\s+de\s+agua|cups?\s+of\s+water|water\s+cup|caf[eé]s?|coffees?|crema\s+y\s+az[uú]car|creamers?|sugars?|es\s+todo|ser[ií]a\s+todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|nothing\s+else|all\s+set|mitad|half|separad[ao]s?|aparte|on\s+the\s+side|bolsa|orden\s+\d+|order\s+\d+|con\s+todo|with\s+everything|everything|dorad[ao]|tostad[ao]|well\s+done|aluminio|partid[ao]|cut\s+in|extra\s+meat|doble\s+carne|meat\s+only|pura\s+carne|puro\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)|plato|plate|quesabirria|vampiro|alambre|desayuno|huevo|egg|chilaquiles|machaca|party\s+tray|charola|catering|combo|plus|adem[aá]s|y\s+me\s+das?|and\s+give\s+me|y\s+quiero|and\s+i\s+want)\b/i.test(
+        scrubEggTortaForGate
       )
     ) {
       return null
@@ -568,7 +585,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       .replace(/\b(?:tambien|also)\b/gi, ' ')
       .replace(/\s{2,}/g, ' ')
       .trim()
-      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|(?:no\s*,?\s*)?can\s+it\s+be|(?:can|could|may)\s+(?:i|we)\s+(?:get|have|do)|(?:i\s+)?might\s+(?:get|have|do)|i(?:'d|'ll|\s+will)?\s+(?:like|have|take|get|do)|i\s+want|let\s+me\s+(?:get|have|do)|i\s+need|i\s+would\s+like|give\s+me|we(?:'ll|\s+will)?\s+(?:have|take|get|do)|we\s+want)\s+)+/i, '')
+      .replace(/^(?:(?:me\s+(?:puede|puedes|podria|podrias|da|das|regala|regalas)\s*(?:dar|regalar)?|dame|deme|ponme|pongame|quiero|quisiera|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|(?:no\s*,?\s*)?can\s+it\s+be|(?:can|could|may)\s+(?:i|we)\s+(?:get|have|do)|(?:i\s+)?might\s+(?:get|have|do)|i(?:'d|'ll|\s+will)?\s+(?:like|have|take|get|do)|i\s+want|let\s+me\s+(?:get|have|do)|i\s+need|i\s+would\s+like|give\s+me|we(?:'ll|\s+will)?\s+(?:have|take|get|do)|we\s+want)\s+)+/i, '')
       .replace(/^(?:otros?|otras?)\s+(?=\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)/i, '')
       .replace(/\b(?:por\s+favor|please|gracias|thanks|thank\s+you)\b/gi, '')
       .replace(/\b(?:poco|poquito|poquita|pocos|un\s+poco\s+de|no\s+mucho|menos|light|easy|little|less|sin|no|without|cero|zero|nada\s+de|extra|mucho|mas|more|aparte|on\s+the\s+side|al\s+lado)\s+(?:de\s+)?(?:hielo|ice)\b/gi, ' ')
@@ -607,6 +624,14 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       if (!Number.isFinite(parsedQ) || parsedQ <= 0 || parsedQ > 999) return null
       qty = parsedQ
       body = qtyLead[2].trim()
+    }
+    // v1.7.0 (§D.2): soportar "<N> más <platillo>" / "<N> <platillo> más" / "<N> more <dish>" como estrictamente aditivos
+    const ADDITIVE_MORE_BODY_RE =
+      /(?<!\bno\s+)\b(?:mas|more)\b(?!\s+(?:de\s+)?(?:queso|cheese|crema|sour\s+cream|guacamole|guac|aguacate|avocado|carne|meat|salsas?|sauces?|arroz|rice|frijol(?:es)?|beans?|cebollas?|onions?|cilantro))/gi
+    const hasAdditiveMoreBody = ADDITIVE_MORE_BODY_RE.test(body)
+    if (hasAdditiveMoreBody) {
+      ADDITIVE_MORE_BODY_RE.lastIndex = 0
+      body = body.replace(ADDITIVE_MORE_BODY_RE, ' ').replace(/\s{2,}/g, ' ').trim()
     }
 
     const prefixSpoken = (
@@ -651,7 +676,20 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         normalizeKoreText(prevLastLine.name) === normalizeKoreText(itemName)
           ? prevLastLine
           : null)
-      const isAdditiveCue = /^(?:y|and|plus)\s+/i.test(norm) || /\b(?:tambien|also)\b/i.test(norm) || ADDITIVE_QTY_CUE_RE.test(norm)
+      const isAdditiveCue =
+        hasAdditiveMoreBody ||
+        /^(?:y|and|plus)\s+/i.test(norm) ||
+        /\b(?:tambien|also|a\s+second|un[ao]?\s+segund[ao]|another(?:\s+one)?|one\s+more|un[ao]?\s+mas|otr[ao]s?)\b/i.test(norm) ||
+        ADDITIVE_QTY_CUE_RE.test(norm)
+      const hasOrderingVerb =
+        /\b(?:dame|deme|ponme|pongame|quiero|quisiera|me\s+(?:da|das|puede|puedes|podria|podrias|regala|regalas)|voy\s+a\s+querer|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|(?:can|could|may)\s+(?:i|we)\s+(?:get|have|do)|let\s+me\s+(?:get|have|do)|give\s+me|i(?:'ll|'d|\s+will|\s+would)?\s+(?:like|have|take|get|want)|we(?:'ll|\s+will)?\s+(?:have|take|get|want))\b/i.test(
+          norm
+        )
+      const hasExplicitCorrectionOrCapCue =
+        /\b(?:no|solo|solamente|nomas|no\s+mas|mejor|en\s+total|eran|son|dije|quise\s+decir|corrige|ajust[ae]|actualiz[ae]|only|just|make\s+(?:it|that|them)|instead|actually|i\s+(?:said|meant)|total)\b/i.test(
+          norm
+        )
+      const blocksOverwriteByAdditiveVerb = hasOrderingVerb && !hasExplicitCorrectionOrCapCue
       const recentReassurance =
         Boolean(ctx.recentPresenceReassuranceAtMs && Date.now() - ctx.recentPresenceReassuranceAtMs <= 45_000)
       if (recentReassurance && !isAdditiveCue) {
@@ -682,7 +720,8 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         candidatePrevLine.modifiers.length === 0 &&
         !stripSplitTag(notes) &&
         !stripSplitTag(candidatePrevLine.notes || '') &&
-        !isAdditiveCue
+        !isAdditiveCue &&
+        !blocksOverwriteByAdditiveVerb
       ) {
         const hasExplicitQtyInTurn =
           /\b(?:\d+|un[ao]?|one|dos|two|tres|three|cuatro|four|cinco|five|seis|six|siete|seven|ocho|eight|nueve|nine|diez|ten|once|eleven|doce|twelve|a\s+single|only\s+one|just\s+one|solo\s+un[ao]?)\b/i.test(
@@ -771,25 +810,34 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       return { reply: prefixSpoken(spoken, addedLine) }
     }
 
-    // 1) Champurrado sencillo (tamaño único — absorbe "champurrado mediano/grande/larger" sin error ni duplicado! Fix v1.6.33 c1bdede5)
+    // 1) Champurrado sencillo (tamaño único — absorbe "champurrado mediano/grande/larger" y ofrece la caja de 96 oz $27.89! v1.7.0 §D.4)
     if (
       /^(?:(?:mediano|mediana|medium|med|grande|large|larger|bigger|lg|chico|chica|small|smaller|regular|normal)\s+)?champurrados?(?:\s+(?:mediano|mediana|medium|med|grande|large|larger|bigger|lg|chico|chica|small|smaller|regular|normal))?$/i.test(
         body
       )
     ) {
       const askedExplicitSize = /\b(?:mediano|mediana|medium|med|grande|large|larger|bigger|lg|chico|chica|small|smaller)\b/i.test(body)
+      const askedLargerSize = /\b(?:grande|large|larger|bigger|lg)\b/i.test(body)
       const res = tryCommitFastItem('Champurrado', [], '', customerText)
       if (res && askedExplicitSize) {
+        if (askedLargerSize) {
+          const champLine = [...ctx.order.lines].reverse().find((l) => /^champurrado$/i.test(l.name))
+          ctx.offeredChampurradoBoxLineId = champLine?.lineId ?? ctx.lastAddedLineId ?? null
+        }
         const singleSizeNote =
           ctx.lang === 'en'
-            ? 'Our Champurrado comes in one standard size.'
-            : 'El champurrado viene en un solo tamaño.'
+            ? askedLargerSize
+              ? 'Our Champurrado comes in one standard size, though we also offer a 96-ounce to-go box with six cups for $27.89.'
+              : 'Our Champurrado comes in one standard size.'
+            : askedLargerSize
+              ? 'El champurrado individual viene en un solo tamaño, aunque también manejamos la caja para llevar de 96 onzas con seis vasos por 27 dólares con 89 centavos.'
+              : 'El champurrado viene en un solo tamaño.'
         return { reply: `${singleSizeNote} ${res.reply}` }
       }
       return res
     }
 
-    // 2) Bebida fría de 1 solo sabor (con tamaño, "regular" no-cola, o pidiendo tamaño en 0 ms guardando nota de hielo!)
+    // 2) Bebida fría de 1 solo sabor (con tamaño, "regular" no-cola, Fanta sin sabor -> naranja/fresa, o bebida genérica -> sabor!)
     const drinkPatterns: ReadonlyArray<{ re: RegExp; canonical: string; isCola?: boolean }> = [
       { re: /\bhorchatas?\b/i, canonical: 'Horchata' },
       { re: /\bjamaicas?\b/i, canonical: 'Jamaica' },
@@ -801,11 +849,84 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       { re: /\bsprites?\b/i, canonical: 'Sprite' },
       { re: /\b(?:lemonades?|limonadas?)\b/i, canonical: 'Lemonade' },
       { re: /\b(?:iced\s*teas?|te\s+helado)\b/i, canonical: 'Iced Tea' },
-      { re: /\b(?:strawberry\s*fanta|fanta\s+(?:de\s+)?fresa)\b/i, canonical: 'Strawberry Fanta' },
-      { re: /\b(?:orange\s*fanta|fanta\s+(?:de\s+)?naranja|fantas?)\b/i, canonical: 'Orange Fanta' },
+      { re: /\b(?:strawberry\s*fanta|fanta\s+(?:de\s+)?(?:fresa|roja)|fanta\s+strawberry)\b/i, canonical: 'Strawberry Fanta' },
+      { re: /\b(?:orange\s*fanta|fanta\s+(?:de\s+)?naranja|fanta\s+orange)\b/i, canonical: 'Orange Fanta' },
     ]
     const matchedDrinks = drinkPatterns.filter((d) => d.re.test(body))
-    const hasFoodWord = /\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|flan|cheesecake|arroz|frijol|rice|beans|chips)\b/i.test(body)
+    const hasFoodWord = /\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|nachos?|platos?|flan|cheesecake|arroz|frijol|rice|beans|chips)\b/i.test(body)
+    // 2a) v1.7.0 (§D.2): "Fanta" sin especificar naranja vs fresa -> preguntar sabor preservando tamaño y cantidad!
+    if (
+      matchedDrinks.length === 0 &&
+      !hasFoodWord &&
+      /\bfantas?\b/i.test(body) &&
+      !/\b(?:orange|naranja|strawberry|fresa|roja)\b/i.test(body)
+    ) {
+      const fantaResidue = body
+        .replace(/\bfantas?\b/gi, ' ')
+        .replace(/\b(?:soda|drink|bebida|refresco|mediana?s?|medium|med|grandes?|large|lg|chica?s?|pequen[ao]s?|small|regular|normal|de|of|a|an|un|una)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!fantaResidue) {
+        const wantsLgFanta = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(body)
+        const wantsMedFanta = /\b(?:mediana?s?|medium|med|22\s*oz|chica?s?|pequen[ao]s?|small|regular|normal)\b/i.test(body)
+        const fantaSize: 'large' | 'medium' | undefined =
+          wantsLgFanta !== wantsMedFanta ? (wantsLgFanta ? 'large' : 'medium') : undefined
+        ctx.pending = {
+          kind: 'drink_flavor',
+          rawDishName: 'Fanta',
+          quantity: qty,
+          ...(fantaSize ? { drinkSize: fantaSize } : {}),
+          notes: iceNote || '',
+          askedAtMs: Date.now(),
+        }
+        toolsExecuted.push(`clarify:fanta_flavor(${qty}x${fantaSize ? `:${fantaSize}` : ''})`)
+        return {
+          reply:
+            ctx.lang === 'en'
+              ? 'Sure! Would you like Orange Fanta or Strawberry Fanta?'
+              : '¡Claro! ¿La Fanta la prefiere de naranja o de fresa?',
+        }
+      }
+    }
+    // 2b) v1.7.0 (§D.2, #148 #29): "una soda mediana" / "deme tres bebidas" / "two large drinks" / "dos aguas frescas" -> pending='drink_flavor'
+    if (
+      matchedDrinks.length === 0 &&
+      !hasFoodWord &&
+      !/\b(?:mexican|mexicana|vidrio|botella|jarritos?|agua\s+embotellada|bottled|vasos?\s+de\s+agua|water)\b/i.test(body) &&
+      /\b(?:sodas?|refrescos?|bebidas?|drinks?|aguas?\s+frescas?)\b/i.test(body)
+    ) {
+      const genericDrinkResidue = body
+        .replace(/\b(?:aguas?\s+frescas?|fountain\s+drinks?|soft\s+drinks?|sodas?|refrescos?|bebidas?|drinks?)\b/gi, ' ')
+        .replace(/\b(?:mediana?s?|medium|med|22\s*oz|grandes?|large|lg|32\s*oz|chica?s?|pequen[ao]s?|small|regular(?:es)?|normal(?:es)?|fria?s?|cold|de|of|a|an|un|una|unos|unas)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!genericDrinkResidue) {
+        const isAguaFrescaGeneric = /\baguas?\s+frescas?\b/i.test(body)
+        const wantsLgGen = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(body)
+        const wantsMedGen = /\b(?:mediana?s?|medium|med|22\s*oz|chica?s?|pequen[ao]s?|small)\b/i.test(body) ||
+          (isAguaFrescaGeneric && /\b(?:regular(?:es)?|normal(?:es)?)\b/i.test(body))
+        const genSize: 'large' | 'medium' | undefined =
+          wantsLgGen !== wantsMedGen ? (wantsLgGen ? 'large' : 'medium') : undefined
+        ctx.pending = {
+          kind: 'drink_flavor',
+          rawDishName: isAguaFrescaGeneric ? 'Agua Fresca' : 'Drink',
+          quantity: qty,
+          ...(genSize ? { drinkSize: genSize } : {}),
+          notes: iceNote || '',
+          askedAtMs: Date.now(),
+        }
+        toolsExecuted.push(`clarify:generic_drink_flavor(${qty}x${genSize ? `:${genSize}` : ''})`)
+        return {
+          reply: isAguaFrescaGeneric
+            ? ctx.lang === 'en'
+              ? 'Sure! For agua fresca we have horchata, jamaica, pineapple, and tamarind — which flavor would you like?'
+              : '¡Claro! De aguas frescas tenemos horchata, jamaica, piña y tamarindo — ¿de qué sabor le gustaría?'
+            : ctx.lang === 'en'
+              ? 'Sure! Which drink would you like? We have Coke, Diet Coke, Coke Zero, Sprite, Orange or Strawberry Fanta, Lemonade, Iced Tea, and aguas frescas.'
+              : '¡Claro! ¿Qué bebida le gustaría? Manejamos Coca-Cola, Diet Coke, Coke Zero, Sprite, Fanta de naranja o fresa, limonada, té helado y aguas frescas.',
+        }
+      }
+    }
     if (matchedDrinks.length === 1 && !hasFoodWord && !/\b(?:mexican|mexicana|vidrio|botella|jarritos?|agua\s+embotellada)\b/i.test(body)) {
       const drink = matchedDrinks[0]
       const residue = body
@@ -932,14 +1053,8 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       }
     }
 
-    // 3) Burritos sin carne & Quesadilla/Mulita de "solo queso" (Órdenes #719, #724 — 0 preguntas!)
-    const matchedMeats = Array.from(
-      new Set(
-        Object.entries(CANONICAL_MEAT_LABEL)
-          .filter(([k]) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(body))
-          .map(([, v]) => v)
-      )
-    )
+    // 3) Burritos / Super Nachos sin carne & Quesadilla/Mulita de "solo queso" (Órdenes #719, #724, v1.7.0 §D.4 — 0 preguntas!)
+    const matchedMeats = findUnavailableMeatsInText(body).length === 0 ? extractCanonicalMeats(body) : []
     const hasSuperWord = /\b(?:super|supreme|suprem[ao])\b/i.test(body)
     const hasRegularWord = /\b(?:regular|normal|sencill[ao])\b/i.test(body)
     const hasGuacWord = /\b(?:guacamole|guac|aguacate|avocado)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:guacamole|guac|aguacate|avocado)\b/i.test(body)
@@ -954,6 +1069,20 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       /\b(?:jamon|ham|salchicha|sausage|wiener|milanesa|tocino|bacon|carne|meat|vegetariano|veggie|papa|potato|chicharron|camaron|shrimp|pescado|fish|chile\s+relleno)\b/i.test(
         bodyWithoutNoMeat
       )
+    if (matchedMeats.length === 0 && hasNoMeatCue && !hasNonMeatlessProteinOrSpecial && /\bnachos?\b/i.test(bodyWithoutNoMeat)) {
+      const { mods: explicitNoMeatMods, remaining: noMeatRem } = extractExplicitModifiers(bodyWithoutNoMeat)
+      const cleanNoMeatRem = noMeatRem
+        .replace(/\b(?:super|supreme|suprem[ao]s?|regular|regulares|normal|normales|sencill[ao]s?|nachos?|a|an|un|una|unos|unas|de|of|with|con)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!cleanNoMeatRem) {
+        const nachoMods = explicitNoMeatMods.some((m) => /queso\s+on\s+the\s+(?:chips|side)/i.test(m))
+          ? explicitNoMeatMods
+          : [...explicitNoMeatMods, 'Queso on the chips']
+        const res = tryCommitFastItem('Super Nachos No Carne', nachoMods, '', customerText)
+        if (res) return res
+      }
+    }
     if (matchedMeats.length === 0 && hasNoMeatCue && !hasNonMeatlessProteinOrSpecial && /\bburritos?\b/i.test(bodyWithoutNoMeat)) {
       const { mods: explicitNoMeatMods, remaining: noMeatRem } = extractExplicitModifiers(bodyWithoutNoMeat)
       const cleanNoMeatRem = noMeatRem
@@ -1051,6 +1180,50 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       )
       if (!remaining) {
         const res = tryCommitFastItem('Torta Milanesa', mods, '', customerText)
+        if (res) return res
+      }
+    }
+    // 4a2) v1.7.0 (§D.4, #163 #30): "torta de huevo (con queso)" / "egg and cheese torta" -> Torta de Huevo (+ Jack Cheese +$1.99 si pidió queso; jamás res!)
+    if (/\b(?:tortas?\s+(?:de\s+)?huevos?|egg\s+(?:and\s+cheese\s+)?tortas?)\b/i.test(body) && matchedMeats.length === 0) {
+      const wantsEggTortaCheese =
+        /\b(?:(?:con|with|y|and|add|extra)\s+(?:jack\s+)?(?:queso|cheese)|egg\s+and\s+cheese)\b/i.test(body) &&
+        !/\b(?:sin|no|without)\s+(?:jack\s+)?(?:queso|cheese)\b/i.test(body)
+      const { mods, remaining } = extractExplicitModifiers(
+        body
+          .replace(/\b(?:tortas?\s+(?:de\s+)?huevos?|egg\s+(?:and\s+cheese\s+)?tortas?)\b/gi, ' ')
+          .replace(/\b(?:(?:con|with|y|and|add)\s+)?(?:jack\s+)?(?:queso|cheese)\b/gi, ' ')
+      )
+      if (!remaining) {
+        const eggTortaMods = wantsEggTortaCheese && !mods.includes('Jack Cheese') ? [...mods, 'Jack Cheese'] : mods
+        const res = tryCommitFastItem(
+          'Torta de Huevo',
+          eggTortaMods,
+          '',
+          wantsEggTortaCheese ? `${customerText} extra jack cheese` : customerText
+        )
+        if (res) return res
+      }
+    }
+    // 4a3) v1.7.0 (§D.2, #153 #6): Fast-path 0 ms para "una orden de arroz" ($2.49) / "dos órdenes (chicas) de frijoles" ($2.49)
+    if (
+      matchedMeats.length === 0 &&
+      /\b(?:[oó]rden(?:es)?|orders?|sides?|porci[oó]n(?:es)?)\b/i.test(body) &&
+      (hasRiceWord !== hasBeansWord) &&
+      !hasCheeseWord &&
+      !hasGuacWord &&
+      !hasCreamWord &&
+      !/\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|pan|tortillas?)\b/i.test(body)
+    ) {
+      const sideRbResidue = body
+        .replace(
+          /\b(?:[oó]rden(?:es)?|orders?|sides?|porci[oó]n(?:es)?|chica?s?|pequen[ao]s?|regular(?:es)?|normal(?:es)?|grandes?|small|medium|large|de|of|arroz|rice|frijol(?:es)?|beans?|refrit[oa]s?|refried|un|una|unos|unas|a|an)\b/gi,
+          ' '
+        )
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!sideRbResidue) {
+        const sideSku = hasRiceWord ? 'Rice' : 'Beans'
+        const res = tryCommitFastItem(sideSku, [], '', customerText)
         if (res) return res
       }
     }
@@ -1192,7 +1365,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         const dish = matchedDishes[0]
         const bodyWithoutDishAndMeat = body
           .replace(dish.re, ' ')
-          .replace(/\b(?:carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|steak)\b/gi, ' ')
+          .replace(/\b(?:carne\s+asada|carne\s+de\s+res|de\s+res|al\s+pastor|adobada|asada|pastor|pollo|chicken|beef\s+head|cabeza|beef\s+tongue|tongue|lengua|buche|chorizo|carnitas|steak|res)\b/gi, ' ')
           .replace(/\b(?:super|supreme|suprem[ao]|regular|normal|sencill[ao]|de|of|with|con|beef|pork)\b/gi, ' ')
         const { mods, remaining } = extractExplicitModifiers(bodyWithoutDishAndMeat)
         if (!remaining) {
@@ -1317,7 +1490,8 @@ const MIX_FLAVOR_MATCHERS: ReadonlyArray<{ sku: string; labelEs: string; labelEn
   { sku: 'Lemonade', labelEs: 'Limonada', labelEn: 'lemonade', re: /\b(?:lemonades?|limonadas?)\b/i },
   { sku: 'Coke', labelEs: 'Coca-Cola', labelEn: 'Coke', re: /\b(?:cocas?(?:\s*colas?)?|cokes?)\b/i, isCola: true },
   { sku: 'Sprite', labelEs: 'Sprite', labelEn: 'Sprite', re: /\bsprites?\b/i },
-  { sku: 'Fanta', labelEs: 'Fanta', labelEn: 'Fanta', re: /\bfantas?\b/i },
+  { sku: 'Strawberry Fanta', labelEs: 'Fanta de fresa', labelEn: 'Strawberry Fanta', re: /\b(?:strawberry\s*fanta|fanta\s+(?:de\s+)?(?:fresa|roja))\b/i },
+  { sku: 'Orange Fanta', labelEs: 'Fanta de naranja', labelEn: 'Orange Fanta', re: /\b(?:orange\s*fanta|fanta\s+(?:de\s+)?naranja|fantas?)\b/i },
 ]
 
 /**
@@ -1341,8 +1515,13 @@ export function tryMixedDrinkFastImpl(
     return null
   }
   const hasArnoldPalmer = /\barnold\s+palmer\b/i.test(norm)
+  const hasConFlavorPair =
+    /\b(?:horchatas?|jamaicas?|hibiscus|pi[ñn]as?|pina|pineapples?|tamarindos?|tamarinds?|iced\s+teas?|te\s+helados?|lemonades?|limonadas?)\b(?:\s+(?:mediana?s?|medium|med|grandes?|large|lg|regular|normal))?\s+(?:con|with)\s+(?!un[ao]?\b|a\b|an\b|dos\b|two\b|otr[ao]\b|another\b)(?:agua\s+de\s+)?(?:horchatas?|jamaicas?|hibiscus|pi[ñn]as?|pina|pineapples?|tamarindos?|tamarinds?|iced\s+teas?|te\s+helados?|lemonades?|limonadas?)\b/i.test(
+      norm
+    )
   const hasMixCue =
     hasArnoldPalmer ||
+    hasConFlavorPair ||
     /\b(?:mitad|half|50\s*\/?\s*50|mezcl\w*|mix(?:ed)?|combinad[oa])\b/i.test(norm)
   if (!hasMixCue) return null
 

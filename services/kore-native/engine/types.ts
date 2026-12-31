@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/types
- * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.4`
+ * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.7.0`
  *   (cero navegador Edge: capa C# WASAPI/COM3 + cerebro TypeScript/Node.js).
  *
  * @businessRules
@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.6.58'
+export const KORE_NATIVE_ENGINE_VERSION = '1.7.0'
 
 export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
 
@@ -204,6 +204,8 @@ export interface TurnAcousticMetrics {
   noiseFloorHp85DbFs: number
   snrHp85Db: number
   lane2BeepNotchedFrames: number
+  /** Relación en dB entre energía pre-HPF85 y energía vocal post-HPF85 (<= 14 dB con SNR >= 22 dB indica headset interior HME). */
+  lowRumbleRatioDb?: number
 }
 
 export interface SpeechUnheardEvent {

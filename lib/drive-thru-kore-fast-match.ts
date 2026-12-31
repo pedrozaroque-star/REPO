@@ -48,6 +48,9 @@
  *   * Bloquea cualquier `breakfast_closed_2pm`, `clarify_*` o `item_ack` ante referencias a `Tripa`, `Chilaquiles`, carnes no vendidas
  *     o refrescos ajenos (`Pepsi`, `Dr Pepper`), exige familias homogéneas entre `Plato` y `Taco Plate`, y protege condimentos omitidos
  *     en `Coffee` (`azúcar/crema/splenda`), `Sope` (`queso fresco/dorado`) y preparación especial.
+ * - TEG-KoreNative v1.7.0 (Module E — `2026-12-31`):
+ *   * Reemplaza los `98` prefijos informales `"¡Listo, ..."` en `KORE_FAST_CLIP_SPECS` por acuses formales de cajera Tacos Gavilan
+ *     (`"¡Muy bien, ..."` / `"¡Perfecto, ..."`) y unifica despachos de recolección a `"la ventanilla"` / `"the window"` para `#6 LA Central`.
  */
 
 import type { KoreOrderLine, KoreOrderState } from '@/lib/drive-thru-kore-order'
@@ -209,32 +212,32 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'driver_ready_win2_single',
     category: 'ops',
-    textEs: '¡Su orden ya está lista! Pase a la ventana 2 por favor.',
-    textEn: 'Your order is ready! Please pull forward to Window 2.'
+    textEs: '¡Su orden ya está lista! Pase a la ventanilla por favor.',
+    textEn: 'Your order is ready! Please pull forward to the window.'
   },
   {
     clipId: 'driver_ready_win2_multi',
     category: 'ops',
-    textEs: '¡Sus órdenes ya están listas! Pase a la ventana 2 por favor.',
-    textEn: 'Your orders are ready! Please pull forward to Window 2.'
+    textEs: '¡Sus órdenes ya están listas! Pase a la ventanilla por favor.',
+    textEn: 'Your orders are ready! Please pull forward to the window.'
   },
   {
     clipId: 'driver_preparing_win2',
     category: 'ops',
-    textEs: 'Su orden está en preparación y empaque. Pase a la ventana 2 por favor.',
-    textEn: 'Your order is in preparation and packing. Please pull forward to Window 2.'
+    textEs: 'Su orden está en preparación y empaque. Pase a la ventanilla por favor.',
+    textEn: 'Your order is in preparation and packing. Please pull forward to the window.'
   },
   {
     clipId: 'driver_preparing_win2_multi',
     category: 'ops',
-    textEs: 'Sus órdenes están en preparación y empaque. Pase a la ventana 2 por favor.',
-    textEn: 'Your orders are in preparation and packing. Please pull forward to Window 2.'
+    textEs: 'Sus órdenes están en preparación y empaque. Pase a la ventanilla por favor.',
+    textEn: 'Your orders are in preparation and packing. Please pull forward to the window.'
   },
   {
     clipId: 'driver_not_found_win2',
     category: 'ops',
-    textEs: 'Pase por favor a la ventana 2 para verificar su código de recolección con nuestro equipo.',
-    textEn: 'Please pull forward to Window 2 so our team can verify your pickup code.'
+    textEs: 'Pase por favor a la ventanilla para verificar su código de recolección con nuestro equipo.',
+    textEn: 'Please pull forward to the window so our team can verify your pickup code.'
   },
 
   // =========================================================================
@@ -257,15 +260,15 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'sendoff_window1_v3',
     category: 'sendoff',
-    textEs: '¡Listo, su orden quedó confirmada! Pase a la ventanilla por favor, ¡gracias!',
+    textEs: '¡Muy bien, su orden quedó confirmada! Pase a la ventanilla por favor, ¡gracias!',
     textEn: 'All set, your order is confirmed! Please pull forward to the window, thank you!',
     isTerminalSendoff: true
   },
   {
     clipId: 'sendoff_window2_driver',
     category: 'sendoff',
-    textEs: '¡Con gusto! Pase a la ventana 2 por favor.',
-    textEn: 'My pleasure! Please pull forward to Window 2.',
+    textEs: '¡Con gusto! Pase a la ventanilla por favor.',
+    textEn: 'My pleasure! Please pull forward to the window.',
     isTerminalSendoff: true
   },
   {
@@ -282,7 +285,7 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'added_ack_1',
     category: 'item_ack',
-    textEs: '¡Listo, agregado! ¿Algo más?',
+    textEs: '¡Perfecto, agregado! ¿Algo más?',
     textEn: 'Got it, added! Anything else?'
   },
   {
@@ -318,7 +321,7 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'removed_ack_1',
     category: 'item_ack',
-    textEs: '¡Listo, ya lo quité! ¿Algo más?',
+    textEs: '¡Muy bien, ya lo quité! ¿Algo más?',
     textEn: 'Got it, removed! Anything else?'
   },
   {
@@ -330,7 +333,7 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'mod_con_todo',
     category: 'item_ack',
-    textEs: '¡Listo, con todo sin cargo! ¿Algo más?',
+    textEs: '¡Perfecto, con todo sin cargo! ¿Algo más?',
     textEn: 'Got it, with everything at no charge! Anything else?'
   },
   {
@@ -360,19 +363,19 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'mod_salsa_verde',
     category: 'item_ack',
-    textEs: '¡Listo, con salsa verde! ¿Algo más?',
+    textEs: '¡Muy bien, con salsa verde! ¿Algo más?',
     textEn: 'Got it, with green salsa! Anything else?'
   },
   {
     clipId: 'mod_salsa_roja',
     category: 'item_ack',
-    textEs: '¡Listo, con salsa roja! ¿Algo más?',
+    textEs: '¡Perfecto, con salsa roja! ¿Algo más?',
     textEn: 'Got it, with red salsa! Anything else?'
   },
   {
     clipId: 'mod_updated_generic',
     category: 'item_ack',
-    textEs: '¡Listo, actualicé su platillo! ¿Algo más?',
+    textEs: '¡Muy bien, actualicé su platillo! ¿Algo más?',
     textEn: 'Got it, updated that for you! Anything else?'
   },
 
@@ -382,55 +385,55 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'combo_taco_asada_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, tacos de asada y al pastor agregados! ¿Algo más?',
+    textEs: '¡Perfecto, tacos de asada y al pastor agregados! ¿Algo más?',
     textEn: 'Got it, asada and pastor tacos added! Anything else?'
   },
   {
     clipId: 'combo_taco_asada_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, tacos de asada y de pollo agregados! ¿Algo más?',
+    textEs: '¡Muy bien, tacos de asada y de pollo agregados! ¿Algo más?',
     textEn: 'Got it, asada and chicken tacos added! Anything else?'
   },
   {
     clipId: 'combo_taco_asada_cabeza',
     category: 'item_ack',
-    textEs: '¡Listo, tacos de asada y de cabeza agregados! ¿Algo más?',
+    textEs: '¡Perfecto, tacos de asada y de cabeza agregados! ¿Algo más?',
     textEn: 'Got it, asada and cabeza tacos added! Anything else?'
   },
   {
     clipId: 'combo_burrito_taco_asada',
     category: 'item_ack',
-    textEs: '¡Listo, burrito regular de asada y orden de tacos de asada! ¿Algo más?',
+    textEs: '¡Muy bien, burrito regular de asada y orden de tacos de asada! ¿Algo más?',
     textEn: 'Got it, regular asada burrito and asada tacos added! Anything else?'
   },
   {
     clipId: 'combo_taco_asada_champurrado',
     category: 'item_ack',
-    textEs: '¡Listo, orden de tacos de asada y champurrado agregados! ¿Algo más?',
+    textEs: '¡Perfecto, orden de tacos de asada y champurrado agregados! ¿Algo más?',
     textEn: 'Got it, asada tacos and champurrado added! Anything else?'
   },
   {
     clipId: 'combo_taco_asada_lrg_horchata',
     category: 'item_ack',
-    textEs: '¡Listo, tacos de asada y horchata grande agregados! ¿Algo más?',
+    textEs: '¡Muy bien, tacos de asada y horchata grande agregados! ¿Algo más?',
     textEn: 'Got it, asada tacos and large horchata added! Anything else?'
   },
   {
     clipId: 'combo_burrito_asada_med_horchata',
     category: 'item_ack',
-    textEs: '¡Listo, burrito regular de asada y horchata mediana! ¿Algo más?',
+    textEs: '¡Perfecto, burrito regular de asada y horchata mediana! ¿Algo más?',
     textEn: 'Got it, regular asada burrito and medium horchata! Anything else?'
   },
   {
     clipId: 'combo_burrito_asada_lrg_horchata',
     category: 'item_ack',
-    textEs: '¡Listo, burrito regular de asada y horchata grande! ¿Algo más?',
+    textEs: '¡Muy bien, burrito regular de asada y horchata grande! ¿Algo más?',
     textEn: 'Got it, regular asada burrito and large horchata! Anything else?'
   },
   {
     clipId: 'combo_super_burrito_asada_lrg_horchata',
     category: 'item_ack',
-    textEs: '¡Listo, super burrito de asada y horchata grande! ¿Algo más?',
+    textEs: '¡Perfecto, super burrito de asada y horchata grande! ¿Algo más?',
     textEn: 'Got it, super asada burrito and large horchata! Anything else?'
   },
   {
@@ -447,181 +450,181 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'ack_1_taco_asada',
     category: 'item_ack',
-    textEs: '¡Listo, un taco de asada! ¿Algo más?',
+    textEs: '¡Muy bien, un taco de asada! ¿Algo más?',
     textEn: 'Got it, one asada taco! Anything else?'
   },
   {
     clipId: 'ack_2_tacos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, dos tacos de asada! ¿Algo más?',
+    textEs: '¡Perfecto, dos tacos de asada! ¿Algo más?',
     textEn: 'Got it, two asada tacos! Anything else?'
   },
   {
     clipId: 'ack_3_tacos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, tres tacos de asada! ¿Algo más?',
+    textEs: '¡Muy bien, tres tacos de asada! ¿Algo más?',
     textEn: 'Got it, three asada tacos! Anything else?'
   },
   {
     clipId: 'ack_4_tacos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, cuatro tacos de asada! ¿Algo más?',
+    textEs: '¡Perfecto, cuatro tacos de asada! ¿Algo más?',
     textEn: 'Got it, four asada tacos! Anything else?'
   },
   {
     clipId: 'ack_5_tacos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, cinco tacos de asada! ¿Algo más?',
+    textEs: '¡Muy bien, cinco tacos de asada! ¿Algo más?',
     textEn: 'Got it, five asada tacos! Anything else?'
   },
   {
     clipId: 'ack_6_tacos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, seis tacos de asada! ¿Algo más?',
+    textEs: '¡Perfecto, seis tacos de asada! ¿Algo más?',
     textEn: 'Got it, six asada tacos! Anything else?'
   },
   {
     clipId: 'ack_8_tacos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, ocho tacos de asada! ¿Algo más?',
+    textEs: '¡Muy bien, ocho tacos de asada! ¿Algo más?',
     textEn: 'Got it, eight asada tacos! Anything else?'
   },
   {
     clipId: 'ack_10_tacos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, diez tacos de asada! ¿Algo más?',
+    textEs: '¡Perfecto, diez tacos de asada! ¿Algo más?',
     textEn: 'Got it, ten asada tacos! Anything else?'
   },
   {
     clipId: 'ack_1_taco_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, un taco al pastor! ¿Algo más?',
+    textEs: '¡Muy bien, un taco al pastor! ¿Algo más?',
     textEn: 'Got it, one pastor taco! Anything else?'
   },
   {
     clipId: 'ack_2_tacos_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, dos tacos de pastor! ¿Algo más?',
+    textEs: '¡Perfecto, dos tacos de pastor! ¿Algo más?',
     textEn: 'Got it, two pastor tacos! Anything else?'
   },
   {
     clipId: 'ack_3_tacos_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, tres tacos de pastor! ¿Algo más?',
+    textEs: '¡Muy bien, tres tacos de pastor! ¿Algo más?',
     textEn: 'Got it, three pastor tacos! Anything else?'
   },
   {
     clipId: 'ack_4_tacos_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, cuatro tacos al pastor! ¿Algo más?',
+    textEs: '¡Perfecto, cuatro tacos al pastor! ¿Algo más?',
     textEn: 'Got it, four pastor tacos! Anything else?'
   },
   {
     clipId: 'ack_5_tacos_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, cinco tacos al pastor! ¿Algo más?',
+    textEs: '¡Muy bien, cinco tacos al pastor! ¿Algo más?',
     textEn: 'Got it, five pastor tacos! Anything else?'
   },
   {
     clipId: 'ack_6_tacos_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, seis tacos al pastor! ¿Algo más?',
+    textEs: '¡Perfecto, seis tacos al pastor! ¿Algo más?',
     textEn: 'Got it, six pastor tacos! Anything else?'
   },
   {
     clipId: 'ack_1_taco_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, un taco de pollo! ¿Algo más?',
+    textEs: '¡Muy bien, un taco de pollo! ¿Algo más?',
     textEn: 'Got it, one chicken taco! Anything else?'
   },
   {
     clipId: 'ack_2_tacos_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, dos tacos de pollo! ¿Algo más?',
+    textEs: '¡Perfecto, dos tacos de pollo! ¿Algo más?',
     textEn: 'Got it, two chicken tacos! Anything else?'
   },
   {
     clipId: 'ack_3_tacos_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, tres tacos de pollo! ¿Algo más?',
+    textEs: '¡Muy bien, tres tacos de pollo! ¿Algo más?',
     textEn: 'Got it, three chicken tacos! Anything else?'
   },
   {
     clipId: 'ack_4_tacos_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, cuatro tacos de pollo! ¿Algo más?',
+    textEs: '¡Perfecto, cuatro tacos de pollo! ¿Algo más?',
     textEn: 'Got it, four chicken tacos! Anything else?'
   },
   {
     clipId: 'ack_1_taco_cabeza',
     category: 'item_ack',
-    textEs: '¡Listo, un taco de cabeza! ¿Algo más?',
+    textEs: '¡Muy bien, un taco de cabeza! ¿Algo más?',
     textEn: 'Got it, one cabeza taco! Anything else?'
   },
   {
     clipId: 'ack_2_tacos_cabeza',
     category: 'item_ack',
-    textEs: '¡Listo, dos tacos de cabeza! ¿Algo más?',
+    textEs: '¡Perfecto, dos tacos de cabeza! ¿Algo más?',
     textEn: 'Got it, two cabeza tacos! Anything else?'
   },
   {
     clipId: 'ack_3_tacos_cabeza',
     category: 'item_ack',
-    textEs: '¡Listo, tres tacos de cabeza! ¿Algo más?',
+    textEs: '¡Muy bien, tres tacos de cabeza! ¿Algo más?',
     textEn: 'Got it, three cabeza tacos! Anything else?'
   },
   {
     clipId: 'ack_4_tacos_cabeza',
     category: 'item_ack',
-    textEs: '¡Listo, cuatro tacos de cabeza! ¿Algo más?',
+    textEs: '¡Perfecto, cuatro tacos de cabeza! ¿Algo más?',
     textEn: 'Got it, four cabeza tacos! Anything else?'
   },
   {
     clipId: 'ack_1_taco_lengua',
     category: 'item_ack',
-    textEs: '¡Listo, un taco de lengua! ¿Algo más?',
+    textEs: '¡Muy bien, un taco de lengua! ¿Algo más?',
     textEn: 'Got it, one lengua taco! Anything else?'
   },
   {
     clipId: 'ack_2_tacos_lengua',
     category: 'item_ack',
-    textEs: '¡Listo, dos tacos de lengua! ¿Algo más?',
+    textEs: '¡Perfecto, dos tacos de lengua! ¿Algo más?',
     textEn: 'Got it, two lengua tacos! Anything else?'
   },
   {
     clipId: 'ack_1_taco_chorizo',
     category: 'item_ack',
-    textEs: '¡Listo, un taco de chorizo! ¿Algo más?',
+    textEs: '¡Muy bien, un taco de chorizo! ¿Algo más?',
     textEn: 'Got it, one chorizo taco! Anything else?'
   },
   {
     clipId: 'ack_2_tacos_chorizo',
     category: 'item_ack',
-    textEs: '¡Listo, dos tacos de chorizo! ¿Algo más?',
+    textEs: '¡Perfecto, dos tacos de chorizo! ¿Algo más?',
     textEn: 'Got it, two chorizo tacos! Anything else?'
   },
   {
     clipId: 'ack_1_taco_buche',
     category: 'item_ack',
-    textEs: '¡Listo, un taco de buche! ¿Algo más?',
+    textEs: '¡Muy bien, un taco de buche! ¿Algo más?',
     textEn: 'Got it, one buche taco! Anything else?'
   },
   {
     clipId: 'ack_2_tacos_buche',
     category: 'item_ack',
-    textEs: '¡Listo, dos tacos de buche! ¿Algo más?',
+    textEs: '¡Perfecto, dos tacos de buche! ¿Algo más?',
     textEn: 'Got it, two buche tacos! Anything else?'
   },
   {
     clipId: 'ack_1_taco_carnitas',
     category: 'item_ack',
-    textEs: '¡Listo, un taco de carnitas! ¿Algo más?',
+    textEs: '¡Muy bien, un taco de carnitas! ¿Algo más?',
     textEn: 'Got it, one carnitas taco! Anything else?'
   },
   {
     clipId: 'ack_2_tacos_carnitas',
     category: 'item_ack',
-    textEs: '¡Listo, dos tacos de carnitas! ¿Algo más?',
+    textEs: '¡Perfecto, dos tacos de carnitas! ¿Algo más?',
     textEn: 'Got it, two carnitas tacos! Anything else?'
   },
 
@@ -629,91 +632,91 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'ack_1_burrito_asada',
     category: 'item_ack',
-    textEs: '¡Listo, un burrito regular de asada! ¿Algo más?',
+    textEs: '¡Muy bien, un burrito regular de asada! ¿Algo más?',
     textEn: 'Got it, one regular asada burrito! Anything else?'
   },
   {
     clipId: 'ack_2_burritos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, dos burritos regulares de asada! ¿Algo más?',
+    textEs: '¡Perfecto, dos burritos regulares de asada! ¿Algo más?',
     textEn: 'Got it, two regular asada burritos! Anything else?'
   },
   {
     clipId: 'ack_1_super_burrito_asada',
     category: 'item_ack',
-    textEs: '¡Listo, un super burrito de asada! ¿Algo más?',
+    textEs: '¡Muy bien, un super burrito de asada! ¿Algo más?',
     textEn: 'Got it, one super asada burrito! Anything else?'
   },
   {
     clipId: 'ack_2_super_burritos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, dos super burritos de asada! ¿Algo más?',
+    textEs: '¡Perfecto, dos super burritos de asada! ¿Algo más?',
     textEn: 'Got it, two super asada burritos! Anything else?'
   },
   {
     clipId: 'ack_1_burrito_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, un burrito regular al pastor! ¿Algo más?',
+    textEs: '¡Muy bien, un burrito regular al pastor! ¿Algo más?',
     textEn: 'Got it, one regular pastor burrito! Anything else?'
   },
   {
     clipId: 'ack_2_burritos_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, dos burritos regulares al pastor! ¿Algo más?',
+    textEs: '¡Perfecto, dos burritos regulares al pastor! ¿Algo más?',
     textEn: 'Got it, two regular pastor burritos! Anything else?'
   },
   {
     clipId: 'ack_1_super_burrito_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, un super burrito al pastor! ¿Algo más?',
+    textEs: '¡Muy bien, un super burrito al pastor! ¿Algo más?',
     textEn: 'Got it, one super pastor burrito! Anything else?'
   },
   {
     clipId: 'ack_1_burrito_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, un burrito regular de pollo! ¿Algo más?',
+    textEs: '¡Perfecto, un burrito regular de pollo! ¿Algo más?',
     textEn: 'Got it, one regular chicken burrito! Anything else?'
   },
   {
     clipId: 'ack_2_burritos_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, dos burritos regulares de pollo! ¿Algo más?',
+    textEs: '¡Muy bien, dos burritos regulares de pollo! ¿Algo más?',
     textEn: 'Got it, two regular chicken burritos! Anything else?'
   },
   {
     clipId: 'ack_1_super_burrito_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, un super burrito de pollo! ¿Algo más?',
+    textEs: '¡Perfecto, un super burrito de pollo! ¿Algo más?',
     textEn: 'Got it, one super chicken burrito! Anything else?'
   },
   {
     clipId: 'ack_1_burrito_cabeza',
     category: 'item_ack',
-    textEs: '¡Listo, un burrito regular de cabeza! ¿Algo más?',
+    textEs: '¡Muy bien, un burrito regular de cabeza! ¿Algo más?',
     textEn: 'Got it, one regular cabeza burrito! Anything else?'
   },
   {
     clipId: 'ack_1_burrito_lengua',
     category: 'item_ack',
-    textEs: '¡Listo, un burrito regular de lengua! ¿Algo más?',
+    textEs: '¡Perfecto, un burrito regular de lengua! ¿Algo más?',
     textEn: 'Got it, one regular lengua burrito! Anything else?'
   },
   {
     clipId: 'ack_1_burrito_carnitas',
     category: 'item_ack',
-    textEs: '¡Listo, un burrito regular de carnitas! ¿Algo más?',
+    textEs: '¡Muy bien, un burrito regular de carnitas! ¿Algo más?',
     textEn: 'Got it, one regular carnitas burrito! Anything else?'
   },
   {
     clipId: 'ack_1_burrito_brc',
     category: 'item_ack',
-    textEs: '¡Listo, un burrito de frijol, queso y arroz! ¿Algo más?',
+    textEs: '¡Perfecto, un burrito de frijol, queso y arroz! ¿Algo más?',
     textEn: 'Got it, one bean, cheese, and rice burrito! Anything else?'
   },
   {
     clipId: 'ack_1_meat_only_burrito_asada',
     category: 'item_ack',
-    textEs: '¡Listo, un burrito de pura carne asada! ¿Algo más?',
+    textEs: '¡Muy bien, un burrito de pura carne asada! ¿Algo más?',
     textEn: 'Got it, one all-meat asada burrito! Anything else?'
   },
 
@@ -721,61 +724,61 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'ack_1_quesadilla_queso',
     category: 'item_ack',
-    textEs: '¡Listo, una quesadilla de puro queso! ¿Algo más?',
+    textEs: '¡Perfecto, una quesadilla de puro queso! ¿Algo más?',
     textEn: 'Got it, one cheese quesadilla! Anything else?'
   },
   {
     clipId: 'ack_1_quesadilla_asada',
     category: 'item_ack',
-    textEs: '¡Listo, una quesadilla regular de asada! ¿Algo más?',
+    textEs: '¡Muy bien, una quesadilla regular de asada! ¿Algo más?',
     textEn: 'Got it, one regular asada quesadilla! Anything else?'
   },
   {
     clipId: 'ack_2_quesadillas_asada',
     category: 'item_ack',
-    textEs: '¡Listo, dos quesadillas regulares de asada! ¿Algo más?',
+    textEs: '¡Perfecto, dos quesadillas regulares de asada! ¿Algo más?',
     textEn: 'Got it, two regular asada quesadillas! Anything else?'
   },
   {
     clipId: 'ack_1_super_quesadilla_asada',
     category: 'item_ack',
-    textEs: '¡Listo, una super quesadilla de asada! ¿Algo más?',
+    textEs: '¡Muy bien, una super quesadilla de asada! ¿Algo más?',
     textEn: 'Got it, one super asada quesadilla! Anything else?'
   },
   {
     clipId: 'ack_1_quesadilla_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, una quesadilla regular al pastor! ¿Algo más?',
+    textEs: '¡Perfecto, una quesadilla regular al pastor! ¿Algo más?',
     textEn: 'Got it, one regular pastor quesadilla! Anything else?'
   },
   {
     clipId: 'ack_1_quesadilla_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, una quesadilla regular de pollo! ¿Algo más?',
+    textEs: '¡Muy bien, una quesadilla regular de pollo! ¿Algo más?',
     textEn: 'Got it, one regular chicken quesadilla! Anything else?'
   },
   {
     clipId: 'ack_1_super_quesadilla_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, una super quesadilla de pollo! ¿Algo más?',
+    textEs: '¡Perfecto, una super quesadilla de pollo! ¿Algo más?',
     textEn: 'Got it, one super chicken quesadilla! Anything else?'
   },
   {
     clipId: 'ack_1_mulita_asada',
     category: 'item_ack',
-    textEs: '¡Listo, una mulita regular de asada! ¿Algo más?',
+    textEs: '¡Muy bien, una mulita regular de asada! ¿Algo más?',
     textEn: 'Got it, one regular asada mulita! Anything else?'
   },
   {
     clipId: 'ack_2_mulitas_asada',
     category: 'item_ack',
-    textEs: '¡Listo, dos mulitas regulares de asada! ¿Algo más?',
+    textEs: '¡Perfecto, dos mulitas regulares de asada! ¿Algo más?',
     textEn: 'Got it, two regular asada mulitas! Anything else?'
   },
   {
     clipId: 'ack_1_super_mulita_asada',
     category: 'item_ack',
-    textEs: '¡Listo, una super mulita de asada! ¿Algo más?',
+    textEs: '¡Muy bien, una super mulita de asada! ¿Algo más?',
     textEn: 'Got it, one super asada mulita! Anything else?'
   },
 
@@ -783,67 +786,67 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'ack_1_torta_asada',
     category: 'item_ack',
-    textEs: '¡Listo, una torta de asada! ¿Algo más?',
+    textEs: '¡Perfecto, una torta de asada! ¿Algo más?',
     textEn: 'Got it, one asada torta! Anything else?'
   },
   {
     clipId: 'ack_2_tortas_asada',
     category: 'item_ack',
-    textEs: '¡Listo, dos tortas de asada! ¿Algo más?',
+    textEs: '¡Muy bien, dos tortas de asada! ¿Algo más?',
     textEn: 'Got it, two asada tortas! Anything else?'
   },
   {
     clipId: 'ack_1_torta_pastor',
     category: 'item_ack',
-    textEs: '¡Listo, una torta al pastor! ¿Algo más?',
+    textEs: '¡Perfecto, una torta al pastor! ¿Algo más?',
     textEn: 'Got it, one pastor torta! Anything else?'
   },
   {
     clipId: 'ack_1_torta_pollo',
     category: 'item_ack',
-    textEs: '¡Listo, una torta de pollo! ¿Algo más?',
+    textEs: '¡Muy bien, una torta de pollo! ¿Algo más?',
     textEn: 'Got it, one chicken torta! Anything else?'
   },
   {
     clipId: 'ack_1_torta_cubana',
     category: 'item_ack',
-    textEs: '¡Listo, una torta cubana! ¿Algo más?',
+    textEs: '¡Perfecto, una torta cubana! ¿Algo más?',
     textEn: 'Got it, one Torta Cubana! Anything else?'
   },
   {
     clipId: 'ack_1_torta_milanesa',
     category: 'item_ack',
-    textEs: '¡Listo, una torta de milanesa! ¿Algo más?',
+    textEs: '¡Muy bien, una torta de milanesa! ¿Algo más?',
     textEn: 'Got it, one milanesa torta! Anything else?'
   },
   {
     clipId: 'ack_1_sope_asada',
     category: 'item_ack',
-    textEs: '¡Listo, un sope de asada! ¿Algo más?',
+    textEs: '¡Perfecto, un sope de asada! ¿Algo más?',
     textEn: 'Got it, one asada sope! Anything else?'
   },
   {
     clipId: 'ack_2_sopes_asada',
     category: 'item_ack',
-    textEs: '¡Listo, dos sopes de asada! ¿Algo más?',
+    textEs: '¡Muy bien, dos sopes de asada! ¿Algo más?',
     textEn: 'Got it, two asada sopes! Anything else?'
   },
   {
     clipId: 'ack_1_super_nachos_asada',
     category: 'item_ack',
-    textEs: '¡Listo, unos super nachos de asada! ¿Algo más?',
+    textEs: '¡Perfecto, unos super nachos de asada! ¿Algo más?',
     textEn: 'Got it, one Super Nachos Asada! Anything else?'
   },
   {
     clipId: 'ack_1_taco_plate',
     category: 'item_ack',
-    textEs: '¡Listo, su plato de tres tacos con arroz y frijoles! ¿Algo más?',
+    textEs: '¡Muy bien, su plato de tres tacos con arroz y frijoles! ¿Algo más?',
     textEn: 'Got it, your three-taco plate with rice and beans! Anything else?'
   },
   {
     clipId: 'ack_1_plato_asada',
     category: 'item_ack',
-    textEs: '¡Listo, un plato de carne asada! ¿Algo más?',
+    textEs: '¡Perfecto, un plato de carne asada! ¿Algo más?',
     textEn: 'Got it, one carne asada plate! Anything else?'
   },
 
@@ -851,97 +854,97 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'ack_1_champurrado',
     category: 'item_ack',
-    textEs: '¡Listo, un champurrado! ¿Algo más?',
+    textEs: '¡Muy bien, un champurrado! ¿Algo más?',
     textEn: 'Got it, one champurrado! Anything else?'
   },
   {
     clipId: 'ack_2_champurrados',
     category: 'item_ack',
-    textEs: '¡Listo, dos champurrados! ¿Algo más?',
+    textEs: '¡Perfecto, dos champurrados! ¿Algo más?',
     textEn: 'Got it, two champurrados! Anything else?'
   },
   {
     clipId: 'ack_1_coffee',
     category: 'item_ack',
-    textEs: '¡Listo, un café caliente! ¿Algo más?',
+    textEs: '¡Muy bien, un café caliente! ¿Algo más?',
     textEn: 'Got it, one hot coffee! Anything else?'
   },
   {
     clipId: 'ack_1_medium_horchata',
     category: 'item_ack',
-    textEs: '¡Listo, una horchata mediana! ¿Algo más?',
+    textEs: '¡Perfecto, una horchata mediana! ¿Algo más?',
     textEn: 'Got it, one medium horchata! Anything else?'
   },
   {
     clipId: 'ack_1_large_horchata',
     category: 'item_ack',
-    textEs: '¡Listo, una horchata grande! ¿Algo más?',
+    textEs: '¡Muy bien, una horchata grande! ¿Algo más?',
     textEn: 'Got it, one large horchata! Anything else?'
   },
   {
     clipId: 'ack_1_medium_jamaica',
     category: 'item_ack',
-    textEs: '¡Listo, una jamaica mediana! ¿Algo más?',
+    textEs: '¡Perfecto, una jamaica mediana! ¿Algo más?',
     textEn: 'Got it, one medium jamaica! Anything else?'
   },
   {
     clipId: 'ack_1_large_jamaica',
     category: 'item_ack',
-    textEs: '¡Listo, una jamaica grande! ¿Algo más?',
+    textEs: '¡Muy bien, una jamaica grande! ¿Algo más?',
     textEn: 'Got it, one large jamaica! Anything else?'
   },
   {
     clipId: 'ack_1_medium_pina',
     category: 'item_ack',
-    textEs: '¡Listo, un agua de piña mediana! ¿Algo más?',
+    textEs: '¡Perfecto, un agua de piña mediana! ¿Algo más?',
     textEn: 'Got it, one medium pineapple agua fresca! Anything else?'
   },
   {
     clipId: 'ack_1_large_pina',
     category: 'item_ack',
-    textEs: '¡Listo, un agua de piña grande! ¿Algo más?',
+    textEs: '¡Muy bien, un agua de piña grande! ¿Algo más?',
     textEn: 'Got it, one large pineapple agua fresca! Anything else?'
   },
   {
     clipId: 'ack_1_medium_coke',
     category: 'item_ack',
-    textEs: '¡Listo, una Coca-Cola mediana! ¿Algo más?',
+    textEs: '¡Perfecto, una Coca-Cola mediana! ¿Algo más?',
     textEn: 'Got it, one medium Coke! Anything else?'
   },
   {
     clipId: 'ack_1_large_coke',
     category: 'item_ack',
-    textEs: '¡Listo, una Coca-Cola grande! ¿Algo más?',
+    textEs: '¡Muy bien, una Coca-Cola grande! ¿Algo más?',
     textEn: 'Got it, one large Coke! Anything else?'
   },
   {
     clipId: 'ack_1_bottled_water',
     category: 'item_ack',
-    textEs: '¡Listo, un agua embotellada! ¿Algo más?',
+    textEs: '¡Perfecto, un agua embotellada! ¿Algo más?',
     textEn: 'Got it, one bottled water! Anything else?'
   },
   {
     clipId: 'ack_1_side_rice',
     category: 'item_ack',
-    textEs: '¡Listo, una orden de arroz! ¿Algo más?',
+    textEs: '¡Muy bien, una orden de arroz! ¿Algo más?',
     textEn: 'Got it, one side of rice! Anything else?'
   },
   {
     clipId: 'ack_1_side_beans',
     category: 'item_ack',
-    textEs: '¡Listo, una orden de frijoles! ¿Algo más?',
+    textEs: '¡Perfecto, una orden de frijoles! ¿Algo más?',
     textEn: 'Got it, one side of beans! Anything else?'
   },
   {
     clipId: 'ack_1_flan',
     category: 'item_ack',
-    textEs: '¡Listo, un flan! ¿Algo más?',
+    textEs: '¡Muy bien, un flan! ¿Algo más?',
     textEn: 'Got it, one flan! Anything else?'
   },
   {
     clipId: 'ack_1_cheesecake',
     category: 'item_ack',
-    textEs: '¡Listo, una rebanada de cheesecake! ¿Algo más?',
+    textEs: '¡Perfecto, una rebanada de cheesecake! ¿Algo más?',
     textEn: 'Got it, one slice of cheesecake! Anything else?'
   },
   {

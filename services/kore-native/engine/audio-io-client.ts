@@ -18,7 +18,13 @@
  * @dataFlow
  * - `TegKoreAudioIO.exe` (stdout) -> `pcm_in` (16 kHz mono 40 ms), `serial` (`CTS/DSR/DCD`), `status`,
  *   `playback_done` (`0x04`), `playback_aborted` (`0x05`).
- * - `AudioIoClient` (stdin) -> `sendPcmOut(lane, pcm24k)`, `flushOut(lane)`, `markUtteranceEnd(lane, id)`.
+ * - `AudioIoClient` (stdin) -> `sendPcmOut(lane, pcm24k): boolean`, `flushOut(lane)`, `markUtteranceEnd(lane, id)`.
+ *
+ * @notes
+ * - **v1.7.0 (`§A.1` & Contract `AB-1`)**: `sendPcmOut` devuelve `boolean` (`true` si escribió en `stdin`, `false` si
+ *   se descartó por ausencia de hijo o *backpressure* `> 512 KB`), contabiliza `droppedPcmBytesByLane` con alerta
+ *   regulada, y `markUtteranceEnd` emite `'playback_aborted'` sintético en `process.nextTick` cuando `child === null`
+ *   o el `100%` del PCM del enunciado fue descartado por *backpressure*, eliminando bloqueos de micrófono mudo.
  */
 
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -78,6 +84,10 @@ export class AudioIoClient extends EventEmitter {
   private statusWatchdogTimer: ReturnType<typeof setInterval> | null = null
   private lastStatusAtMs = 0
   private pingedStaleStatus = false
+  private droppedPcmBytesByLane: Record<number, number> = { 1: 0, 2: 0 }
+  private writtenPcmBytesInUttByLane: Record<number, number> = { 1: 0, 2: 0 }
+  private droppedPcmBytesInUttByLane: Record<number, number> = { 1: 0, 2: 0 }
+  private lastBackpressureLogAtMs = 0
   public lastStatus: AudioIoStatus | null = null
   public lastSerial: SerialSignalEvent | null = null
 
@@ -108,6 +118,10 @@ export class AudioIoClient extends EventEmitter {
     }
     const proc = this.child
     this.child = null
+    this.writtenPcmBytesInUttByLane[1] = 0
+    this.writtenPcmBytesInUttByLane[2] = 0
+    this.droppedPcmBytesInUttByLane[1] = 0
+    this.droppedPcmBytesInUttByLane[2] = 0
     if (proc) {
       try {
         this.writeFrameTo(proc, CMD_FLUSH_OUT, 0, Buffer.alloc(0))
@@ -132,24 +146,101 @@ export class AudioIoClient extends EventEmitter {
     }
   }
 
-  public sendPcmOut(lane: KoreLaneNum, pcm24kMono: Buffer): void {
-    if (!pcm24kMono || pcm24kMono.length === 0 || !this.child) return
-    const stdin = this.child.stdin
-    if (stdin && stdin.writableLength > MAX_STDIN_BACKPRESSURE_BYTES) {
-      // Backpressure protector: descartar solo PCM_OUT, nunca FLUSH ni UTTERANCE_END
-      return
+  public getDroppedPcmBytes(lane: KoreLaneNum): number {
+    return this.droppedPcmBytesByLane[lane] || 0
+  }
+
+  public sendPcmOut(lane: KoreLaneNum, pcm24kMono: Buffer): boolean {
+    if (!pcm24kMono || pcm24kMono.length === 0) return false
+    if (!this.child) {
+      this.droppedPcmBytesByLane[lane] = (this.droppedPcmBytesByLane[lane] || 0) + pcm24kMono.length
+      this.droppedPcmBytesInUttByLane[lane] = (this.droppedPcmBytesInUttByLane[lane] || 0) + pcm24kMono.length
+      return false
     }
-    this.writeFrameTo(this.child, CMD_PCM_OUT, lane, pcm24kMono)
+    const stdin = this.child.stdin
+    if (!stdin || stdin.destroyed || !stdin.writable || stdin.writableEnded) {
+      this.droppedPcmBytesByLane[lane] = (this.droppedPcmBytesByLane[lane] || 0) + pcm24kMono.length
+      this.droppedPcmBytesInUttByLane[lane] = (this.droppedPcmBytesInUttByLane[lane] || 0) + pcm24kMono.length
+      return false
+    }
+    if (stdin.writableLength > MAX_STDIN_BACKPRESSURE_BYTES) {
+      // Backpressure protector: descartar solo PCM_OUT, nunca FLUSH ni UTTERANCE_END
+      this.droppedPcmBytesByLane[lane] = (this.droppedPcmBytesByLane[lane] || 0) + pcm24kMono.length
+      this.droppedPcmBytesInUttByLane[lane] = (this.droppedPcmBytesInUttByLane[lane] || 0) + pcm24kMono.length
+      const now = Date.now()
+      if (now - this.lastBackpressureLogAtMs >= 2_000) {
+        this.lastBackpressureLogAtMs = now
+        this.opts.onLog?.(
+          `AudioIO stdin backpressure (${stdin.writableLength}B > ${MAX_STDIN_BACKPRESSURE_BYTES}B) on lane ${lane} -> dropped ${pcm24kMono.length}B (totalDropped=${this.droppedPcmBytesByLane[lane]}B)`
+        )
+      }
+      return false
+    }
+    const ok = this.writeFrameTo(this.child, CMD_PCM_OUT, lane, pcm24kMono)
+    if (ok) {
+      this.writtenPcmBytesInUttByLane[lane] = (this.writtenPcmBytesInUttByLane[lane] || 0) + pcm24kMono.length
+      return true
+    }
+    this.droppedPcmBytesByLane[lane] = (this.droppedPcmBytesByLane[lane] || 0) + pcm24kMono.length
+    this.droppedPcmBytesInUttByLane[lane] = (this.droppedPcmBytesInUttByLane[lane] || 0) + pcm24kMono.length
+    return false
   }
 
   public flushOut(lane: 0 | KoreLaneNum): void {
+    if (lane === 0 || lane === 1) {
+      this.writtenPcmBytesInUttByLane[1] = 0
+      this.droppedPcmBytesInUttByLane[1] = 0
+    }
+    if (lane === 0 || lane === 2) {
+      this.writtenPcmBytesInUttByLane[2] = 0
+      this.droppedPcmBytesInUttByLane[2] = 0
+    }
     if (!this.child) return
     this.writeFrameTo(this.child, CMD_FLUSH_OUT, lane, Buffer.alloc(0))
   }
 
   public markUtteranceEnd(lane: KoreLaneNum, utteranceId: string): void {
-    if (!this.child) return
-    this.writeFrameTo(this.child, CMD_UTTERANCE_END, lane, Buffer.from(utteranceId, 'utf8'))
+    const writtenBytes = this.writtenPcmBytesInUttByLane[lane] || 0
+    const droppedBytes = this.droppedPcmBytesInUttByLane[lane] || 0
+    this.writtenPcmBytesInUttByLane[lane] = 0
+    this.droppedPcmBytesInUttByLane[lane] = 0
+
+    const allPcmDropped = writtenBytes === 0 && droppedBytes > 0
+    const stdin = this.child?.stdin
+    const childWritable = Boolean(this.child && stdin && !stdin.destroyed && stdin.writable && !stdin.writableEnded)
+
+    if (!childWritable || allPcmDropped) {
+      if (allPcmDropped) {
+        this.opts.onLog?.(
+          `AudioIO markUtteranceEnd(${utteranceId}) on lane ${lane}: 100% PCM dropped (${droppedBytes}B) -> emitting synthetic playback_aborted`
+        )
+      }
+      process.nextTick(() => {
+        const abortEv: PlaybackAbortedEvent = {
+          lane,
+          utteranceId,
+          reason: 'flush',
+          playedMs: 0,
+          tsMs: Date.now(),
+        }
+        this.emit('playback_aborted', abortEv)
+      })
+      return
+    }
+
+    const ok = this.writeFrameTo(this.child!, CMD_UTTERANCE_END, lane, Buffer.from(utteranceId, 'utf8'))
+    if (!ok) {
+      process.nextTick(() => {
+        const abortEv: PlaybackAbortedEvent = {
+          lane,
+          utteranceId,
+          reason: 'flush',
+          playedMs: 0,
+          tsMs: Date.now(),
+        }
+        this.emit('playback_aborted', abortEv)
+      })
+    }
   }
 
   public ping(): void {
@@ -157,9 +248,9 @@ export class AudioIoClient extends EventEmitter {
     this.writeFrameTo(this.child, CMD_PING, 0, Buffer.alloc(0))
   }
 
-  private writeFrameTo(proc: ChildProcess, cmd: number, lane: number, payload: Buffer): void {
+  private writeFrameTo(proc: ChildProcess, cmd: number, lane: number, payload: Buffer): boolean {
     const stdin = proc.stdin
-    if (!stdin || stdin.destroyed || !stdin.writable || stdin.writableEnded) return
+    if (!stdin || stdin.destroyed || !stdin.writable || stdin.writableEnded) return false
     const hdr = Buffer.allocUnsafe(8)
     hdr[0] = MAGIC_0
     hdr[1] = MAGIC_1
@@ -172,9 +263,11 @@ export class AudioIoClient extends EventEmitter {
           this.opts.onLog?.(`AudioIO stdin write error (ignored safely): ${err.message}`)
         }
       })
+      return true
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
       this.opts.onLog?.(`AudioIO stdin sync write error (ignored safely): ${msg}`)
+      return false
     }
   }
 
@@ -249,6 +342,10 @@ export class AudioIoClient extends EventEmitter {
     this.stderrCarry = ''
     this.lastStatusAtMs = Date.now()
     this.pingedStaleStatus = false
+    this.writtenPcmBytesInUttByLane[1] = 0
+    this.writtenPcmBytesInUttByLane[2] = 0
+    this.droppedPcmBytesInUttByLane[1] = 0
+    this.droppedPcmBytesInUttByLane[2] = 0
 
     proc.stdin.on('error', (err: NodeJS.ErrnoException) => {
       if (myGen !== this.spawnGen) return

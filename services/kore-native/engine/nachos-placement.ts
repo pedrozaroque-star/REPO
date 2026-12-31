@@ -9,6 +9,10 @@
  * - Módulo puro (nivel 0 del DAG).
  * - Si el cliente ya especificó dónde van los toppings en el turno inicial, no vuelve a preguntar.
  * - Notas guardadas siempre compatibles con la localización bilingüe de `lib/drive-thru-kore-order.ts`.
+ *
+ * @notes
+ * - `v1.7.0`: tolera la confusión fonética ASR `"martes"` -> `"aparte"` en contexto de Super Nachos
+ *   (excluyendo preguntas reales sobre Taco Tuesday / horarios del martes).
  */
 
 import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
@@ -87,10 +91,19 @@ export function parseNachosPlacementFromText(
   previous: SessionNachosPlacement | null = null,
   isFollowUpPending = false
 ): ParsedNachosPlacement {
-  const norm = normalizeKoreText(text)
-  if (!norm) {
+  const rawNorm = normalizeKoreText(text)
+  if (!rawNorm) {
     return { specified: false, allOnTop: false, allOnSide: false, onSide: [], usedSameAsPrevious: false }
   }
+  const isTuesdayScheduleOrPromoContext =
+    /\b(?:tacos?|tuesday|especial(?:es)?|specials?|promoci[oó]n|descuento|horario|abren|cierran|abierto|cerrado|hours?|open|close|d[ií]a|day)\b/i.test(
+      rawNorm
+    )
+  const norm =
+    !isTuesdayScheduleOrPromoContext &&
+    (isFollowUpPending || /\b(?:nachos?|crema|sour\s*cream|guacamole|guac|aguacate|queso|cheese|todo)\b/i.test(rawNorm))
+      ? rawNorm.replace(/\bmartes\b/gi, 'aparte')
+      : rawNorm
 
   const mentionsTop =
     /\b(?:on\s+top|on\s+the\s+chips|encima|arriba|adentro|por\s+dentro|todo\s+junto|all\s+on\s+top|everything\s+on\s+top|together|junto)\b/i.test(

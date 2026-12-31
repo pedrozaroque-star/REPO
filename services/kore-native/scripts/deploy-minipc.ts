@@ -37,7 +37,7 @@ dns.setDefaultResultOrder('ipv4first')
 const STORAGE_BUCKET = 'order-ready-tts'
 const DEFAULT_MIN_DISK_GB = 5
 const DEFAULT_IDLE_WAIT_SEC = 90
-const DEFAULT_HEALTH_WAIT_SEC = 45
+const DEFAULT_HEALTH_WAIT_SEC = 90
 const DEFAULT_CMD_TIMEOUT_MS = 420_000
 const MAX_BACKUPS_TO_KEEP = 3
 

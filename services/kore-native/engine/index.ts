@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/index
- * @description Orquestador principal 24/7 de **TEG-KoreNative v1.6.0** (Servicio Nativo de Windows sin navegador Edge).
+ * @description Orquestador principal 24/7 de **TEG-KoreNative v1.7.0** (Servicio Nativo de Windows sin navegador Edge).
  *   Integra:
  *   - `TegKoreAudioIO.exe` (C# `.NET 8` WASAPI `WaveFormatExtensible` + `NAudio.Dsp.WdlResampler` FeedMode + COM3 HME J1)
  *   - `KoreNativeTranscriber` (`gemini-transcribe-live-1` + vocabulario cerrado `100/100` + VAD piso adaptativo + `isSpeechActiveRecently`)
@@ -31,9 +31,11 @@
  * - Arranque: `node --env-file=.env --dns-result-order=ipv4first kore-native.bundle.cjs [--shadow-only | --live | --replay path.wav]`
  *
  * @notes
- * - `v1.6.40`: `shouldAskCustomerToPullCloserToScreen` con fundamento acústico real (`dBFS` / `SNR` post-HPF `85 Hz`):
- *   suprime `repeat_pull_screen_es/en` cuando `speechPeakDbFs >= -16 dBFS` (`#90` `-9.34 dBFS`, degradando a repetición normal cortés)
- *   y dispara `repeat_pull_screen_es/en` desde Turno 1 (`cartLineCount === 0`) cuando `speechP90DbFs < -35 dBFS` o `snrHp85Db < 14 dB`.
+ * - `v1.7.0` (`§B.1–§B.6`):
+ *   * Cero ventana sorda Pre-TTFA (`onBeforeFirstAudioChunk` en los 9 sitios `voice.speak`) y commit de `{ role: 'kore' }` en historial **SOLO** cuando `emittedAudio === true` (o `shadow-only`), con rollback `hydrateSnapshot(preTurnSnap)` + `pendingCoalescePrefix` si el carrito no mutó o eliminación del turno `kore` mudo si el carrito sí mutó.
+ *   * `shouldAskCustomerToPullCloserToScreen` estricto (`speechP90DbFs < -36 && snrHp85Db < 11 && speechPeakDbFs < -22`, máx. `1×` por auto; auto-handoff al 2.º `<11 dB`), diferimiento de saludo `+1,200 ms` hasta `2×` ante `interimText` transitorio, y guardia `< 3.5 s` contra rebote de lazo inductivo `DSR` a media orden activa.
+ *   * Contestador cortés de tienda cerrada / festivos (`evaluateDriveThruClosedHoursResponder`: `> 15 min` post-cierre y `> 5 min` pre-apertura en `America/Los_Angeles`, incluyendo 31 dic `4:00 PM`, 1 ene `11:00 AM` y 25 dic cerrado).
+ *   * Rotación automática a Auto 2 en `DSR` continuo (`>= 8.5 s` saludo+orden nueva, `> 15 s` cualquier apertura de orden o `> 22 s` silencio post-takeover), reapertura inmediata en `"¡Disculpe!"` / `"No! The order is wrong!"` / `"Can you NOT put..."`, y *hard-latch* inmediato de intervención verbal de cajera antes de `stripRecentKoreSelfEchoFromTranscript` sin bloqueo de `1.8 s` y sin `autoConfirmedOnDeparture` en carritos parciales.
  */
 
 import './env'
@@ -46,10 +48,17 @@ import { detectKoreCashierVerbalTakeoverCue, type KoreCashierInterventionMeta } 
 import type { KoreLiveControlPayload } from '../../../lib/kore-live-broadcast'
 import {
   evaluateStoreSleepWakeStatus,
+  parseHhMmToMinutes,
   type SpecialHourOverrideRow,
   type StoreSleepWakeEvaluation,
 } from '../../../lib/store-hours-schedule'
-import { matchUnavailableNonMenuFast, PULL_CLOSER_SCREEN_EN, PULL_CLOSER_SCREEN_ES } from './asr-normalizer'
+import {
+  matchUnavailableNonMenuFast,
+  PULL_CLOSER_SCREEN_EN,
+  PULL_CLOSER_SCREEN_ES,
+  REPEAT_NOISE_REPLY_EN,
+  REPEAT_NOISE_REPLY_ES,
+} from './asr-normalizer'
 import { AudioIoClient } from './audio-io-client'
 import { BargeInDetector, type KoreBargeInMode } from './barge-in-detector'
 import { ensureKoreNativeEnvLoaded } from './env'
@@ -82,8 +91,8 @@ import {
 const SPEAKING_WATCHDOG_MS = 18_000
 const POST_CONFIRM_GRACE_MS = 2_200
 const GREETING_DELAY_MS = 2_000
-const GREETING_DEFER_RETRY_MS = 1_500
-const MAX_GREETING_DEFERRALS = 1
+const GREETING_DEFER_RETRY_MS = 1_200
+const MAX_GREETING_DEFERRALS = 2
 const MICRO_ACK_DELAY_MS = 1_600
 const SILENCE_NUDGE_MS = 15_000
 const SILENCE_NUDGE_FINAL_MS = 16_000
@@ -95,8 +104,14 @@ const CART_IDLE_NUDGE_SECOND_MS = 14_000
 const CART_IDLE_WAIT_MOMENT_MS = 20_000
 const CART_IDLE_RETRY_MS = 4_000
 const POST_CONFIRM_SUBORDER_WINDOW_MS = 35_000
-const POST_CONFIRM_EDIT_WINDOW_MS = 35_000
-const POST_CONFIRM_CAR2_ROLLOVER_MS = 18_000
+const POST_CONFIRM_ADDON_WINDOW_MS = 15_000
+const POST_CONFIRM_EDIT_WINDOW_MS = 18_000
+const POST_CONFIRM_EARLY_CAR2_SILENCE_MS = 8_500
+const POST_CONFIRM_CAR2_ROLLOVER_MS = 15_000
+const POST_TAKEOVER_CAR2_SILENCE_ROLLOVER_MS = 22_000
+export const MID_ORDER_LOOP_BOUNCE_GUARD_MS = 3_500
+export const CLOSED_POST_CLOSE_GRACE_MINUTES = 15
+export const CLOSED_PRE_OPEN_GRACE_MINUTES = 5
 const MAX_CART_IDLE_DEFERRALS = 2
 export const MAX_EMPTY_CART_VAD_DEFERRALS = 2
 const EMPTY_CART_VAD_RETRY_MS = 4_000
@@ -114,38 +129,34 @@ export interface PullCloserAcousticsInput {
   speechPeakDbFs: number
   speechP90DbFs: number
   snrHp85Db: number
+  lowRumbleRatioDb?: number
 }
 
 /**
- * v1.6.40: Compuerta acústica determinista por `dBFS` y `SNR` (post-HPF `85 Hz`) para `repeat_pull_screen_es/en`:
- * - Regla A: si el cliente YA habla fuerte y cerca del micrófono (`speechPeakDbFs >= -16` dBFS, ej. `#90` `-9.34 dBFS`),
- *   JAMÁS pedirle que se acerque más a la pantalla (`false` -> degradar a repetición normal cortés).
- * - Regla B: en Turno 1 (`cartLineCount === 0`) con `hadNoActionOrUnheard === true` y voz lejana/tenue
- *   (`speechP90DbFs < -35` dBFS o `snrHp85Db < 14` dB, con `speechPeakDbFs < -16`), disparar `repeat_pull_screen` de inmediato (`true`).
- * - Sin telemetría acústica (`acoustics == null` en pruebas offline de texto como `v1636`), preserva el comportamiento heredado.
+ * v1.7.0 (§B.4.2 + Contract DB-1): Compuerta acústica pura y estricta para `repeat_pull_screen_es/en`:
+ * - Requiere simultáneamente `speechP90DbFs < -36 && snrHp85Db < 11 && speechPeakDbFs < -22` Y `askedPullCloserInCar !== true` (máx. 1× por auto).
+ * - Cuando `acoustics == null` o `snrHp85Db >= 11`, retorna SIEMPRE `false` para usar `REPEAT_NOISE_REPLY_ES/EN` neutro.
  */
 export function shouldAskCustomerToPullCloserToScreen(params: {
-  turnIndex: number
-  cartLineCount: number
+  turnIndex?: number
+  cartLineCount?: number
   acoustics?: { speechPeakDbFs: number; speechP90DbFs: number; snrHp85Db: number } | null
   hadNoActionOrUnheard: boolean
   isLiveMode?: boolean
+  askedPullCloserInCar?: boolean
 }): boolean {
   if (!params.hadNoActionOrUnheard) return false
+  if (params.askedPullCloserInCar) return false
   const ac = params.acoustics
-  if (ac && Number.isFinite(ac.speechPeakDbFs) && ac.speechPeakDbFs >= -16) {
+  if (!ac) return false
+  if (
+    !Number.isFinite(ac.speechP90DbFs) ||
+    !Number.isFinite(ac.snrHp85Db) ||
+    !Number.isFinite(ac.speechPeakDbFs)
+  ) {
     return false
   }
-  if (ac && Number.isFinite(ac.speechP90DbFs) && Number.isFinite(ac.snrHp85Db)) {
-    const isFaintOrLowSnr = ac.speechP90DbFs < -35 || ac.snrHp85Db < 14
-    if (params.cartLineCount === 0 || params.turnIndex <= 1) {
-      return isFaintOrLowSnr
-    }
-    // v1.6.53 (11 falsos pull_closer en 26.6–36.1 dB incl. s8#28 y s8#30): quitar `|| speechPeakDbFs < -22` a media orden
-    return isFaintOrLowSnr
-  }
-  // v1.6.53: en vivo sin telemetría acústica no acusar distancia falsa; en pruebas offline de texto preserva comportamiento previo
-  return !params.isLiveMode
+  return ac.speechP90DbFs < -36 && ac.snrHp85Db < 11 && ac.speechPeakDbFs < -22
 }
 
 export const KORE_SELF_ECHO_PREFIX_WINDOW_MS = 5_000
@@ -520,6 +531,225 @@ export function resolveContextualSilenceIceBreaker(ctx: SilenceIceBreakerContext
  * Reutiliza `evaluateStoreSleepWakeStatus` (precedencia: `phone_special_hours` sucursal -> global -> 7 festivos oficiales -> `weekly_hours`).
  * Fail-open si aún no se cargó horario de la sucursal para no bloquear autos reales ante fallos transitorios de red.
  */
+/** Horario semanal oficial de Drive-Thru de #6 Los Ángeles (Central y Washington) como respaldo local sin red. */
+export const DEFAULT_LA_CENTRAL_WEEKLY_HOURS = [
+  { day: 0, open: '08:00', close: '02:00' },
+  { day: 1, open: '08:00', close: '02:00' },
+  { day: 2, open: '08:00', close: '02:00' },
+  { day: 3, open: '08:00', close: '02:00' },
+  { day: 4, open: '08:00', close: '03:00' },
+  { day: 5, open: '08:00', close: '04:00' },
+  { day: 6, open: '08:00', close: '04:00' },
+] as const
+
+export interface DriveThruClosedResponderEval {
+  isClosedForDriveThru: boolean
+  phase: 'open' | 'post_close_grace' | 'pre_open_grace' | 'closed_all_day' | 'after_close' | 'before_open'
+  snap: StoreSleepWakeEvaluation
+  announcementEs: string
+  announcementEn: string
+  bilingualAnnouncement: string
+}
+
+function getPacificClockMinutes(now: Date): { dateStr: string; yesterdayDateStr: string; currentMinutes: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now)
+  const year = parts.find((p) => p.type === 'year')?.value || '2026'
+  const month = parts.find((p) => p.type === 'month')?.value || '01'
+  const day = parts.find((p) => p.type === 'day')?.value || '01'
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value || '0') % 24
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value || '0')
+  const dateStr = `${year}-${month}-${day}`
+  const yUtc = new Date(`${dateStr}T12:00:00Z`)
+  yUtc.setUTCDate(yUtc.getUTCDate() - 1)
+  const yesterdayDateStr = yUtc.toISOString().slice(0, 10)
+  return { dateStr, yesterdayDateStr, currentMinutes: hour * 60 + minute }
+}
+
+function formatAtHourEs(fmt12: string): string {
+  const clean = String(fmt12 || '').trim()
+  return /^1:/i.test(clean) ? `a la ${clean}` : `a las ${clean}`
+}
+
+/**
+ * v1.7.0 (§B.4 / wave2_shard_53 & NYE Dec 31 4:00 PM / Jan 1 11:00 AM):
+ * Evalúa en `America/Los_Angeles` si el Drive-Thru está estrictamente cerrado
+ * (`> 15 min` después de la hora de cierre Y `> 5 min` antes de la hora de apertura, o cerrado todo el día como 25 dic / Viernes Santo),
+ * construyendo el anuncio cortés de voz con la hora de cierre de hoy y la próxima hora de apertura.
+ */
+export function evaluateDriveThruClosedHoursResponder(params: {
+  storeId: number
+  weeklyHours?: unknown
+  openingTime?: string | null
+  closingTime?: string | null
+  specialHours?: SpecialHourOverrideRow[]
+  now?: Date
+}): DriveThruClosedResponderEval {
+  const now = params.now ?? new Date()
+  const effectiveWeeklyHours =
+    params.weeklyHours ?? (Number(params.storeId) === 6 ? DEFAULT_LA_CENTRAL_WEEKLY_HOURS : null)
+  const snap = evaluateStoreSleepWakeStatus({
+    storeId: params.storeId,
+    weeklyHours: effectiveWeeklyHours,
+    openingTime: params.openingTime ?? '08:00',
+    closingTime: params.closingTime ?? '02:00',
+    specialHours: params.specialHours ?? [],
+    now,
+  })
+
+  if (snap.isOpenNow) {
+    return {
+      isClosedForDriveThru: false,
+      phase: 'open',
+      snap,
+      announcementEs: '',
+      announcementEn: '',
+      bilingualAnnouncement: '',
+    }
+  }
+
+  const pt = getPacificClockMinutes(now)
+
+  // 1) Guardia de gracia pre-apertura (<= 5 min antes de abrir hoy, ej. Jan 1 10:55..10:59 PT o regular 07:55..07:59 PT)
+  if (snap.todayOpen !== 'CLOSED') {
+    const todayOpenMin = parseHhMmToMinutes(snap.todayOpen)
+    if (pt.currentMinutes < todayOpenMin && todayOpenMin - pt.currentMinutes <= CLOSED_PRE_OPEN_GRACE_MINUTES) {
+      return {
+        isClosedForDriveThru: false,
+        phase: 'pre_open_grace',
+        snap,
+        announcementEs: '',
+        announcementEn: '',
+        bilingualAnnouncement: '',
+      }
+    }
+  }
+
+  // 2) Guardia de gracia post-cierre mismo día (<= 15 min tras cierre diurno/vespertino, ej. Dec 31 16:00..16:15 PT)
+  let sameDayAfterClose = false
+  if (snap.todayOpen !== 'CLOSED' && snap.todayClose !== 'CLOSED') {
+    const todayOpenMin = parseHhMmToMinutes(snap.todayOpen)
+    const todayCloseMin = parseHhMmToMinutes(snap.todayClose)
+    if (todayCloseMin > todayOpenMin && pt.currentMinutes >= todayCloseMin) {
+      sameDayAfterClose = true
+      if (pt.currentMinutes - todayCloseMin <= CLOSED_POST_CLOSE_GRACE_MINUTES) {
+        return {
+          isClosedForDriveThru: false,
+          phase: 'post_close_grace',
+          snap,
+          announcementEs: '',
+          announcementEn: '',
+          bilingualAnnouncement: '',
+        }
+      }
+    }
+  }
+
+  // 3) Guardia de gracia post-cierre nocturno de ayer en madrugada (<= 15 min tras cierre 00:00..04:00 AM PT)
+  let overnightCloseEs: string | null = null
+  let overnightCloseEn: string | null = null
+  if (pt.currentMinutes < 360) {
+    const yesterdayNoonSnap = evaluateStoreSleepWakeStatus({
+      storeId: params.storeId,
+      weeklyHours: effectiveWeeklyHours,
+      openingTime: params.openingTime ?? '08:00',
+      closingTime: params.closingTime ?? '02:00',
+      specialHours: params.specialHours ?? [],
+      now: new Date(`${pt.yesterdayDateStr}T20:00:00Z`),
+    })
+    if (yesterdayNoonSnap.todayOpen !== 'CLOSED' && yesterdayNoonSnap.todayClose !== 'CLOSED') {
+      const yOpenMin = parseHhMmToMinutes(yesterdayNoonSnap.todayOpen)
+      const yCloseMin = parseHhMmToMinutes(yesterdayNoonSnap.todayClose)
+      if (yCloseMin === 0) {
+        overnightCloseEs = yesterdayNoonSnap.todayCloseFormattedEs
+        overnightCloseEn = yesterdayNoonSnap.todayCloseFormattedEn
+        if (pt.currentMinutes <= CLOSED_POST_CLOSE_GRACE_MINUTES) {
+          return {
+            isClosedForDriveThru: false,
+            phase: 'post_close_grace',
+            snap,
+            announcementEs: '',
+            announcementEn: '',
+            bilingualAnnouncement: '',
+          }
+        }
+      } else if (yCloseMin > 0 && yCloseMin <= 359 && yCloseMin <= yOpenMin && pt.currentMinutes >= yCloseMin) {
+        overnightCloseEs = yesterdayNoonSnap.todayCloseFormattedEs
+        overnightCloseEn = yesterdayNoonSnap.todayCloseFormattedEn
+        if (pt.currentMinutes - yCloseMin <= CLOSED_POST_CLOSE_GRACE_MINUTES) {
+          return {
+            isClosedForDriveThru: false,
+            phase: 'post_close_grace',
+            snap,
+            announcementEs: '',
+            announcementEn: '',
+            bilingualAnnouncement: '',
+          }
+        }
+      }
+    }
+  }
+
+  const nextDayEs = snap.nextOpenDayEs || 'mañana'
+  const nextDayEn = snap.nextOpenDayEn || 'tomorrow'
+  const nextOpenEs = snap.nextOpenFormattedEs || '8:00 AM'
+  const nextOpenEn = snap.nextOpenFormattedEn || '8:00 AM'
+
+  if (snap.isClosedAllDayHoliday || snap.todayOpen === 'CLOSED') {
+    const hEs = snap.holidayNameEs ? ` por ${snap.holidayNameEs.replace(/\s*\([^)]*\)/g, '')}` : ''
+    const hEn = snap.holidayNameEn ? ` for ${snap.holidayNameEn.replace(/\s*\([^)]*\)/g, '')}` : ''
+    const announcementEs = `Gracias por visitar Tacos Gavilan. Hoy permanecemos cerrados todo el día${hEs} y abrimos ${nextDayEs} ${formatAtHourEs(nextOpenEs)}.`
+    const announcementEn = `Thank you for visiting Tacos Gavilan — we are closed all day today${hEn} and reopen ${nextDayEn} at ${nextOpenEn}.`
+    return {
+      isClosedForDriveThru: true,
+      phase: 'closed_all_day',
+      snap,
+      announcementEs,
+      announcementEn,
+      bilingualAnnouncement: `${announcementEs} ${announcementEn}`,
+    }
+  }
+
+  if (sameDayAfterClose) {
+    const closeEs = snap.todayCloseFormattedEs
+    const closeEn = snap.todayCloseFormattedEn
+    const earlyEs = snap.isHoliday ? ' temprano' : ''
+    const earlyEn = snap.isHoliday ? ' early' : ''
+    const announcementEs = `Gracias por visitar Tacos Gavilan. En este momento ya estamos cerrados; hoy cerramos${earlyEs} ${formatAtHourEs(closeEs)} y abrimos ${nextDayEs} ${formatAtHourEs(nextOpenEs)}.`
+    const announcementEn = `Thank you for visiting Tacos Gavilan — we closed${earlyEn} today at ${closeEn} and reopen ${nextDayEn} at ${nextOpenEn}.`
+    return {
+      isClosedForDriveThru: true,
+      phase: 'after_close',
+      snap,
+      announcementEs,
+      announcementEn,
+      bilingualAnnouncement: `${announcementEs} ${announcementEn}`,
+    }
+  }
+
+  const todayOpenEs = snap.todayOpenFormattedEs
+  const todayOpenEn = snap.todayOpenFormattedEn
+  const closedClauseEs = overnightCloseEs ? `cerramos ${formatAtHourEs(overnightCloseEs)} y ` : ''
+  const closedClauseEn = overnightCloseEn ? `we closed at ${overnightCloseEn} and ` : ''
+  const announcementEs = `Gracias por visitar Tacos Gavilan. En este momento aún estamos cerrados; ${closedClauseEs}hoy abrimos ${formatAtHourEs(todayOpenEs)}.`
+  const announcementEn = `Thank you for visiting Tacos Gavilan — we are currently closed; ${closedClauseEn}we open today at ${todayOpenEn}.`
+  return {
+    isClosedForDriveThru: true,
+    phase: 'before_open',
+    snap,
+    announcementEs,
+    announcementEn,
+    bilingualAnnouncement: `${announcementEs} ${announcementEn}`,
+  }
+}
+
 export class StoreHoursHolidayGate {
   private loaded = false
   private weeklyHours: unknown = null
@@ -531,8 +761,12 @@ export class StoreHoursHolidayGate {
     private readonly supabase: SupabaseClient,
     private readonly storeId: number,
     private readonly ignoreStoreHours: boolean,
-    private readonly onLog: (msg: string) => void
-  ) {}
+    private readonly onLog: (msg: string) => void,
+    fallbackWeeklyHours?: unknown
+  ) {
+    this.weeklyHours =
+      fallbackWeeklyHours ?? (Number(storeId) === 6 ? DEFAULT_LA_CENTRAL_WEEKLY_HOURS : null)
+  }
 
   public async refresh(forceLog = false): Promise<boolean> {
     if (this.ignoreStoreHours) {
@@ -601,10 +835,26 @@ export class StoreHoursHolidayGate {
   }
 
   public evaluate(now: Date = new Date()): StoreSleepWakeEvaluation | null {
-    if (this.ignoreStoreHours || !this.loaded) return null
+    if (this.ignoreStoreHours) return null
+    if (!this.loaded && !this.weeklyHours) return null
     return evaluateStoreSleepWakeStatus({
       storeId: this.storeId,
       weeklyHours: this.weeklyHours,
+      openingTime: this.openingTime,
+      closingTime: this.closingTime,
+      specialHours: this.specialHours,
+      now,
+    })
+  }
+
+  public evaluateDriveThruClosed(now: Date = new Date(), fallbackWeeklyHours?: unknown): DriveThruClosedResponderEval | null {
+    if (this.ignoreStoreHours) return null
+    const effWeekly =
+      this.weeklyHours ?? fallbackWeeklyHours ?? (Number(this.storeId) === 6 ? DEFAULT_LA_CENTRAL_WEEKLY_HOURS : null)
+    if (!this.loaded && !effWeekly) return null
+    return evaluateDriveThruClosedHoursResponder({
+      storeId: this.storeId,
+      weeklyHours: effWeekly,
       openingTime: this.openingTime,
       closingTime: this.closingTime,
       specialHours: this.specialHours,
@@ -622,17 +872,25 @@ function computeSpeakingWatchdogMs(replyText?: string): number {
 const POST_CONFIRM_COURTESY_RE =
   /^(?:(?:ok|okay|okey|si|sí|yes|yeah|yep|alright|all\s+right|perfect|perfecto|gracias|muchas\s+gracias|thank\s+you|thanks|have\s+a\s+(?:good|great|nice)\s+(?:one|day|night)|you\s+too|igualmente|bye|adi[oó]s|hasta\s+luego|bueno|sale|órale|orale|cool|awesome|great|mami|miss|ma'?am|bro|amigo|señorita|se[ñn]or)\s*[,!.?]*\s*)+$/i
 
-/** v1.6.25 (#e05d70bf): comentarios sobre haber hablado con IA/robot tras confirmar JAMÁS deben revertir a abandoned. */
+/** v1.6.25 / v1.7.0 (§B.5): comentarios sobre haber hablado con IA/robot tras confirmar JAMÁS deben revertir a abandoned. */
 const POST_CONFIRM_AI_COMMENT_RE =
-  /\b(?:i\s+just\s+talked\s+to\s+(?:an?\s+)?(?:ai|a\.i\.|robot|machine|bot)|that\s+was\s+(?:an?\s+)?(?:ai|robot|machine|bot)|(?:estaba|acabo\s+de)\s+habla(?:r|ndo)\s+con\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|bot)|era\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|bot))\b/i
+  /\b(?:i\s+just\s+(?:talked|spoke|ordered)\s+(?:to|with|from)\s+(?:an?\s+|the\s+)?(?:ai|a\.i\.|robot|machine|bot|computer)|that\s+was\s+(?:an?\s+|the\s+)?(?:ai|a\.i\.|robot|machine|bot)|(?:estaba|acabo\s+de)\s+habla(?:r|ndo)\s+con\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|bot|computadora)|habl[eé]\s+con\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|bot|computadora)|era\s+(?:un[ao]?\s+)?(?:m[aá]quina|robot|ia|bot))\b/i
 
 /** Plática corta de pasajeros/salida tras confirmar (sin edición ni sub-orden). */
 const PASSENGER_CHITCHAT_IGNORE_RE =
   /^(?:(?:ya\s+)?(?:v[aá]monos|vamos|avanza|maneja|p[aá]sele|listo|todo\s+bien|ya\s+es\s+todo|es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|ya\s+no|pull\s+forward|drive\s+up|let'?s\s+go|go\s+ahead|all\s+set|you'?re\s+good|that'?s\s+(?:it|all)|nothing\s+else)\s*[,!.?]*\s*)+$/i
 
-/** Intención explícita de agregar o editar el ticket recién confirmado (Auto 1). */
+/** Intención explícita de agregar, corregir o reclamar error en el ticket recién confirmado (Auto 1, §B.5). */
 const POST_CONFIRM_EDIT_INTENT_RE =
-  /\b(?:agreg(?:a|ar|ue|uen|ame|arme)|a[ñn]ad(?:e|ir|eme)|se\s+me\s+olvid[oó]|me\s+falt[oó]|cambi(?:a|ar|ame|e)|quit(?:a|ar|ame|e)|elimina(?:r)?|cancel(?:a|ar)|quiero\s+(?:ordenar|pedir|agarrar|agregar)\s+(?:otra\s+cosa|algo\s+m[aá]s|m[aá]s)|(?:ordenar|pedir)\s+otra\s+cosa|(?:want|need)\s+to\s+(?:order|add)\s+(?:something\s+else|one\s+more|more)|something\s+else\s+too|add|forgot|change|remove|make\s+(?:it|that|them)|switch\s+(?:it|that)|instead\s+of|en\s+vez\s+de|can\s+i\s+(?:also|get\s+another|have\s+another|add)|could\s+i\s+(?:also|get\s+another|have\s+another|add)|let\s+me\s+(?:also|add)|one\s+more|un[ao]\s+m[aá]s|otr[ao]\s+m[aá]s)\b/i
+  /\b(?:agreg(?:a|ar|ue|uen|ame|arme)|agr[eé]g(?:ame|ale|uele|arme)|a[ñn]ad(?:e|ir|eme)|se\s+me\s+olvid[oó]|(?:me\s+)?falt[oó]|faltaron|cambi(?:a|ar|ame|e)|quit(?:a|ar|ame|e)|qu[ií]t(?:ame|ale)|elimina(?:r)?|cancel(?:a|ar)|quiero\s+(?:ordenar|pedir|agarrar|agregar)\s+(?:otra\s+cosa|algo\s+m[aá]s|m[aá]s)|(?:ordenar|pedir)\s+otra\s+cosa|(?:want|need)\s+to\s+(?:order|add)\s+(?:something\s+else|one\s+more|more)|something\s+else\s+too|add|forgot|change|remove|make\s+(?:it|that|them)|switch\s+(?:it|that)|instead\s+of|en\s+vez\s+de|can\s+i\s+(?:also|get\s+another|have\s+another|add)|could\s+i\s+(?:also|get\s+another|have\s+another|add)|let\s+me\s+(?:also|add)|one\s+more|un[ao]\s+m[aá]s|otr[ao]\s+m[aá]s|(?:the\s+|my\s+|that\s+)?order\s+is\s+wrong|that'?s\s+(?:wrong|not\s+right|not\s+what\s+i\s+ordered)|you\s+got\s+(?:it|that|my\s+order)\s+wrong|(?:la\s+orden\s+)?est[aá]\s+mal|se\s+equivoc\w*|eso\s+no\s+(?:fue|es|ped[ií])|(?:no\s*[,!.]*\s+)(?:la\s+|el\s+)?(?:torta|burrito|quesadilla|mulita|sope|taco|orden|bebida)\s+era\s+de\b|can\s+you\s+not\s+(?:put|add)|(?:please\s+)?(?:do\s+not|don'?t)\s+(?:put|add)|no\s+le\s+(?:ponga[sn]?|eche[sn]?))\b/i
+
+/** Llamado urgente de atención de Auto 1 dentro de <= 15 s post-confirmación ("¡Disculpe!", "Excuse me", "Wait", "Hello?"). */
+const POST_CONFIRM_CAR1_ATTENTION_CUE_RE =
+  /^[¿¡\s]*(?:disculp[ae]|perd[oó]n|excuse\s+me|sorry|wait(?:\s+a\s+(?:sec|second|moment|minute))?|hold\s+on|esp[eé]r(?:e|eme|ame|ate)|hello\s*\?|hola\s*\?|bueno\s*\?)(?:[\s,!?.]+.*)?$/i
+
+/** Saludo inequívoco de llegada de Auto 2 (simple o compuesto: "Hola, buenas noches, ...") + pedido completo o recolección tras >= 8.5 s de silencio (§B.5.1). */
+const UNMISTAKABLE_CAR2_GREETING_WITH_ORDER_RE =
+  /^[¿¡\s]*(?:(?:hola|buen(?:os|as)?\s+(?:d[ií]as|tardes|noches)|hi\b|hello|hey(?:\s+there)?|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|c[oó]mo\s+est[aá][sn]?)[,!.\s¿¡?]+)+(?:(?:me\s+(?:da|das|puede\s+dar|puedes\s+dar|regala|pone)|dame|deme|quiero|quisiera|puedo\s+(?:ordenar|pedir|agarrar)|can\s+(?:i|we)\s+(?:get|have|order|do)|could\s+(?:i|we)\s+(?:get|have|order)|let\s+me\s+(?:get|have|do)|i(?:'ll|'d)\s+(?:take|get|have|like))\b.*|(?:un|una|unos|unas|dos|tres|cuatro|cinco|seis|one|two|three|four|five|six|\d+)\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|horchatas?|jamaicas?|champurrados?)\b.*|(?:i'?m\s+(?:here\s+)?(?:to\s+)?pick(?:ing)?\s+up|picking\s+up|vengo\s+(?:por|a\s+recoger)|tengo\s+un[ao]?\s+(?:orden|pedido))\b.*|.*\b(?:doordash|door\s*dash|uber\s*eats?|grubhub)\b.*)/i
 
 const POST_CONFIRM_CONNECTOR_OR_REQUEST_RE =
   /\b(?:actually|wait|esp[eé]r(?:e|ame|ate)|perd[oó]n|disculpe|excuse\s+me|also|tambi[eé]n|plus|otra\s+cosa|algo\s+m[aá]s|can\s+i\s+(?:get|have)|could\s+i\s+(?:get|have)|may\s+i\s+(?:get|have)|let\s+me\s+(?:get|have)|i(?:'d\s+like|\s+want|\s+need)|me\s+(?:da|das|puede\s+dar|puedes\s+dar|regala|pone|pones)|dame|reg[aá]lame|ponme|quiero|quer[ií]a|quisiera|sin\s+\w+|no\s+(?:onions?|cilantro|crema|sour\s+cream|cheese|queso|guac(?:amole)?|salsa|beans?|frijol(?:es)?|rice|arroz|ice|hielo)|con\s+(?:extra|queso|salsa|crema|guac|cebolla)|extra\s+\w+)\b|^(?:(?:oh|ah|uh|um|este|hey)\s*,?\s*)*(?:and\s+(?:a|an|one|two|three|four|five|\d+)|y\s+(?:un|una|unos|unas|dos|tres|cuatro|cinco|\d+))\b/i
@@ -650,7 +908,7 @@ function isLikelyPostConfirmCartReadback(cleanText: string, existingLineNames?: 
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-  const dishTokens = ['taco', 'burrito', 'quesadilla', 'mulita', 'torta', 'sope', 'nacho', 'plato', 'horchata', 'jamaica', 'tamarindo', 'pina', 'champurrado', 'coke', 'coca', 'sprite', 'fanta', 'flan', 'cheesecake']
+  const dishTokens = ['taco', 'burrito', 'quesadilla', 'mulita', 'torta', 'sope', 'nacho', 'plato', 'horchata', 'jamaica', 'tamarindo', 'pina', 'champurrado', 'coke', 'coca', 'sprite', 'fanta', 'flan', 'cheesecake', 'water', 'agua']
   const meatTokens = ['asada', 'pastor', 'pollo', 'carnitas', 'cabeza', 'lengua', 'buche', 'chorizo', 'milanesa', 'cubana']
   const existingNorm = existingLineNames.map((n) =>
     String(n || '')
@@ -686,6 +944,7 @@ const POST_CONFIRM_EARLY_INGREDIENT_RE =
 export interface PostConfirmReopenEvalInput {
   text: string
   elapsedMs: number
+  silenceMs?: number
   existingLineNames?: string[]
   menu?: import('../../../lib/drive-thru-kore-order').KoreMenuItem[]
 }
@@ -693,54 +952,80 @@ export interface PostConfirmReopenEvalInput {
 export type PostConfirmReopenDecision = 'ignore' | 'reopen_suborder' | 'reopen_edit' | 'rollover_car2'
 
 /**
- * v1.6.38 (P0-HW #1553 / #204 / #896): Clasificador estricto post-confirmación.
- * - Reabre SOLO cuando existe intención clara y accionable de agregar/editar un producto real de Tacos Gavilan,
- *   `NEXT_SUBORDER_RE`, cancelación explícita o pregunta directa del total/orden (`#896` `"Actually add a medium horchata"`).
- * - Ignora sobre-escuchas ambiguas/fuera de menú (`#1553` `"And the coconut water"`, `"And uh, the cup of water?"`)
- *   y lecturas repetidas a cajera de platillos ya existentes sin verbo aditivo (`#204`), evitando voltear `confirmed -> abandoned`.
+ * v1.7.0 (§B.5): Saludo o arranque de nueva orden de Auto 2 tras >15 s post-confirmación (o >22 s post-takeover en DSR continuo).
+ * Cubre saludos, verbos de apertura ES/EN, recolección DoorDash/Uber Eats y arranque directo "<cantidad> <platillo>".
+ */
+export const CAR2_NEW_ORDER_OPENER_RE =
+  /(?:\b(?:hola|hello|hi\b|buen(?:os|as)?\s+(?:d[ií]as|tardes|noches)|good\s+(?:morning|afternoon|evening)|hey\b|hi\s+there|can\s+(?:i|we)\s+(?:get|have|order|do)|could\s+(?:i|we)\s+(?:get|have|order)|may\s+i\s+(?:get|have)|let\s+me\s+(?:get|have|do)|i(?:'ll|\s+will|'d)\s+(?:take|get|have|like(?:\s+to\s+order)?)|i\s+(?:want|need)\s+(?:to\s+order|a|an|one|two|three|four|some|\d+)|give\s+me|dame|deme|me\s+(?:da|das|puede\s+dar|puedes\s+dar|regala|pone)|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|quiero\s+(?:ordenar|pedir|un|una|unos|unas|dos|tres|cuatro|\d+)|quisiera|doordash|door\s*dash|uber\s*eats?|grubhub|postmates|pick(?:ing)?\s*up(?:\s+(?:for|an?\s+order))?|vengo\s+(?:por|a\s+recoger)|recoger\s+(?:un[ao]?\s+)?(?:orden|pedido))\b|^[¿¡\s]*(?:(?:um|uh|eh|ah|yes|yeah|s[ií])\s*,?\s*)*(?:un|una|unos|unas|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\s+(?:(?:super|regular|large|medium|small|grandes?|median[ao]s?|carne\s+asada|asada|steak|beef|al\s+pastor|pastor|pollo|chicken|carnitas|pork|cabeza|lengua|buche|chorizo|milanesa|cubana|jam[oó]n|ham|salchicha|sausage|veggie|vegetarian|diet|iced|bottled?)\s+){0,2}(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|champurrados?|caf[eé]s?|coffees?|cocas?|cokes?|sprites?|fantas?|lemonades?|limonadas?|teas?|waters?|aguas?|flan(?:es)?|cheesecakes?)\b)/i
+
+const CAR1_CONTINUATION_LOCK_RE =
+  /\b(?:actually|also|tambi[eé]n|forgot|se\s+me\s+olvid[oó]|(?:me\s+)?falt[oó]|wrong|est[aá]\s+mal|equivoc\w*|instead\s+of|en\s+vez\s+de|change|cambi(?:a|ar|ame)|remove|quit(?:a|ar|ame)|cancel(?:a|ar)?)\b/i
+
+/**
+ * v1.7.0 (§B.5): Clasificador post-confirmación con rotación automática a Auto 2 y reapertura inmediata de Auto 1:
+ * - `0..18 s`: JAMÁS reabre en meta-comentarios ("I just talked to AI", "Gracias", "Thank you", "Bye");
+ *   SÍ reabre de inmediato en "¡Disculpe!", "Excuse me", "Wait", "No! The order is wrong!", "Can you NOT put...", "Agregame...", "Faltó...", o ítems añadidos.
+ * - `>= 8.5 s` de silencio con saludo inequívoco + nueva orden completa -> `rollover_car2`.
+ * - `> 15 s` post-confirmación con cualquier apertura de orden de Auto 2 (sin tope de 35 s que deje mudo a Auto 2!) -> `rollover_car2`.
  */
 export function shouldReopenConfirmedOrder(input: PostConfirmReopenEvalInput): PostConfirmReopenDecision {
   const cleanText = String(input.text || '').trim()
   if (!cleanText || cleanText.length < 2) return 'ignore'
+  const deaccented = cleanText.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const elapsedMs = Math.max(0, Number(input.elapsedMs) || 0)
+  const silenceMs = Math.max(0, Number(input.silenceMs ?? elapsedMs) || 0)
 
-  const isNextSubOrder = NEXT_SUBORDER_RE.test(cleanText)
+  const isNextSubOrder = NEXT_SUBORDER_RE.test(cleanText) || NEXT_SUBORDER_RE.test(deaccented)
   if (isNextSubOrder && elapsedMs <= POST_CONFIRM_SUBORDER_WINDOW_MS) {
     return 'reopen_suborder'
   }
 
-  const hasStrongEditVerb = POST_CONFIRM_EDIT_INTENT_RE.test(cleanText)
+  const hasStrongEditVerb = POST_CONFIRM_EDIT_INTENT_RE.test(deaccented) || POST_CONFIRM_EDIT_INTENT_RE.test(cleanText)
   const isCourtesyOrChatter =
-    POST_CONFIRM_COURTESY_RE.test(cleanText) ||
-    PASSENGER_CHITCHAT_IGNORE_RE.test(cleanText) ||
-    POST_CONFIRM_AI_COMMENT_RE.test(cleanText)
+    POST_CONFIRM_COURTESY_RE.test(deaccented) ||
+    PASSENGER_CHITCHAT_IGNORE_RE.test(deaccented) ||
+    POST_CONFIRM_AI_COMMENT_RE.test(deaccented)
   if (!hasStrongEditVerb && isCourtesyOrChatter) {
     return 'ignore'
   }
 
-  // Bloquear sobre-escuchas fuera de menú (#1553 "And the coconut water")
+  // Bloquear sobre-escuchas fuera de menú (#1553 "And the coconut water") salvo reclamo explícito de orden equivocada
   if (
-    POST_CONFIRM_OFF_MENU_OVERHEAR_RE.test(cleanText) ||
-    matchUnavailableNonMenuFast(cleanText, 'en', input.menu) !== null ||
-    matchUnavailableNonMenuFast(cleanText, 'es', input.menu) !== null
+    !hasStrongEditVerb &&
+    (POST_CONFIRM_OFF_MENU_OVERHEAR_RE.test(deaccented) ||
+      matchUnavailableNonMenuFast(cleanText, 'en', input.menu) !== null ||
+      matchUnavailableNonMenuFast(cleanText, 'es', input.menu) !== null)
   ) {
     return 'ignore'
   }
 
+  // 1) >= 8.5 s de silencio + saludo inequívoco de llegada de Auto 2 + pedido completo o DoorDash -> rotar a Auto 2
   if (
-    elapsedMs > POST_CONFIRM_CAR2_ROLLOVER_MS &&
-    CAR2_GREETING_START_RE.test(cleanText) &&
-    !hasStrongEditVerb &&
-    !/\b(?:actually|also|tambi[eé]n|forgot|olvid[oó]|add|agreg)\b/i.test(cleanText)
+    silenceMs >= POST_CONFIRM_EARLY_CAR2_SILENCE_MS &&
+    UNMISTAKABLE_CAR2_GREETING_WITH_ORDER_RE.test(deaccented) &&
+    !CAR1_CONTINUATION_LOCK_RE.test(deaccented)
   ) {
     return 'rollover_car2'
+  }
+
+  // 2) > 15 s post-confirmación: cualquier apertura de nueva orden rota a Auto 2 (salvo edición explícita de Auto 1 <= 18 s)
+  if (elapsedMs > POST_CONFIRM_CAR2_ROLLOVER_MS) {
+    if (elapsedMs <= POST_CONFIRM_EDIT_WINDOW_MS && CAR1_CONTINUATION_LOCK_RE.test(deaccented)) {
+      return 'reopen_edit'
+    }
+    if (
+      CAR2_NEW_ORDER_OPENER_RE.test(deaccented) ||
+      (elapsedMs > POST_CONFIRM_EDIT_WINDOW_MS && /^[¿¡\s]*(?:excuse\s+me|disculp[ae]|perdon)\b/i.test(deaccented))
+    ) {
+      return 'rollover_car2'
+    }
   }
 
   if (elapsedMs > POST_CONFIRM_EDIT_WINDOW_MS) {
     return 'ignore'
   }
 
-  if (POST_CONFIRM_DIRECT_QUESTION_RE.test(cleanText)) {
+  if (POST_CONFIRM_DIRECT_QUESTION_RE.test(deaccented)) {
     return 'reopen_edit'
   }
 
@@ -748,26 +1033,26 @@ export function shouldReopenConfirmedOrder(input: PostConfirmReopenEvalInput): P
     return 'reopen_edit'
   }
 
+  // v1.7.0 (§B.5.1): "¡Disculpe!", "Excuse me", "Wait", "Hold on", "Hello?" dentro de <= 15 s reabre Auto 1
+  if (elapsedMs <= POST_CONFIRM_ADDON_WINDOW_MS && POST_CONFIRM_CAR1_ATTENTION_CUE_RE.test(deaccented)) {
+    return 'reopen_edit'
+  }
+
   if (
-    POST_CONFIRM_CONNECTOR_OR_REQUEST_RE.test(cleanText) &&
-    POST_CONFIRM_REAL_TG_TARGET_RE.test(cleanText) &&
+    POST_CONFIRM_CONNECTOR_OR_REQUEST_RE.test(deaccented) &&
+    POST_CONFIRM_REAL_TG_TARGET_RE.test(deaccented) &&
     !isLikelyPostConfirmCartReadback(cleanText, input.existingLineNames)
   ) {
     return 'reopen_edit'
   }
 
-  // v1.6.42 (#966): si el cliente menciona un ingrediente real suelto dentro de <= 10 s post-confirmación
-  // (ej. "Can I get it with light guacamole?" amputado a "guacamole" durante lectura final), reabrir para aclarar.
-  if (elapsedMs <= 10_000 && POST_CONFIRM_EARLY_INGREDIENT_RE.test(cleanText)) {
+  // v1.6.42 (#966): ingrediente/modificador real suelto dentro de <= 10 s post-confirmación
+  if (elapsedMs <= 10_000 && POST_CONFIRM_EARLY_INGREDIENT_RE.test(deaccented)) {
     return 'reopen_edit'
   }
 
   return 'ignore'
 }
-
-/** Saludo o arranque de un nuevo cliente (Auto 2) tras >18 s de silencio en orden confirmada. */
-const CAR2_GREETING_START_RE =
-  /\b(?:hola|hello|hi\b|buen(?:os|as)?\s+(?:d[ií]as|tardes|noches)|good\s+(?:morning|afternoon|evening)|hey\b|excuse\s+me|disculpe|perd[oó]n|hi\s+there|can\s+i\s+(?:get|have|order)|could\s+i\s+(?:get|have|order)|i'?d\s+like\s+to\s+order|me\s+(?:da|das|puede\s+dar|regala)|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|quiero\s+ordenar)\b/i
 
 function resolveLaneGeminiKey(cfg: KoreNativeConfig, lane: KoreLaneNum): string {
   const pool = (cfg.geminiApiKeys || []).filter((k) => Boolean(k && k.trim()))
@@ -937,8 +1222,16 @@ export class KoreLaneRunner {
   private sessionStartedAtIso = ''
   private sessionStartedMs = 0
   private koreSpeaking = false
+  private synthesizingUtteranceId: string | null = null
+  private playingUtteranceId: string | null = null
   private activeUtteranceId: string | null = null
   private speakingWatchdog: ReturnType<typeof setTimeout> | null = null
+  private midOrderLoopBounceTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingClosedAnnouncementTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingCoalescePrefix = ''
+  private askedPullCloserInCar = false
+  private lastPostConfirmSilenceAnchorMs = 0
+  private lastTakeoverActivityAtMs = 0
   private speakingDrainResolvers: Array<() => void> = []
   private pendingClose: { epoch: number; utteranceId: string | null; outcome: 'confirmed' | 'cancelled' } | null = null
   private postConfirmGraceTimer: ReturnType<typeof setTimeout> | null = null
@@ -1038,11 +1331,45 @@ export class KoreLaneRunner {
       this.cartIdleDeferrals = 0
       this.clearSilenceNudge()
       if (!this.sessionActive) return
+      const nowFinalMs = Date.now()
+      const finalAcoustics = this.transcriber.getLastTurnAcoustics()
       if (this.isCashierTakeoverActive()) {
+        const silenceSinceTakeoverMs =
+          this.lastTakeoverActivityAtMs > 0 ? Math.max(0, nowFinalMs - this.lastTakeoverActivityAtMs) : 0
+        const isStillCashierCue = detectKoreCashierVerbalTakeoverCue(text, true, {
+          snrHp85Db: finalAcoustics?.snrHp85Db,
+          lowRumbleRatioDb: finalAcoustics?.lowRumbleRatioDb,
+        })
+        // v1.7.0 (§B.5.2): si DSR permaneció continuo >22 s en silencio tras takeover de Auto 1 y habla Auto 2 con apertura de orden -> rotar a Auto 2!
+        if (
+          !this.hardwareTakeover &&
+          !this.remoteTakeover &&
+          this.carPresent &&
+          silenceSinceTakeoverMs > POST_TAKEOVER_CAR2_SILENCE_ROLLOVER_MS &&
+          !isStillCashierCue &&
+          CAR2_NEW_ORDER_OPENER_RE.test(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+        ) {
+          log(
+            `[Lane ${this.lane}] [ContinuousDSR] ${Math.round(silenceSinceTakeoverMs / 1000)}s silence after cashier takeover + Car 2 order opener -> sealing Car 1 & starting Car 2: "${text}"`
+          )
+          const car1Epoch = this.sessionEpoch
+          const car1Outcome: 'confirmed' | 'abandoned' =
+            this.brain.order.status === 'confirmed' ? 'confirmed' : 'abandoned'
+          this.cancelPendingClose()
+          this.processingQueue = this.processingQueue
+            .then(() => this.rolloverConfirmedCarToNextCar(text, lang, receivedAtMs, car1Epoch, car1Outcome))
+            .catch((err: unknown) => {
+              const msg = err instanceof Error ? err.message : String(err)
+              log(`[Lane ${this.lane}] takeover rolloverConfirmedCarToNextCar failed (recovered): ${msg}`)
+              this.clearSpeakingAndUnmute('rollover_error')
+            })
+          return
+        }
+        this.lastTakeoverActivityAtMs = nowFinalMs
         // Mantener transcripción pasiva visible en tableta y BD para aprendizaje continuo sin hablar ni llamar al cerebro
         this.brain.history.push({
-          id: `t-${Date.now()}-${this.brain.history.length}`,
-          role: this.hardwareTakeover || this.remoteTakeover ? 'cashier' : 'customer',
+          id: `t-${nowFinalMs}-${this.brain.history.length}`,
+          role: this.hardwareTakeover || this.remoteTakeover || isStillCashierCue ? 'cashier' : 'customer',
           text,
           final: true,
           at: new Date().toISOString(),
@@ -1051,30 +1378,52 @@ export class KoreLaneRunner {
         this.emitSnapshot('live')
         return
       }
-      // Blindaje defensa-con-defensa (v1.6.38 P0-HW) cuando la orden ya fue confirmada y el auto sigue en el loop (DSR=true o gracia)
+      // Blindaje defensa-con-defensa (v1.7.0 §B.5 & §B.6) cuando la orden ya fue confirmada y el auto sigue en el loop (DSR=true o gracia)
       if ((this.orderConfirmedAwaitingDeparture || this.postConfirmGraceTimer) && this.brain.order.status === 'confirmed') {
         const lastKoreAfterConfirm =
           this.lastKoreSpokenText || [...this.brain.history].reverse().find((h) => h.role === 'kore')?.text || ''
+        const refConfirmMs = receivedAtMs > 0 ? receivedAtMs : nowFinalMs
         const msAfterConfirmSpeak = this.koreSpeaking
           ? 0
           : this.lastKoreSpeakEndedMs > 0
-            ? Math.max(0, (receivedAtMs > 0 ? receivedAtMs : Date.now()) - this.lastKoreSpeakEndedMs)
-            : -1
-        const postConfirmEcho = stripRecentKoreSelfEchoFromTranscript(text, lastKoreAfterConfirm, msAfterConfirmSpeak)
+            ? Math.max(0, refConfirmMs - this.lastKoreSpeakEndedMs)
+            : 999_999
+        // v1.7.0 (§B.6.1): evaluar toma verbal de cajera ANTES de stripRecentKoreSelfEchoFromTranscript y sin bloqueo de 1.8 s
+        if (
+          !this.isLikelyKoreSelfEchoForTakeover(text, lastKoreAfterConfirm, msAfterConfirmSpeak) &&
+          detectKoreCashierVerbalTakeoverCue(text, true, {
+            lastKoreText: msAfterConfirmSpeak < 2_200 ? lastKoreAfterConfirm : undefined,
+            msSinceLastKoreSpeech: msAfterConfirmSpeak,
+            snrHp85Db: finalAcoustics?.snrHp85Db,
+            lowRumbleRatioDb: finalAcoustics?.lowRumbleRatioDb,
+          })
+        ) {
+          this.triggerCashierTakeover('verbal_cue', text, lang)
+          return
+        }
+        const postConfirmEcho = stripRecentKoreSelfEchoFromTranscript(
+          text,
+          lastKoreAfterConfirm,
+          msAfterConfirmSpeak >= 999_999 ? -1 : msAfterConfirmSpeak
+        )
         if (postConfirmEcho.isPureSelfEcho) {
           log(`[Lane ${this.lane}] Dropped pure Kora self-echo: "${text}"`)
           return
         }
         const evalText = postConfirmEcho.cleanedText
-        const elapsedMs = this.orderConfirmedAtMs > 0 ? Math.max(0, Date.now() - this.orderConfirmedAtMs) : 0
+        const elapsedMs = this.orderConfirmedAtMs > 0 ? Math.max(0, nowFinalMs - this.orderConfirmedAtMs) : 0
+        const silenceAnchor = this.lastPostConfirmSilenceAnchorMs > 0 ? this.lastPostConfirmSilenceAnchorMs : this.orderConfirmedAtMs
+        const silenceMs = silenceAnchor > 0 ? Math.max(0, nowFinalMs - silenceAnchor) : elapsedMs
         const decision = shouldReopenConfirmedOrder({
           text: evalText,
           elapsedMs,
+          silenceMs,
           existingLineNames: this.brain.order.lines.map((l) => l.name),
           menu: this.brain.menu,
         })
 
         if (decision === 'ignore') {
+          this.lastPostConfirmSilenceAnchorMs = nowFinalMs
           log(
             `[Lane ${this.lane}] [DefenseInDepth] Post-confirm ambiguous/non-edit overhear ignored while awaiting departure: "${text}" (${Math.round(elapsedMs / 1000)}s)`
           )
@@ -1083,14 +1432,15 @@ export class KoreLaneRunner {
 
         if (decision === 'rollover_car2') {
           log(
-            `[Lane ${this.lane}] [DefenseInDepth] Car 1 confirmed ${Math.round(elapsedMs / 1000)}s ago + Car 2 greeting -> sealing Car 1 & starting Car 2: "${text}"`
+            `[Lane ${this.lane}] [DefenseInDepth] Car 1 confirmed ${Math.round(elapsedMs / 1000)}s ago (silence=${Math.round(silenceMs / 1000)}s) + Car 2 opener -> sealing Car 1 & starting Car 2: "${text}"`
           )
           const car1Epoch = this.sessionEpoch
           this.orderConfirmedAwaitingDeparture = false
           this.orderConfirmedAtMs = 0
+          this.lastPostConfirmSilenceAnchorMs = 0
           this.cancelPendingClose()
           this.processingQueue = this.processingQueue
-            .then(() => this.rolloverConfirmedCarToNextCar(text, lang, receivedAtMs, car1Epoch))
+            .then(() => this.rolloverConfirmedCarToNextCar(text, lang, receivedAtMs, car1Epoch, 'confirmed'))
             .catch((err: unknown) => {
               const msg = err instanceof Error ? err.message : String(err)
               log(`[Lane ${this.lane}] rolloverConfirmedCarToNextCar failed (recovered): ${msg}`)
@@ -1104,6 +1454,7 @@ export class KoreLaneRunner {
         )
         this.orderConfirmedAwaitingDeparture = false
         this.orderConfirmedAtMs = 0
+        this.lastPostConfirmSilenceAnchorMs = 0
         this.brain.order = { ...this.brain.order, status: 'building' }
       }
       this.cancelPendingClose()
@@ -1169,51 +1520,74 @@ export class KoreLaneRunner {
           this.lastUnheardReplyAtMs = Date.now()
           const lang = this.brain.lang
           if (closingNow) {
-            this.closingUnheardReaskSent = true
-            this.awaitingClosingUnheardConfirm = true
             const defaultClosing = resolveClosingUnheardPrompt(lang)
             const isCustomSecond = Boolean(ev.suggestedReplyText && ev.suggestedReplyText !== defaultClosing.text)
             const closingPrompt = isCustomSecond ? String(ev.suggestedReplyText) : defaultClosing.text
             const closingClipKey = isCustomSecond ? undefined : defaultClosing.clipKey
             log(`[Lane ${this.lane}] SPEECH_UNHEARD_CLOSING (${durationMs}ms) -> ${isCustomSecond ? '2ND' : '1-SHOT'} "${closingPrompt}" (${closingClipKey || 'tts'})`)
             const uttId = this.nextUtteranceId('unheard-closing')
-            this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(closingPrompt))
-            this.lastKoreSpokenText = closingPrompt
-            this.transcriber.setLastAssistantPrompt(closingPrompt)
-            this.transcriber.setActiveExpectation({
-              kind: 'close_condiments',
-              lastKoreText: closingPrompt,
-              lang,
-              afterClosingPrompt: true,
-            })
-            this.brain.history.push({
-              id: `k-unheard-close-${Date.now()}`,
-              role: 'kore',
-              text: closingPrompt,
-              final: true,
-              at: new Date().toISOString(),
-              lang,
-            })
-            this.emitSnapshot('live')
+            this.synthesizingUtteranceId = uttId
             const spClose = await this.voice.speak(this.lane, closingPrompt, {
               clipKey: closingClipKey,
               utteranceId: uttId,
               lang,
+              onBeforeFirstAudioChunk: () => {
+                if (
+                  !this.sessionActive ||
+                  this.sessionEpoch !== turnEpoch ||
+                  this.isCashierTakeoverActive() ||
+                  this.hasIncomingCustomerSpeechPrePlayback()
+                ) {
+                  return false
+                }
+                this.commitPlaybackStarted(uttId, computeSpeakingWatchdogMs(closingPrompt))
+                this.emitSnapshot('live')
+                return true
+              },
             })
+            this.synthesizingUtteranceId = null
             if (this.sessionEpoch !== turnEpoch) return
+            if (spClose.emittedAudio) {
+              this.closingUnheardReaskSent = true
+              this.awaitingClosingUnheardConfirm = true
+              this.lastKoreSpokenText = closingPrompt
+              this.transcriber.setLastAssistantPrompt(closingPrompt)
+              this.transcriber.setActiveExpectation({
+                kind: 'close_condiments',
+                lastKoreText: closingPrompt,
+                lang,
+                afterClosingPrompt: true,
+              })
+              this.brain.history.push({
+                id: `k-unheard-close-${Date.now()}`,
+                role: 'kore',
+                text: closingPrompt,
+                final: true,
+                at: new Date().toISOString(),
+                lang,
+              })
+              this.emitSnapshot('live')
+            }
             if (!spClose.emittedAudio || spClose.cancelled || !this.audioIo) {
               this.clearSpeakingAndUnmute('unheard_closing_done')
               this.emitSnapshot('live')
             }
             return
           }
-          this.consecutiveUnheardCount += 1
-          // v1.4.3: dar 2 oportunidades reales de repetir antes de pasar a compañera (evita falsos handoffs por ruido)
-          const isHandoff = this.consecutiveUnheardCount >= 3
           const unheardAcoustics =
             (ev as { acoustics?: PullCloserAcousticsInput | null }).acoustics ??
             (this.transcriber as { getLastTurnAcoustics?: () => PullCloserAcousticsInput | null }).getLastTurnAcoustics?.() ??
             null
+          const isGenuineLowSnrFarSpeech = Boolean(
+            unheardAcoustics &&
+              unheardAcoustics.speechP90DbFs < -36 &&
+              unheardAcoustics.snrHp85Db < 11 &&
+              unheardAcoustics.speechPeakDbFs < -22
+          )
+          this.consecutiveUnheardCount += 1
+          // v1.7.0 (§B.4.2): máx. 1× pull_closer por auto; en un 2.º fallo genuino <11 dB o 3.er unheard consecutivo -> auto-handoff a cajera!
+          const isHandoff =
+            this.consecutiveUnheardCount >= 3 || (isGenuineLowSnrFarSpeech && this.askedPullCloserInCar)
           const customerTurnsSoFar = this.brain.history.filter((h) => h.role === 'customer').length
           const askPullCloser =
             !isHandoff &&
@@ -1223,6 +1597,7 @@ export class KoreLaneRunner {
               acoustics: unheardAcoustics,
               hadNoActionOrUnheard: true,
               isLiveMode: this.cfg.mode === 'live',
+              askedPullCloserInCar: this.askedPullCloserInCar,
             })
           const clipKey = isHandoff
             ? lang === 'en'
@@ -1242,33 +1617,48 @@ export class KoreLaneRunner {
                 ? PULL_CLOSER_SCREEN_EN
                 : PULL_CLOSER_SCREEN_ES
               : lang === 'en'
-                ? 'Sorry, could you repeat that item please?'
-                : 'Disculpe, ¿me repite su platillo por favor?'
+                ? REPEAT_NOISE_REPLY_EN
+                : REPEAT_NOISE_REPLY_ES
           log(
-            `[Lane ${this.lane}] SPEECH_UNHEARD (${durationMs}ms, count=${this.consecutiveUnheardCount}, peakDb=${unheardAcoustics ? unheardAcoustics.speechPeakDbFs.toFixed(1) : 'n/a'}) -> ${isHandoff ? 'AUTO-HANDOFF' : askPullCloser ? 'REPEAT_PULL_CLOSER' : 'REPEAT_LOUD_OK'} (${clipKey || 'tts'})`
+            `[Lane ${this.lane}] SPEECH_UNHEARD (${durationMs}ms, count=${this.consecutiveUnheardCount}, snr=${unheardAcoustics ? unheardAcoustics.snrHp85Db.toFixed(1) : 'n/a'}dB, peakDb=${unheardAcoustics ? unheardAcoustics.speechPeakDbFs.toFixed(1) : 'n/a'}) -> ${isHandoff ? 'AUTO-HANDOFF' : askPullCloser ? 'REPEAT_PULL_CLOSER' : 'REPEAT_NEUTRAL'} (${clipKey || 'tts'})`
           )
           const uttId = this.nextUtteranceId(isHandoff ? 'unheard-handoff' : 'unheard-repeat')
-          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(replyText))
-          this.lastKoreSpokenText = replyText
-          this.transcriber?.setLastAssistantPrompt(replyText)
-          this.brain.history.push({
-            id: `k-unheard-${Date.now()}`,
-            role: 'kore',
-            text: replyText,
-            final: true,
-            at: new Date().toISOString(),
-            lang,
-          })
-          this.emitSnapshot('live')
+          this.synthesizingUtteranceId = uttId
           const sp = await this.voice.speak(this.lane, replyText, {
             clipKey,
             utteranceId: uttId,
             lang,
+            onBeforeFirstAudioChunk: () => {
+              if (!this.sessionActive || this.sessionEpoch !== turnEpoch) return false
+              if (!isHandoff && (this.isCashierTakeoverActive() || this.hasIncomingCustomerSpeechPrePlayback())) {
+                return false
+              }
+              this.commitPlaybackStarted(uttId, computeSpeakingWatchdogMs(replyText))
+              this.emitSnapshot('live')
+              return true
+            },
           })
+          this.synthesizingUtteranceId = null
           log(
             `[Lane ${this.lane}] TTS ttfa=${sp.ttfaMs}ms model=${sp.modelUsed || '-'} cache=${sp.fromCache} emitted=${sp.emittedAudio} cancelled=${sp.cancelled}`
           )
           if (this.sessionEpoch !== turnEpoch) return
+          if (sp.emittedAudio) {
+            if (askPullCloser) this.askedPullCloserInCar = true
+            this.lastKoreSpokenText = replyText
+            this.transcriber?.setLastAssistantPrompt(replyText)
+            this.brain.history.push({
+              id: `k-unheard-${Date.now()}`,
+              role: 'kore',
+              text: replyText,
+              final: true,
+              at: new Date().toISOString(),
+              lang,
+            })
+            this.emitSnapshot('live')
+          } else if (!isHandoff) {
+            this.consecutiveUnheardCount = Math.max(0, this.consecutiveUnheardCount - 1)
+          }
           if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
             this.clearSpeakingAndUnmute('unheard_done')
             this.emitSnapshot('live')
@@ -1276,6 +1666,7 @@ export class KoreLaneRunner {
           if (isHandoff) {
             this.autoFallbackTakeover = true
             this.carTakeoverLatchedUntilDeparture = true
+            this.lastTakeoverActivityAtMs = Date.now()
             this.recordCashierTakeoverStart('verbal_cue')
             this.emitSnapshot('live')
           }
@@ -1444,27 +1835,47 @@ export class KoreLaneRunner {
             return
           }
           const uttId = this.nextUtteranceId('pending-nudge')
-          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(reprompt))
-          this.lastKoreSpokenText = reprompt
-          this.transcriber?.setLastAssistantPrompt(reprompt)
-          this.brain.history.push({
-            id: `k-pnudge-${Date.now()}`,
-            role: 'kore',
-            text: reprompt,
-            final: true,
-            at: new Date().toISOString(),
-            lang: this.brain.lang,
-          })
-          this.emitSnapshot('live')
+          this.synthesizingUtteranceId = uttId
           const sp = await this.voice.speak(this.lane, reprompt, {
             utteranceId: uttId,
             lang: this.brain.lang,
+            onBeforeFirstAudioChunk: () => {
+              if (
+                !this.sessionActive ||
+                this.sessionEpoch !== expectedEpoch ||
+                this.isCashierTakeoverActive() ||
+                !this.brain.pending ||
+                this.brain.pending.askedAtMs !== askedAt ||
+                this.hasIncomingCustomerSpeechPrePlayback()
+              ) {
+                return false
+              }
+              this.commitPlaybackStarted(uttId, computeSpeakingWatchdogMs(reprompt))
+              this.emitSnapshot('live')
+              return true
+            },
           })
+          this.synthesizingUtteranceId = null
           if (this.sessionEpoch !== expectedEpoch) return
+          if (sp.emittedAudio) {
+            this.lastKoreSpokenText = reprompt
+            this.transcriber?.setLastAssistantPrompt(reprompt)
+            this.brain.history.push({
+              id: `k-pnudge-${Date.now()}`,
+              role: 'kore',
+              text: reprompt,
+              final: true,
+              at: new Date().toISOString(),
+              lang: this.brain.lang,
+            })
+            this.emitSnapshot('live')
+          } else {
+            this.pendingNudgeCount = Math.max(0, this.pendingNudgeCount - 1)
+          }
           if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
             this.clearSpeakingAndUnmute('pending_nudge_done')
             this.emitSnapshot('live')
-            if (this.pendingNudgeCount < 2 && this.brain.pending?.askedAtMs === askedAt) {
+            if (sp.emittedAudio && this.pendingNudgeCount < 2 && this.brain.pending?.askedAtMs === askedAt) {
               this.armPendingSilenceNudge(expectedEpoch)
             }
           }
@@ -1551,28 +1962,51 @@ export class KoreLaneRunner {
             return
           }
           const uttId = this.nextUtteranceId(isSecondPrompt ? 'nudge' : 'nudge-final')
-          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(ib.text))
-          this.lastKoreSpokenText = ib.text
-          this.transcriber?.setLastAssistantPrompt(ib.text)
-          this.brain.history.push({
-            id: `k-nudge-${Date.now()}`,
-            role: 'kore',
-            text: ib.text,
-            final: true,
-            at: new Date().toISOString(),
-            lang: 'es',
-          })
-          this.emitSnapshot('live')
+          this.synthesizingUtteranceId = uttId
           const sp = await this.voice.speak(this.lane, ib.text, {
             clipKey: ib.clipKey,
             utteranceId: uttId,
             lang: 'es',
+            onBeforeFirstAudioChunk: () => {
+              if (
+                !this.sessionActive ||
+                this.sessionEpoch !== expectedEpoch ||
+                this.isCashierTakeoverActive() ||
+                this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') ||
+                this.hasIncomingCustomerSpeechPrePlayback()
+              ) {
+                return false
+              }
+              this.commitPlaybackStarted(uttId, computeSpeakingWatchdogMs(ib.text))
+              this.emitSnapshot('live')
+              return true
+            },
           })
+          this.synthesizingUtteranceId = null
           if (this.sessionEpoch !== expectedEpoch) return
+          if (sp.emittedAudio) {
+            this.lastKoreSpokenText = ib.text
+            this.transcriber?.setLastAssistantPrompt(ib.text)
+            this.brain.history.push({
+              id: `k-nudge-${Date.now()}`,
+              role: 'kore',
+              text: ib.text,
+              final: true,
+              at: new Date().toISOString(),
+              lang: 'es',
+            })
+            this.emitSnapshot('live')
+          } else {
+            this.silenceNudgeCount = Math.max(0, this.silenceNudgeCount - 1)
+          }
           if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
             this.clearSpeakingAndUnmute('nudge_done')
             this.emitSnapshot('live')
-            if (isSecondPrompt && !this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')) {
+            if (
+              sp.emittedAudio &&
+              isSecondPrompt &&
+              !this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+            ) {
               this.armSilenceNudge(expectedEpoch)
             }
           }
@@ -1685,28 +2119,49 @@ export class KoreLaneRunner {
             return
           }
           const uttId = this.nextUtteranceId(`idle-${ib.stage}`)
-          this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(ib.text))
-          this.lastKoreSpokenText = ib.text
-          this.transcriber?.setLastAssistantPrompt(ib.text)
-          this.brain.history.push({
-            id: `k-cidle-${Date.now()}`,
-            role: 'kore',
-            text: ib.text,
-            final: true,
-            at: new Date().toISOString(),
-            lang: this.brain.lang,
-          })
-          this.emitSnapshot('live')
+          this.synthesizingUtteranceId = uttId
           const sp = await this.voice.speak(this.lane, ib.text, {
             clipKey: ib.clipKey,
             utteranceId: uttId,
             lang: this.brain.lang,
+            onBeforeFirstAudioChunk: () => {
+              if (
+                !this.sessionActive ||
+                this.sessionEpoch !== expectedEpoch ||
+                this.isCashierTakeoverActive() ||
+                this.brain.pending !== null ||
+                this.hasIncomingCustomerSpeechPrePlayback()
+              ) {
+                return false
+              }
+              this.commitPlaybackStarted(uttId, computeSpeakingWatchdogMs(ib.text))
+              this.emitSnapshot('live')
+              return true
+            },
           })
+          this.synthesizingUtteranceId = null
           if (this.sessionEpoch !== expectedEpoch) return
+          if (sp.emittedAudio) {
+            this.lastKoreSpokenText = ib.text
+            this.transcriber?.setLastAssistantPrompt(ib.text)
+            this.brain.history.push({
+              id: `k-cidle-${Date.now()}`,
+              role: 'kore',
+              text: ib.text,
+              final: true,
+              at: new Date().toISOString(),
+              lang: this.brain.lang,
+            })
+            this.emitSnapshot('live')
+          } else {
+            this.cartIdleTurnCount = Math.max(0, this.cartIdleTurnCount - 1)
+            this.totalIdleNudgesThisCar = Math.max(0, this.totalIdleNudgesThisCar - 1)
+            this.cartIdleNudgeSent = this.cartIdleTurnCount >= 2
+          }
           if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
             this.clearSpeakingAndUnmute('cart_idle_done')
             this.emitSnapshot('live')
-            if (this.cartIdleTurnCount < 2 && this.totalIdleNudgesThisCar < MAX_IDLE_NUDGES_PER_CAR) {
+            if (sp.emittedAudio && this.cartIdleTurnCount < 2 && this.totalIdleNudgesThisCar < MAX_IDLE_NUDGES_PER_CAR) {
               this.armCartIdleNudge(expectedEpoch)
             }
           }
@@ -1725,6 +2180,7 @@ export class KoreLaneRunner {
 
   private recordCashierTakeoverStart(source: 'headset_signal' | 'manual_button' | 'verbal_cue'): void {
     const nowIso = new Date().toISOString()
+    this.lastTakeoverActivityAtMs = Date.now()
     if (!this.cashierIntervention) {
       this.cashierIntervention = {
         triggered: true,
@@ -1738,6 +2194,130 @@ export class KoreLaneRunner {
       this.cashierIntervention.cashierTurnCount += 1
       if (!this.cashierIntervention.triggeredAt) this.cashierIntervention.triggeredAt = nowIso
       if (!this.cashierIntervention.triggerSource) this.cashierIntervention.triggerSource = source
+    }
+    this.brain.order = {
+      ...this.brain.order,
+      cashierIntervention: { ...this.cashierIntervention },
+    }
+  }
+
+  /**
+   * v1.7.0 (§B.6.1): Veta auto-eco del altavoz en detección de cajera SOLO si `msSinceLastKoreSpeech < 2,200`
+   * y los tokens normalizados coinciden `>= 85%` con `lastKoreText`.
+   */
+  private isLikelyKoreSelfEchoForTakeover(
+    rawFinalText: string,
+    lastKoreText: string,
+    msSinceLastKoreSpeech: number
+  ): boolean {
+    if (!lastKoreText || msSinceLastKoreSpeech < 0 || msSinceLastKoreSpeech >= 2_200) return false
+    const txSpans = extractEchoWordSpans(rawFinalText)
+    const koreSpans = extractEchoWordSpans(lastKoreText)
+    if (txSpans.length === 0 || koreSpans.length === 0) return false
+    const koreSet = new Set(koreSpans.map((s) => s.norm))
+    let hits = 0
+    for (const s of txSpans) {
+      if (koreSet.has(s.norm)) hits++
+    }
+    return hits / txSpans.length >= 0.85
+  }
+
+  /**
+   * v1.7.0 (§B.6.3): Hard-latch inmediato de intervención de cajera (verbal, CTS o botón remoto):
+   * aborta TTS activo/en síntesis, purga colas y temporizadores, estampa `order.cashierIntervention`
+   * y mantiene silencio total hasta partida del auto o rotación a Auto 2 tras >22 s de silencio en DSR continuo.
+   */
+  private triggerCashierTakeover(
+    source: 'headset_signal' | 'manual_button' | 'verbal_cue',
+    cueText?: string,
+    langHint?: 'es' | 'en' | null
+  ): void {
+    if (source === 'verbal_cue') {
+      log(
+        `[Lane ${this.lane}] VERBAL CASHIER TAKEOVER DETECTED ("${cueText || ''}") -> Silencing Kore & latching until departure`
+      )
+      this.autoFallbackTakeover = true
+      if (cueText && cueText.trim()) {
+        this.brain.history.push({
+          id: `cashier-${Date.now()}`,
+          role: 'cashier',
+          text: cueText.trim(),
+          final: true,
+          at: new Date().toISOString(),
+          lang: langHint || this.brain.lang,
+        })
+      }
+    }
+    if (this.sessionActive) {
+      this.carTakeoverLatchedUntilDeparture = true
+    }
+    this.lastTakeoverActivityAtMs = Date.now()
+    this.queuedCustomerTurns = 0
+    this.pendingCoalescePrefix = ''
+    this.orderConfirmedAwaitingDeparture = false
+    this.clearPendingGreetingTimer()
+    this.clearPendingClosedAnnouncementTimer()
+    this.clearSilenceNudge()
+    this.cancelPendingClose()
+    this.clearBargeInSorryTimer()
+    this.clearSpeakingWatchdog()
+    this.voice?.cancelCurrent()
+    this.audioIo?.flushOut(this.lane)
+    this.clearSpeakingAndUnmute(
+      source === 'headset_signal'
+        ? 'cts_takeover'
+        : source === 'manual_button'
+          ? 'remote_takeover'
+          : 'verbal_cashier_takeover'
+    )
+    this.recordCashierTakeoverStart(source)
+    this.emitSnapshot(this.sessionActive ? 'live' : 'idle')
+  }
+
+  private hasIncomingCustomerSpeechPrePlayback(): boolean {
+    return (
+      this.queuedCustomerTurns > 0 ||
+      this.interimText.trim().length > 0 ||
+      Boolean(this.transcriber?.hasActiveOrPendingCustomerSpeech(450))
+    )
+  }
+
+  private clearMidOrderLoopBounceTimer(): void {
+    if (this.midOrderLoopBounceTimer) {
+      clearTimeout(this.midOrderLoopBounceTimer)
+      this.midOrderLoopBounceTimer = null
+    }
+  }
+
+  private clearPendingClosedAnnouncementTimer(): void {
+    if (this.pendingClosedAnnouncementTimer) {
+      clearTimeout(this.pendingClosedAnnouncementTimer)
+      this.pendingClosedAnnouncementTimer = null
+    }
+  }
+
+  private hasActiveUnconfirmedMidOrder(): boolean {
+    if (!this.sessionActive || this.orderConfirmedAwaitingDeparture) return false
+    if (this.brain.order.status === 'confirmed' || this.brain.order.status === 'cancelled') return false
+    return (
+      this.brain.order.lines.length > 0 ||
+      this.brain.pending !== null ||
+      (this.brain.order.driverPickup?.orders.length ?? 0) > 0
+    )
+  }
+
+  private stripUnspokenTrailingKoreTurn(historyLenBeforeTurn: number, expectedReply?: string): void {
+    const maybePop = (
+      this.brain as unknown as { popUnspokenKoreReply?: (replyText?: string) => void }
+    ).popUnspokenKoreReply
+    if (typeof maybePop === 'function') {
+      maybePop.call(this.brain, expectedReply)
+    }
+    while (
+      this.brain.history.length > historyLenBeforeTurn &&
+      this.brain.history[this.brain.history.length - 1]?.role === 'kore'
+    ) {
+      this.brain.history.pop()
     }
   }
 
@@ -1779,35 +2359,95 @@ export class KoreLaneRunner {
         this.koreSpeaking ||
         this.isCashierTakeoverActive() ||
         this.orderConfirmedAwaitingDeparture ||
-        this.transcriber.isSpeechActiveRecently(600)
+        this.hasIncomingCustomerSpeechPrePlayback()
       ) {
         return
       }
+      // v1.7.0 (§B.1.2): Suprimir barge_in_sorry ("Disculpe, ¿me dijo algo?") cuando post-barge-in resolvió [NO_SPEECH],
+      // salvo que exista una aclaración pendiente activa (en cuyo caso re-pregunta el slot corto pendiente).
+      const hasPending =
+        (this.brain as unknown as { hasPendingClarification?: () => boolean }).hasPendingClarification?.() ??
+        Boolean(this.brain.pending)
+      if (!hasPending || !this.brain.pending) {
+        log(`[Lane ${this.lane}] Barge-in resolved [NO_SPEECH] with no pending clarification -> suppressing barge_in_sorry`)
+        const hasHumanTurn = this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+        if (!hasHumanTurn && this.brain.order.lines.length === 0) {
+          this.armSilenceNudge(epoch)
+        } else {
+          this.armCartIdleNudge(epoch)
+        }
+        return
+      }
       const lang = this.brain.lang === 'en' ? 'en' : 'es'
-      const text = lang === 'en' ? 'Sorry, did you say something?' : 'Disculpe, ¿me dijo algo?'
-      const clipKey = lang === 'en' ? 'barge_in_sorry_en' : 'barge_in_sorry_es'
-      const uttId = this.nextUtteranceId('barge-sorry')
-      this.markSpeakingStarted(uttId, computeSpeakingWatchdogMs(text))
-      this.lastKoreSpokenText = text
-      this.transcriber?.setLastAssistantPrompt(text)
-      log(`[Lane ${this.lane}] Barge-in had no transcript within 2.4s -> "${text}"`)
+      const ib = resolveContextualSilenceIceBreaker({
+        lang,
+        orderLinesCount: this.brain.order.lines.length,
+        hasAnyDrinkLine: false,
+        hasCustomerTurn: true,
+        lastKoreText: this.lastKoreSpokenText,
+        lastCustomerText: '',
+        pending: this.brain.pending,
+        nudgeStep: 1,
+      })
+      const text = ib.text
+      const uttId = this.nextUtteranceId('barge-pending')
+      this.synthesizingUtteranceId = uttId
+      log(`[Lane ${this.lane}] Barge-in had [NO_SPEECH] during pending(${this.brain.pending.kind}) -> re-asking "${text}"`)
       void this.voice
-        .speak(this.lane, text, { clipKey, utteranceId: uttId, lang })
+        .speak(this.lane, text, {
+          clipKey: ib.clipKey,
+          utteranceId: uttId,
+          lang,
+          onBeforeFirstAudioChunk: () => {
+            if (
+              !this.sessionActive ||
+              this.sessionEpoch !== epoch ||
+              this.isCashierTakeoverActive() ||
+              !this.brain.pending ||
+              this.hasIncomingCustomerSpeechPrePlayback()
+            ) {
+              return false
+            }
+            this.commitPlaybackStarted(uttId, computeSpeakingWatchdogMs(text))
+            this.emitSnapshot('live')
+            return true
+          },
+        })
         .then((sp) => {
+          this.synthesizingUtteranceId = null
+          if (this.sessionEpoch === epoch && sp.emittedAudio) {
+            this.lastKoreSpokenText = text
+            this.transcriber?.setLastAssistantPrompt(text)
+            this.brain.history.push({
+              id: `k-barge-pend-${Date.now()}`,
+              role: 'kore',
+              text,
+              final: true,
+              at: new Date().toISOString(),
+              lang,
+            })
+            this.emitSnapshot('live')
+          }
           if (!sp.emittedAudio || sp.cancelled || this.sessionEpoch !== epoch) {
             this.clearSpeakingAndUnmute('barge_sorry_done')
           }
         })
-        .catch(() => this.clearSpeakingAndUnmute('barge_sorry_err'))
+        .catch(() => {
+          this.synthesizingUtteranceId = null
+          this.clearSpeakingAndUnmute('barge_sorry_err')
+        })
     }, 2_400)
   }
 
-  private markSpeakingStarted(utteranceId: string, watchdogMs = SPEAKING_WATCHDOG_MS): void {
-    this.koreSpeaking = true
-    this.activeUtteranceId = utteranceId
-    this.transcriber.setMuted(true)
-    this.bargeIn.markSpeakingStarted()
-    if (this.speakingWatchdog) clearTimeout(this.speakingWatchdog)
+  private clearSpeakingWatchdog(): void {
+    if (this.speakingWatchdog) {
+      clearTimeout(this.speakingWatchdog)
+      this.speakingWatchdog = null
+    }
+  }
+
+  private armSpeakingWatchdog(utteranceId: string, watchdogMs = SPEAKING_WATCHDOG_MS): void {
+    this.clearSpeakingWatchdog()
     const watchEpoch = this.sessionEpoch
     this.speakingWatchdog = setTimeout(() => {
       if (this.koreSpeaking && this.sessionEpoch === watchEpoch && this.activeUtteranceId === utteranceId) {
@@ -1816,6 +2456,16 @@ export class KoreLaneRunner {
         this.maybeScheduleDeferredClose(watchEpoch, utteranceId)
       }
     }, watchdogMs)
+  }
+
+  private commitPlaybackStarted(utteranceId: string, watchdogMs = SPEAKING_WATCHDOG_MS): void {
+    this.synthesizingUtteranceId = null
+    this.playingUtteranceId = utteranceId
+    this.koreSpeaking = true
+    this.activeUtteranceId = utteranceId
+    this.transcriber.setMuted(true)
+    this.bargeIn.markSpeakingStarted()
+    this.armSpeakingWatchdog(utteranceId, watchdogMs)
   }
 
   private waitForCurrentPlaybackDrain(maxWaitMs = 2_800): Promise<void> {
@@ -1835,15 +2485,23 @@ export class KoreLaneRunner {
   }
 
   private clearSpeakingAndUnmute(reason: string): void {
-    if (this.speakingWatchdog) {
-      clearTimeout(this.speakingWatchdog)
-      this.speakingWatchdog = null
-    }
+    this.clearSpeakingWatchdog()
     const wasSpeaking = this.koreSpeaking
     this.koreSpeaking = false
+    this.synthesizingUtteranceId = null
+    this.playingUtteranceId = null
     this.activeUtteranceId = null
-    this.bargeIn.markSpeakingEnded()
-    this.transcriber.setMuted(false)
+    this.bargeIn?.markSpeakingEnded()
+    const afterAbruptFlush =
+      reason === 'barge_in' ||
+      reason === 'cts_takeover' ||
+      reason === 'remote_takeover' ||
+      reason === 'verbal_cashier_takeover' ||
+      reason === 'remote_set_shadow' ||
+      reason === 'playback_aborted:flush' ||
+      reason === 'playback_aborted:cts_headset' ||
+      reason === 'drain_flush'
+    this.transcriber?.setMuted(false, { afterAbruptFlush })
     if (this.speakingDrainResolvers.length > 0) {
       const resolvers = this.speakingDrainResolvers.splice(0)
       for (const fn of resolvers) fn()
@@ -1866,9 +2524,9 @@ export class KoreLaneRunner {
       this.hadConfirmedOrderInSession = false
     }
     if (pc.outcome === 'confirmed' && this.carPresent) {
-      // v1.5.6/v1.6.38: Línea sigue abierta (DSR=true) -> NO cerrar micrófono ni bloquear la orden, pero exigir intención clara para reabrir.
       this.orderConfirmedAwaitingDeparture = true
       this.orderConfirmedAtMs = Date.now()
+      this.lastPostConfirmSilenceAnchorMs = this.orderConfirmedAtMs
       this.clearSilenceNudge()
       log(`[Lane ${this.lane}] Order confirmed -> staying silently open for actionable add-ons until CAR DEPARTED (DSR=false)`)
       return
@@ -1888,17 +2546,13 @@ export class KoreLaneRunner {
     if (payload.action === 'takeover') {
       const wasActive = this.isCashierTakeoverActive()
       this.remoteTakeover = true
-      if (this.sessionActive) {
-        this.carTakeoverLatchedUntilDeparture = true
-      }
-      this.clearSilenceNudge()
-      this.cancelPendingClose()
       if (!wasActive) {
         log(`[Lane ${this.lane}] REMOTE TAKEOVER from tablet -> Silencing Kore for remainder of car`)
-        this.voice?.cancelCurrent()
-        this.audioIo?.flushOut(this.lane)
-        this.clearSpeakingAndUnmute('remote_takeover')
-        this.recordCashierTakeoverStart('manual_button')
+        this.triggerCashierTakeover('manual_button')
+      } else {
+        if (this.sessionActive) this.carTakeoverLatchedUntilDeparture = true
+        this.clearSilenceNudge()
+        this.cancelPendingClose()
         this.emitSnapshot()
       }
     } else if (payload.action === 'release_takeover') {
@@ -1970,14 +2624,9 @@ export class KoreLaneRunner {
         log(
           `[Lane ${this.lane}] CASHIER TAKEOVER (CTS=true${this.carTakeoverLatchedUntilDeparture ? ', LATCHED until departure' : ''}) -> Silencing Kore immediately`
         )
-        this.clearSilenceNudge()
-        this.cancelPendingClose()
-        this.voice?.cancelCurrent()
-        this.audioIo?.flushOut(this.lane)
-        this.clearSpeakingAndUnmute('cts_takeover')
-        this.recordCashierTakeoverStart('headset_signal')
-        this.emitSnapshot()
+        this.triggerCashierTakeover('headset_signal')
       } else if (!ev.headsetTalkActive && prevHardware) {
+        this.lastTakeoverActivityAtMs = Date.now()
         if (this.carTakeoverLatchedUntilDeparture) {
           log(`[Lane ${this.lane}] Cashier released A1 Talk (CTS=false) -> Kore remains LATCHED SILENT until car departs`)
           this.emitSnapshot()
@@ -1994,15 +2643,38 @@ export class KoreLaneRunner {
     if (rawCar === null) return
     const nextCar = Boolean(rawCar)
     if (nextCar) {
-      // Si llega un auto físico por COM3, toma el control normal de la sesión
       this.manualSessionActive = false
+      // v1.7.0 (wave2_shard_63 #21): si DSR regresó a true en < 3.5 s durante una orden activa sin confirmar, preservar sesión y carrito!
+      if (this.midOrderLoopBounceTimer) {
+        this.clearMidOrderLoopBounceTimer()
+        this.carPresent = true
+        log(
+          `[Lane ${this.lane}] Ignored brief <3.5s inductive-loop DSR bounce during active mid-order (lines=${this.brain.order.lines.length}) — session preserved`
+        )
+        this.emitSnapshot('live')
+        return
+      }
       if (!this.carPresent) {
         this.carPresent = true
         void this.onCarArrived()
       }
     } else if (!nextCar && this.carPresent && !this.manualSessionActive) {
-      // No matar una sesión arrancada manualmente desde `remote_control: 'start'` por un `car1Present=false` de COM3
       this.carPresent = false
+      this.clearPendingClosedAnnouncementTimer()
+      if (this.hasActiveUnconfirmedMidOrder()) {
+        this.clearMidOrderLoopBounceTimer()
+        const bounceEpoch = this.sessionEpoch
+        log(
+          `[Lane ${this.lane}] DSR dropped during active mid-order (lines=${this.brain.order.lines.length}) -> holding ${MID_ORDER_LOOP_BOUNCE_GUARD_MS}ms against loop bounce`
+        )
+        this.midOrderLoopBounceTimer = setTimeout(() => {
+          this.midOrderLoopBounceTimer = null
+          if (!this.carPresent && this.sessionActive && this.sessionEpoch === bounceEpoch && !this.manualSessionActive) {
+            void this.onCarDeparted()
+          }
+        }, MID_ORDER_LOOP_BOUNCE_GUARD_MS)
+        return
+      }
       void this.onCarDeparted()
     }
   }
@@ -2044,12 +2716,11 @@ export class KoreLaneRunner {
     if (this.activeUtteranceId && ev.utteranceId && ev.utteranceId !== this.activeUtteranceId) {
       return
     }
+    this.clearSpeakingWatchdog()
+    this.bargeIn?.markSpeakingEnded()
     if (this.speakingDrainResolvers.length > 0) {
-      if (this.speakingWatchdog) {
-        clearTimeout(this.speakingWatchdog)
-        this.speakingWatchdog = null
-      }
       this.koreSpeaking = false
+      this.playingUtteranceId = null
       this.activeUtteranceId = null
       const resolvers = this.speakingDrainResolvers.splice(0)
       for (const fn of resolvers) fn()
@@ -2116,6 +2787,8 @@ export class KoreLaneRunner {
   }
 
   public async onCarArrived(): Promise<void> {
+    this.clearMidOrderLoopBounceTimer()
+    this.clearPendingClosedAnnouncementTimer()
     this.clearPendingGreetingTimer()
     this.greetingDeferrals = 0
     this.clearSilenceNudge()
@@ -2145,13 +2818,18 @@ export class KoreLaneRunner {
     this.tabletSync.bumpResetKey()
     this.orderConfirmedAwaitingDeparture = false
     this.orderConfirmedAtMs = 0
+    this.lastPostConfirmSilenceAnchorMs = 0
     this.hadConfirmedOrderInSession = false
     this.closingUnheardReaskSent = false
     this.awaitingClosingUnheardConfirm = false
     this.carTakeoverLatchedUntilDeparture = false
+    this.lastTakeoverActivityAtMs = 0
+    this.askedPullCloserInCar = false
+    this.pendingCoalescePrefix = ''
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
     this.transcriber.setLastAssistantPrompt('')
+    this.transcriber.setSessionLanguageState('es', false)
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
@@ -2160,15 +2838,45 @@ export class KoreLaneRunner {
     this.interimText = ''
     this.cashierIntervention = null
 
-    const hoursEval = this.holidayGate?.evaluate(sessionNow) ?? null
-    if (hoursEval && !hoursEval.isOpenNow && !this.manualSessionActive) {
+    const closedEval =
+      this.holidayGate?.evaluateDriveThruClosed(sessionNow, this.brain.store?.weeklyHours) ?? null
+    if (closedEval && closedEval.isClosedForDriveThru && !this.manualSessionActive) {
       log(
-        `[Lane ${this.lane}] [HolidayGate] Store CLOSED (${hoursEval.holidayNameEs || 'horario regular'} · próxima apertura: ${hoursEval.nextOpenFormattedEs || hoursEval.todayOpenFormattedEs}) -> skipping greeting & order taking`
+        `[Lane ${this.lane}] [HolidayGate] Store CLOSED (phase=${closedEval.phase}, ${closedEval.snap.holidayNameEs || 'horario regular'}) -> speaking closed-hours announcement & blocking phantom order taking`
       )
       this.sessionActive = false
       this.sessionStartedMs = 0
       this.sessionStartedAtIso = ''
       this.emitSnapshot('idle')
+      if (this.cfg.mode === 'live' && this.voice && !this.hardwareTakeover) {
+        const closedMsg = closedEval.bilingualAnnouncement
+        this.pendingClosedAnnouncementTimer = setTimeout(() => {
+          this.pendingClosedAnnouncementTimer = null
+          if (this.sessionEpoch !== myEpoch || !this.carPresent || this.hardwareTakeover || !this.voice) return
+          const closedUttId = this.nextUtteranceId('closed-hours')
+          this.synthesizingUtteranceId = closedUttId
+          void this.voice
+            .speak(this.lane, closedMsg, {
+              utteranceId: closedUttId,
+              lang: 'es',
+              onBeforeFirstAudioChunk: () => {
+                if (this.sessionEpoch !== myEpoch || !this.carPresent || this.hardwareTakeover) return false
+                this.commitPlaybackStarted(closedUttId, computeSpeakingWatchdogMs(closedMsg))
+                return true
+              },
+            })
+            .then((sp) => {
+              this.synthesizingUtteranceId = null
+              if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
+                this.clearSpeakingAndUnmute('closed_hours_done')
+              }
+            })
+            .catch(() => {
+              this.synthesizingUtteranceId = null
+              this.clearSpeakingAndUnmute('closed_hours_err')
+            })
+        }, 1_200)
+      }
       return
     }
 
@@ -2222,11 +2930,9 @@ export class KoreLaneRunner {
             log(`[Lane ${this.lane}] Greeting skipped (customer_or_cashier_turn_present)`)
             return
           }
-          if (this.interimText.trim().length > 0) {
-            log(`[Lane ${this.lane}] Greeting skipped (live_interim="${this.interimText.trim().slice(0, 40)}")`)
-            return
-          }
+          const hasStrayInterim = this.interimText.trim().length > 0
           const transientActive =
+            hasStrayInterim ||
             Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
             Boolean(this.transcriber?.isRescueInFlight())
           let forcedPastTransient = false
@@ -2234,14 +2940,14 @@ export class KoreLaneRunner {
             if (this.greetingDeferrals < MAX_GREETING_DEFERRALS) {
               this.greetingDeferrals += 1
               log(
-                `[Lane ${this.lane}] Greeting deferred (transient VAD/rescue) -> retrying in ${GREETING_DEFER_RETRY_MS}ms (${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS})`
+                `[Lane ${this.lane}] Greeting deferred (${hasStrayInterim ? `live_interim="${this.interimText.trim().slice(0, 32)}"` : 'transient VAD/rescue'}) -> retrying in ${GREETING_DEFER_RETRY_MS}ms (${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS})`
               )
               scheduleGreetingAttempt(GREETING_DEFER_RETRY_MS)
               return
             }
             forcedPastTransient = true
             log(
-              `[Lane ${this.lane}] Greeting forcing emit after ${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS} transient VAD/rescue deferrals`
+              `[Lane ${this.lane}] Greeting forcing emit after ${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS} deferrals (0 confirmed customer turns after 4.4s)`
             )
           }
           this.processingQueue = this.processingQueue
@@ -2262,26 +2968,28 @@ export class KoreLaneRunner {
       this.sessionEpoch !== expectedEpoch ||
       this.isCashierTakeoverActive() ||
       !this.voice ||
-      this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier') ||
-      this.interimText.trim().length > 0
+      this.queuedCustomerTurns > 0 ||
+      this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
     ) {
       log(`[Lane ${this.lane}] Greeting aborted before speak (state_changed)`)
       return
     }
     if (
       !forcedPastTransient &&
-      (Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
+      (this.interimText.trim().length > 0 ||
+        Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
         Boolean(this.transcriber?.isRescueInFlight()))
     ) {
       if (this.greetingDeferrals < MAX_GREETING_DEFERRALS) {
         this.greetingDeferrals += 1
         log(
-          `[Lane ${this.lane}] Greeting deferred in speakGreeting (transient VAD/rescue) -> retrying in ${GREETING_DEFER_RETRY_MS}ms (${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS})`
+          `[Lane ${this.lane}] Greeting deferred in speakGreeting (interim/VAD/rescue) -> retrying in ${GREETING_DEFER_RETRY_MS}ms (${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS})`
         )
+        const nextForced = this.greetingDeferrals >= MAX_GREETING_DEFERRALS
         this.pendingGreetingTimer = setTimeout(() => {
           this.pendingGreetingTimer = null
           this.processingQueue = this.processingQueue
-            .then(() => this.speakGreeting(expectedEpoch, true))
+            .then(() => this.speakGreeting(expectedEpoch, nextForced))
             .catch((err: unknown) => {
               log(`[Lane ${this.lane}] Greeting queue error (recovered): ${err instanceof Error ? err.message : String(err)}`)
               this.clearSpeakingAndUnmute('greeting_queue_error')
@@ -2292,35 +3000,54 @@ export class KoreLaneRunner {
       log(`[Lane ${this.lane}] Greeting forcing emit in speakGreeting after deferral cap`)
     }
 
-    // Pre-generar utteranceId ANTES de markSpeakingStarted (elimina ventana activeUtteranceId === null)
     const greetUttId = this.nextUtteranceId('greet')
-    this.markSpeakingStarted(greetUttId)
     const greetingText = 'Bienvenido a Tacos Gavilan. What can I get started for you?'
-    this.lastKoreSpokenText = greetingText
-    this.transcriber?.setLastAssistantPrompt(greetingText)
-    this.transcriber?.setActiveExpectation({ kind: 'open_menu', lastKoreText: greetingText, lang: 'es' })
-    this.brain.history.push({
-      id: `k-greet-${Date.now()}`,
-      role: 'kore',
-      text: greetingText,
-      final: true,
-      at: new Date().toISOString(),
-      lang: 'es',
-    })
-    this.emitSnapshot('live')
+    this.synthesizingUtteranceId = greetUttId
     try {
       const sp = await this.voice.speak(this.lane, greetingText, {
         clipKey: 'greeting_v2',
         utteranceId: greetUttId,
         lang: 'es',
+        onBeforeFirstAudioChunk: () => {
+          if (
+            !this.sessionActive ||
+            this.sessionEpoch !== expectedEpoch ||
+            this.isCashierTakeoverActive() ||
+            this.queuedCustomerTurns > 0 ||
+            this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')
+          ) {
+            return false
+          }
+          this.commitPlaybackStarted(greetUttId)
+          this.emitSnapshot('live')
+          return true
+        },
       })
+      this.synthesizingUtteranceId = null
       if (this.sessionEpoch !== expectedEpoch) return
+      if (sp.emittedAudio) {
+        this.lastKoreSpokenText = greetingText
+        this.transcriber?.setLastAssistantPrompt(greetingText)
+        this.transcriber?.setActiveExpectation({ kind: 'open_menu', lastKoreText: greetingText, lang: 'es' })
+        this.brain.history.push({
+          id: `k-greet-${Date.now()}`,
+          role: 'kore',
+          text: greetingText,
+          final: true,
+          at: new Date().toISOString(),
+          lang: 'es',
+        })
+        this.emitSnapshot('live')
+      }
       if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
         this.clearSpeakingAndUnmute('greeting_no_audio_or_cancelled')
         this.emitSnapshot('live')
-        this.armSilenceNudge(expectedEpoch)
+        if (!this.brain.history.some((h) => h.role === 'customer' || h.role === 'cashier')) {
+          this.armSilenceNudge(expectedEpoch)
+        }
       }
     } catch (e: unknown) {
+      this.synthesizingUtteranceId = null
       log(`[Lane ${this.lane}] Greeting speak error: ${e instanceof Error ? e.message : String(e)}`)
       this.clearSpeakingAndUnmute('greeting_error')
       this.emitSnapshot('live')
@@ -2342,6 +3069,26 @@ export class KoreLaneRunner {
       : this.lastKoreSpeakEndedMs > 0
         ? Math.max(0, refTurnMs - this.lastKoreSpeakEndedMs)
         : -1
+    const quietSinceKoreMs = msSinceKoreEnded >= 0 ? msSinceKoreEnded : 999_999
+    const turnAcoustics =
+      (this.transcriber as { getLastTurnAcoustics?: () => PullCloserAcousticsInput | null }).getLastTurnAcoustics?.() ??
+      null
+
+    // v1.7.0 (§B.6.1 & §B.6.2): Evaluar intervención verbal de cajera ANTES de stripRecentKoreSelfEchoFromTranscript
+    // y SIN bloqueo de 1,800 ms (solo vetando auto-eco si <2,200 ms y >=85% coincidencia léxica con lastKoreReplyText).
+    if (
+      !this.isLikelyKoreSelfEchoForTakeover(rawText, lastKoreReplyText, quietSinceKoreMs) &&
+      detectKoreCashierVerbalTakeoverCue(rawText, true, {
+        lastKoreText: quietSinceKoreMs < 2_200 ? lastKoreReplyText : undefined,
+        msSinceLastKoreSpeech: quietSinceKoreMs,
+        snrHp85Db: turnAcoustics?.snrHp85Db,
+        lowRumbleRatioDb: turnAcoustics?.lowRumbleRatioDb,
+      })
+    ) {
+      this.triggerCashierTakeover('verbal_cue', rawText, langHint)
+      return
+    }
+
     const echoCheck = stripRecentKoreSelfEchoFromTranscript(rawText, lastKoreReplyText, msSinceKoreEnded)
     if (echoCheck.isPureSelfEcho) {
       log(`[Lane ${this.lane}] Dropped pure Kora self-echo: "${rawText}"`)
@@ -2357,41 +3104,25 @@ export class KoreLaneRunner {
       }
       return
     }
-    const text = echoCheck.cleanedText
+    const cleanedEchoText = echoCheck.cleanedText
     if (echoCheck.strippedEcho) {
-      log(`[Lane ${this.lane}] Stripped Kora self-echo prefix -> "${text}"`)
+      log(`[Lane ${this.lane}] Stripped Kora self-echo prefix -> "${cleanedEchoText}"`)
+      if (
+        detectKoreCashierVerbalTakeoverCue(cleanedEchoText, true, {
+          snrHp85Db: turnAcoustics?.snrHp85Db,
+          lowRumbleRatioDb: turnAcoustics?.lowRumbleRatioDb,
+        })
+      ) {
+        this.triggerCashierTakeover('verbal_cue', cleanedEchoText, langHint)
+        return
+      }
     }
     // Si el cliente empieza a hablar durante los 2 s previos al saludo, cancelar la bienvenida y atender su orden.
     this.clearPendingGreetingTimer()
-    // Respaldo verbal anti-cajera 100% por software v1.5.3 (con guarda anti-eco 1.8 s para prompts breves):
-    const quietSinceKoreMs = Date.now() - this.lastKoreSpeakEndedMs
-    if (
-      detectKoreCashierVerbalTakeoverCue(text, {
-        allowCashierQuestions: true,
-        allowShortCashierPrompts: quietSinceKoreMs >= 1_800,
-      })
-    ) {
-      log(`[Lane ${this.lane}] VERBAL CASHIER TAKEOVER DETECTED ("${text}") -> Silencing Kore & latching until departure`)
-      this.brain.history.push({
-        id: `cashier-${Date.now()}`,
-        role: 'cashier',
-        text,
-        final: true,
-        at: new Date().toISOString(),
-        lang: langHint || this.brain.lang,
-      })
-      this.autoFallbackTakeover = true
-      this.carTakeoverLatchedUntilDeparture = true
-      this.clearSilenceNudge()
-      this.cancelPendingClose()
-      this.voice?.cancelCurrent()
-      this.audioIo?.flushOut(this.lane)
-      this.clearSpeakingAndUnmute('verbal_cashier_takeover')
-      this.recordCashierTakeoverStart('verbal_cue')
-      this.emitSnapshot('live')
-      return
-    }
-    log(`[Lane ${this.lane}] CUSTOMER (${langHint || '?'}): "${text}"`)
+    const stashedPrefix = this.pendingCoalescePrefix.trim()
+    this.pendingCoalescePrefix = ''
+    const text = stashedPrefix ? `${stashedPrefix} ${cleanedEchoText}`.replace(/\s{2,}/g, ' ').trim() : cleanedEchoText
+    log(`[Lane ${this.lane}] CUSTOMER (${langHint || '?'}${stashedPrefix ? ', coalesced' : ''}): "${text}"`)
     this.clearSilenceNudge()
     this.cartIdleTurnCount = 0
     this.cartIdleNudgeSent = false
@@ -2427,37 +3158,58 @@ export class KoreLaneRunner {
               return
             }
             const microUttId = this.nextUtteranceId('micro')
-            this.markSpeakingStarted(microUttId, 4_000)
-            log(`[Lane ${this.lane}] MICRO-ACK (${microAckKey}) emitted at ${MICRO_ACK_DELAY_MS}ms while LLM thinks`)
+            this.synthesizingUtteranceId = microUttId
             void this.voice
               .speak(this.lane, microAckText, {
                 clipKey: microAckKey,
                 utteranceId: microUttId,
                 lang: microAckLang,
+                onBeforeFirstAudioChunk: () => {
+                  if (
+                    !this.sessionActive ||
+                    this.sessionEpoch !== turnEpoch ||
+                    this.isCashierTakeoverActive() ||
+                    this.koreSpeaking ||
+                    this.orderConfirmedAwaitingDeparture ||
+                    this.hasIncomingCustomerSpeechPrePlayback()
+                  ) {
+                    return false
+                  }
+                  log(`[Lane ${this.lane}] MICRO-ACK (${microAckKey}) emitted at ${MICRO_ACK_DELAY_MS}ms while LLM thinks`)
+                  this.commitPlaybackStarted(microUttId, 4_000)
+                  return true
+                },
               })
               .then((sp) => {
+                if (this.synthesizingUtteranceId === microUttId) this.synthesizingUtteranceId = null
                 if (this.sessionEpoch === turnEpoch && (!sp.emittedAudio || sp.cancelled || !this.audioIo)) {
                   this.clearSpeakingAndUnmute('micro_ack_no_audio')
                 }
               })
               .catch(() => {
+                if (this.synthesizingUtteranceId === microUttId) this.synthesizingUtteranceId = null
                 if (this.sessionEpoch === turnEpoch) {
                   this.clearSpeakingAndUnmute('micro_ack_error')
                 }
               })
           }, MICRO_ACK_DELAY_MS)
         : null
-    const turnAcoustics =
-      (this.transcriber as { getLastTurnAcoustics?: () => PullCloserAcousticsInput | null }).getLastTurnAcoustics?.() ??
-      null
+
+    const preTurnSnap = structuredClone(this.brain.exportSnapshot())
+    const historyLenBeforeTurn = this.brain.history.length
     const cartLineCountBeforeTurn = this.brain.order.lines.length
-    const serializeCartLinesForTts = () =>
-      this.brain.order.lines
+    const serializeCartLinesForTts = () => {
+      const linesPart = this.brain.order.lines
         .map(
           (l) =>
             `${l.lineId}:${l.name}:${l.quantity}:${l.modifiers.map((m) => `${m.quantity}x${m.name}`).join('+')}:${l.notes || ''}`
         )
         .join('|')
+      const pickupPart = this.brain.order.driverPickup
+        ? `${this.brain.order.driverPickup.platform}:${this.brain.order.driverPickup.orders.map((o) => `${o.customerName}#${o.orderCode || ''}`).join(',')}`
+        : ''
+      return `${linesPart}||${pickupPart}`
+    }
     const cartFingerprintBeforeTurn = serializeCartLinesForTts()
     const customerTurnIndex = this.brain.history.filter((h) => h.role === 'customer').length + 1
     let res: Awaited<ReturnType<KoreOrderBrain['processCustomerTurn']>>
@@ -2466,37 +3218,86 @@ export class KoreLaneRunner {
     } finally {
       if (microAckTimer) clearTimeout(microAckTimer)
     }
-    if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
+    this.transcriber.setSessionLanguageState(this.brain.lang, this.brain.langLocked)
+    if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) {
+      // v1.7.0 (§B.1.2 & §B.6): si la cajera tomó la línea mientras el LLM procesaba, revertir mutación fantasma / turno kore mudo!
+      if (this.isCashierTakeoverActive()) {
+        const currentCashierEntries = this.brain.history.filter((h) => h.role === 'cashier')
+        this.brain.hydrateSnapshot(preTurnSnap)
+        if (this.cashierIntervention) {
+          this.brain.order = { ...this.brain.order, cashierIntervention: { ...this.cashierIntervention } }
+        }
+        for (const ce of currentCashierEntries) {
+          if (!this.brain.history.some((h) => h.id === ce.id)) {
+            this.brain.history.push(ce)
+          }
+        }
+        this.emitSnapshot('live')
+      } else {
+        this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
+      }
+      return
+    }
 
-    // v1.6.40: Defensa acústica adicional en index.ts — jamás pedir "acercarse a la pantalla" si el cliente ya habla fuerte (speechPeakDbFs >= -16)
-    if (
-      res.replyText &&
+    // v1.7.0 (§B.4.2 + Contract DB-1): Compuerta acústica pura (<11 dB SNR + <-36 dBFS P90 + <-22 dBFS peak, máx. 1× por auto)
+    const isPullCloserCandidate =
+      Boolean(res.replyText) &&
       !res.shouldHandoffToCashier &&
       (res.clipKey === 'repeat_pull_screen_es' ||
         res.clipKey === 'repeat_pull_screen_en' ||
         res.replyText === PULL_CLOSER_SCREEN_ES ||
-        res.replyText === PULL_CLOSER_SCREEN_EN) &&
-      !shouldAskCustomerToPullCloserToScreen({
-        turnIndex: customerTurnIndex,
-        cartLineCount: cartLineCountBeforeTurn,
-        acoustics: turnAcoustics,
-        hadNoActionOrUnheard: true,
-        isLiveMode: this.cfg.mode === 'live',
-      })
-    ) {
-      res = {
-        ...res,
-        replyText:
+        res.replyText === PULL_CLOSER_SCREEN_EN)
+    let turnWillMarkPullCloserAsked = false
+    if (isPullCloserCandidate) {
+      const isGenuineLowSnrFar = Boolean(
+        turnAcoustics &&
+          turnAcoustics.speechP90DbFs < -36 &&
+          turnAcoustics.snrHp85Db < 11 &&
+          turnAcoustics.speechPeakDbFs < -22
+      )
+      if (isGenuineLowSnrFar && this.askedPullCloserInCar) {
+        // 2.º fallo genuino <11 dB -> auto-handoff limpio a cajera humana!
+        const handoffReply =
           res.lang === 'en'
-            ? 'Sorry, could you repeat that item please?'
-            : 'Disculpe, ¿me repite su platillo por favor?',
-        clipKey: undefined,
+            ? 'One quick second, a team member will be right with you.'
+            : 'Permítame un segundito, enseguida le atiende mi compañera.'
+        res = {
+          ...res,
+          replyText: handoffReply,
+          clipKey: res.lang === 'en' ? 'handoff_en' : 'handoff_es',
+          shouldHandoffToCashier: true,
+          handoffReason: 'second_low_snr_pull_closer',
+        }
+      } else if (
+        shouldAskCustomerToPullCloserToScreen({
+          turnIndex: customerTurnIndex,
+          cartLineCount: cartLineCountBeforeTurn,
+          acoustics: turnAcoustics,
+          hadNoActionOrUnheard: true,
+          isLiveMode: this.cfg.mode === 'live',
+          askedPullCloserInCar: this.askedPullCloserInCar,
+        })
+      ) {
+        turnWillMarkPullCloserAsked = true
+      } else {
+        const neutralRepeat = res.lang === 'en' ? REPEAT_NOISE_REPLY_EN : REPEAT_NOISE_REPLY_ES
+        res = {
+          ...res,
+          replyText: neutralRepeat,
+          clipKey: undefined,
+        }
+      }
+      // Mantener sincronizado el texto del último turno kore si fue reemplazado antes de hablar
+      const lastHistEntry = this.brain.history[this.brain.history.length - 1]
+      if (lastHistEntry && lastHistEntry.role === 'kore' && this.brain.history.length > historyLenBeforeTurn) {
+        lastHistEntry.text = res.replyText
       }
     }
 
     // Fix Orden #883 (v1.5.5): si el cerebro ignoró en silencio una muletilla pura ("Oh", "Ah", "Eh", "Mmm"),
     // NO hablar, NO mutear el micrófono y NO pisar el último prompt de Kora.
     if (!res.replyText) {
+      this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn)
       log(
         `[Lane ${this.lane}] SILENT IGNORE (${res.toolsExecuted.join(',') || 'empty'}) for "${text}" -> keeping mic wide open`
       )
@@ -2513,53 +3314,50 @@ export class KoreLaneRunner {
     log(
       `[Lane ${this.lane}] KORE (${res.lang}, ${res.usedFastPath ? 'FAST-PATH' : 'LLM'}, ${res.brainMs}ms, tools=[${res.toolsExecuted.join(',')}]${res.shouldHandoffToCashier ? ', AUTO-HANDOFF' : ''}): "${res.replyText}"`
     )
-    this.lastKoreSpokenText = res.replyText
-    this.transcriber.setLastAssistantPrompt(res.replyText)
-    const askedDrinkOrDessertNow =
-      /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
-        res.replyText
-      )
-    // v1.6.51 (Auto #4 c1be2657): si Kore preguntó explícitamente "Regular o Super?" o "Mediana o Grande?",
-    // no dejar `activeExpectation.kind` estancado en `'meat'` / `'open_menu'` si el LLM omitió actualizar `pending`.
-    const askedTierNow = /(?:regular\s+(?:o|or)\s+s[uú]per|s[uú]per\s+(?:o|or)\s+regular)\s*\?\s*$/i.test(res.replyText)
-    const askedDrinkSizeNow =
-      /(?:mediana?\s+o\s+grande|grande\s+o\s+mediana?|medium\s+or\s+large|large\s+or\s+medium)\s*\?\s*$/i.test(
-        res.replyText
-      )
-    const resolvedExpectationKind = askedTierNow
-      ? !this.brain.pending || this.brain.pending.kind === 'meat' || this.brain.pending.kind === 'meat_and_tier'
-        ? 'tier'
-        : this.brain.pending.kind
-      : askedDrinkSizeNow
-        ? !this.brain.pending || this.brain.pending.kind === 'meat' || this.brain.pending.kind === 'drink_flavor'
-          ? 'drink_size'
+
+    const buildNextActiveExpectation = (spokenReply: string) => {
+      const askedDrinkOrDessertNow =
+        /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
+          spokenReply
+        )
+      const askedTierNow = /(?:regular\s+(?:o|or)\s+s[uú]per|s[uú]per\s+(?:o|or)\s+regular)\s*\?\s*$/i.test(spokenReply)
+      const askedDrinkSizeNow =
+        /(?:mediana?\s+o\s+grande|grande\s+o\s+mediana?|medium\s+or\s+large|large\s+or\s+medium)\s*\?\s*$/i.test(
+          spokenReply
+        )
+      const resolvedExpectationKind = askedTierNow
+        ? !this.brain.pending || this.brain.pending.kind === 'meat' || this.brain.pending.kind === 'meat_and_tier'
+          ? 'tier'
           : this.brain.pending.kind
-        : this.brain.pending?.kind
-    this.transcriber.setActiveExpectation(
-      resolvedExpectationKind
+        : askedDrinkSizeNow
+          ? !this.brain.pending || this.brain.pending.kind === 'meat' || this.brain.pending.kind === 'drink_flavor'
+            ? 'drink_size'
+            : this.brain.pending.kind
+          : this.brain.pending?.kind
+      return resolvedExpectationKind
         ? {
             kind: resolvedExpectationKind,
             rawDishName: this.brain.pending?.rawDishName,
-            lastKoreText: res.replyText,
+            lastKoreText: spokenReply,
             lang: res.lang,
           }
         : askedDrinkOrDessertNow
-            ? { kind: 'drink_or_dessert', lastKoreText: res.replyText, lang: res.lang, afterClosingPrompt: true }
-            : {
-                kind: 'open_menu',
-                lastKoreText: res.replyText,
-                lang: res.lang,
-                afterClosingPrompt:
-                  this.brain.order.lines.length > 0 && CLOSING_FOLLOWUP_PROMPT_RE.test(res.replyText.trim()),
-              }
-    )
-    this.emitSnapshot('live')
+          ? { kind: 'drink_or_dessert' as const, lastKoreText: spokenReply, lang: res.lang, afterClosingPrompt: true }
+          : {
+              kind: 'open_menu' as const,
+              lastKoreText: spokenReply,
+              lang: res.lang,
+              afterClosingPrompt:
+                this.brain.order.lines.length > 0 && CLOSING_FOLLOWUP_PROMPT_RE.test(spokenReply.trim()),
+            }
+    }
 
     let spokenUtteranceId: string | null = null
     let waitingForSpeakerDrain = false
 
+    // v1.7.0 (§B.1.2): si ya hay habla/turno entrante del cliente antes de iniciar TTS, nunca emitir respuesta obsoleta ni dejar {role:'kore'} fantasma!
     if (
-      this.queuedCustomerTurns > 0 &&
+      this.hasIncomingCustomerSpeechPrePlayback() &&
       !res.shouldCloseSession &&
       !res.shouldHandoffToCashier &&
       res.replyText
@@ -2569,6 +3367,18 @@ export class KoreLaneRunner {
         log(
           `[Lane ${this.lane}] Suppressed intermediate clarification TTS (queuedTurns=${this.queuedCustomerTurns}): "${res.replyText}"`
         )
+        this.brain.hydrateSnapshot(preTurnSnap)
+        this.pendingCoalescePrefix = effectiveCustomerText
+        this.emitSnapshot('live')
+        return
+      }
+      if (this.queuedCustomerTurns === 0) {
+        // El cliente sigue hablando activamente (interim/VAD): conservar mutación del carrito pero eliminar reply mudo de Kora
+        this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
+        log(
+          `[Lane ${this.lane}] Deferred Kora TTS while customer continues speaking (cart mutated, unspoken Kore reply stripped)`
+        )
+        this.emitSnapshot('live')
         return
       }
       if (!this.brain.pending) {
@@ -2580,13 +3390,20 @@ export class KoreLaneRunner {
           .trim()
         if (trimmedQueuedAck && trimmedQueuedAck !== res.replyText) {
           res = { ...res, replyText: trimmedQueuedAck, clipKey: undefined }
+          const lastEntry = this.brain.history[this.brain.history.length - 1]
+          if (lastEntry && lastEntry.role === 'kore' && this.brain.history.length > historyLenBeforeTurn) {
+            lastEntry.text = trimmedQueuedAck
+          }
         }
       }
     }
 
-    if (this.cfg.mode === 'live' && this.voice && !this.isCashierTakeoverActive() && res.replyText) {
-      // v1.6.58 (#794 / a596feb6): drenar frase previa completa hasta 6.5 s (cero corte a media palabra en 2.8 s)
-      // mientras pre-sintetizamos en paralelo la siguiente respuesta a dynamicRamCache (0 ms hueco muerto, 0 falso unmute).
+    if (this.cfg.mode === 'shadow-only') {
+      this.lastKoreSpokenText = res.replyText
+      this.transcriber.setLastAssistantPrompt(res.replyText)
+      this.transcriber.setActiveExpectation(buildNextActiveExpectation(res.replyText))
+      this.emitSnapshot('live')
+    } else if (this.cfg.mode === 'live' && this.voice && !this.isCashierTakeoverActive() && res.replyText) {
       if (this.koreSpeaking) {
         const prewarmPromise = this.voice
           .prewarmPhraseInBackground(res.replyText, res.lang, res.clipKey)
@@ -2594,41 +3411,98 @@ export class KoreLaneRunner {
         await this.waitForCurrentPlaybackDrain(6_500)
         await Promise.race([prewarmPromise, new Promise<boolean>((r) => setTimeout(() => r(false), 250))])
         if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) {
+          this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
           if (!this.koreSpeaking && this.transcriber.isMuted) {
             this.clearSpeakingAndUnmute('drain_aborted')
           }
+          this.emitSnapshot('live')
           return
         }
         if (this.koreSpeaking) {
           this.voice.cancelCurrent()
           this.audioIo?.flushOut(this.lane)
+          this.clearSpeakingAndUnmute('drain_flush')
         }
       }
       const replyUttId = this.nextUtteranceId('reply')
-      this.markSpeakingStarted(replyUttId, computeSpeakingWatchdogMs(res.replyText))
-      this.emitSnapshot('live')
+      this.synthesizingUtteranceId = replyUttId
+      let abortedPrePlaybackBySpeech = false
       try {
         const sp = await this.voice.speak(this.lane, res.replyText, {
           clipKey: res.clipKey,
           utteranceId: replyUttId,
           lang: res.lang,
+          onBeforeFirstAudioChunk: () => {
+            if (!this.sessionActive || this.sessionEpoch !== turnEpoch) return false
+            if (!res.shouldHandoffToCashier && this.isCashierTakeoverActive()) return false
+            if (!res.shouldHandoffToCashier && this.hasIncomingCustomerSpeechPrePlayback()) {
+              abortedPrePlaybackBySpeech = true
+              return false
+            }
+            this.commitPlaybackStarted(replyUttId, computeSpeakingWatchdogMs(res.replyText))
+            this.emitSnapshot('live')
+            return true
+          },
         })
+        this.synthesizingUtteranceId = null
         log(
           `[Lane ${this.lane}] TTS ttfa=${sp.ttfaMs}ms turnTotal=${Date.now() - receivedAtMs}ms (brain=${res.brainMs}ms) model=${sp.modelUsed || '-'} cache=${sp.fromCache} emitted=${sp.emittedAudio} cancelled=${sp.cancelled}`
         )
         if (this.sessionEpoch !== turnEpoch) return
-        if (!sp.emittedAudio || sp.cancelled || !this.audioIo) {
+        if (sp.emittedAudio) {
+          if (turnWillMarkPullCloserAsked) this.askedPullCloserInCar = true
+          this.lastKoreSpokenText = res.replyText
+          this.transcriber.setLastAssistantPrompt(res.replyText)
+          this.transcriber.setActiveExpectation(buildNextActiveExpectation(res.replyText))
+          const lastEntry = this.brain.history[this.brain.history.length - 1]
+          if (lastEntry && lastEntry.role === 'kore' && this.brain.history.length > historyLenBeforeTurn) {
+            lastEntry.text = res.replyText
+          } else {
+            this.brain.history.push({
+              id: `k-reply-${Date.now()}`,
+              role: 'kore',
+              text: res.replyText,
+              final: true,
+              at: new Date().toISOString(),
+              lang: res.lang,
+            })
+          }
+          this.emitSnapshot('live')
+          if (sp.cancelled || !this.audioIo) {
+            this.clearSpeakingAndUnmute('speak_done_immediate')
+            this.emitSnapshot('live')
+          } else {
+            spokenUtteranceId = replyUttId
+            waitingForSpeakerDrain = true
+          }
+        } else {
+          // 0 bytes de audio salieron a bocina -> JAMÁS dejar turno {role:'kore'} fantasma en transcript/DB!
+          const cartMutated = cartFingerprintBeforeTurn !== serializeCartLinesForTts()
+          if (abortedPrePlaybackBySpeech && !cartMutated && !res.shouldCloseSession) {
+            this.brain.hydrateSnapshot(preTurnSnap)
+            this.pendingCoalescePrefix = effectiveCustomerText
+            log(
+              `[Lane ${this.lane}] Aborted pre-playback TTS (0 bytes, unmutated cart) -> restored snapshot & stashed prefix: "${effectiveCustomerText}"`
+            )
+          } else {
+            this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
+            if (abortedPrePlaybackBySpeech && res.shouldCloseSession && this.brain.order.status === 'confirmed') {
+              this.brain.order = { ...this.brain.order, status: 'building' }
+            }
+          }
           this.clearSpeakingAndUnmute('speak_no_audio_or_cancelled')
           this.emitSnapshot('live')
-        } else {
-          spokenUtteranceId = replyUttId
-          waitingForSpeakerDrain = true
+          if (abortedPrePlaybackBySpeech) return
         }
       } catch (e: unknown) {
+        this.synthesizingUtteranceId = null
+        this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
         log(`[Lane ${this.lane}] TTS speak error: ${e instanceof Error ? e.message : String(e)}`)
         this.clearSpeakingAndUnmute('speak_error')
         this.emitSnapshot('live')
       }
+    } else {
+      this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
     }
 
     if (res.shouldHandoffToCashier && this.sessionEpoch === turnEpoch) {
@@ -2653,6 +3527,7 @@ export class KoreLaneRunner {
       } else if (closeOutcome === 'confirmed' && this.carPresent) {
         this.orderConfirmedAwaitingDeparture = true
         this.orderConfirmedAtMs = Date.now()
+        this.lastPostConfirmSilenceAnchorMs = this.orderConfirmedAtMs
         this.clearSilenceNudge()
         log(`[Lane ${this.lane}] Order confirmed (no TTS wait) -> staying silently open until CAR DEPARTED`)
       } else {
@@ -2682,25 +3557,34 @@ export class KoreLaneRunner {
     text: string,
     lang: 'es' | 'en' | null,
     receivedAtMs: number,
-    car1Epoch: number
+    car1Epoch: number,
+    car1Outcome: 'confirmed' | 'abandoned' = 'confirmed'
   ): Promise<void> {
     if (!this.sessionActive || this.sessionEpoch !== car1Epoch) return
-    await this.finalizeSession('confirmed', car1Epoch)
+    await this.finalizeSession(car1Outcome, car1Epoch, false)
     if (this.sessionActive) return
 
     const car2Epoch = ++this.sessionEpoch
     const car2NowMs = Date.now()
     const car2Now = new Date(car2NowMs)
-    const hoursEval = this.holidayGate?.evaluate(car2Now) ?? null
-    if (hoursEval && !hoursEval.isOpenNow && !this.manualSessionActive) {
+    const closedEval =
+      this.holidayGate?.evaluateDriveThruClosed(car2Now, this.brain.store?.weeklyHours) ?? null
+    if (closedEval && closedEval.isClosedForDriveThru && !this.manualSessionActive) {
       log(
-        `[Lane ${this.lane}] [HolidayGate] Store CLOSED on Car 2 rollover (${hoursEval.holidayNameEs || 'horario regular'}) -> staying idle`
+        `[Lane ${this.lane}] [HolidayGate] Store CLOSED on Car 2 rollover (phase=${closedEval.phase}, ${closedEval.snap.holidayNameEs || 'horario regular'}) -> staying idle`
       )
       this.emitSnapshot('idle')
       return
     }
 
+    this.clearMidOrderLoopBounceTimer()
+    this.clearPendingClosedAnnouncementTimer()
+    this.clearPendingGreetingTimer()
+    this.greetingDeferrals = 0
     this.clearSilenceNudge()
+    this.clearBargeInSorryTimer()
+    this.bargeInCount = 0
+    this.bargeIn.reset()
     this.silenceNudgeCount = 0
     this.silenceNudgeSkipRetries = 0
     this.cartIdleNudgeSent = false
@@ -2712,13 +3596,18 @@ export class KoreLaneRunner {
     this.lastPendingNudgedAskedAtMs = 0
     this.orderConfirmedAwaitingDeparture = false
     this.orderConfirmedAtMs = 0
+    this.lastPostConfirmSilenceAnchorMs = 0
     this.hadConfirmedOrderInSession = false
     this.closingUnheardReaskSent = false
     this.awaitingClosingUnheardConfirm = false
     this.carTakeoverLatchedUntilDeparture = false
+    this.lastTakeoverActivityAtMs = 0
+    this.askedPullCloserInCar = false
+    this.pendingCoalescePrefix = ''
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
     this.transcriber.setLastAssistantPrompt('')
+    this.transcriber.setSessionLanguageState('es', false)
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
@@ -2748,17 +3637,31 @@ export class KoreLaneRunner {
 
   public async onCarDeparted(): Promise<void> {
     log(`[Lane ${this.lane}] === CAR DEPARTED ===`)
+    this.clearMidOrderLoopBounceTimer()
+    this.clearPendingClosedAnnouncementTimer()
     const wasPreviouslyConfirmed = this.hadConfirmedOrderInSession
+    const hadTakeoverOnCar = Boolean(
+      this.cashierIntervention?.triggered ||
+        this.carTakeoverLatchedUntilDeparture ||
+        this.autoFallbackTakeover ||
+        this.remoteTakeover ||
+        this.hardwareTakeover
+    )
     this.manualSessionActive = false
     this.orderConfirmedAwaitingDeparture = false
     this.orderConfirmedAtMs = 0
+    this.lastPostConfirmSilenceAnchorMs = 0
     this.hadConfirmedOrderInSession = false
     this.closingUnheardReaskSent = false
     this.awaitingClosingUnheardConfirm = false
     this.carTakeoverLatchedUntilDeparture = false
+    this.lastTakeoverActivityAtMs = 0
+    this.askedPullCloserInCar = false
+    this.pendingCoalescePrefix = ''
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
     this.transcriber.setLastAssistantPrompt('')
+    this.transcriber.setSessionLanguageState('es', false)
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
     this.lastKoreSpeakEndedMs = 0
@@ -2785,9 +3688,10 @@ export class KoreLaneRunner {
           wasPreviouslyConfirmed &&
           this.brain.order.lines.length > 0 &&
           !this.brain.pending
+        // v1.7.0 (§B.6.3): JAMÁS auto-confirmar al partir si hubo takeover humano en un carrito parcial sin confirmar (Toast #1152 1x Flan fix)
         const pullForwardConfirmed =
           this.brain.order.status !== 'confirmed' &&
-          !this.cashierIntervention?.triggered &&
+          !hadTakeoverOnCar &&
           (this.brain.canAutoConfirmOnDeparture() || preservedPriorConfirm)
         const outcome = this.brain.order.status === 'confirmed' || pullForwardConfirmed ? 'confirmed' : 'abandoned'
         await this.finalizeSession(outcome, this.sessionEpoch, pullForwardConfirmed)
@@ -2815,6 +3719,8 @@ export class KoreLaneRunner {
     if (!this.sessionActive || this.sessionEpoch !== expectedEpoch) return
     this.sessionActive = false
     this.sessionEpoch++
+    this.clearMidOrderLoopBounceTimer()
+    this.clearPendingClosedAnnouncementTimer()
     this.clearPendingGreetingTimer()
     this.clearSilenceNudge()
     this.cancelPendingClose()
@@ -2833,7 +3739,10 @@ export class KoreLaneRunner {
 
     if (this.hasPersistableActivity()) {
       const savedId = await this.tabletSync.saveCompletedSession({
-        modelTag: this.cfg.mode === 'shadow-only' ? 'kore-native-v1.5-shadow' : 'kore-native-v1.5',
+        modelTag:
+          this.cfg.mode === 'shadow-only'
+            ? `kore-native-v${KORE_NATIVE_ENGINE_VERSION}-shadow`
+            : `kore-native-v${KORE_NATIVE_ENGINE_VERSION}`,
         outcome,
         lang: this.brain.lang,
         startedAtIso: this.sessionStartedAtIso || new Date().toISOString(),
@@ -2873,6 +3782,8 @@ export class KoreLaneRunner {
   }
 
   public async stop(): Promise<void> {
+    this.clearMidOrderLoopBounceTimer()
+    this.clearPendingClosedAnnouncementTimer()
     if (this.sessionActive) {
       await this.finalizeSession('abandoned', this.sessionEpoch)
     }

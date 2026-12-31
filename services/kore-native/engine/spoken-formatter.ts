@@ -12,6 +12,15 @@
  * - Extraído de `order-brain.ts` (`v1.5.9` Parte B); re-exportado desde `order-brain.ts`.
  *
  * @notes
+ * - `v1.7.0` (`Contract CB-1`, `§C.4` + `#172` `"20 oz. Salsa"` fix):
+ *   * Exporta `getCanonicalCourtesyCondimentRank` y ordena establemente los condimentos de cortesía al final de cada
+ *     sub-orden en orden canónico (`1: cebolla asada/chiles -> 2: frijolitos/frijol de la olla -> 3: salsa -> 4: limones/otros`).
+ *   * Erradica 100 % de fugas POS en TTS (`Cortesía`/`Courtesy`, `()`, `(16oz)/(24oz)/(32oz)/(96oz)/(128oz)` y `"20 oz. Salsa"`
+ *     sin recortar prosa explicativa como `"La mediana es de 24 onzas y la grande es de 32 onzas"`, `EXTRA |`, `con EXTRA`,
+ *     `beans/cheese/rice`, `Side Order Beans/Rice`, `"1 Beans"`/`"1 Rice"` -> `"1 side of beans"`/`"1 side of rice"`,
+ *     `Salsa aparte por defecto`, `271W`, `Papelito`, `Preparados`, `Queso on the chips`, `aparte aparte`, `pedido de Other`
+ *     y normalización a ventanilla única `"la ventanilla"` / `"the window"` en `#6 LA Central`).
+ *   * Elimina el borrado destructivo de `modifiers`/`notes` en órdenes de `>= 5` líneas dentro de `buildConsolidatedConfirmScriptPure`.
  * - `v1.6.25`: `canUseFastSendoff` incluye regla directa tacos (`1..15` piezas, sin `Taco Plate`) + `0..2` bebidas individuales; limpieza `con ni salsa` -> `sin salsa,` (`#b42c46ce`).
  * - `v1.6.0`: `canUseFastSendoff` ampliado a `<= 3` líneas / `<= 6` piezas limpias (`< $50`, cero splits via `expectedSubOrders` / `line.subOrder`).
  */
@@ -112,6 +121,75 @@ export function pickDrinkSizeClipKey(drinkName: string, qty: number, lang: KoreL
 }
 
 /**
+ * Rango canónico de condimentos independientes de cortesía al final de cada sub-orden (`Contract CB-1` / `§C.4`):
+ * `1`: Cebolla Asada / Chiles -> `2`: Frijol de la Olla (`frijolitos`) -> `3`: Salsa Verde / Roja -> `4`: Limones / Otros.
+ * Devuelve `0` para todos los platillos principales, bebidas, postres y acompañamientos con costo.
+ */
+export function getCanonicalCourtesyCondimentRank(lineName: string): number {
+  const raw = String(lineName || '').trim()
+  if (!raw) return 0
+  const low = raw.toLowerCase()
+  // Excluir envases grandes pagados de salsa ("8 oz. Salsa", "20 oz. Salsa", "32 oz. Salsa")
+  if (/\b\d+\s*(?:oz\.?|onzas?)\s*salsa\b/i.test(low)) return 0
+  if (
+    /\b(?:ceboll(?:a|ita)s?\s+asadas?|grilled\s+onions?|chiles?\s+(?:asados?|toreados?|jalape[ñn]os?)|pickled\s+jalape[ñn]os?|jalape[ñn]os?\s+en\s+vinagre)\b/i.test(
+      low
+    )
+  ) {
+    return 1
+  }
+  if (
+    /\b(?:frijol(?:es|itos)?\s+(?:de\s+la\s+olla|d\/l\/o)|(?:whole\s+)?pot\s+beans)\b/i.test(low) ||
+    /^frijolitos\b/i.test(low)
+  ) {
+    return 2
+  }
+  if (/\b(?:salsa\s+(?:verde|roja|habanero|picante)|green\s+salsa|red\s+salsa)\b/i.test(low)) {
+    return 3
+  }
+  if (
+    /^(?:limones?|limes?|onions?\s*(?:&|and)\s*cilantro|cebolla\s+y\s+cilantro|r[aá]banos?|radishes|zanahorias?|carrots?)(?:\s*\((?:cortes[ií]a|courtesy)\))?$/i.test(
+      low
+    ) ||
+    /^(?:lechuga(?:\s+aparte)?|water\s+cup|ice\s+cup)\s*\((?:cortes[ií]a|courtesy)\)$/i.test(low)
+  ) {
+    return 4
+  }
+  return 0
+}
+
+/** Ordena establemente los condimentos de cortesía (`1..4`) al final de cada sub-orden sin alterar platillos ni bebidas (`0`). */
+export function sortCourtesyCondimentsCanonical<T extends { name: string; subOrder?: number | null }>(
+  lines: readonly T[]
+): T[] {
+  if (lines.length <= 1) return [...lines]
+  const buckets = new Map<number, Array<{ line: T; idx: number; rank: number }>>()
+  const subOrderSeq: number[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const sub = Number(line.subOrder ?? 1) || 1
+    let bucket = buckets.get(sub)
+    if (!bucket) {
+      bucket = []
+      buckets.set(sub, bucket)
+      subOrderSeq.push(sub)
+    }
+    bucket.push({ line, idx: i, rank: getCanonicalCourtesyCondimentRank(line.name) })
+  }
+  const out: T[] = []
+  for (const sub of subOrderSeq) {
+    const bucket = buckets.get(sub)!
+    const mainItems = bucket.filter((x) => x.rank === 0)
+    const courtesyItems = bucket
+      .filter((x) => x.rank > 0)
+      .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+    for (const item of mainItems) out.push(item.line)
+    for (const item of courtesyItems) out.push(item.line)
+  }
+  return out
+}
+
+/**
  * Normaliza artículos y números singulares en español antes de TTS para evitar que Gemini pronuncie
  * `"1 quesadilla"` / `"1 mulita"` / `"1 Horchata"` / `"1 Jamaica"` / `"1 torta"` / `"1 orden"` como masculino `"un ..."`.
  */
@@ -181,9 +259,91 @@ export function formatDrinkSizeQuestion(drinkName: string, qty: number, lang: Ko
   return core
 }
 
-/** v1.6.24 (24.3 / B20 + #bf8dae35): limpia fugas ES/EN, typos TTS y pre-anuncio redundante "mediana. ¿Mediana o grande?". */
-export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): string {
+function verbalizeSlashAndBareSideSkus(text: string, lang: KoreLang): string {
+  const isEn = lang === 'en'
   let out = text
+    // Reparar "1. Salsa" / "2 . Salsa" dejado por recorte de "20 oz. Salsa" (#172 "una alcachofa")
+    .replace(/\b(\d+)\s*\.\s+(Salsas?)\b/gi, '$1 $2')
+    // SKUs completos de Burritos con diagonales ("Burrito Beans/Cheese/Rice", "Burrito Rice/Beans", "Burrito Beans/Cheese")
+    .replace(
+      /\bBurritos?\s+(?:Beans\s*(?:\/|\s+slash\s+)\s*Cheese\s*(?:\/|\s+slash\s+)\s*Rice|Beans\s*(?:\/|\s+slash\s+)\s*Rice\s*(?:\/|\s+slash\s+)\s*Cheese|Rice\s*(?:\/|\s+slash\s+)\s*Beans\s*(?:\/|\s+slash\s+)\s*Cheese)\b/gi,
+      (m) =>
+        isEn
+          ? /^burritos\b/i.test(m)
+            ? 'beans, rice, and cheese burritos'
+            : 'beans, rice, and cheese burrito'
+          : /^burritos\b/i.test(m)
+            ? 'burritos de frijol, arroz y queso'
+            : 'burrito de frijol, arroz y queso'
+    )
+    .replace(
+      /\bBurritos?\s+(?:Rice\s*(?:\/|\s+slash\s+)\s*Beans|Beans\s*(?:\/|\s+slash\s+)\s*Rice)\b/gi,
+      (m) =>
+        isEn
+          ? /^burritos\b/i.test(m)
+            ? 'rice and beans burritos'
+            : 'rice and beans burrito'
+          : /^burritos\b/i.test(m)
+            ? 'burritos de arroz y frijoles'
+            : 'burrito de arroz y frijoles'
+    )
+    .replace(/\bBurritos?\s+Beans\s*(?:\/|\s+slash\s+)\s*Cheese\b/gi, (m) =>
+      isEn
+        ? /^burritos\b/i.test(m)
+          ? 'bean and cheese burritos'
+          : 'bean and cheese burrito'
+        : /^burritos\b/i.test(m)
+          ? 'burritos de frijol con queso'
+          : 'burrito de frijol con queso'
+    )
+    // "1 Side Order Beans/Rice" / "2 Side Order Beans/Rice"
+    .replace(
+      /\b(\d+|one|two|three|four|five|six|un[ao]?|dos|tres|cuatro|cinco|seis)\s+Side\s+Orders?\s+(?:Beans\s*(?:\/|\s+slash\s+)\s*Rice|Rice\s*(?:\/|\s+slash\s+)\s*Beans)\b/gi,
+      (_m, qty: string) => {
+        const isSing = /^(?:1|one|un[ao]?)$/i.test(qty)
+        return isEn
+          ? `${qty} ${isSing ? 'side' : 'sides'} of rice and beans`
+          : `${qty} ${isSing ? 'orden' : 'órdenes'} de arroz y frijoles`
+      }
+    )
+    .replace(
+      /\bSide\s+Orders?\s+(?:Beans\s*(?:\/|\s+slash\s+)\s*Rice|Rice\s*(?:\/|\s+slash\s+)\s*Beans)\b/gi,
+      isEn ? 'side of rice and beans' : 'orden de arroz y frijoles'
+    )
+    // Combinaciones restantes con diagonal o "slash"
+    .replace(
+      /\b(?:beans\s*(?:\/|\s+slash\s+)\s*cheese\s*(?:\/|\s+slash\s+)\s*rice|beans\s*(?:\/|\s+slash\s+)\s*rice\s*(?:\/|\s+slash\s+)\s*cheese|rice\s*(?:\/|\s+slash\s+)\s*beans\s*(?:\/|\s+slash\s+)\s*cheese)\b/gi,
+      isEn ? 'beans, rice, and cheese' : 'frijol, arroz y queso'
+    )
+    .replace(
+      /\b(?:beans\s*(?:\/|\s+slash\s+)\s*rice|rice\s*(?:\/|\s+slash\s+)\s*beans)\b/gi,
+      isEn ? 'rice and beans' : 'arroz y frijoles'
+    )
+    .replace(/\bbeans\s*(?:\/|\s+slash\s+)\s*cheese\b/gi, isEn ? 'bean and cheese' : 'frijol y queso')
+    .replace(
+      /\b(?:frijol(?:es)?\s*(?:\/|\s+slash\s+)\s*arroz|arroz\s*(?:\/|\s+slash\s+)\s*frijol(?:es)?)\b/gi,
+      'arroz y frijoles'
+    )
+    .replace(/\bfrijol(?:es)?\s*(?:\/|\s+slash\s+)\s*queso\b/gi, 'frijol y queso')
+    // Bare "1 Beans" / "2 Beans" / "1 Rice" / "2 Rice" -> "1 side of beans" / "1 orden de frijoles" (evita "1 Vienna" en TTS)
+    .replace(
+      /(?<!\b(?:no|without|sin|extra|more|light|easy|poco|pocos)\s+)\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|un[ao]?|dos|tres|cuatro|cinco|seis)\s+(?:Side\s+)?(Beans|Rice)\b(?:\s+on\s+the\s+side)?(?!\s+(?:and\s+(?:cheese|rice|beans)|or\s+(?:rice|beans|cheese)|&|\/|burritos?|tacos?|quesadillas?|mulitas?|tortas?|sopes?|plates?|bowls?|inside|adentro)\b)/gi,
+      (_m, qty: string, item: string) => {
+        const isSing = /^(?:1|one|un[ao]?)$/i.test(qty)
+        const isBeans = /^beans$/i.test(item)
+        if (isEn) {
+          return `${qty} ${isSing ? 'side' : 'sides'} of ${isBeans ? 'beans' : 'rice'}`
+        }
+        return `${qty} ${isSing ? 'orden' : 'órdenes'} de ${isBeans ? 'frijoles' : 'arroz'}`
+      }
+    )
+  return out
+}
+
+/** v1.6.24 + v1.7.0 (§C.4): limpia 100 % de fugas POS, Cortesía/Courtesy, EXTRA |, SKUs con diagonal, paréntesis vacíos y ventanilla única. */
+export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): string {
+  const isEn = lang === 'en'
+  let out = verbalizeSlashAndBareSideSkus(String(text || ''), lang)
     .replace(/\bsuper\s+burri+to\b/gi, 'super burrito')
     .replace(/\b(un|unos|el|los|otro|otros)\s+burritas?\b/gi, (_m, art: string) =>
       /s$/i.test(art) ? `${art} burritos` : `${art} burrito`
@@ -192,9 +352,51 @@ export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): strin
     .replace(/\bburrita\b/gi, 'mulita')
     .replace(/\bcon\s+le\s+partid([oa]s?)\b/gi, 'partid$1')
     .replace(/\ble\s+partid([oa]s?)\b/gi, 'partid$1')
-    .replace(/\s*\b(?:y|and|con|with)\s+Preparad[oa]s?\b/gi, '')
+    // Etiquetas internas de POS / cocina
+    .replace(/\bpapelitos?\b/gi, isEn ? 'lettuce' : 'lechuga')
+    .replace(/\bqueso\s+on\s+the\s+chips\b/gi, isEn ? 'cheese on top' : 'queso encima')
+    .replace(/,\s*([^,;.!?]+?)\s+(?:y|and)\s+salsa\s+aparte\s+por\s+defecto\b/gi, isEn ? ', and $1' : ' y $1')
+    .replace(/\s*(?:,\s*|\s+(?:y|and|con|with)\s+)salsa\s+aparte\s+por\s+defecto\b/gi, '')
+    .replace(/\bsalsa\s+aparte\s+por\s+defecto\b\s*(?:,\s*|\s+(?:y|and)\s+)?/gi, '')
+    .replace(/\s*(?:,|;|\b(?:y|and|con|with)\b)?\s*\b(?:271w|taco\s+separator)\b/gi, '')
+    .replace(/\s*\b(?:y|and)\s+Preparad[oa]s?\b/gi, '')
+    .replace(/\b(?:con|with)\s+Preparad[oa]s?\b/gi, isEn ? 'with everything' : 'con todo')
+    .replace(/\(\s*Preparad[oa]s?\s*\)/gi, isEn ? 'with everything' : 'con todo')
     .replace(/\bPreparad[oa]s?\s*,\s*/gi, '')
-    .replace(/\b(?:con|with)\s+Solo\b(?=\s*[.;,!?]|$)/gi, lang === 'en' ? 'plain' : 'sin condimentos')
+    .replace(/\s+\bPreparad[oa]s?\b(?=\s*(?:[,.;!?]|$))/gi, isEn ? ' with everything' : ' con todo')
+    // Pipe-notes "EXTRA | Solo cebolla" y tokens crudos EXTRA / Cortesía / Courtesy / ()
+    .replace(/\b(?:con|with)\s+(?:EXTRA|Cortes[ií]a|Courtesy)\s*\|\s*/gi, isEn ? 'with ' : 'con ')
+    .replace(/\b(?:EXTRA|Cortes[ií]a|Courtesy)\s*\|\s*/gi, '')
+    .replace(/,?\s*\b(?:and|y)\s+Aparte\s*,\s*EXTRA\b/gi, isEn ? ' on the side' : ' aparte')
+    .replace(/\bAparte\s*,\s*EXTRA\b/gi, isEn ? 'on the side' : 'aparte')
+    .replace(/\s*(?:,\s*)?\b(?:con|with|and|y)\s+EXTRA\b/g, '')
+    .replace(/\s*,\s*EXTRA\b/g, '')
+    .replace(/\bEXTRA\b(?=\s*(?:[,.;!?)]|$))/g, '')
+    .replace(/\s+\b(?:con|with)\s+extra(?=\s*(?:[,.;!?)]|$))/gi, '')
+    .replace(/\buna\s+de\s+cortes[ií]a\b/gi, isEn ? 'a complimentary water cup' : 'un vaso de agua sin costo')
+    .replace(/\bambos\s+de\s+cortes[ií]a\b/gi, isEn ? 'both at no extra charge' : 'ambos sin costo')
+    .replace(/\s*\(\s*(?:cortes[ií]a|courtesy)\s*\)/gi, '')
+    .replace(/\s*,?\s*\b(?:con|with|de|of|and|y)\s+(?:cortes[ií]a|courtesy)\b/gi, '')
+    .replace(/\b(?:cortes[ií]a|courtesy)\s*[:|\-]\s*/gi, '')
+    .replace(/\s+\b(?:cortes[ií]a|courtesy)\b/gi, '')
+    .replace(/^\s*(?:cortes[ií]a|courtesy)\s+/gi, '')
+    .replace(/\s*\(\s*\d+\s*(?:oz\.?|onzas?|ounces?)\s*\)/gi, '')
+    .replace(/\s*\(\s*\)/g, '')
+    // Plataforma pickup "Other" y normalización de ventanilla única (#6 LA Central)
+    .replace(/\b(pedidos?|[oó]rdenes?|orden)\s+de\s+Other\b/gi, '$1 en línea')
+    .replace(/\b(orders?)\s+(?:for|from|on|by)\s+Other\b/gi, (_m, w: string) =>
+      /s$/i.test(w) ? 'online pickup orders' : 'online pickup order'
+    )
+    .replace(/\bOther\s+pickup(?:\s+(orders?))?\b/gi, (_m, w: string | undefined) =>
+      w ? `online pickup ${w}` : 'online pickup'
+    )
+    .replace(/\b(?:la\s+)?(?:primera|segunda|1\.?ª|2\.?ª)\s+ventan(?:a|illa)\b/gi, 'la ventanilla')
+    .replace(/\b(?:la\s+)?ventan(?:a|illa)\s*(?:#\s*[12]|n[uú]mero\s*[12]|\b[12]\b|\b(?:uno|dos)\b)/gi, 'la ventanilla')
+    .replace(/\bla\s+la\s+ventanilla\b/gi, 'la ventanilla')
+    .replace(/\b(?:the\s+)?(?:first|second|next|1st|2nd)\s+(?:drive[-\s]*thru\s+)?window\b/gi, 'the window')
+    .replace(/\b(?:the\s+)?window\s*(?:#\s*[12]|number\s*[12]|\b[12]\b|\b(?:one|two)\b)/gi, 'the window')
+    .replace(/\bthe\s+the\s+window\b/gi, 'the window')
+    .replace(/\b(?:con|with)\s+Solo\b(?=\s*[.;,!?]|$)/gi, isEn ? 'plain' : 'sin condimentos')
   if (lang === 'es') {
     out = out
       .replace(/\bcon\s+On\s+the\s+side\b/gi, 'aparte')
@@ -240,16 +442,32 @@ export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): strin
         /\(\s*ni\s+(salsa|crema|tomate|jitomate|cebolla|cilantro|queso|lechuga|mayonesa|guacamole|frijol(?:es)?|arroz|chile|jalape[ñn]o)\s*\)/gi,
         '(sin $1)'
       )
+      .replace(/\bcon\s+Solo\s+(cebolla|cilantro)\b/gi, (_m, ing: string) => `con solo ${ing.toLowerCase()}`)
+      .replace(/\bcon\s+Light\s+on\s+the\s+beans\b/gi, 'con pocos frijoles')
+      .replace(/\bcon\s+Light\s+on\s+the\s+rice\b/gi, 'con poco arroz')
       .replace(/\by\s+ni\s+salsa\b/gi, 'ni salsa')
   } else {
     out = out
+      .replace(/\bwith\s+Solo\s+cebolla\b/gi, 'with onions only')
+      .replace(/\bwith\s+Solo\s+cilantro\b/gi, 'with cilantro only')
+      .replace(/\bSolo\s+cebolla\b/gi, 'onions only')
+      .replace(/\bSolo\s+cilantro\b/gi, 'cilantro only')
+      .replace(/\bwith\s+on\s+the\s+side\b/gi, 'on the side')
+      .replace(/\bwith\s+aparte\b/gi, 'on the side')
       .replace(/\bwithout\s+onion\s+or\s+tomate\b/gi, 'without onion or tomato')
       .replace(/\btomate\b/gi, 'tomato')
       .replace(/\bPlain\s+and\s+or\s+anything\b/gi, 'plain')
       // v1.6.28 (#b79b361d): jamás leer notas huérfanas como "with or cream"
       .replace(/\s+\b(?:with|con)\s+(?:or|and)\s+(?:sour\s+)?(?:cream|cheese|salsa|guac(?:amole)?)\b/gi, '')
   }
-  return out.replace(/\s{2,}/g, ' ').trim()
+  return out
+    .replace(/\bcon\s+con\s+todo\b/gi, 'con todo')
+    .replace(/\bwith\s+with\s+everything\b/gi, 'with everything')
+    .replace(/\baparte(?:\s*,?\s*aparte)+\b/gi, 'aparte')
+    .replace(/\bon\s+the\s+side(?:\s*,?\s*on\s+the\s+side)+\b/gi, 'on the side')
+    .replace(/\s+([,.;!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
 }
 
 export function getPacificBusinessDate(now = new Date()): string {
@@ -347,14 +565,20 @@ export function sanitizeKoreSpokenReply(
       return c === 0 ? `${d} ${dUnit}` : `${d} ${dUnit} and ${c} ${c === 1 ? 'cent' : 'cents'}`
     })
 
-  // Eliminar onzas en bebidas y cajas para llevar sin dejar puntos huérfanos ("96 onzas", "16 oz.", "32 oz.")
+  // Eliminar sufijos SKU de onzas ("(32oz)", "(24oz)", "1 champurrado de 16 onzas", "20 oz. Salsa")
+  // SIN tocar prosa explicativa de tamaños ("La mediana es de 24 onzas y la grande es de 32 onzas") ni dejar ". Salsa"
+  text = text.replace(/\s*\(\s*\d+\s*(?:oz\.?|onzas?|ounces?)\s*\)/gi, '').replace(/\s*\(\s*\)/g, '')
   if (!opts.customerAskedOunces) {
     text = text
-      .replace(/\s+de\s+(?:16|20|22|32|96|128|192)\s*(?:oz\.?|onzas?)(?=\s+[a-záéíóúñA-Z])/gi, '')
-      .replace(/\s+(?:16|20|22|32|96|128|192)\s*(?:oz\.?|onzas?)(?=\s+[a-záéíóúñA-Z])/gi, '')
-      .replace(/\s+de\s+(?:16|20|22|32|96|128|192)\s*(?:oz|onzas?)\b/gi, '')
-      .replace(/\s*\((?:16|20|22|32|96|128|192)\s*(?:oz\.?|onzas?)\)/gi, '')
-      .replace(/\s*(?:16|20|22|32|96|128|192)\s*(?:oz|onzas?)\b/gi, '')
+      .replace(
+        /(\b(?:champurrados?|caf[eé]s?(?:\s+de\s+(?:la\s+)?olla)?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|aguas?(?:\s+de\s+pi[ñn]a|\s+frescas?)?|cocas?(?:\s+de\s+dieta|\s+zero)?|cokes?|diet\s+cokes?|coke\s+zeros?|sprites?|fantas?|limonadas?|lemonades?|iced\s+teas?|sodas?|refrescos?|salsas?|cajas?(?:\s+de\s+champurrado)?|ollas?(?:\s+de\s+champurrado)?))\s+de\s+(?:8|12|16|20|22|24|32|96|128|192)\s*(?:oz\.?|onzas?|ounces?)(?![a-záéíóúñ])/gi,
+        '$1'
+      )
+      .replace(
+        /(?<!\b(?:es|son|era|eran|trae[sn]?|tiene[sn]?|viene[sn]?|is|are|was|were|holds?|of|de)\s+)\b(?:8|12|16|20|22|24|32|96|128|192)\s*(?:oz\.?|onzas?|ounces?)\.?\s+(?=(?:champurrados?|caf[eé]s?|coffees?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|salsas?|drinks?|waters?|aguas?|boxes?)\b)/gi,
+        ''
+      )
+      .replace(/\b(\d+)\s*\.\s+(Salsas?)\b/gi, '$1 $2')
   }
 
   // v1.6.24 (24.3 / B20 + #bf8dae35): eliminar fugas ES/EN y pre-anuncio redundante "mediana. ¿Mediana o grande?"
@@ -454,7 +678,11 @@ export function buildConsolidatedConfirmScriptPure(params: {
   lastKoreReply?: string
   recentKoreReplies?: string[]
 }): { order: KoreOrderState; script: string } {
-  const order = consolidateIdenticalOrderLines(params.order)
+  const consolidatedOrder = consolidateIdenticalOrderLines(params.order)
+  const order: KoreOrderState = {
+    ...consolidatedOrder,
+    lines: sortCourtesyCondimentsCanonical(consolidatedOrder.lines),
+  }
   const addedInThisTurn = order.lines.some((l) => !params.turnStartLineIds.has(l.lineId))
   const totalPieces = order.lines.reduce((s, l) => s + l.quantity, 0)
   const hasModsOrNotes = order.lines.some(
@@ -587,6 +815,9 @@ export function buildConsolidatedConfirmScriptPure(params: {
     return { order, script }
   }
 
+  const DEFAULT_REDUNDANT_CONFIRM_FILLER_RE =
+    /^(?:condimentos?\s+y\s+salsa\s+aparte|condiments?\s+and\s+salsa\s+on\s+the\s+side|salsa\s+aparte\s+por\s+defecto|preparad[oa]s?|cortes[ií]a|courtesy|extra|para\s+llevar|to\s+go)$/i
+
   const readback = formatKoreSpokenOrderReadback(order, {
     lang: params.lang,
     taxRatePct: params.taxRatePct,
@@ -596,17 +827,44 @@ export function buildConsolidatedConfirmScriptPure(params: {
     now: params.sessionNow,
   })
   if (!shouldSpeakTotal && order.lines.length >= 5 && readback.fullConfirmScript.length > 220) {
+    // v1.7.0 (§C.4 #2): JAMÁS borrar modifiers/notes en órdenes >= 5 líneas; solo omitir rellenos por defecto redundantes ($0)
+    // preservando 100 % de exclusiones, alergias, mitades 50/50, hielo, ubicación, tortillas y extras pagados.
+    const conciseLines = order.lines.map((l) => {
+      const keptModifiers = (l.modifiers || []).filter((m) => {
+        const modPrice = Number((m as { priceCents?: number; price?: number }).priceCents ?? (m.price || 0) * 100)
+        if (modPrice > 0) return true
+        return !DEFAULT_REDUNDANT_CONFIRM_FILLER_RE.test(String(m.name || '').trim())
+      })
+      const rawNote = String(l.notes || '').trim()
+      const keptNote = rawNote
+        ? rawNote
+            .split(/\s*[;|]\s*/)
+            .map((seg) => seg.trim())
+            .filter((seg) => seg.length > 0 && !DEFAULT_REDUNDANT_CONFIRM_FILLER_RE.test(seg))
+            .join('; ')
+        : ''
+      return { ...l, modifiers: keptModifiers, notes: keptNote }
+    })
     const compactItems = formatKoreSpokenOrderReadback(
-      { ...order, lines: order.lines.map((l) => ({ ...l, modifiers: [], notes: '' })) },
+      { ...order, lines: conciseLines },
       { lang: params.lang, includeTotal: false }
     ).itemsReadback
-    const shortScript =
+    const shortScriptRaw =
       params.lang === 'en'
         ? `Perfect! I have ${compactItems}. Please pull forward to the window!`
         : `¡Perfecto! Tengo ${compactItems}. ¡Pase a la ventanilla por favor!`
-    if (shortScript.length < readback.fullConfirmScript.length) {
-      return { order, script: shortScript }
-    }
+    const shortScript = sanitizeKoreSpokenReply(shortScriptRaw, params.lang, {
+      customerAskedTotal: shouldSpeakTotal,
+    })
+    const fullSanitized = sanitizeKoreSpokenReply(readback.fullConfirmScript, params.lang, {
+      customerAskedTotal: shouldSpeakTotal,
+    })
+    return { order, script: shortScript.length <= fullSanitized.length ? shortScript : fullSanitized }
   }
-  return { order, script: readback.fullConfirmScript }
+  return {
+    order,
+    script: sanitizeKoreSpokenReply(readback.fullConfirmScript, params.lang, {
+      customerAskedTotal: shouldSpeakTotal,
+    }),
+  }
 }

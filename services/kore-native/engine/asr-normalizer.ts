@@ -24,6 +24,10 @@
  *   * `P1-4`: `AI_IDENTITY_QUESTION_RE` cubre `"¿Es un robot?"` / `"Are you a real person?"` (`#1450`), `\bsupre\b -> supreme` y `"burrito supreme" -> "super burrito"` (`#21`), y `CUSTOMER_QUESTION_RE` cubre preguntas multi-palabra de ingredientes (`#2`).
  *   * `P1-5`: rescates fonéticos Spanglish `"huarache" -> "horchata"` (`#1494`), `"har-my-ka" -> "jamaica"` (`#236`), `"those are chatas / those horchatas" -> "dos horchatas"` (`#1551`) y colapso de autocorrección `"un agua, una horchata" -> "una horchata"` (`#122`).
  * - `v1.6.50` (fix auditoría `#39` / `#826`): normaliza `\bcode\s+zero\b -> Coke Zero` protegiendo códigos de pickup/order/error/zip.
+ * - `v1.7.0` (`Contract CB-1`, `§C.1–§C.3`):
+ *   * Exporta `KORE_RESCUE_PRE_ONSET_FRAMES = 11` (`+440 ms`), `buildUnprimedDualEarRescuePrompt` (`<= 45` palabras, cero *menu-stuffing*, ancla `ES`/`EN` y veto a idiomas ajenos), `isSuspiciousCrossLangShortHallucination` y `resolveIntraUtteranceSelfRepairs` (Levelt Step 0 en `normalizeAsrOrderPhrases`).
+ *   * Agrega normalizaciones fonéticas probadas en corpus (17 variantes de `champurrado`, `"those <platillo ES>" -> "dos"`, `"todo el martes / en martes" -> "todo aparte"`, `"sope burrito" -> "super burrito"`, `"<qty> sobres de <carne>" -> "<qty> sopes de <carne>"`, `"otro <plural>" -> "cuatro <plural>"`, `"About all of it" -> "a bottle of water"`).
+ *   * Desacopla `REPEAT_NOISE_REPLY_ES/EN` de `PULL_CLOSER_SCREEN_ES/EN` y repara bordes de palabra/acentos y contexto interrogativo/alergias en `CUSTOMER_QUESTION_RE`.
  */
 
 import { normalizeKoreText } from '../../../lib/drive-thru-kore-order'
@@ -180,7 +184,7 @@ function extractSingleDriverOrderFromSegment(
  */
 export function extractDriverOrdersFromText(
   text: string,
-  allowBareName: boolean
+  allowBareName = false
 ): Array<{ customer_name?: string; order_code?: string }> {
   const raw = String(text || '').trim()
   if (!raw) return []
@@ -209,7 +213,7 @@ export function extractDriverOrdersFromText(
 
 export function extractDriverOrderFromText(
   text: string,
-  allowBareName: boolean
+  allowBareName = false
 ): { customer_name?: string; order_code?: string } | null {
   return extractDriverOrdersFromText(text, allowBareName)[0] ?? null
 }
@@ -313,22 +317,224 @@ export const PULL_CLOSER_SCREEN_ES =
 export const PULL_CLOSER_SCREEN_EN =
   "Could you please pull a little closer to the screen? I'm having trouble hearing you clearly."
 
-export const REPEAT_NOISE_REPLY_ES = PULL_CLOSER_SCREEN_ES
+export const REPEAT_NOISE_REPLY_ES =
+  'Disculpe, ¿me podría repetir eso, por favor?'
 
-export const REPEAT_NOISE_REPLY_EN = PULL_CLOSER_SCREEN_EN
+export const REPEAT_NOISE_REPLY_EN =
+  'Sorry, could you repeat that for me, please?'
+
+/** +440 ms (11 × 40 ms @ 16 kHz) pre-onset margin so soft greetings ("Buenas tardes") never clip to "linternas". */
+export const KORE_RESCUE_PRE_ONSET_FRAMES = 11
+
+/** Builds <=45-word zero-menu-stuffing verbatim Dual-Ear prompt anchored to sticky session language. */
+export function buildUnprimedDualEarRescuePrompt(opts?: {
+  sessionLang?: KoreLang | null
+  langLocked?: boolean
+  stateHint?: string
+}): string {
+  const lang = opts?.sessionLang ?? null
+  const locked = Boolean(opts?.langLocked)
+  if (locked && lang === 'en') {
+    return 'Verbatim drive-thru speech transcriber. Customer is speaking ENGLISH; transcribe verbatim in English unless unmistakably full Spanish. ONLY English or Spanish; NEVER Polish, Portuguese, or other languages. Never guess or invent words. Output [NO_SPEECH] if no human voice, [UNINTELLIGIBLE] if unclear.'
+  }
+  if (locked && lang === 'es') {
+    return 'Verbatim drive-thru speech transcriber. Customer is speaking SPANISH; transcribe verbatim in Spanish unless unmistakably full English. ONLY Spanish or English; NEVER Polish, Portuguese, or other languages. Never guess or invent words. Output [NO_SPEECH] if no human voice, [UNINTELLIGIBLE] if unclear.'
+  }
+  if (lang === 'en') {
+    return 'Verbatim bilingual drive-thru speech transcriber (primarily English, or Spanish). Transcribe exact human words spoken in ONLY English or Spanish; NEVER Polish, Portuguese, or other languages. Never guess or invent words. Output [NO_SPEECH] if no human voice, [UNINTELLIGIBLE] if unclear.'
+  }
+  return 'Verbatim bilingual drive-thru speech transcriber (Spanish or English ONLY; NEVER Polish, Portuguese, or other languages). Transcribe ONLY exact human words spoken in their exact language. Never guess or invent words. Output [NO_SPEECH] if no human voice, [UNINTELLIGIBLE] if unclear.'
+}
+
+const FOREIGN_SCRIPT_OR_DIACRITIC_RE =
+  /[\u0400-\u04FF\u0600-\u06FF\u0900-\u097F\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AFąćęłńśźżãõçßřšžğı]/iu
+
+const FOREIGN_OR_OFFMENU_SHORT_HALLUCINATION_RE =
+  /^(?:dobrze|no\s+jest|jest|tak\s+jest|dziekuje|prosze|demais|obrigad[oa]|tudo\s+bem|nao\s+sei|bom\s+dia|boa\s+tarde|boa\s+noite|oui|merci|danke|bitte|ja\s+bitte|adverbios?|linternas?|(?:un\s+)?saludos?|dos\s+hongos|que\s+talo\s+bien|subtitulos?|amara\s*org|gracias\s+por\s+ver)$/i
+
+const SHORT_CAFE_HALLUCINATION_NORM_RE = /^(?:un\s+)?cafe(?:\s+de\s+(?:la\s+)?olla)?$/i
+
+const SPANISH_MENU_OR_POLITE_LOANWORD_NORM_RE =
+  /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|asada|pastor|pollo|carnitas|cabeza|lengua|buche|chorizo|milanesa|cubana|horchatas?|jamaicas?|tamarindos?|pinas?|champurrados?|flan(?:es)?|arroz|frijol(?:es|itos)?|salsas?|verde|roja|cebollas?|cilantro|guacamole|crema|queso|limones?|chiles?|jalapenos?|maiz|harina|aparte|con\s+todo|gracias|por\s+favor|de\s+nada)\b/i
+
+const PURE_SHORT_SPANISH_FUNCTION_FLIP_RE =
+  /^(?:un[ao]?\s+\w+|no\s+se|ya\s+esta|que\s+tal|como\s+estas?|para\s+ti|por\s+aca|hasta\s+luego|buen\s+dia)$/i
+
+/** Sticky session language guard preventing short noisy clips ("That's it" -> "un café") from flipping locked EN/ES sessions. */
+export function isSuspiciousCrossLangShortHallucination(params: {
+  transcript: string
+  sessionLang: KoreLang
+  langLocked: boolean
+  fromRescue?: boolean
+  afterClosingPrompt?: boolean
+  durationMs?: number
+}): boolean {
+  const raw = String(params?.transcript || '').trim()
+  if (!raw) return false
+  if (FOREIGN_SCRIPT_OR_DIACRITIC_RE.test(raw)) return true
+  const norm = normalizeKoreText(raw)
+  if (!norm) return false
+  const words = norm.split(/\s+/).filter(Boolean)
+  if (words.length === 0 || words.length > 5) return false
+
+  if (FOREIGN_OR_OFFMENU_SHORT_HALLUCINATION_RE.test(norm)) return true
+
+  const isRescueOrSubSecond =
+    params.fromRescue !== false || (params.durationMs !== undefined && params.durationMs < 1_200)
+
+  if (SHORT_CAFE_HALLUCINATION_NORM_RE.test(norm) && words.length <= 4) {
+    if (params.langLocked && params.sessionLang === 'en') {
+      if (/^un\s+cafe\b/i.test(norm) || isRescueOrSubSecond || Boolean(params.afterClosingPrompt)) return true
+    }
+    if (params.afterClosingPrompt && isRescueOrSubSecond) return true
+  }
+
+  if (params.langLocked && params.sessionLang === 'en' && words.length <= 3 && isRescueOrSubSecond) {
+    if (
+      PURE_SHORT_SPANISH_FUNCTION_FLIP_RE.test(norm) &&
+      !SPANISH_MENU_OR_POLITE_LOANWORD_NORM_RE.test(norm) &&
+      !DONE_PHRASE_RE.test(raw) &&
+      !BARE_NO_DRINK_REPLY_RE.test(raw)
+    ) {
+      return true
+    }
+  }
+
+  return false
+}
+
+/** Normaliza respuestas cortas de ubicación ("martes" -> "aparte") cuando no es pregunta de horario/Taco Tuesday. */
+export function normalizePlacementAsrReply(raw: string): string {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  if (/\b(?:hoy|d[ií]a|taco|tuesday|horario|abren|cierran|especial(?:es)?|promo)\b/i.test(trimmed)) {
+    return trimmed
+  }
+  return trimmed
+    .replace(/\b(?:todo\s+(?:el\s+|en\s+)?martes|en\s+martes)\b/gi, 'todo aparte')
+    .replace(/^(?:(?:el|en|de|a|por)\s+)?martes([.!?]*)$/i, 'aparte$1')
+}
+
+const FAST_SELF_REPAIR_GATE_RE =
+  /\b(?:perd[oó]n|disculp[ae]|digo|mejor|i\s+mean|wait\s*,?\s*no|sorry|actually\s*,?\s*no|or\s+rather)\b|[—–\-]\s*no\b/i
+
+const INTRA_UTTERANCE_EDIT_MARKER_RE =
+  /(?:[,;—–\-]+\s*|\s+)(?:(?:oh|ah|eh|uh|um)\s*,?\s*)?(?:no\s*[,;—–\-]*\s*(?:perd[oó]n|disculp[ae]|esp[eé]r(?:ate|eme)|mejor|(?<!\b(?:le|les|te)\s+)digo(?!\s+(?:que|lo\s+mismo)\b))|pero\s+digo|(?<!\b(?:le|les|te|c[oó]mo\s+le|c[oó]mo\s+te|qu[eé]\s+le)\s+)digo(?!\s+(?:que|lo\s+mismo)\b)|perd[oó]n(?:\s*,\s*mejor)?|wait\s*,?\s*no(?:\s*,?\s*make\s+(?:it|that))?|i\s+mean|sorry\s*,?\s*(?:no\s*,?\s*)?(?:i\s+mean|make\s+(?:it|that))|actually\s*,?\s*no(?:\s*,?\s*(?:i\s+mean|make\s+(?:it|that)))?|or\s+rather)(?:\s*[,;—–\-]+\s*|\s+)|(?:[—–\-]+\s*no(?:\s*,\s*|\s+)|,\s*no\s*,\s*)(?=(?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|\d+|a|an|de\s+|mejor\b))/i
+
+const LEADING_BARE_INTER_TURN_CUE_RE =
+  /^[¿¡.,!?\s]*(?:(?:oh|ah|eh|uh|um|mm|no|s[ií]|si|este|pues|bueno)\s*[,;—–\-!?.]*\s*)+$/i
+
+const ABANDONED_OPEN_STARTER_RE =
+  /^[¿¡.,!?\s]*(?:(?:este|pues|bueno|solamente|nom[aá]s|solo|uh|um|oh|ah)\s*[,.\s]*)*(?:(?:can|could|may)\s+(?:i|we)\s+(?:do|get|have)?|let\s+me(?:\s+(?:get|have|do))?|i(?:'ll|'d)?\s+(?:want|have|get|like|do)?|quiero|quisiera|me\s+(?:da|das|puede\s+dar|puedes\s+dar))?(?:\s+(?:este|solamente|nom[aá]s|solo|uh|um|a|an|un|una|the|el|la))*\s*$/i
+
+const CARRIER_ORDER_VERB_PREFIX_RE =
+  /^((?:[¿¡\s]*(?:(?:yes|yeah|s[ií]|si|no|oh|ah|ok|okay|buenas\s+\w+|buenos\s+d[ií]as|perdone|disculpe|perd[oó]n)[,.\s]+)*)(?:(?:can|could|may)\s+(?:i|we)\s+(?:please\s+)?(?:have|get|do|take)|let\s+me\s+(?:have|get|do)|i(?:'ll|'d|\s+will)?\s+(?:have|like|take|want|get|need)|i\s+have|give\s+me|quiero|quisiera|me\s+(?:da|das|puede\s+dar|puedes\s+dar|regala|regalas)|dame|deme|ponme|trae(?:\s+el(?:\s+el)?)?)\s+)(.+)$/i
+
+const STARTS_WITH_CARRIER_ORDER_VERB_RE =
+  /^(?:(?:can|could|may)\s+(?:i|we)\b|let\s+me\b|i(?:'ll|'d|\s+will|\s+have|\s+want|\s+need)\b|give\s+me\b|quiero\b|quisiera\b|me\s+(?:da|das|puede|puedes)\b|dame\b|deme\b|ponme\b)/i
+
+function applySingleIntraUtteranceRepair(leftRaw: string, rightRaw: string): string | null {
+  const left = leftRaw.trim()
+  const right = rightRaw.trim()
+  if (!left || !right) return null
+  // Preservar reparaciones inter-turno iniciales ("No, perdón, de lengua.", "Oh, no, perdón, es una jamaica...")
+  if (LEADING_BARE_INTER_TURN_CUE_RE.test(left)) return null
+
+  // 1) Abandono completo de arranque abierto ("Can I do Actually, no, that'll be it.", "Este solamente Oh, perdón, una torta")
+  if (ABANDONED_OPEN_STARTER_RE.test(left)) {
+    return right
+  }
+
+  // 2) Reparación con conjunción repetida ("...un burrito de asada y dos burritos, digo, y dos tacos de asada...")
+  if (/^(?:y|and)\s+/i.test(right)) {
+    const conjIdx = left.search(/\s+\b(?:y|and)\s+[^,;]+$/i)
+    if (conjIdx > 0) {
+      return `${left.slice(0, conjIdx).trimEnd()} ${right}`
+    }
+  }
+
+  // 3) Reparación de cola preposicional de proteína/sabor ("tacos de pollo, digo, de asada")
+  if (
+    /^(?:de|al|with|of)\s+(?:carne\s+asada|asada|pastor|pollo|chicken|steak|beef|carnitas|cabeza|lengua|buche|chorizo|milanesa|horchata|jamaica|pi[ñn]a|tamarindo)\b/i.test(
+      right
+    )
+  ) {
+    const prepTailRe = /\b(?:de|al|with|of)\s+(?:carne\s+asada|al\s+pastor|[a-záéíóúñ]+)$/i
+    if (prepTailRe.test(left)) {
+      return left.replace(prepTailRe, right)
+    }
+  }
+
+  // 4) Reparación de modificador tras coma ("no tomatoes, easy lettuce, I mean, easy avocado on the torta.")
+  if (/^(?:easy|light|extra|no|without|with|poco|poca|sin|con|solo)\s+/i.test(right)) {
+    const modCommaMatch = /^(.*[,;]\s*)((?:easy|light|extra|no|without|with|poco|poca|sin|con|solo)\s+[^,;]+)$/i.exec(left)
+    if (modCommaMatch) {
+      return `${modCommaMatch[1]}${right}`
+    }
+  }
+
+  // 5) Separar ítems previos intactos antes de la última cláusula/conjunción ("...un taco y dos burritos, digo, dos tacos")
+  let preservedPrefix = ''
+  let targetSegment = left
+  const listSplitMatch = /^(.*?(?:[,;]\s*|\s+\b(?:y|and)\s+))([^,;]+)$/i.exec(left)
+  if (listSplitMatch && !LEADING_BARE_INTER_TURN_CUE_RE.test(listSplitMatch[1])) {
+    preservedPrefix = listSplitMatch[1]
+    targetSegment = listSplitMatch[2].trim()
+  }
+
+  // Preservar verbo portador ("Can I get [two -> a medium jamaica]", "I have [a burrito de pastor -> a burrito de asada]")
+  const carrierMatch = CARRIER_ORDER_VERB_PREFIX_RE.exec(targetSegment)
+  if (carrierMatch && !STARTS_WITH_CARRIER_ORDER_VERB_RE.test(right)) {
+    const cleanCarrier = carrierMatch[1].replace(/\b(el)\s+\1\b/gi, '$1')
+    return `${preservedPrefix}${cleanCarrier}${right}`
+  }
+
+  return `${preservedPrefix}${right}`
+}
+
+/** Levelt (1983) intra-utterance self-repair resolver ("tres— no, cuatro" -> "cuatro", "pastor, I mean asada" -> "asada"). */
+export function resolveIntraUtteranceSelfRepairs(raw: string): string {
+  const input = String(raw || '')
+  if (!input || !FAST_SELF_REPAIR_GATE_RE.test(input)) return input
+
+  // Reparación de conteo con disculpa final sobre el mismo sustantivo desnudo ("una mulita y dos tacos y tres tacos, perdón")
+  let out = input.replace(
+    /\b(?:un[ao]?|dos|tres|cuatro|cinco|seis|one|two|three|four|five|six|\d+)\s+(tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|champurrados?|horchatas?|jamaicas?)\s+(?:y|and)\s+((?:un[ao]?|dos|tres|cuatro|cinco|seis|one|two|three|four|five|six|\d+)\s+\1)\s*,\s*(?:perd[oó]n|disculp[ae]|sorry)\b/gi,
+    '$2'
+  )
+
+  for (let pass = 0; pass < 3; pass++) {
+    const m = INTRA_UTTERANCE_EDIT_MARKER_RE.exec(out)
+    if (!m || m.index <= 0) break
+    const left = out.slice(0, m.index)
+    const right = out.slice(m.index + m[0].length)
+    const merged = applySingleIntraUtteranceRepair(left, right)
+    if (!merged || merged === out) break
+    out = merged
+  }
+
+  return out.replace(/\s{2,}/g, ' ').trim()
+}
 
 /**
- * Corrige homófonos clásicos de ASR en español/inglés/Spanglish sobre bocina exterior HME (Órdenes #699, #719, #764, v1.4.1):
+ * Corrige homófonos clásicos de ASR en español/inglés/Spanglish sobre bocina exterior HME (Órdenes #699, #719, #764, v1.4.1, v1.7.0):
+ * - Step 0: `resolveIntraUtteranceSelfRepairs` (autorreparaciones intra-frase de Levelt sin colapsar listas aditivas)
  * - `"for carne asada tacos"` -> `"four carne asada tacos"` (solo delante de platillos plurales)
  * - `"to chicken tacos"` -> `"two chicken tacos"`
  * - `"onions and sriracha"` -> `"onions and cilantro"` (Tacos Gavilan no maneja sriracha)
  * - `"carnitasada"` -> `"carne asada"`
  * - `"tubito/turito/purito/borrito/burito/churrito de ..."` -> `"burrito de ..."`
  * - `"bolita(s)"` en contexto de orden -> `"mulita(s)"`
- * - `"chapuzón/chocolatado/champiñones/achurados/enchurados/chapurados/chapparado/churrascos"` -> `"champurrado(s)"` (jamás toca `"pulgadas"`)
+ * - 17 variantes de `"champurrado"`, `"those <ES>" -> "dos"`, `"martes" -> "aparte"`, `"sope burrito" -> "super burrito"`,
+ *   `"<qty> sobres de <carne>" -> "<qty> sopes de <carne>"`, `"otro <plural>" -> "cuatro <plural>"`, `"About all of it" -> "a bottle of water"`.
  */
 export function normalizeAsrOrderPhrases(raw: string): string {
-  return String(raw || '')
+  const repairedRaw = resolveIntraUtteranceSelfRepairs(String(raw || ''))
+  const hasHotChampurradoContext =
+    /\b(?:caliente|calientito|hot|warm|ollas?|cajas?|box(?:es)?|gal[oó]n(?:es)?|gallons?|atole|tazas?|chocolate)\b/i.test(
+      repairedRaw
+    )
+  return repairedRaw
     .replace(/^[¿¡.,!?;:…\-—~*\s]+/, '')
     // v1.6.26 (#060b3d5f, #05286c8b): colapsar tartamudeos ("dos órdenes de dos órdenes de dos platos", "Can I Can I", "otro otro")
     .replace(
@@ -377,12 +583,44 @@ export function normalizeAsrOrderPhrases(raw: string): string {
       /\bmedia\s+(?=(?:horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|pinas?|cokes?|cocas?|sprites?|fantas?|lemonades?|iced\s*teas?|sodas?)\b)/gi,
       'mediana '
     )
-    .replace(/\b(?:chapuz[oó]nes|chocolatados|champi[ñn]ones|achurados|enchurados|chapurados|chapparados|chaporrados|churrascos|chalupas)\b/gi, 'champurrados')
-    .replace(/\b(?:chapuz[oó]n|chocolatado|champi[ñn][oó]n|achurado|enchurado|chapurado|chapparado|chaporrado|churrasco|chalupa)\b/gi, 'champurrado')
-    // v1.6.20 (#51fa9f9b, #19a3fef1, #a50e3a4d): rescates fonéticos reales de hora pico.
+    .replace(/\b(?:chapuz[oó]nes|chocolatados|champi[ñn]ones|achurados|enchurados|chapurados|chapparados|chaporrados|churrascos|chalupas|chamorros)\b/gi, 'champurrados')
+    .replace(/\b(?:chapuz[oó]n|chocolatado|champi[ñn][oó]n|achurado|enchurado|chapurado|chapparado|chaporrado|churrasco|chalupa|chamorro)\b/gi, 'champurrado')
+    // v1.6.20 + v1.7.0 (#168 ear-verified #51fa9f9b "Four champurrados" -> "ocho porados", #a50e3a4d "with LIGHT cheese" -> "with like cheese", #2a9de143 "big bag of champurrado"):
+    .replace(/\bocho\s+porados?\b/gi, 'cuatro champurrados')
     .replace(/\b((?:un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+)(?:chuflados?|puldados?|porados?|churflados?)\b/gi, '$1champurrados')
+    .replace(/\b(?:big\s+|large\s+)?bags?\s+of\s+champurrados?\b/gi, 'box of champurrado')
+    // v1.7.0 (§C.2): 17 variantes de champurrado probadas en corpus con preservación estricta de cantidad y guardas semánticas
+    .replace(/\bno\s+se\s+han\s+borrados?\b/gi, 'dos champurrados')
+    .replace(
+      /\b((?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+)(?:se\s+ha[n]?\s+|ya\s+|muy\s+)?(?:borrados?|forrados?)\b/gi,
+      (_m, qty: string) =>
+        `${qty}${/^(?:un[ao]?|1)\s*$/i.test(qty) ? 'champurrado' : 'champurrados'}`
+    )
+    .replace(/\b(?:muy|ya|se\s+ha[n]?)\s+(?:forrados?|borrados?)\b/gi, 'un champurrado')
+    .replace(/\bdados\s+chorreados?\b/gi, 'dos champurrados')
+    .replace(/\bojos\s+apurados?\b/gi, 'ocho champurrados')
+    .replace(/\bderecho\s+apurados?\b/gi, 'un champurrado')
+    .replace(
+      /(?<!\b(?:frijol(?:es)?|quesos?|salsas?|todo|bien)\s+)\b((?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+)?(chorreados?)\b/gi,
+      (_m, qty: string | undefined, word: string) => {
+        const plural = qty ? !/^(?:un[ao]?|1)\s*$/i.test(qty) : /s$/i.test(word)
+        return `${qty || ''}${plural ? 'champurrados' : 'champurrado'}`
+      }
+    )
+    .replace(
+      /(?<!\b(?:estoy|estamos|ando|andamos|voy|vamos|viene|vengo|bien|tan|muy)\s+)\b((?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+)?(apurados?)\b/gi,
+      (_m, qty: string | undefined, word: string) => {
+        const plural = qty ? !/^(?:un[ao]?|1)\s*$/i.test(qty) : /s$/i.test(word)
+        return `${qty || ''}${plural ? 'champurrados' : 'champurrado'}`
+      }
+    )
+    .replace(
+      /(?<!\b(?:hab[ií]a[sn]?|he|has|hemos|han|fue|fueron|est[aá][n]?|estaba[n]?|qued[oó]|lo\s+he|orden)\s+)\b(borrados?)\b(?!\s+(?:la|el|mi|los|las)\b)/gi,
+      (_m, word: string) => (/s$/i.test(word) ? 'champurrados' : 'champurrado')
+    )
+    .replace(/\btampicos?\b/gi, (m) => (hasHotChampurradoContext ? (/s$/i.test(m) ? 'champurrados' : 'champurrado') : m))
     .replace(/\b(large|medium|med|mediana|grande|agua\s+de)\s+peanuts?\b/gi, '$1 piña')
-    .replace(/\bwith\s+like\s+cheese\b/gi, 'with jack cheese')
+    .replace(/\bwith\s+like\s+cheese\b/gi, 'with light jack cheese')
     // v1.6.36 (#1142, #1157, #1161, #1166): rescates fonéticos de producción en #6 LA Central
     // #1142: beep HME + "una horchata grande" transcrito como "solo 8 te grande" / "ocho te grande"
     .replace(
@@ -445,12 +683,41 @@ export function normalizeAsrOrderPhrases(raw: string): string {
       /\b(?:har[-\s]?my[-\s]?ka|ha[-\s]?my[-\s]?ka|ja[-\s]?my[-\s]?ka|huh[-\s]?my[-\s]?ka|her[-\s]?my[-\s]?ka|har[-\s]?mai[-\s]?ka|ha[-\s]?mai[-\s]?ka|ja[-\s]?mai[-\s]?ka)(s)?\b/gi,
       (_m, pl: string | undefined) => (pl ? 'jamaicas' : 'jamaica')
     )
-    // v1.6.38 (P1-5 #1551): rescatar "those are chatas" y "those horchatas" al inicio de orden -> "dos horchatas"
+    // v1.6.38 (P1-5 #1551) + v1.7.0 (§C.2): rescatar "those are chatas" y "those <platillo/carne/bebida ES>" -> "dos <...>"
+    // protegiendo anáforas/preposiciones en inglés ("For those sopes, what comes on the sopes?", "on those tacos", "make those super").
     .replace(/\bthose\s+(?:are|or|our)\s+chatas?\b/gi, 'dos horchatas')
     .replace(
-      /^((?:(?:hola|hi|hello|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|s[ií]|si|yes|yeah|ok|okay|y|and|eh|uh|um|me\s+da(?:s)?|me\s+puede\s+dar|dame|deme|quiero|quisiera)\s*[,!?.]*\s*)*)those\s+((?:(?:large|medium|med|grandes?|median[ao]s?)\s+)?horchatas?)\b/i,
-      '$1dos $2'
+      /(?<!\b(?:for|on|in|into|with|without|of|about|from|to|at|like|change|cancel|remove|delete|skip|void|make|keep|are|were|all)\s+)\bthose\s+((?:(?:super|regular|large|medium|med|grandes?|median[ao]s?)\s+)?(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|champurrados?|flanes?|de\s+(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|cabeza|lengua|buche|carnitas|chorizo|milanesa)|al\s+pastor))\b/gi,
+      'dos $1'
     )
+    // v1.7.0 (§C.2): ubicación "<condimento> en/el martes" -> "<condimento> aparte"; "todo el martes" / "en martes" -> "todo aparte"
+    .replace(
+      /\b(salsas?|crema|guacamole|queso|cebollas?|cilantro|chiles?|jalape[ñn]os?|condimentos?)\s+(?:el\s+|en\s+|al\s+)?martes\b/gi,
+      '$1 aparte'
+    )
+    .replace(/\b(?:todo\s+(?:el\s+|en\s+)?martes|en\s+martes)\b/gi, 'todo aparte')
+    // v1.7.0 (§C.2 + #168): "sope(s) burrito/quesadilla/mulita" -> "super ...", "<qty> sobres de <carne>" -> "<qty> sopes de <carne>", "sopa al pastor" -> "sope al pastor"
+    .replace(
+      /\b(?:(un|una|uno|dos|tres|cuatro|cinco|seis|\d+|a|an|one|two|three|four)\s+)?sopes?\s+(burritos?|quesadillas?|mulitas?)\b/gi,
+      (_m, qty: string | undefined, dish: string) => `${qty ? `${qty} ` : ''}super ${dish}`
+    )
+    .replace(/\b(burritos?|quesadillas?|mulitas?)\s+sopes?\b(?!\s+(?:tortas?|tacos?)\b)/gi, 'super $1')
+    .replace(
+      /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+sobres?\s+de\s+(carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa)\b/gi,
+      (_m, qty: string, meat: string) => `${qty} ${/^(?:un|una|uno|1)$/i.test(qty) ? 'sope' : 'sopes'} de ${meat}`
+    )
+    .replace(
+      /\b(?:una\s+miga\s+de\s+)?(sopas?)\s+(al\s+pastor)\b/gi,
+      (_m, s: string, meat: string) => `${/s$/i.test(s) ? 'sopes' : 'sope'} ${meat}`
+    )
+    // v1.7.0 (§C.2): singular agramatical recortado por VOX "otro <platillo plural ES>" -> "cuatro <platillo plural>" (preservando "otros dos tacos" y "otro taco")
+    .replace(
+      /\botro\s+(tacos|burritos|quesadillas|mulitas|sopes|tortas|champurrados|horchatas|jamaicas|tamarindos|platos|flanes)\b/gi,
+      'cuatro $1'
+    )
+    // v1.7.0 (§C.2 + #163): "About all of it" -> "a bottle of water" (protegiendo "That's about all of it"); "inside the frijoles" -> "un side de frijoles"
+    .replace(/(?<!\b(?:that'?s|it'?s|is|was|just|cancel|forget|never\s*mind)\s+)\babout\s+all\s+of\s+(?:it|water)\b/gi, 'a bottle of water')
+    .replace(/\binside\s+the\s+(frijol(?:es|itos)?|arroz)\b/gi, 'un side de $1')
     // v1.6.39 (P1-1 #575): rescatar "free <platillo>" -> "three <platillo>" bajo triple-beep HME de Carril 2
     // SOLO en arranques explícitos de orden (preserva intactas preguntas "Do you have free tacos?" / "Are tacos free?" y cortesías "free side beans").
     .replace(
@@ -486,13 +753,14 @@ export function matchUnavailableNonMenuFast(
       norm
     )
 
-  // 1) "sopa de <carne>" -> confirmar sope
-  const sopaMeat = /\bsopas?\s+de\s+(asada|carne\s+asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.exec(norm)
+  // 1) "sopa (de) <carne>" / "sopa al pastor" -> confirmar sope
+  const sopaMeat = /\bsopas?\s+(?:de\s+)?(asada|carne\s+asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.exec(norm)
   if (sopaMeat && !menuHas(/\bsopas?\b/i)) {
     const m = sopaMeat[1]
+    const esMeat = /^al\s+pastor$/i.test(m) ? 'al pastor' : `de ${m}`
     return isEn
-      ? `Sorry, we don't carry soup — did you mean a ${m} sope?`
-      : `Disculpe, no manejamos sopa — ¿se refiere a un sope de ${m}?`
+      ? `Sorry, we don't carry soup — did you mean a ${m.replace(/^al\s+/i, '')} sope?`
+      : `Disculpe, no manejamos sopa — ¿se refiere a un sope ${esMeat}?`
   }
 
   // 2) "asada fries" / "papas fritas" / "french fries" -> ofrecer Super Nachos
@@ -601,7 +869,7 @@ export const ANY_DRINK_LINE_RE =
   /(?:^|[^\p{L}\p{N}_])(?:horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|pinas?|cokes?|cocas?|sprites?|fantas?|lemonades?|limonadas?|iced\s*teas?|teas?|t[eé]s?|sangrias?|sidral|waters?|aguas?|champurrados?|coffees?|caf[eé]s?|jarritos?|sodas?|drinks?)(?=$|[^\p{L}\p{N}_])/iu
 
 export const CUSTOMER_QUESTION_RE =
-  /\b(?:cu[aá]nt[oa]s?|vasos?\s+trae|cups?\s+does|rinde|serves?|precios?|prices?|costs?|cuestan?|valen?|salen?|how\s+much|ingredientes?|ingredients?|qu[eé]\s+(?:[a-záéíóúñ]+\s+){0,2}(?:lleva[sn]?|trae[sn]?|tiene[sn]?|viene[sn]?|manejan?|hay|incluye[sn]?|contiene[sn]?|ofrecen?|son|es)|(?:con|de)\s+qu[eé]\s+viene[sn]?|cu[aá]les?\s+(?:son|carnes?|sabores?|opciones?|tienen?|manejan?)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|no\s+le\s+est[aá]n\s+poniendo|what'?s\s+(?:in|on|inside)|what\s+(?:is|are|comes?|goes|do\s+you\s+put)\s+(?:in|on|inside|with)|what\s+(?:does|do)\s+(?:it|that|this|they|(?:a|an|the|your)\s+(?:[a-z]+\s+){0,3}[a-z]+|[a-z]+(?:\s+[a-z]+){0,2})\s+(?:have|come\s+with|include|contain)|what\s+(?:(?:kind|type|sort)s?\s+of\s+)?(?:meats?|flavors?|options?|choices?|drinks?|desserts?|salsas?|tortillas?|toppings?)|which\s+(?:meats?|flavors?|options?)\s+do\s+you|what\s+is|comes?\s+with|includes?|tienen|do\s+you\s+have|horario|horarios|hours|schedule|open|opens|opening|close|closes|closing|abr(?:e|en|ir|ieron)|cierr(?:a|an|ar)|abiert[oa]s?|cerrad[oa]s?|comedor|dining\s+room|festiv\w*|feriad\w*|holidays?|navidad|nochebuena|christmas|eve|a[ñn]o\s+nuevo|fin\s+de\s+a[ñn]o|new\s+year'?s?|thanksgiving|acci[oó]n\s+de\s+gracias|black\s+friday|viernes\s+santo|good\s+friday|cinco\s+de\s+mayo|easter|pascua|4\s+de\s+julio|july\s+4|labor\s+day|taco\s*tuesday|tuesday|martes|especial(?:es)?|specials?|promoci[oó]n(?:es)?|promos?|descuent\w*|discounts?|ma[ñn]ana|tomorrow|lunes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|wednesday|thursday|friday|saturday|sunday|ebt|calfresh|card|cash|efectivo|tarjeta|gluten|vegan|vegetarian|alerg|allerg|ubicaci[oó]n|address|direcci[oó]n|ba[ñn]o|restroom|catering|party\s+tray|charola|paquete|diferencia|difference)\b/i
+  /(?:\b(?:cu[aá]nt[oa]s?|vasos?\s+trae|cups?\s+does|rinde|serves?|precios?|prices?|costs?|cuestan?|valen?|salen?|how\s+much|ingredientes?|ingredients?|qu[eé]\s+(?:[a-záéíóúñ]+\s+){0,2}(?:lleva[sn]?|trae[sn]?|tiene[sn]?|viene[sn]?|manejan?|hay|incluye[sn]?|contiene[sn]?|ofrecen?|cocinan?|usan?|son|es)|(?:con|de)\s+qu[eé]\s+(?:viene[sn]?|cocinan?|fr[ií]en|preparan?|hacen)|(?:con\s+qu[eé]|qu[eé])\s+(?:aceite[a-záéíóúñ]*|manteca|grasa)\b|cu[aá]les?\s+(?:son|carnes?|sabores?|opciones?|tienen?|manejan?)|qu[eé]\s+(?:es\s+lo\s+que\s+)?(?:le\s+)?(?:ponen|echan)|no\s+le\s+est[aá]n\s+poniendo|what'?s\s+(?:in|on|inside)|what\s+(?:is|are|comes?|goes|do\s+you\s+put)\s+(?:in|on|inside|with)|what\s+(?:does|do)\s+(?:it|that|this|they|(?:a|an|the|your)\s+(?:[a-z]+\s+){0,3}[a-z]+|[a-z]+(?:\s+[a-z]+){0,2})\s+(?:have|come\s+with|include|contain|cook\s+with|use)|what\s+(?:(?:kind|type|sort)s?\s+of\s+)?(?:meats?|flavors?|options?|choices?|drinks?|desserts?|salsas?|tortillas?|toppings?|oils?)|which\s+(?:meats?|flavors?|options?|oils?)\s+do\s+you|what\s+is|comes?\s+with|includes?|tienen|do\s+you(?:\s+guys)?\s+(?:have|carry|sell|put|use|cook(?:\s+with)?)|(?:cocinan?|usan?|utilizan?|fr[ií]en|preparan?|lleva[sn]?|trae[sn]?|hay|contiene[sn]?)\s+(?:[a-záéíóúñ]+\s+){0,3}(?:aceite[a-záéíóúñ]*|tomates?|jitomates?)|(?:aceite[a-záéíóúñ]*|tomates?|jitomates?)\s+(?:usan?|utilizan?|cocinan?|lleva[sn]?|trae[sn]?|tienen|hay)|con\s+(?:tomates?|jitomates?|aceite)\s+o\s+sin|with\s+(?:tomato(?:es)?|oil)\s+or\s+without|cook(?:ed|ing)?\s+(?:in|with)\s+(?:\w+\s+){0,2}oils?|(?:does|is|are)\s+(?:it|that|this|there|they|the\s+\w+|your\s+\w+)\s+(?:[\w']+\s+){0,3}(?:tomato(?:es)?|oils?)|horario|horarios|hours|schedule|open|opens|opening|close|closes|closing|abr(?:e|en|ir|ieron)|cierr(?:a|an|ar)|abiert[oa]s?|cerrad[oa]s?|comedor|dining\s+room|festiv\w*|feriad\w*|holidays?|navidad|nochebuena|christmas|eve|a[ñn]o\s+nuevo|fin\s+de\s+a[ñn]o|new\s+year'?s?|thanksgiving|acci[oó]n\s+de\s+gracias|black\s+friday|viernes\s+santo|good\s+friday|cinco\s+de\s+mayo|easter|pascua|4\s+de\s+julio|july\s+4|labor\s+day|taco\s*tuesday|tuesday|martes|especial(?:es)?|specials?|promoci[oó]n(?:es)?|promos?|descuent\w*|discounts?|ma[ñn]ana|tomorrow|lunes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|wednesday|thursday|friday|saturday|sunday|ebt|calfresh|card|cash|efectivo|tarjeta|al[eé]rg[a-záéíóúñ]*|allerg\w*|dairy|l[aá]cteo[a-záéíóúñ]*|lactos[a-záéíóúñ]*|halal|kosher|cel[ií]ac[a-záéíóúñ]*|gluten|intoleran[a-záéíóúñ]*|manteca|lard|caldo|caldito|broth|vegan[a-záéíóúñ]*|vegetari[a-záéíóúñ]*|ubicaci[oó]n|address|direcci[oó]n|ba[ñn]o|restroom|catering|party\s+tray|charola|paquete|diferencia|difference)(?=$|[^a-záéíóúñ0-9_]))/i
 
 /** Señal explícita de "Meat Only Burrito" ("only the meat", "just meat", "pura carne", "solo con carne", "más con carne", #34 Toast #1312, #580). Fix v1.6.31 (#962): jamás disparar ante coma antes de arroz/frijoles ("nomás la carne, arroz y frijoles"). */
 export const MEAT_ONLY_BURRITO_CUE_RE =

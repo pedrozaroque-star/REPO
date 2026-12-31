@@ -12,6 +12,11 @@
  *
  * @dataFlow
  * - `loadKoreMenu(storeId)` -> `buildTacosGavilanCustomVocabulary(menu)` -> `KoreNativeTranscriber`.
+ *
+ * @notes
+ * - `v1.7.0` (`§C.2`): incluye explícitamente `'frijolitos'`, `'frijoles de la olla'`, `'orden de tortillas'`,
+ *   `'galón'`, `'Coke Zero'`, `'Torta Cubana'`, `'Super Nachos'`, `'champurrado'` dentro del tope estricto `<= 100`
+ *   términos, con bloqueo determinista de `tripa`, `papelito`, `separator` y `'Tacos Gavilan'` (anti-eco de saludo).
  */
 
 import type { KoreMenuItem } from '../../../lib/drive-thru-kore-order'
@@ -57,7 +62,6 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'hibiscus',
   'solo queso',
   'mulita',
-  'har-my-ka',
   'sope',
   'tortas',
   'Torta Cubana',
@@ -82,6 +86,10 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   // Modificadores, hielo, salsas y acompañamientos
   'arroz',
   'frijoles',
+  'frijolitos',
+  'frijoles de la olla',
+  'orden de tortillas',
+  'galón',
   'sin hielo',
   'poco hielo',
   'light ice',
@@ -114,14 +122,10 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'aparte',
   'extra carne',
   'sí',
-  'yes',
-  'no',
   'es todo',
   'sería todo',
   "that's it",
   "that's all",
-  "that'll be all",
-  'nothing else',
   'DoorDash',
   'Uber Eats',
 ]
@@ -142,7 +146,7 @@ export function buildTacosGavilanCustomVocabulary(menu: readonly KoreMenuItem[] 
     if (!clean) return
     const key = clean.toLowerCase()
     if (seen.has(key)) return
-    if (/\btripas?\b|separator|papelito|\btest\b/i.test(clean)) return
+    if (/\btripas?\b|separator|papelito|\btest\b|tacos\s+gavil[aá]n/i.test(clean)) return
     seen.add(key)
     out.push(clean)
   }
