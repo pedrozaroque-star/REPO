@@ -56,6 +56,7 @@ import {
   sanitizeUnsafeProcedureDescription,
 } from '@/lib/actividades-resolution';
 import { sortCatalogProcedures } from '@/lib/catalog-reorder';
+import { formatFrequencyBadge } from '@/lib/catalog-days';
 
 const DRIVE_THRU_STATION_NORMS = new Set(
   CANONICAL_STATIONS_CATALOG
@@ -430,21 +431,10 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
     return t('procedures.store_model.all');
   }, [t]);
 
-  const getFrequencyLabel = useCallback((freqVal: string): string => {
-    const norm = normalizeText(freqVal);
-    const map: Record<string, string> = {
-      diario: t('procedures.frequency_options.daily'),
-      lunes: t('procedures.frequency_options.monday'),
-      martes: t('procedures.frequency_options.tuesday'),
-      miercoles: t('procedures.frequency_options.wednesday'),
-      jueves: t('procedures.frequency_options.thursday'),
-      viernes: t('procedures.frequency_options.friday'),
-      sabado: t('procedures.frequency_options.saturday'),
-      domingo: t('procedures.frequency_options.sunday'),
-      juevesydomingo: t('procedures.frequency_options.thu_and_sun'),
-    };
-    return map[norm] || freqVal;
-  }, [t]);
+  const getFrequencyLabel = useCallback(
+    (freqVal: string): string => formatFrequencyBadge(freqVal, t),
+    [t]
+  );
 
   // ═══════════════ Derived Data ═══════════════
 

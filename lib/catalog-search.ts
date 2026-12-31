@@ -16,6 +16,10 @@
  */
 
 import { formatSingleTime12h } from '@/components/procedimientos/TimelineProcedureItem';
+import {
+  WEEKDAYS_MON_FIRST,
+  parseFrequencyToDayIndices,
+} from '@/lib/catalog-days';
 
 export type SmartMatchField =
   | 'title'
@@ -137,7 +141,13 @@ function buildMetaSearchTokens(proc: SmartSearchableProcedure): string {
         : 'ambos am pm';
 
   const freq = proc.frequency || 'Diario';
-  const freqAlias = normalizeSearchStr(freq) === 'diario' ? 'diario daily' : freq;
+  const parsedDayIndices = parseFrequencyToDayIndices(freq);
+  const expandedDays =
+    parsedDayIndices && parsedDayIndices.length < 7
+      ? parsedDayIndices.map((i) => WEEKDAYS_MON_FIRST[i].normName).join(' ')
+      : '';
+  const freqAlias =
+    normalizeSearchStr(freq) === 'diario' ? 'diario daily' : `${freq} ${expandedDays}`;
 
   return `${shiftTypeAlias} ${modelAlias} ${shiftAlias} ${freqAlias}`;
 }

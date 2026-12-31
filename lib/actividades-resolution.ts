@@ -1084,6 +1084,23 @@ export function isFreqMatch(
     if (f === 'entre semana' || f === 'lunes a viernes') return dayIdx >= 0 && dayIdx <= 4;
     if (f === 'fin de semana') return dayIdx === 5 || dayIdx === 6;
 
+    // Rangos explícitos "<diaA> a <diaB>" (ej. "Lunes a Jueves", "Viernes a Domingo")
+    const rangeMatch =
+        /\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\s+(?:a|al|-|–)\s+(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.exec(
+            f
+        );
+    if (rangeMatch) {
+        const startIdx = DAY_NAMES_MONDAY_FIRST_NORM.indexOf(rangeMatch[1]);
+        const endIdx = DAY_NAMES_MONDAY_FIRST_NORM.indexOf(rangeMatch[2]);
+        if (startIdx >= 0 && endIdx >= 0) {
+            if (startIdx <= endIdx) {
+                if (dayIdx >= startIdx && dayIdx <= endIdx) return true;
+            } else {
+                if (dayIdx >= startIdx || dayIdx <= endIdx) return true;
+            }
+        }
+    }
+
     // Fin de mes / Último día del mes
     if (f.includes('fin de mes') || f.includes('ultimo dia')) {
         if (rawDateCandidate) {

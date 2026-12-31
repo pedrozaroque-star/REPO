@@ -24,6 +24,7 @@ import { useLanguage } from '@/lib/i18n';
 import { Printer, ArrowLeft, Building2 } from 'lucide-react';
 import SurpriseLoader from '@/components/SurpriseLoader';
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
+import { formatFrequencyBadge } from '@/lib/catalog-days';
 import {
   applyTimeOffset,
   calculateStoreOffsetsForDate,
@@ -257,9 +258,18 @@ function PrintProceduresContent() {
         if (effectiveModel !== 'AMBOS' && effectiveModel !== filterModel) continue;
       }
 
-      // 3. Day filter (usa isFreqMatch unificado para soportar rangos, Diario, Todos los días y acentos)
+      // 3. Day filter (soporta 1 día o múltiples días separados por coma vía isFreqMatch)
       if (filterDay !== 'Diario') {
-        if (!isFreqMatch(effectiveFreq, filterDay, referenceDateStr)) continue;
+        const requestedDays = filterDay
+          .split(',')
+          .map((d) => d.trim())
+          .filter(Boolean);
+        if (
+          requestedDays.length > 0 &&
+          !requestedDays.some((d) => isFreqMatch(effectiveFreq, d, referenceDateStr))
+        ) {
+          continue;
+        }
       }
 
       const effectiveTitle = (storeOv?.activity || p.activity || '').trim();
@@ -389,6 +399,10 @@ function PrintProceduresContent() {
   const translateDayUpper = (day: string) => {
     const norm = normalizeText(day);
     if (!norm || norm === 'diario') return t('procedures.print_page.daily_upper');
+    const parts = day
+      .split(',')
+      .map((d) => d.trim())
+      .filter(Boolean);
     const map: Record<string, string> = {
       lunes: t('procedures.days.monday'),
       martes: t('procedures.days.tuesday'),
@@ -398,24 +412,10 @@ function PrintProceduresContent() {
       sabado: t('procedures.days.saturday'),
       domingo: t('procedures.days.sunday'),
     };
-    return (map[norm] || day).toUpperCase();
+    return parts.map((p) => (map[normalizeText(p)] || p).toUpperCase()).join(', ');
   };
 
-  const translateFrequencyLabel = (freq: string) => {
-    const norm = normalizeText(freq);
-    const map: Record<string, string> = {
-      diario: t('procedures.frequency_options.daily'),
-      lunes: t('procedures.frequency_options.monday'),
-      martes: t('procedures.frequency_options.tuesday'),
-      miercoles: t('procedures.frequency_options.wednesday'),
-      jueves: t('procedures.frequency_options.thursday'),
-      viernes: t('procedures.frequency_options.friday'),
-      sabado: t('procedures.frequency_options.saturday'),
-      domingo: t('procedures.frequency_options.sunday'),
-      juevesydomingo: t('procedures.frequency_options.thu_and_sun'),
-    };
-    return map[norm] || freq;
-  };
+  const translateFrequencyLabel = (freq: string) => formatFrequencyBadge(freq, t);
 
   const formattedDateLocale = language === 'en' ? 'en-US' : 'es-US';
   const displayStoreHeader = selectedStore

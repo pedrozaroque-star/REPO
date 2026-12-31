@@ -51,6 +51,12 @@ import {
   computeMoveProcedurePlan,
   sortCatalogProcedures,
 } from '@/lib/catalog-reorder';
+import {
+  formatFrequencyBadge,
+  formatFrequencyFull,
+  isDailyFrequency,
+} from '@/lib/catalog-days';
+import MultiDayPicker from '@/components/procedimientos/MultiDayPicker';
 
 export interface CatalogProcedure {
   id: string;
@@ -151,6 +157,7 @@ interface TimelineProcedureItemProps {
   isEditing: boolean;
   isDeleting: boolean;
   isMoveOpen: boolean;
+  isDaysOpen: boolean;
   isDragging: boolean;
   isRecentlyMoved: boolean;
   saving: boolean;
@@ -168,6 +175,8 @@ interface TimelineProcedureItemProps {
   onCancelDelete: (e: React.MouseEvent) => void;
   onNudge: (shiftKey: CatalogShiftType, procId: string, direction: -1 | 1) => void;
   onToggleMovePopover: (id: string | null) => void;
+  onToggleDaysPopover: (id: string | null) => void;
+  onQuickSaveFrequency: (procId: string, nextFrequency: string) => Promise<void>;
   onCommitMovePlan: (plan: CatalogMovePlan<CatalogProcedure>) => void;
   onDragStartItem: (shiftKey: CatalogShiftType, id: string) => void;
   onDragEndItem: (shiftKey: CatalogShiftType, id: string) => void;
@@ -188,6 +197,7 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
   isEditing,
   isDeleting,
   isMoveOpen,
+  isDaysOpen,
   isDragging,
   isRecentlyMoved,
   saving,
@@ -205,14 +215,26 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
   onCancelDelete,
   onNudge,
   onToggleMovePopover,
+  onToggleDaysPopover,
+  onQuickSaveFrequency,
   onCommitMovePlan,
   onDragStartItem,
   onDragEndItem,
 }: TimelineProcedureItemProps) {
   const dragControls = useDragControls();
-  const canDrag = canEditCatalog && !isEditing && !isDeleting && !isMoveOpen && !savingOrder;
+  const canDrag = canEditCatalog && !isEditing && !isDeleting && !isMoveOpen && !isDaysOpen && !savingOrder;
   const timeData = getTimeData(proc.start_time, proc.duration_minutes);
-  const isSpecialDay = Boolean(proc.frequency && normalizeText(proc.frequency) !== 'diario');
+  const isSpecialDay = Boolean(proc.frequency && !isDailyFrequency(proc.frequency));
+
+  // Estado local del selector rápido de días en cada tarjeta
+  const [daysDraft, setDaysDraft] = useState<string>(proc.frequency || 'Diario');
+  const prevDaysOpenRef = useRef<boolean>(false);
+  useEffect(() => {
+    const justOpened = isDaysOpen && !prevDaysOpenRef.current;
+    prevDaysOpenRef.current = isDaysOpen;
+    if (!justOpened) return;
+    setDaysDraft(proc.frequency || 'Diario');
+  }, [isDaysOpen, proc.frequency]);
 
   // Estado local del popover "Mover actividad"
   const [targetCategory, setTargetCategory] = useState<CatalogShiftType>(shiftKey);
@@ -298,7 +320,7 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
       }}
       style={{
         position: 'relative',
-        zIndex: isDragging ? 50 : isMoveOpen ? 40 : 1,
+        zIndex: isDragging ? 50 : isMoveOpen || isDaysOpen ? 40 : 1,
       }}
       className="relative"
       data-procedure-id={proc.id}
@@ -322,14 +344,14 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
               ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-400 dark:border-amber-500 ring-2 ring-amber-300/60 dark:ring-amber-600/30 shadow-md'
               : isDeleting
                 ? 'bg-white dark:bg-slate-800/90 border-red-400 shadow-md'
-                : isEditing || isExpanded || isMoveOpen
+                : isEditing || isExpanded || isMoveOpen || isDaysOpen
                   ? 'bg-white dark:bg-slate-800/90 border-[#DA291C]/50 shadow-md'
                   : isSpecialDay
                     ? 'bg-gradient-to-r from-purple-50/80 via-white to-white dark:from-purple-900/20 dark:via-slate-800/80 dark:to-slate-800/80 border-l-4 border-l-purple-500 border-t-purple-200/60 border-r-purple-200/60 border-b-purple-200/60 dark:border-t-purple-700/30 dark:border-r-purple-700/30 dark:border-b-purple-700/30 shadow-2xs hover:shadow-md'
                     : 'bg-white dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700/60 shadow-2xs hover:shadow-md hover:border-slate-300 dark:hover:border-slate-600'
         }`}
         onClick={() => {
-          if (!isEditing && !isDeleting && !isMoveOpen) {
+          if (!isEditing && !isDeleting && !isMoveOpen && !isDaysOpen) {
             onToggleExpand(proc.id);
           }
         }}
@@ -362,6 +384,65 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
                   className="px-3 py-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-200 dark:bg-slate-700 rounded-lg hover:bg-slate-300 transition-colors"
                 >
                   {t('procedures.delete_no')}
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Inline Quick Multi-Day Picker Panel */}
+        <AnimatePresence>
+          {isDaysOpen && canEditCatalog && !isEditing && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              className="overflow-hidden rounded-t-2xl bg-purple-50/70 dark:bg-slate-900/95 border-b border-purple-200 dark:border-slate-700 px-3 sm:px-5 py-3.5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                  <span className="w-6 h-6 rounded-lg bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 flex items-center justify-center">
+                    <Calendar className="w-3.5 h-3.5" />
+                  </span>
+                  <span>{t('procedures.days_picker.title')}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onToggleDaysPopover(null)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <MultiDayPicker
+                value={daysDraft}
+                onChange={setDaysDraft}
+                t={t}
+                disabled={saving}
+              />
+
+              <div className="mt-3 pt-2.5 border-t border-purple-200/70 dark:border-slate-800 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => onToggleDaysPopover(null)}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                >
+                  {t('procedures.form.cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || daysDraft === (proc.frequency || 'Diario')}
+                  onClick={() => void onQuickSaveFrequency(proc.id, daysDraft)}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold bg-[#DA291C] hover:bg-[#b82116] text-white shadow-xs transition-all disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  {saving ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  {t('procedures.days_picker.save_days')}
                 </button>
               </div>
             </motion.div>
@@ -919,41 +1000,42 @@ const TimelineProcedureItem = React.memo(function TimelineProcedureItem({
               )}
 
               {isEditing ? (
-                <select
-                  className="text-xs border border-slate-300 dark:border-slate-600 rounded-lg px-2 py-1 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  value={editForm.frequency || 'Diario'}
-                  onChange={(e) => onEditFieldChange('frequency', e.target.value)}
+                <div className="w-full basis-full pt-1">
+                  <MultiDayPicker
+                    compact
+                    value={editForm.frequency || 'Diario'}
+                    onChange={(nextFreq) => onEditFieldChange('frequency', nextFreq)}
+                    t={t}
+                    disabled={saving}
+                  />
+                </div>
+              ) : canEditCatalog ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleDaysPopover(isDaysOpen ? null : proc.id);
+                  }}
+                  title={`${formatFrequencyFull(proc.frequency, t)} — ${t('procedures.days_picker.edit_tooltip')}`}
+                  className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full border transition-all ${
+                    isDaysOpen
+                      ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                      : isSpecialDay
+                        ? 'text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-900/25 border-purple-200 dark:border-purple-800/50 hover:border-purple-400'
+                        : 'text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/40 border-slate-200 dark:border-slate-700 hover:border-purple-400 hover:text-purple-700 dark:hover:text-purple-300'
+                  }`}
                 >
-                  <option value="Diario">{t('procedures.frequency_options.daily')}</option>
-                  <option value="Lunes">{t('procedures.frequency_options.monday')}</option>
-                  <option value="Martes">{t('procedures.frequency_options.tuesday')}</option>
-                  <option value="Miércoles">{t('procedures.frequency_options.wednesday')}</option>
-                  <option value="Jueves">{t('procedures.frequency_options.thursday')}</option>
-                  <option value="Viernes">{t('procedures.frequency_options.friday')}</option>
-                  <option value="Sábado">{t('procedures.frequency_options.saturday')}</option>
-                  <option value="Domingo">{t('procedures.frequency_options.sunday')}</option>
-                  <option value="Jueves y Domingo">{t('procedures.frequency_options.thu_and_sun')}</option>
-                  {editForm.frequency &&
-                    ![
-                      'Diario',
-                      'Lunes',
-                      'Martes',
-                      'Miércoles',
-                      'Jueves',
-                      'Viernes',
-                      'Sábado',
-                      'Domingo',
-                      'Jueves y Domingo',
-                    ].includes(editForm.frequency) && (
-                      <option value={editForm.frequency}>{editForm.frequency}</option>
-                    )}
-                </select>
+                  <Calendar className="w-3 h-3" />
+                  <span>{formatFrequencyBadge(proc.frequency, t)}</span>
+                </button>
               ) : (
-                proc.frequency &&
-                normalizeText(proc.frequency) !== 'diario' && (
-                  <div className="flex items-center gap-1 text-xs font-medium text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-900/20 px-2.5 py-0.5 rounded-full border border-purple-200/70 dark:border-purple-800/40">
+                isSpecialDay && (
+                  <div
+                    title={formatFrequencyFull(proc.frequency, t)}
+                    className="flex items-center gap-1 text-xs font-medium text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-900/20 px-2.5 py-0.5 rounded-full border border-purple-200/70 dark:border-purple-800/40"
+                  >
                     <Calendar className="w-3 h-3" />
-                    {proc.frequency}
+                    {formatFrequencyBadge(proc.frequency, t)}
                   </div>
                 )
               )}

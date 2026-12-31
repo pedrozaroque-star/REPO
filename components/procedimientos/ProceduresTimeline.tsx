@@ -52,7 +52,12 @@ import {
   sanitizeUnsafeProcedureDescription,
 } from '@/lib/actividades-resolution';
 import { searchCatalogProceduresSmart } from '@/lib/catalog-search';
+import {
+  WEEKDAYS_MON_FIRST,
+  formatFrequencyFull,
+} from '@/lib/catalog-days';
 import CatalogSmartSearch from '@/components/procedimientos/CatalogSmartSearch';
+import MultiDayPicker from '@/components/procedimientos/MultiDayPicker';
 import {
   CATALOG_SHIFT_ORDER,
   CatalogMovePlan,
@@ -108,7 +113,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
 
   const [loading, setLoading] = useState(true);
   const [filterShift, setFilterShift] = useState<string>('Todos');
-  const [filterDay, setFilterDay] = useState<string>('Diario');
+  const [filterDays, setFilterDays] = useState<string[]>([]);
   const [filterModel, setFilterModel] = useState<string>('Todos');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -132,8 +137,9 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
   // Position activities state
   const [positionActivities, setPositionActivities] = useState<any[]>([]);
 
-  // Reorder / Drag / Move UX state
+  // Reorder / Drag / Move / Quick Days UX state
   const [openMoveId, setOpenMoveId] = useState<string | null>(null);
+  const [openDaysId, setOpenDaysId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [savingOrder, setSavingOrder] = useState(false);
   const [recentlyMovedId, setRecentlyMovedId] = useState<string | null>(null);
@@ -189,15 +195,18 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
     };
   }, []);
 
-  // Close move popover on Escape
+  // Close move / quick-days popovers on Escape
   useEffect(() => {
-    if (!openMoveId) return;
+    if (!openMoveId && !openDaysId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMoveId(null);
+      if (e.key === 'Escape') {
+        setOpenMoveId(null);
+        setOpenDaysId(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [openMoveId]);
+  }, [openMoveId, openDaysId]);
 
   // ═══════════════════════════════════════
   // FETCH (soporta silent=true para cero parpadeos de loader)
@@ -403,8 +412,8 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
         if (model !== 'AMBOS' && model !== filterModel) return false;
       }
 
-      if (filterDay !== 'Diario') {
-        if (!isFreqMatch(p.frequency, filterDay)) {
+      if (filterDays.length > 0) {
+        if (!filterDays.some((d) => isFreqMatch(p.frequency, d))) {
           return false;
         }
       }
@@ -415,16 +424,25 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
 
       return true;
     });
-  }, [procedures, filterShift, filterModel, filterDay, searchQuery, smartMatchIdSet]);
+  }, [procedures, filterShift, filterModel, filterDays, searchQuery, smartMatchIdSet]);
 
   const visibleIdSet = useMemo(
     () => new Set(filteredProcedures.map((p) => p.id)),
     [filteredProcedures]
   );
 
+  const handleToggleFilterDay = useCallback((dayDbName: string) => {
+    setFilterDays((prev) => {
+      const next = prev.includes(dayDbName)
+        ? prev.filter((d) => d !== dayDbName)
+        : [...prev, dayDbName];
+      return next.length >= 7 ? [] : next;
+    });
+  }, []);
+
   const handleClearAllFilters = useCallback(() => {
     setFilterShift('Todos');
-    setFilterDay('Diario');
+    setFilterDays([]);
     setFilterModel('Todos');
   }, []);
 
@@ -432,7 +450,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
     (proc: CatalogProcedure, hiddenByFilter: boolean) => {
       if (hiddenByFilter) {
         setFilterShift('Todos');
-        setFilterDay('Diario');
+        setFilterDays([]);
         setFilterModel('Todos');
       }
       setExpandedId(proc.id);
@@ -620,6 +638,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
     setDraggingId(id);
     setDragPreview({ shiftKey, ids: initialIds });
     setOpenMoveId(null);
+    setOpenDaysId(null);
   }, []);
 
   const handleDragPreview = useCallback(
@@ -703,11 +722,81 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
   const handleEditClick = useCallback((proc: CatalogProcedure, e: React.MouseEvent) => {
     e.stopPropagation();
     setOpenMoveId(null);
+    setOpenDaysId(null);
     setDeletingId(null);
     setEditingId(proc.id);
     setEditForm(proc);
     setExpandedId(proc.id);
   }, []);
+
+  const handleToggleMovePopover = useCallback((id: string | null) => {
+    setOpenDaysId(null);
+    setOpenMoveId(id);
+  }, []);
+
+  const handleToggleDaysPopover = useCallback((id: string | null) => {
+    setOpenMoveId(null);
+    setOpenDaysId(id);
+  }, []);
+
+  const handleQuickSaveFrequency = useCallback(
+    async (procId: string, nextFrequency: string) => {
+      try {
+        setSaving(true);
+        suppressRealtimeUntilRef.current = Date.now() + 3000;
+        const res = await fetch('/api/procedimientos', {
+          method: 'PATCH',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getTabletNoCacheHeaders(),
+          },
+          body: JSON.stringify({
+            id: procId,
+            frequency: nextFrequency,
+            user_id: user?.id,
+            user_name: user?.name,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || 'Error');
+
+        const savedRow = (json.data || {
+          frequency: nextFrequency,
+          updated_by_name: user?.name,
+          updated_at: new Date().toISOString(),
+        }) as Partial<CatalogProcedure>;
+
+        setProcedures((prev) =>
+          sortCatalogProcedures(
+            prev.map((p) => (p.id === procId ? { ...p, ...savedRow } : p))
+          )
+        );
+        setOpenDaysId(null);
+        flashMovedCard(procId);
+        showToast(
+          {
+            kind: 'success',
+            message: t('procedures.days_picker.saved_toast').replace(
+              '{days}',
+              formatFrequencyFull(nextFrequency, t)
+            ),
+          },
+          4500
+        );
+      } catch (err: any) {
+        console.error('Error updating days:', err);
+        showToast(
+          { kind: 'error', message: `${t('procedures.errors.save_error')}${err.message}` },
+          6000
+        );
+      } finally {
+        setSaving(false);
+      }
+    },
+    [flashMovedCard, showToast, t, user?.id, user?.name]
+  );
 
   const handleCancelEdit = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -796,6 +885,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       setDuplicatingFromTitle(null);
       setIsCreating(true);
       setOpenMoveId(null);
+      setOpenDaysId(null);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [filterModel, filterShift]
@@ -825,6 +915,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
       setEditForm({});
       setDeletingId(null);
       setOpenMoveId(null);
+      setOpenDaysId(null);
       setIsCreating(true);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
@@ -1049,34 +1140,45 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
             ))}
           </div>
 
-          {/* Fila 2: Filtro de Día */}
+          {/* Fila 2: Filtro de Día (selección múltiple) */}
           <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-950/60 rounded-xl p-1 border border-slate-200 dark:border-slate-800 overflow-x-auto scrollbar-hide">
             <Calendar className="w-4 h-4 text-slate-400 ml-2 flex-shrink-0" />
-            {[
-              { value: 'Diario', label: t('procedures.days.all'), short: t('procedures.days.all') },
-              { value: 'Lunes', label: t('procedures.days.monday'), short: t('procedures.days.monday_short') },
-              { value: 'Martes', label: t('procedures.days.tuesday'), short: t('procedures.days.tuesday_short') },
-              { value: 'Miercoles', label: t('procedures.days.wednesday'), short: t('procedures.days.wednesday_short') },
-              { value: 'Jueves', label: t('procedures.days.thursday'), short: t('procedures.days.thursday_short') },
-              { value: 'Viernes', label: t('procedures.days.friday'), short: t('procedures.days.friday_short') },
-              { value: 'Sabado', label: t('procedures.days.saturday'), short: t('procedures.days.saturday_short') },
-              { value: 'Domingo', label: t('procedures.days.sunday'), short: t('procedures.days.sunday_short') },
-            ].map((day) => (
-              <button
-                key={day.value}
-                type="button"
-                onClick={() => setFilterDay(day.value)}
-                title={day.label}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
-                  filterDay === day.value
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-2xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="hidden sm:inline">{day.label}</span>
-                <span className="sm:hidden">{day.short}</span>
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => setFilterDays([])}
+              title={t('procedures.days.all')}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
+                filterDays.length === 0
+                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+              }`}
+            >
+              {t('procedures.days.all')}
+            </button>
+            {WEEKDAYS_MON_FIRST.map((day) => {
+              const active = filterDays.includes(day.dbName);
+              return (
+                <button
+                  key={day.dbName}
+                  type="button"
+                  onClick={() => handleToggleFilterDay(day.dbName)}
+                  title={`${t(day.fullKey)} — ${t('procedures.days.multi_hint')}`}
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
+                    active
+                      ? 'bg-purple-600 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="hidden sm:inline">{t(day.fullKey)}</span>
+                  <span className="sm:hidden">{t(day.shortKey)}</span>
+                </button>
+              );
+            })}
+            {filterDays.length > 0 && (
+              <span className="ml-auto hidden md:inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 whitespace-nowrap mr-1">
+                {filterDays.length}
+              </span>
+            )}
           </div>
 
           {/* Fila 3: Modelo de Tienda + Contador / Tip de Reordenamiento */}
@@ -1340,42 +1442,17 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                 </select>
               </div>
 
-              {/* Frecuencia */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+              {/* Frecuencia / Días de la semana (selección múltiple) */}
+              <div className="sm:col-span-2 lg:col-span-2">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                   {t('procedures.form.frequency')}
                 </label>
-                <select
-                  className="w-full border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#DA291C]/25 focus:border-[#DA291C] outline-none"
+                <MultiDayPicker
                   value={createForm.frequency || 'Diario'}
-                  onChange={(e) => handleCreateChange('frequency', e.target.value)}
-                >
-                  <option value="Diario">{t('procedures.frequency_options.daily')}</option>
-                  <option value="Lunes">{t('procedures.frequency_options.monday')}</option>
-                  <option value="Martes">{t('procedures.frequency_options.tuesday')}</option>
-                  <option value="Miércoles">{t('procedures.frequency_options.wednesday')}</option>
-                  <option value="Jueves">{t('procedures.frequency_options.thursday')}</option>
-                  <option value="Viernes">{t('procedures.frequency_options.friday')}</option>
-                  <option value="Sábado">{t('procedures.frequency_options.saturday')}</option>
-                  <option value="Domingo">{t('procedures.frequency_options.sunday')}</option>
-                  <option value="Jueves y Domingo">
-                    {t('procedures.frequency_options.thu_and_sun')}
-                  </option>
-                  {createForm.frequency &&
-                    ![
-                      'Diario',
-                      'Lunes',
-                      'Martes',
-                      'Miércoles',
-                      'Jueves',
-                      'Viernes',
-                      'Sábado',
-                      'Domingo',
-                      'Jueves y Domingo',
-                    ].includes(createForm.frequency) && (
-                      <option value={createForm.frequency}>{createForm.frequency}</option>
-                    )}
-                </select>
+                  onChange={(nextFreq) => handleCreateChange('frequency', nextFreq)}
+                  t={t}
+                  disabled={saving}
+                />
               </div>
 
               {/* Turno AM / PM / Ambos */}
@@ -1548,6 +1625,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                         isEditing={editingId === proc.id}
                         isDeleting={deletingId === proc.id}
                         isMoveOpen={openMoveId === proc.id}
+                        isDaysOpen={openDaysId === proc.id}
                         isDragging={draggingId === proc.id}
                         isRecentlyMoved={recentlyMovedId === proc.id}
                         saving={saving}
@@ -1564,7 +1642,9 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
                         onConfirmDelete={handleDelete}
                         onCancelDelete={handleCancelDelete}
                         onNudge={handleNudge}
-                        onToggleMovePopover={setOpenMoveId}
+                        onToggleMovePopover={handleToggleMovePopover}
+                        onToggleDaysPopover={handleToggleDaysPopover}
+                        onQuickSaveFrequency={handleQuickSaveFrequency}
                         onCommitMovePlan={commitMovePlan}
                         onDragStartItem={handleDragStartItem}
                         onDragEndItem={handleDragEndItem}
@@ -1680,7 +1760,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
               <div className="flex-1 bg-slate-100 dark:bg-slate-950 overflow-hidden relative">
                 <iframe
                   id="procedures-print-frame"
-                  src={`/procedimientos/imprimir?shift=${encodeURIComponent(filterShift)}&day=${encodeURIComponent(filterDay)}&model=${encodeURIComponent(filterModel)}`}
+                  src={`/procedimientos/imprimir?shift=${encodeURIComponent(filterShift)}&day=${encodeURIComponent(filterDays.length === 0 ? 'Diario' : filterDays.join(','))}&model=${encodeURIComponent(filterModel)}`}
                   className="w-full h-full border-0 block"
                   title="Print Preview"
                 />
