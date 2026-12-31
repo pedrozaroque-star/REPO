@@ -320,12 +320,14 @@ export function inferSuperFromExcludedSuperOnlyMod(
     return false
   }
   const combined = normalizeKoreText(`${customerText} ${modifiers.join(' ')}`)
-  if (/\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?|super|supreme|suprem[ao]s?)\b/i.test(combined)) {
+  if (/\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?|supers?|supreme|suprem[ao]s?)\b/i.test(combined)) {
     return false
   }
+  const isBurrito = /^(?:super\s+)?burrito\b/i.test(normName)
   const excludesCream = /\b(?:no|sin|without)\s+(?:nada\s+de\s+)?(?:(?:sour\s*)?cream|crema)\b/i.test(combined)
   const excludesGuac = /\b(?:no|sin|without)\s+(?:nada\s+de\s+)?(?:guacamole|guac|aguacate|avocado)\b/i.test(combined)
-  return excludesCream || excludesGuac
+  const excludesCheese = isBurrito && /\b(?:no|sin|without)\s+(?:nada\s+de\s+)?(?:jack\s+)?(?:cheese|queso)\b/i.test(combined)
+  return excludesCream || excludesGuac || excludesCheese
 }
 
 export function inferBurritoTierFromRecipe(
@@ -344,8 +346,8 @@ export function inferBurritoTierFromRecipe(
   const asksCream = /\b(?:sour\s*cream|crema)\b/i.test(combined) && !/\b(?:no|sin|without)\s+(?:sour\s*cream|crema)\b/i.test(combined)
   const asksCheese = /\b(?:cheese|queso)\b/i.test(combined) && !/\b(?:no|sin|without)\s+(?:cheese|queso)\b/i.test(combined)
 
-  const askedSuperExplicit = /\b(?:super|supreme|suprem[ao])\b/i.test(combined)
-  const askedRegularExplicit = /\b(?:regular|normal|sencill[ao])\b/i.test(combined) && !askedSuperExplicit
+  const askedSuperExplicit = /\b(?:supers?|supreme|suprem[ao]s?)\b/i.test(combined)
+  const askedRegularExplicit = /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?)\b/i.test(combined) && !askedSuperExplicit
 
   // v1.6.56 (Opción A del dueño): "burrito sin crema" / "sin aguacate" sin pedir Regular -> asumir Super!
   if (!askedRegularExplicit && !askedSuperExplicit && inferSuperFromExcludedSuperOnlyMod(itemName, modifiers, customerText)) {
@@ -405,6 +407,9 @@ export const LIGHT_RICE_CUE_RE =
 export const LIGHT_BEANS_CUE_RE =
   /\b(?:(?:un\s+)?(?:poquit[oa]s?|poc[oa]s?|pizca\s+de)|menos|(?:no|sin)\s+(?:muchos?|tantos?)|not\s+(?:too\s+)?(?:much|many)|(?:light|easy)(?:\s+on(?:\s+the)?)?|a?\s*little(?:\s+bit(?:\s+of)?)?|less)\s+(?:de\s+)?(?:frijol(?:es)?|beans?)\b/gi
 
+export const LIGHT_CHEESE_CUE_RE =
+  /\b(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca\s+de)|menos|(?:no|sin)\s+(?:mucho|tanto)|not\s+(?:too\s+)?much|(?:light|easy)(?:\s+on(?:\s+the)?)?|a?\s*little(?:\s+bit(?:\s+of)?)?|less)\s+(?:de\s+)?(?:jack\s+)?(?:queso|cheese)\b/gi
+
 const MOD_EXCLUSION_VERB_SRC =
   '(?:sin|no|without|quitar(?:le)?|quita(?:le|me|nle)?|quita|que\\s+no\\s+(?:tenga|lleve|traiga)|no\\s+(?:tenga|lleve|traiga)|no\\s+le\\s+(?:eche|eches|echen|ponga|pongas|pongan)|take\\s+off(?:\\s+the)?|hold(?:\\s+the)?|leave\\s+off(?:\\s+the)?)'
 
@@ -413,6 +418,7 @@ const MOD_EXCLUSION_DET_SRC = '(?:nada\\s+de\\s+|el\\s+|la\\s+|los\\s+|las\\s+|t
 export const EXPLICIT_MODIFIER_RULES: ReadonlyArray<{ re: RegExp; mod: string }> = [
   { re: LIGHT_RICE_CUE_RE, mod: 'Poco arroz' },
   { re: LIGHT_BEANS_CUE_RE, mod: 'Pocos frijoles' },
+  { re: LIGHT_CHEESE_CUE_RE, mod: 'Light Jack Cheese' },
   { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:(?:sour\\s*)?cream|crema)\\b`, 'gi'), mod: 'No Sour Cream' },
   { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:jack\\s+)?(?:queso|cheese)\\b`, 'gi'), mod: 'No Cheese' },
   { re: new RegExp(`\\b${MOD_EXCLUSION_VERB_SRC}\\s+${MOD_EXCLUSION_DET_SRC}(?:guacamole|guac|aguacate|avocado)\\b`, 'gi'), mod: 'No Guacamole' },

@@ -1115,6 +1115,8 @@ export function cleanTranscriptFragment(raw: string): string {
   const stripped = String(raw || '')
     .replace(/\u0000/g, '')
     .replace(STRIP_INLINE_NOISE_TAG_RE, ' ')
+    // v1.7.1: eliminar marcas de tiempo ASR ("00:00", "00:01") sin tocar horas reales ("a las 4:00", "at 8:00")
+    .replace(/(?<!\b(?:las|at|until|till|around|como|de|from|to|a)\s+)\[?0?0:\d{2}(?:\.\d+)?\]?(?=\s|$|[.,!?;:])/gi, ' ')
     .replace(
       /\b(uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten)(tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|horchatas?|jamaicas?|tamarindos?|champurrados?)\b/gi,
       '$1 $2'
@@ -1207,6 +1209,8 @@ export class KoreNativeTranscriber extends EventEmitter {
   private speculativeRescueSeq = -1
   private speculativeRescueTurnOpened = false
   private speculativeBufferedOutcome: (() => void) | null = null
+  private committedFlushRescueAborts = new Map<number, AbortController>()
+  private lastCommittedFlushAtMs = 0
 
   constructor(private readonly opts: KoreNativeTranscriberOptions) {
     super()
@@ -1264,21 +1268,11 @@ export class KoreNativeTranscriber extends EventEmitter {
    * v1.7.0 (§B.1.1): Detecta habla activa o turno en vuelo del cliente para abortar TTS en `onBeforeFirstAudioChunk`
    * con `0` bytes emitidos antes de mutear el micrófono.
    */
-  public hasActiveOrPendingCustomerSpeech(withinMs = 450): boolean {
+  public hasActiveOrPendingCustomerSpeech(_withinMs = 450): boolean {
     if (!this.isReadyForAudio()) return false
-    if (this.speechOpen) return true
-    if (this.lastSpeechAtMs > 0 && Date.now() - this.lastSpeechAtMs < withinMs) return true
     if (this.lastInterim.trim().length > 0) return true
     if ((this.pendingCoalescedFinal?.text.trim().length ?? 0) > 0) return true
-    if (
-      this.rescueAbort !== null ||
-      this.rescueInFlight ||
-      this.reverifyInFlight ||
-      this.unheardTurnTimer !== null ||
-      this.postFlushFallbackTimer !== null
-    ) {
-      return true
-    }
+    if (this.postFlushFallbackTimer !== null) return true
     return false
   }
 
@@ -1500,6 +1494,16 @@ export class KoreNativeTranscriber extends EventEmitter {
   }
 
   private cancelActiveRescue(forceCancelMaxVad = true): void {
+    if (forceCancelMaxVad && this.committedFlushRescueAborts.size > 0) {
+      for (const ac of this.committedFlushRescueAborts.values()) {
+        try {
+          ac.abort()
+        } catch {
+          // noop
+        }
+      }
+      this.committedFlushRescueAborts.clear()
+    }
     if (!forceCancelMaxVad && this.rescueInFlight && this.rescueSeq === this.maxVadProtectedRescueSeq) {
       return
     }
@@ -1909,14 +1913,22 @@ export class KoreNativeTranscriber extends EventEmitter {
       const normPrev = this.lastPromotedFallback
         ? this.lastPromotedFallback.text.toLowerCase().replace(/[^a-z0-9áéíóúñ]+/gi, ' ').trim()
         : ''
+      const alreadyCommittedSameFlush =
+        this.lastCommittedFlushAtMs > 0 &&
+        Date.now() - this.lastCommittedFlushAtMs < 1_500 &&
+        !this.speechOpen &&
+        this.voiceEnergyBlocksInTurn === 0
       const dup =
-        this.lastPromotedFallback &&
-        Date.now() - this.lastPromotedFallback.atMs < 2_500 &&
-        normPrev === normText
+        alreadyCommittedSameFlush ||
+        (this.lastPromotedFallback &&
+          Date.now() - this.lastPromotedFallback.atMs < 2_500 &&
+          normPrev === normText)
       if (dup) {
         this.lastPromotedFallback = null
+        this.lastCommittedFlushAtMs = 0
       } else {
         this.lastPromotedFallback = null
+        this.lastCommittedFlushAtMs = 0
         this.lastTurnFinalText = text
         this.handleFinalWithSemanticCoalesce(text, lang)
       }
@@ -2248,6 +2260,9 @@ export class KoreNativeTranscriber extends EventEmitter {
       return
     }
     const trueDurationMs = Math.max(voiceBlocks * 40, spanFrames * 40)
+    if (trueDurationMs < 440 || voiceBlocks < 6) {
+      return
+    }
     const seq = ++this.rescueSeq
     this.speculativeRescueLaunchedInTurn = true
     this.speculativeRescueSeq = seq
@@ -2277,8 +2292,9 @@ export class KoreNativeTranscriber extends EventEmitter {
     const voiceBlocks = this.voiceEnergyBlocksInTurn
     const peakVoiceRms = this.maxVoiceRawRmsInTurn
     const prosodyDropSnap = this.computeCurrentProsodyDropRatio()
+    const specSeqSnap = this.speculativeRescueSeq
     const hadSpeculativeInTurn =
-      this.speculativeRescueLaunchedInTurn && this.speculativeRescueSeq === this.rescueSeq
+      this.speculativeRescueLaunchedInTurn && specSeqSnap === this.rescueSeq
     const bufferedSpeculativeFn = hadSpeculativeInTurn ? this.speculativeBufferedOutcome : null
     const speculativeStillInFlight = hadSpeculativeInTurn && this.rescueInFlight
     if (this.lastSpeechAtMs > 0 && Date.now() - this.lastSpeechAtMs >= 1_450) {
@@ -2304,9 +2320,13 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.turnPcmChunks = []
     this.resetTurnRingAndAcoustics(false)
     if (speculativeStillInFlight) {
-      // Preservar estado de rescate especulativo ya en vuelo para comprometerlo apenas retorne
-      this.speculativeRescueLaunchedInTurn = true
-      this.speculativeRescueSeq = this.rescueSeq
+      // Desacoplar rescate especulativo del turno ya cerrado por flushTurn para que un Turno 2 inmediato no lo aborte ni lo descarte (B2)
+      if (this.rescueAbort && specSeqSnap >= 0) {
+        this.committedFlushRescueAborts.set(specSeqSnap, this.rescueAbort)
+      }
+      this.rescueAbort = null
+      this.rescueInFlight = false
+      this.speculativeRescueLaunchedInTurn = false
       this.speculativeRescueTurnOpened = false
     }
     this.lastInterimTurnSeq = -1
@@ -2402,6 +2422,7 @@ export class KoreNativeTranscriber extends EventEmitter {
           return
         }
         this.lastPromotedFallback = { text: snapshotInterim, atMs: Date.now() }
+        this.lastCommittedFlushAtMs = Date.now()
         this.opts.onLog?.(`[Transcriber] Post-flush fallback (${endpointPlan.postFlushFallbackMs}ms) promoted interim -> final: "${snapshotInterim}"`)
         this.handleFinalWithSemanticCoalesce(snapshotInterim, null)
       }, endpointPlan.postFlushFallbackMs)
@@ -2524,12 +2545,32 @@ export class KoreNativeTranscriber extends EventEmitter {
         },
       })
 
-      if (expectedEpoch !== this.connEpoch || seq !== this.rescueSeq || !this.isReadyForAudio() || this.muted) return
-      if (!fromMaxVadForceFlush && this.lastInterim.trim().length > 0) return
+      const isCommittedPostFlush = () => fromMaxVadForceFlush || this.committedFlushRescueAborts.has(seq)
+      const committedAtReturn = isCommittedPostFlush()
+      if (
+        expectedEpoch !== this.connEpoch ||
+        (!committedAtReturn && seq !== this.rescueSeq) ||
+        !this.isReadyForAudio() ||
+        this.muted
+      ) {
+        return
+      }
+      if (!committedAtReturn && this.lastInterim.trim().length > 0) return
       const commitRescueResult = () => {
-        if (expectedEpoch !== this.connEpoch || seq !== this.rescueSeq || !this.isReadyForAudio() || this.muted) return
-        if (!fromMaxVadForceFlush && (this.lastInterim.trim().length > 0 || this.speechOpen)) return
-      this.flushScheduled = false
+        const committedNow = isCommittedPostFlush()
+        if (
+          expectedEpoch !== this.connEpoch ||
+          (!committedNow && seq !== this.rescueSeq) ||
+          !this.isReadyForAudio() ||
+          !this.active ||
+          this.muted
+        ) {
+          return
+        }
+        if (!committedNow && (this.lastInterim.trim().length > 0 || this.speechOpen)) return
+        if (!committedNow) {
+          this.flushScheduled = false
+        }
       if (turnAcoustics) this.lastTurnAcoustics = turnAcoustics
       const acousticsPayload = turnAcoustics ?? this.lastTurnAcoustics ?? undefined
 
@@ -2698,12 +2739,19 @@ export class KoreNativeTranscriber extends EventEmitter {
         return
       }
       this.lastPromotedFallback = { text: cleaned, atMs: Date.now() }
+      this.lastCommittedFlushAtMs = Date.now()
       this.opts.onLog?.(
         `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}) -> FINAL: "${cleaned}"`
       )
       this.handleFinalWithSemanticCoalesce(cleaned, null, true)
       }
-      if (isSpeculative && this.speechOpen && this.speculativeRescueTurnOpened && this.speculativeRescueSeq === seq) {
+      if (
+        isSpeculative &&
+        !this.committedFlushRescueAborts.has(seq) &&
+        this.speechOpen &&
+        this.speculativeRescueTurnOpened &&
+        this.speculativeRescueSeq === seq
+      ) {
         // El rescate especulativo terminó entre 540..820 ms: retener resultado hasta que flushTurn confirme fin de VAD
         this.speculativeBufferedOutcome = commitRescueResult
         return
@@ -2725,6 +2773,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
     } finally {
       clearTimeout(timeoutId)
+      this.committedFlushRescueAborts.delete(seq)
       if (this.maxVadProtectedRescueSeq === seq) {
         this.maxVadProtectedRescueSeq = -1
       }

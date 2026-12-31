@@ -508,6 +508,7 @@ export interface ThreePartStitchSplit {
   head: string
   tail: string | null
   tailKey: string | null
+  lang?: KoreLang
 }
 
 /**
@@ -546,10 +547,18 @@ export function splitReplyForThreePartCacheStitch(
   const head = twoPart ? twoPart.head : text
   const tail = twoPart ? twoPart.tail : null
   const tailKey = twoPart ? twoPart.tailKey : null
+  const tailLang: KoreLang | null = tailKey
+    ? tailKey.endsWith('_en')
+      ? 'en'
+      : tailKey.endsWith('_es')
+        ? 'es'
+        : null
+    : null
 
-  const lang = inferSpokenLang(text, langHint)
+  const lang = tailLang ?? inferSpokenLang(text, langHint)
   for (const pass of [0, 1] as const) {
     for (const spec of STITCH_OPENER_SPECS) {
+      if (tailLang && spec.lang !== tailLang) continue
       if (pass === 0 && spec.lang !== lang) continue
       if (pass === 1 && spec.lang === lang) continue
       const m = spec.re.exec(head)
@@ -569,11 +578,14 @@ export function splitReplyForThreePartCacheStitch(
         head,
         tail,
         tailKey,
+        lang: spec.lang,
       }
     }
   }
 
   if (twoPart) {
+    const headLang = inferSpokenLang(head, langHint)
+    if (tailLang && headLang !== tailLang) return null
     const coreBare = head.replace(/[.!]+$/, '').trim()
     return {
       openerKey: null,
@@ -583,6 +595,7 @@ export function splitReplyForThreePartCacheStitch(
       head,
       tail,
       tailKey,
+      lang: tailLang ?? headLang,
     }
   }
   return null
@@ -1063,14 +1076,17 @@ export function trimTrailingSilencePcm24k(pcm24k: Buffer): Buffer {
   const TAIL_KEEP_BYTES = 1_920 // 40 ms de cola natural
   const FRAME_BYTES = 480 // 10 ms @ 24 kHz PCM16 mono
   const PEAK_THRESHOLD = 320 // ~ -40 dBFS
-  if (!pcm24k || pcm24k.length <= MIN_KEEP_BYTES) return pcm24k
-  let lastActiveEnd = pcm24k.length
+  if (!pcm24k) return pcm24k
+  const alignedFullLen = pcm24k.length - (pcm24k.length % 2)
+  const alignedPcm = alignedFullLen === pcm24k.length ? pcm24k : pcm24k.subarray(0, alignedFullLen)
+  if (alignedPcm.length <= MIN_KEEP_BYTES) return alignedPcm
+  let lastActiveEnd = alignedPcm.length
   let foundActive = false
-  for (let end = pcm24k.length - (pcm24k.length % 2); end >= FRAME_BYTES; end -= FRAME_BYTES) {
+  for (let end = alignedPcm.length; end >= FRAME_BYTES; end -= FRAME_BYTES) {
     const start = Math.max(0, end - FRAME_BYTES)
     let peak = 0
     for (let i = start; i + 1 < end; i += 2) {
-      const a = Math.abs(pcm24k.readInt16LE(i))
+      const a = Math.abs(alignedPcm.readInt16LE(i))
       if (a > peak) peak = a
     }
     if (peak >= PEAK_THRESHOLD) {
@@ -1079,10 +1095,10 @@ export function trimTrailingSilencePcm24k(pcm24k: Buffer): Buffer {
       break
     }
   }
-  if (!foundActive) return pcm24k
-  const targetEnd = Math.min(pcm24k.length, Math.max(MIN_KEEP_BYTES, lastActiveEnd + TAIL_KEEP_BYTES))
+  if (!foundActive) return alignedPcm
+  const targetEnd = Math.min(alignedPcm.length, Math.max(MIN_KEEP_BYTES, lastActiveEnd + TAIL_KEEP_BYTES))
   const evenEnd = targetEnd - (targetEnd % 2)
-  return evenEnd < pcm24k.length ? pcm24k.subarray(0, evenEnd) : pcm24k
+  return evenEnd < alignedPcm.length ? alignedPcm.subarray(0, evenEnd) : alignedPcm
 }
 
 export const SSE_EOF_SILENCE_TRIM_RMS = 0.0016
@@ -1109,22 +1125,24 @@ export function trimTrailingEofSilencePcm24k(
   pcm24k: Buffer,
   maxSilenceRms = SSE_EOF_SILENCE_TRIM_RMS
 ): Buffer {
-  if (!pcm24k || pcm24k.length < SSE_EOF_TRIM_BLOCK_BYTES) return pcm24k
+  if (!pcm24k) return pcm24k
   const evenLen = pcm24k.length - (pcm24k.length % 2)
+  const alignedPcm = evenLen === pcm24k.length ? pcm24k : pcm24k.subarray(0, evenLen)
+  if (alignedPcm.length < SSE_EOF_TRIM_BLOCK_BYTES) return alignedPcm
   let cutEnd = evenLen
   let foundAudible = false
   while (cutEnd >= SSE_EOF_TRIM_BLOCK_BYTES) {
     const blockStart = cutEnd - SSE_EOF_TRIM_BLOCK_BYTES
-    const block = pcm24k.subarray(blockStart, cutEnd)
+    const block = alignedPcm.subarray(blockStart, cutEnd)
     if (computePcm16Rms(block) >= maxSilenceRms) {
       foundAudible = true
       break
     }
     cutEnd = blockStart
   }
-  if (!foundAudible) return pcm24k
+  if (!foundAudible) return alignedPcm
   const keepEnd = Math.min(evenLen, cutEnd + SSE_EOF_TAIL_KEEP_BYTES)
-  return keepEnd < pcm24k.length ? pcm24k.subarray(0, keepEnd) : pcm24k
+  return keepEnd < alignedPcm.length ? alignedPcm.subarray(0, keepEnd) : alignedPcm
 }
 
 /**
@@ -1137,10 +1155,12 @@ export class StreamingEofSilenceTrimmerPcm24k {
   private heldSilentBlocks: Buffer[] = []
   private hasEmittedAudible = false
   private trimmedBytes = 0
+  private skippedLeadingBlocks = 0
 
   constructor(
     private readonly onEmit: (chunk: Buffer) => void,
-    private readonly maxSilenceRms = SSE_EOF_SILENCE_TRIM_RMS
+    private readonly maxSilenceRms = SSE_EOF_SILENCE_TRIM_RMS,
+    private readonly trimLeadingSilence = false
   ) {}
 
   public push(pcm24k: Buffer): void {
@@ -1161,7 +1181,11 @@ export class StreamingEofSilenceTrimmerPcm24k {
         this.hasEmittedAudible = true
         this.onEmit(block)
       } else if (!this.hasEmittedAudible) {
-        this.onEmit(block)
+        if (this.trimLeadingSilence && this.skippedLeadingBlocks < 20) {
+          this.skippedLeadingBlocks++
+        } else {
+          this.onEmit(block)
+        }
       } else {
         this.heldSilentBlocks.push(block)
         if (this.heldSilentBlocks.length > SSE_EOF_MAX_HELD_SILENT_BLOCKS) {
@@ -2341,13 +2365,29 @@ export class KoreVoiceSynth {
     lang: KoreLang
   ): void {
     const totalSamples = headPcm.length >> 1
-    const minSearchSample = Math.round(24000 * 0.20) // 200 ms
-    const maxSearchSample = Math.min(totalSamples - Math.round(24000 * 0.22), Math.round(24000 * 0.85))
+    const minSearchSample = Math.round(24000 * 0.16) // 160 ms
+    const maxSearchSample = Math.min(totalSamples - Math.round(24000 * 0.22), Math.round(24000 * 0.62))
     const winSamples = Math.round(24000 * 0.03) // 30 ms valley
     if (maxSearchSample <= minSearchSample + winSamples) return
 
+    // Verificar primero que el opener haya emitido sílaba sonora real antes de buscar la primera pausa de coma
+    let seenOpenerVoice = false
+    for (let s = 0; s + winSamples <= minSearchSample; s += 240) {
+      let sumSq = 0
+      for (let i = 0; i < winSamples; i++) {
+        const v = headPcm.readInt16LE((s + i) * 2) / 32768
+        sumSq += v * v
+      }
+      if (Math.sqrt(sumSq / winSamples) >= 0.025) {
+        seenOpenerVoice = true
+        break
+      }
+    }
+
+    // Bloquear al PRIMER valle de coma (rms <= 0.0045) tras el opener, evitando caminar hasta oclusivas sordas (/t/, /k/, /p/) dentro del core ("dos [t]acos")
     let bestStart = -1
     let bestRms = Number.POSITIVE_INFINITY
+    let inFirstCommaValley = false
     for (let s = minSearchSample; s + winSamples <= maxSearchSample; s += 240) {
       let sumSq = 0
       for (let i = 0; i < winSamples; i++) {
@@ -2355,9 +2395,17 @@ export class KoreVoiceSynth {
         sumSq += v * v
       }
       const rms = Math.sqrt(sumSq / winSamples)
-      if (rms < bestRms) {
-        bestRms = rms
-        bestStart = s
+      if (rms >= 0.025) seenOpenerVoice = true
+      if (!seenOpenerVoice) continue
+      if (rms <= 0.0045) {
+        inFirstCommaValley = true
+        if (rms < bestRms) {
+          bestRms = rms
+          bestStart = s
+        }
+      } else if (inFirstCommaValley && rms >= 0.012) {
+        // Salió de la primera pausa de coma hacia la primera palabra del core ("dos") -> detener búsqueda aquí!
+        break
       }
     }
     if (bestStart < 0 || bestRms > 0.0045) return
@@ -2567,19 +2615,20 @@ export class KoreVoiceSynth {
     // Ruta 2c (v1.7.0 — < 5 ms 3-Part & 2-Part Zero-Crossing Compositional Slot Stitcher):
     // [Opener ("Muy bien,")] + 55ms + [Core Clause ("3 tacos de buche.")] + 95ms + [Tail ("¿Algo más?")]
     const threePart = !opts?.clipKey ? splitReplyForThreePartCacheStitch(cleanText, lang) : null
+    const stitchLang: KoreLang = threePart?.lang ?? lang
     const tailPcmRaw =
       threePart?.tailKey && this.ramClips.has(threePart.tailKey)
         ? this.ramClips.get(threePart.tailKey)!
         : null
     const tailSatisfied = !threePart?.tailKey || tailPcmRaw !== null
     const openerHit = threePart?.openerKey
-      ? this.lookupOpenerClip(threePart.openerKey, threePart.openerText, lang)
+      ? this.lookupOpenerClip(threePart.openerKey, threePart.openerText, stitchLang)
       : null
 
     if (threePart && tailSatisfied) {
       // Intento A: 3-Part (o 2-Part Opener + Core) con cláusula central canónica en RAM/NVMe
       if (threePart.openerKey && openerHit) {
-        const coreHit = this.lookupCoreClauseClip(threePart.core, threePart.coreBare, lang)
+        const coreHit = this.lookupCoreClauseClip(threePart.core, threePart.coreBare, stitchLang)
         if (coreHit) {
           const opStretched = this.getStretchedPcm24k(openerHit.pcm, effectiveRate)
           const coreStretched = this.getStretchedPcm24k(coreHit.pcm, effectiveRate)
@@ -2605,7 +2654,7 @@ export class KoreVoiceSynth {
 
       // Intento B: 2-Part clásico Head + Tail (cuando el head completo ya existe en RAM/NVMe)
       if (tailPcmRaw) {
-        const headHit = this.lookupDynamicOrVaultClip(threePart.head, lang)
+        const headHit = this.lookupDynamicOrVaultClip(threePart.head, stitchLang)
         if (headHit) {
           const headStretched = this.getStretchedPcm24k(headHit.pcm, effectiveRate)
           const tailStretched = this.getStretchedPcm24k(tailPcmRaw, effectiveRate)
@@ -2638,9 +2687,10 @@ export class KoreVoiceSynth {
     const prependOpenerStretched =
       streamCoreOnly && openerHit ? this.getStretchedPcm24k(openerHit.pcm, effectiveRate) : undefined
 
+    const synthLang: KoreLang = (streamCoreOnly || canStitchTailOnStream) ? stitchLang : lang
     const vHash =
       textToStream.length <= MAX_DYNAMIC_CACHE_CHARS
-        ? computePhoneVaultHash(textToStream, lang, this.voiceName)
+        ? computePhoneVaultHash(textToStream, synthLang, this.voiceName)
         : null
 
     const attempts = this.buildCandidatePairs()
@@ -2657,7 +2707,7 @@ export class KoreVoiceSynth {
         model,
         apiKey: key,
         text: textToStream,
-        lang,
+        lang: synthLang,
         myToken,
         t0,
         deadlineMs,
@@ -2675,7 +2725,7 @@ export class KoreVoiceSynth {
           res.fullPcm.length >= MIN_VALID_CLIP_BYTES &&
           isVerifiedFemalePitch(res.fullPcm, 24000, false).ok
         ) {
-          this.saveToVault(lang, vHash, res.fullPcm, true)
+          this.saveToVault(synthLang, vHash, res.fullPcm, true)
         }
         return {
           utteranceId,
@@ -2727,12 +2777,12 @@ export class KoreVoiceSynth {
           res.fullPcm.length >= MIN_VALID_CLIP_BYTES &&
           isVerifiedFemalePitch(res.fullPcm, 24000, false).ok
         ) {
-          this.saveToVault(lang, vHash, res.fullPcm, true)
+          this.saveToVault(synthLang, vHash, res.fullPcm, true)
           if (streamCoreOnly && threePart && threePart.coreBare !== threePart.core) {
-            const bareHash = computePhoneVaultHash(threePart.coreBare, lang, this.voiceName)
-            this.promoteToDynamicRam(this.vaultKey(lang, bareHash), res.fullPcm)
+            const bareHash = computePhoneVaultHash(threePart.coreBare, synthLang, this.voiceName)
+            this.promoteToDynamicRam(this.vaultKey(synthLang, bareHash), res.fullPcm)
           } else if (!streamCoreOnly && threePart?.openerKey) {
-            this.tryCacheExtractedCoreFromOpenerHead(res.fullPcm, threePart.core, threePart.coreBare, lang)
+            this.tryCacheExtractedCoreFromOpenerHead(res.fullPcm, threePart.core, threePart.coreBare, synthLang)
           }
         }
         return {
@@ -2921,7 +2971,11 @@ export class KoreVoiceSynth {
         emittedAudio = true
         this.opts.onAudioChunk(lane, outBuf)
       }
-      const eofTrimmer = new StreamingEofSilenceTrimmerPcm24k(rawEmitChunk, SSE_EOF_SILENCE_TRIM_RMS)
+      const eofTrimmer = new StreamingEofSilenceTrimmerPcm24k(
+        rawEmitChunk,
+        SSE_EOF_SILENCE_TRIM_RMS,
+        Boolean(prependStretchedPcm && prependStretchedPcm.length > 0)
+      )
       const emitChunk = (buf: Buffer) => {
         if (buf.length === 0 || this.activeCancelToken !== myToken || abortedPrePlayback) return
         eofTrimmer.push(buf)

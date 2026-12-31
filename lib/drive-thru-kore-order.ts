@@ -9109,7 +9109,7 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
         'g'
       )
       const TIER_CUE_RE =
-        /\b(?:regular|regulares|sencill(?:[oa]s?|it[oa]s?)?|normal(?:es|it[oa]s?)?|plain|clasic[oa]s?|standard|sin\s+guacamole|sin\s+crema|sin\s+queso|no\s+guacamole|no\s+sour\s+cream|no\s+cheese|meat\s+only|(?:(?:solo|solamente|pur[oa]|nomas|no\s+mas|nada\s+mas)\s+(?:con\s+)?|(?<!\b(?:uno|una|dos|tres|cuatro|cinco|\d+|otro|otra|un\s+poco|con|tacos?|burritos?|tortas?|sopes?|mulitas?|quesadillas?)\s+)mas\s+con\s+)(?:(?:la|the)\s+)?(?:carne|meat))\b/
+        /\b(?:regular|regulares|sencill(?:[oa]s?|it[oa]s?)?|normal(?:es|it[oa]s?)?|plain|clasic[oa]s?|standard|(?:sin|no|without)\s+(?:nada\s+de\s+)?(?:guacamole|guac|aguacate|avocado|sour\s+cream|crema|(?:jack\s+)?(?:queso|cheese))|meat\s+only|(?:(?:solo|solamente|pur[oa]|nomas|no\s+mas|nada\s+mas)\s+(?:con\s+)?|(?<!\b(?:uno|una|dos|tres|cuatro|cinco|\d+|otro|otra|un\s+poco|con|tacos?|burritos?|tortas?|sopes?|mulitas?|quesadillas?)\s+)mas\s+con\s+)(?:(?:la|the)\s+)?(?:carne|meat))\b/
       const TIER_DIFF_QUESTION_RE =
         /\b(?:diferencia|difference|cual\s+es\s+la\s+diferencia|que\s+lleva|que\s+trae|como\s+(?:es|son|viene)|what(?:\s+is|\s*s)?\s+(?:the\s+)?difference|what\s+(?:comes|is\s+in))\b/
       const otherTieredFamRe =
@@ -9188,6 +9188,19 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
       const explicitPaidUpgradeInCall =
         rawModifiersList.some((m) => !isNegatedUpgradeMod(m) && /\b(?:guacamole|guac|aguacate|avocado)\b/i.test(m)) &&
         rawModifiersList.some((m) => !isNegatedUpgradeMod(m) && /\b(?:sour\s*cream|crema)\b/i.test(m))
+      // Opción A del dueño (v1.6.56 / v1.7.1): si piden Burrito/Quesadilla/Mulita CON CARNE excluyendo crema, aguacate/guacamole
+      // (o queso en burrito, ya que el burrito regular no lleva queso) sin pedir Regular, asumir Super automáticamente!
+      if (!lockedToRegularByCustomerTurn && !isMeatlessTieredItem && !customerMentionedSuperInFam) {
+        const latestFamTurnNorm = lastFamIdx >= 0 ? normTurns[lastFamIdx].ntRaw : ''
+        const combinedExcl = `${latestFamTurnNorm} ${rawModifiersList.join(' ')}`
+        const hasExplicitRegHere = /\b(?:regular(?:es)?|normal(?:es)?|sencill[oa]s?|plain|standard)\b/i.test(combinedExcl)
+        const exclCreamOrGuac = /\b(?:no|sin|without)\s+(?:nada\s+de\s+)?(?:(?:sour\s*)?cream|crema|guacamole|guac|aguacate|avocado)\b/i.test(combinedExcl)
+        const exclBurritoCheese = famKey === 'burrito' && /\b(?:no|sin|without)\s+(?:nada\s+de\s+)?(?:jack\s+)?(?:cheese|queso)\b/i.test(combinedExcl)
+        if (!hasExplicitRegHere && (exclCreamOrGuac || exclBurritoCheese)) {
+          item = superPairItem
+          customerStatedTier = true
+        }
+      }
       // v1.4 Opción 2: CERO bloqueo clarify_regular_or_super en platillos SIN CARNE (Burrito Beans/Cheese/Rice, Burrito Vegetariano, Quesadilla Queso, Mulita Queso)
       if (!customerStatedTier && isMeatlessTieredItem) {
         if (customerMentionedSuperInFam || explicitPaidUpgradeInCall) {
@@ -9410,12 +9423,31 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
       )
     }
   }
+  const itemSupportsTortillaChoiceGroup = item.modifierGroups.some((g) => /tortilla/i.test(g.name))
   const notesExtract = extractPromotableCondimentsFromNotes(sanitizeNotes(args.notes), {
     isCoffeeItem: /^coffee$/i.test(normalizeKoreText(item.name))
   })
+  let demotedTortillaNote = ''
   for (const noteMod of notesExtract.extractedModifiers) {
+    if (!itemSupportsTortillaChoiceGroup && /^(?:corn|flour)\s+tortillas?$|^half\s+flour\s*\/?\s*corn$|^no\s+tortillas?$/i.test(noteMod)) {
+      if (/^corn/i.test(noteMod) && /\bquesadilla\b/i.test(item.name)) {
+        demotedTortillaNote = opts?.lang === 'en' ? 'Corn tortilla' : 'Tortilla de maíz'
+      }
+      continue
+    }
     if (!effectiveRawModifiers.some((em) => normalizeKoreText(em) === normalizeKoreText(noteMod))) {
       effectiveRawModifiers.push(noteMod)
+    }
+  }
+  if (!itemSupportsTortillaChoiceGroup && /\bquesadilla\b/i.test(item.name)) {
+    for (let i = effectiveRawModifiers.length - 1; i >= 0; i--) {
+      const emNorm = normalizeKoreText(effectiveRawModifiers[i])
+      if (/^corn\s+tortillas?$/i.test(emNorm)) {
+        effectiveRawModifiers.splice(i, 1)
+        if (!demotedTortillaNote) demotedTortillaNote = opts?.lang === 'en' ? 'Corn tortilla' : 'Tortilla de maíz'
+      } else if (/^flour\s+tortillas?$/i.test(emNorm)) {
+        effectiveRawModifiers.splice(i, 1)
+      }
     }
   }
   let recoveredConTodoFromTurn = false
@@ -9641,7 +9673,11 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
     })
   }
   let initialRawNotes = notesExtract.cleanedNotes
-  const mergedExtraPrepNotes = [...(modRes.onTheSideNotes || []), ...companionPaidSideNotes]
+  const mergedExtraPrepNotes = [
+    ...(modRes.onTheSideNotes || []),
+    ...companionPaidSideNotes,
+    ...(demotedTortillaNote ? [demotedTortillaNote] : [])
+  ]
   if (mergedExtraPrepNotes.length > 0) {
     const sideStr = mergedExtraPrepNotes.join(' — ')
     initialRawNotes = sanitizeNotes([initialRawNotes, sideStr].filter(Boolean).join(' — '))
@@ -12350,10 +12386,10 @@ export interface KoreCashierTakeoverDetectOptions {
 }
 
 const CUSTOMER_TAKEOVER_VETO_START_RE =
-  /^(?:quiero|quisiera|puedo|podria|vamos\s+a|voy\s+a|me\s+(?:dejas?|das?|da|pones?|pone|regalas?|puede|puedes)|entonces|me\s+dijo|cuanto|tiene|tienen|tienes|que\s+carnes|can\s+i\s+(?:get|have|order|pull|add)|could\s+i|may\s+i\s+(?:get|have|order|add)|let\s+me\s+(?:get|have)|do\s+i|do\s+you\s+(?:guys\s+)?(?:have|sell|carry)|how\s+much|should\s+i|so\s+i|i\s+(?:want|need)|im\s+(?:going|pulling|picking|here)|id\s+like)\b/
+  /^(?:quiero|quisiera|puedo|podria|vamos\s+a|voy\s+a|me\s+(?:dejas?|das?|da|pones?|pone|regalas?|puede|puedes|cobran?)|dejame\s+ver|no\s+se\s+si|amor|mi\s+amor|babe|baby|honey|mij[oa]|viejo|vieja|apa|ama|bro|carnal|compa|entonces|me\s+dijo|cuanto|tiene|tienen|tienes|que\s+carnes|cual\s+es\s+la\s+diferencia|whats?\s+the\s+difference|let\s+me\s+(?:get|have|see|ask|check)|can\s+i\s+(?:get|have|order|pull|add|pay)|could\s+i|may\s+i\s+(?:get|have|order|add|pay)|do\s+i|do\s+you\s+(?:guys\s+)?(?:have|sell|carry)|are\s+(?:the|your)\s+(?:drinks?|aguas?|sodas?|burritos?|quesadillas?|plates?|tacos?)|how\s+much|should\s+i|so\s+i|i\s+(?:want|need)|im\s+(?:going|pulling|picking|here)|id\s+like)\b/
 
 const CUSTOMER_TAKEOVER_VETO_ANYWHERE_RE =
-  /\b(?:voy\s+a\s+(?:ir|pasar)|i\s*m\s+(?:going|pulling)|puedo\s+(?:pasar\s+a\s+la\s+ventan|ir\s+a\s+un)|puede\s+dar|(?<!\bwhat\s+)(?:can|could)\s+i\s+(?:get|have|order|add)(?!\s+started\b|\s+for\s+you\b)|let\s+me\s+(?:get|have)|en\s+cual\s+ventan|which\s+window\s+do\s+i|(?:tienen|venden|manejan|hay)\s+(?!suadero\b|birria\b|tripa\b)|do\s+you\s+(?:guys\s+)?(?:have|sell|carry)|cuanto\s+(?:cuesta|vale|es\s+(?:mi|el)\s+total|seria)|how\s+much\s+(?:is|does|for)|quieres\s+algo|y\s+a\s+el\s+que\s+le\s+damos)\b/
+  /\b(?:voy\s+a\s+(?:ir|pasar)|i\s*m\s+(?:going|pulling)|puedo\s+(?:pasar\s+a\s+la\s+ventan|ir\s+a\s+un)|puede\s+dar|(?<!\bwhat\s+)(?:can|could)\s+i\s+(?:get|have|order|add|pay)(?!\s+started\b|\s+for\s+you\b)|let\s+me\s+(?:get|have|see\s+if|ask|check)|dejame\s+ver\s+si|en\s+cual\s+ventan|which\s+window\s+do\s+i|me\s+cobran|se\s+paga|(?:te|le|les)\s+pago|pago\s+en\s+la\s+ventan|en\s+la\s+ventan(?:a|illa)\s+(?:te|le|les)?\s*pago|(?:tienen|venden|manejan|hay)\s+(?!suadero\b|birria\b|tripa\b)|do\s+you\s+(?:guys\s+)?(?:have|sell|carry)|diferencia\s+entre|difference\s+between|cual\s+es\s+la\s+diferencia|whats?\s+the\s+difference|no\s+se\s+si\s+(?:pedir|ordenar|querer)|(?:el|la|los|las)\s+(?:platos?|quesadillas?|mulitas?|burritos?|tacos?|tortas?|sopes?|aguas?(?:\s+frescas?)?|bebidas?|sodas?|refrescos?)\s+(?:viene[n]?|trae[n]?|lleva[n]?|son|es)\b|(?:are|do)\s+(?:the|your)\s+(?:drinks?|aguas?|sodas?|burritos?|quesadillas?|plates?|tacos?)\b|cuanto\s+(?:cuesta|vale|es\s+(?:mi|el)\s+total|seria)|how\s+much\s+(?:is|does|for)|(?:amor|babe|baby|honey|mij[oa]|viejo|vieja)\s+(?:vas|quieres|do\s+you|algo|anything)|vas\s+a\s+querer|quieres\s+algo|quieren\s+algo\s+mas|y\s+a\s+el\s+que\s+le\s+damos)\b/
 
 const CUSTOMER_DECLARATIVE_CLOSING_VETO_RE =
   /^(?:(?:si|no|ya|okay|ok|bueno)\s+)?(?:eso\s+)?(?:seria|es)\s+todo(?:\s+por\s+hoy)?(?:\s+gracias)?$/
@@ -12401,7 +12437,7 @@ const CASHIER_FAMILY_4_DISPATCH_PATTERNS: readonly RegExp[] = [
 
 // Family 4B — Trailing/standalone cashier prompts when raw includes '?'/'¿' or indoor headset acoustic boost (snrHp85Db >= 22)
 const CASHIER_FAMILY_4_TRAILING_QUESTION_RE =
-  /(?:^|\s)(?:algo\s+mas(?:\s+para\s+su\s+orden|\s+que\s+le\s+agregue)?|ydigame\s+que\s+mas|digame\s+que\s+mas|que\s+mas|desea\s+(?:ordenar\s+)?algo\s+mas|anything\s+else(?:\s+for\s+(?:you|your\s+order))?|do\s+you\s+want\s+anything\s+else|would\s+you\s+like\s+anything\s+else|any\s+drink\s+or\s+dessert|whats\s+gonna\s+be\s+your\s+drink|what\s+to\s+drink|flour\s+or\s+corn(?:\s+tortillas?)?|corn\s+or\s+flour(?:\s+tortillas?)?|de\s+maiz\s+o\s+(?:de\s+)?harina|maiz\s+o\s+(?:de\s+)?harina|harina\s+o\s+(?:de\s+)?maiz|medium\s+or\s+large|mediana?\s+o\s+grande|regular\s+or\s+super|regular\s+o\s+super|(?:con|de)\s+que\s+carne(?:\s+le\s+gustaria|\s+la\s+\w+|\s+el\s+\w+)?)$/
+  /(?:^|\s)(?:algo\s+mas(?:\s+para\s+su\s+orden|\s+que\s+le\s+agregue)?|ydigame\s+que\s+mas|digame\s+que\s+mas|que\s+mas\s+le\s+(?:pongo|doy|agrego|servimos)|desea\s+(?:ordenar\s+)?algo\s+mas|anything\s+else(?:\s+for\s+(?:you|your\s+order))?|do\s+you\s+want\s+anything\s+else|would\s+you\s+like\s+anything\s+else|any\s+drink\s+or\s+dessert|whats\s+gonna\s+be\s+your\s+drink|what\s+to\s+drink|flour\s+or\s+corn(?:\s+tortillas?)?|corn\s+or\s+flour(?:\s+tortillas?)?|de\s+maiz\s+o\s+(?:de\s+)?harina|maiz\s+o\s+(?:de\s+)?harina|harina\s+o\s+(?:de\s+)?maiz|medium\s+or\s+large|mediana?\s+o\s+grande|regular\s+or\s+super|regular\s+o\s+super|(?:con|de)\s+que\s+carne(?:\s+le\s+gustaria|\s+la\s+\w+|\s+el\s+\w+)?)$/
 
 /**
  * Backward-compatible Contract `EB-1` cashier verbal takeover detector:
@@ -12495,6 +12531,15 @@ export function detectKoreCashierVerbalTakeoverCue(
   // Step 2A — Customer Veto Guard (<0.2% FP guarantee)
   const hasQuestionPunct = raw.includes('?') || raw.includes('¿')
   if (CUSTOMER_TAKEOVER_VETO_START_RE.test(norm) || CUSTOMER_TAKEOVER_VETO_ANYWHERE_RE.test(norm)) {
+    return false
+  }
+  // Customer window confirmation questions ("Okay, ¿a la ventanilla?", "Gracias, ¿a la primera ventana?", "Thank you, next window?", "Okay, first window?")
+  // are interrogative, whereas cashier window sendoffs ("Pase a la ventanilla", "First window please") are imperative/declarative.
+  if (
+    hasQuestionPunct &&
+    /\b(?:ventan(?:a|illa)|window)\b/.test(norm) &&
+    !/\b(?:le\s+habl[oa]|le\s+atiend[eo]|speaking\s+from|cashier|cajer[oa]|tomo\s+su\s+orden|take\s+your\s+order)\b/.test(norm)
+  ) {
     return false
   }
   if (!hasQuestionPunct && CUSTOMER_DECLARATIVE_CLOSING_VETO_RE.test(norm)) {

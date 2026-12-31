@@ -255,7 +255,7 @@ const BARE_DISH_FAMILY_CORRECTION_RE =
  * + TTS frío (`~0.9 s`) ni preguntar erróneamente `"¿De qué carne le gustaría los otros tres tacos?"`.
  */
 const EXPLICIT_QTY_CORRECTION_LEAD_RE =
-  /^[¿¡.,!?\s]*(?:(?:(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|sorry|actually|oh)\s*[,!?.…]*\s*)?(?:(?:van\s+)?a\s+ser|hacer|haz(?:l[ao]s?|me)?|o\s+sea|es\s+decir|que\s+sean|sean|eran|son|quiero|dame|deme|me\s+das?|dije|quise\s+decir|mejor|solo|solamente|nom[aá]s|no\s+m[aá]s|make\s+(?:it|that|them)|i\s+(?:said|meant|want)|change\s+(?:it|that|them)\s+to|only|just)\s+(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|sorry|actually)\s*[,!?.…\s]+(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\s*[,!?.…\s]+\3\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|champurrados?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|cocas?|cokes?|sprites?|fantas?)\b)/i
+  /^[¿¡.,!?\s]*(?:(?:(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|sorry|actually|oh)\s*[,!?.…]*\s*)?(?:(?:van\s+)?a\s+ser|hacer|haz(?:l[ao]s?|me)?|o\s+sea|es\s+decir|que\s+sean|sean|eran|son|dije|quise\s+decir|mejor|solo|solamente|nom[aá]s|no\s+m[aá]s|make\s+(?:it|that|them)|i\s+(?:said|meant)|change\s+(?:it|that|them)\s+to|only|just)\s+(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|mejor|sorry|actually)\s*[,!?.…\s]+(?:(?:quiero|dame|deme|me\s+das?|i\s+want)\s+)?(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\s*[,!?.…\s]+\3\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|champurrados?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|cocas?|cokes?|sprites?|fantas?)\b)/i
 
 export function tryUpdateRecentQuantityFastImpl(
   ctx: FastPathsCtx,
@@ -569,9 +569,23 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
     const scrubEggTortaForGate = isEggTortaCandidate
       ? trimmedLeadConnector.replace(/\b(?:huevos?|eggs?)\b/gi, ' ')
       : trimmedLeadConnector
+    const hasExplicitSalsaColorWithConTodo =
+      /\b(?:con\s+todo|with\s+everything|everything)\b/i.test(scrubEggTortaForGate) &&
+      /\b(?:salsa\s+(?:verde|roja)|(?:green|red)\s+(?:salsa|sauce))\b/i.test(scrubEggTortaForGate)
+    const isSimpleMeatPlatoCandidate =
+      /\b(?:platos?|plates?)\b/i.test(scrubEggTortaForGate) &&
+      !/\b(?:taco\s+plates?|platos?\s+de\s+(?:\d+\s+|tres\s+)?tacos?|(?:en\s+)?(?:otro|cada|diferente|separado)\s+plato|separate\s+plate)\b/i.test(
+        scrubEggTortaForGate
+      )
+    let scrubbedGateProbe = hasExplicitSalsaColorWithConTodo
+      ? scrubEggTortaForGate.replace(/\b(?:con\s+todo|with\s+everything|everything)\b/gi, ' ')
+      : scrubEggTortaForGate
+    if (isSimpleMeatPlatoCandidate) {
+      scrubbedGateProbe = scrubbedGateProbe.replace(/\b(?:platos?|plates?)\b/gi, ' ')
+    }
     if (
       /\b(?:cambia|cambiar|change|quita|quitar|remove|mejor|instead|en\s+vez|dije|no\s+dije|actually|never\s*mind|cancel|borra|elimina|otro\s+igual|same|make\s+that|hazlo|doordash|door\s+dash|uber\s*eats|grubhub|postmates|picking\s+up|recoger|driver|repartidor|delivery|order\s+for|vasos?\s+de\s+agua|cups?\s+of\s+water|water\s+cup|caf[eé]s?|coffees?|crema\s+y\s+az[uú]car|creamers?|sugars?|es\s+todo|ser[ií]a\s+todo|solamente|nada\s+m[aá]s|that'?s\s+(?:it|all)|nothing\s+else|all\s+set|mitad|half|separad[ao]s?|aparte|on\s+the\s+side|bolsa|orden\s+\d+|order\s+\d+|con\s+todo|with\s+everything|everything|dorad[ao]|tostad[ao]|well\s+done|aluminio|partid[ao]|cut\s+in|extra\s+meat|doble\s+carne|meat\s+only|pura\s+carne|puro\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)|plato|plate|quesabirria|vampiro|alambre|desayuno|huevo|egg|chilaquiles|machaca|party\s+tray|charola|catering|combo|plus|adem[aá]s|y\s+me\s+das?|and\s+give\s+me|y\s+quiero|and\s+i\s+want)\b/i.test(
-        scrubEggTortaForGate
+        scrubbedGateProbe
       )
     ) {
       return null
@@ -1055,8 +1069,8 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
 
     // 3) Burritos / Super Nachos sin carne & Quesadilla/Mulita de "solo queso" (Órdenes #719, #724, v1.7.0 §D.4 — 0 preguntas!)
     const matchedMeats = findUnavailableMeatsInText(body).length === 0 ? extractCanonicalMeats(body) : []
-    const hasSuperWord = /\b(?:super|supreme|suprem[ao])\b/i.test(body)
-    const hasRegularWord = /\b(?:regular|normal|sencill[ao])\b/i.test(body)
+    const hasSuperWord = /\b(?:supers?|supreme|suprem[ao]s?)\b/i.test(body)
+    const hasRegularWord = /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?)\b/i.test(body)
     const hasGuacWord = /\b(?:guacamole|guac|aguacate|avocado)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:guacamole|guac|aguacate|avocado)\b/i.test(body)
     const hasCreamWord = /\b(?:crema|sour\s*cream)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:crema|sour\s*cream)\b/i.test(body)
     const hasCheeseWord = /\b(?:queso|cheese)\b/i.test(body) && !/\b(?:sin|no|without)\s+(?:queso|cheese)\b/i.test(body)
@@ -1359,25 +1373,81 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
         { re: /\bquesadillas?\b/i, canonical: 'Quesadilla', family: 'quesadilla' },
         { re: /\bmulitas?\b/i, canonical: 'Mulita', family: 'mulita' },
         { re: /\bnachos?\b/i, canonical: 'Super Nachos' },
+        { re: /\b(?:platos?|plates?)\b/i, canonical: 'Plato' },
       ]
       const matchedDishes = dishMap.filter((d) => d.re.test(body))
       if (matchedDishes.length === 1) {
         const dish = matchedDishes[0]
+        const inlineCornTortRe = /\b(?:(?:en|con|in|on|with)\s+)?(?:(?:a|an|una)\s+)?(?:tortillas?\s+de\s+maiz|corn\s+tortillas?|(?:en|de)\s+maiz)\b/gi
+        const inlineFlourTortRe = /\b(?:(?:en|con|in|on|with)\s+)?(?:(?:a|an|una)\s+)?(?:tortillas?\s+de\s+harina|flour\s+tortillas?|(?:en|de)\s+harina)\b/gi
+        const inlineNoTortRe = /\b(?:sin|no|without)\s+tortillas?\b/gi
+        const wantsInlineCorn = inlineCornTortRe.test(body)
+        const wantsInlineFlour = inlineFlourTortRe.test(body)
+        const wantsInlineNoTort = inlineNoTortRe.test(body)
+        const hasConTodoWithSalsa =
+          /\b(?:con\s+todo|with\s+everything|everything)\b/i.test(body) &&
+          /\b(?:salsa\s+(?:verde|roja)|(?:green|red)\s+(?:salsa|sauce))\b/i.test(body)
         const bodyWithoutDishAndMeat = body
           .replace(dish.re, ' ')
           .replace(/\b(?:carne\s+asada|carne\s+de\s+res|de\s+res|al\s+pastor|adobada|asada|pastor|pollo|chicken|beef\s+head|cabeza|beef\s+tongue|tongue|lengua|buche|chorizo|carnitas|steak|res)\b/gi, ' ')
-          .replace(/\b(?:super|supreme|suprem[ao]|regular|normal|sencill[ao]|de|of|with|con|beef|pork)\b/gi, ' ')
-        const { mods, remaining } = extractExplicitModifiers(bodyWithoutDishAndMeat)
+          .replace(inlineNoTortRe, ' ')
+          .replace(inlineCornTortRe, ' ')
+          .replace(inlineFlourTortRe, ' ')
+          .replace(hasConTodoWithSalsa ? /\b(?:con\s+todo|with\s+everything|everything)\b/gi : /$^/, ' ')
+          .replace(/\b(?:supers?|supreme|suprem[ao]s?|regular(?:es)?|normal(?:es)?|sencill[ao]s?|plain|de|of|with|con|beef|pork)\b/gi, ' ')
+        const { mods: rawExtractedMods, remaining } = extractExplicitModifiers(bodyWithoutDishAndMeat)
         if (!remaining) {
           const baseName = `${dish.canonical} ${meatLabel}`
+          let mods = [...rawExtractedMods]
+          let itemNotes = ''
+          if (mods.includes('Light Jack Cheese')) {
+            mods = mods.filter((m) => m !== 'Light Jack Cheese')
+            if (!mods.includes('Jack Cheese')) mods.push('Jack Cheese')
+            itemNotes = ctx.lang === 'en' ? 'Light cheese' : 'Poco queso'
+          }
+          if (hasConTodoWithSalsa && !mods.includes('Onions & Cilantro')) {
+            mods.unshift('Onions & Cilantro')
+          }
+          if (dish.canonical === 'Plato') {
+            const tortMod = wantsInlineNoTort
+              ? 'No Tortillas'
+              : wantsInlineCorn && wantsInlineFlour
+                ? 'Half Flour/Corn'
+                : wantsInlineCorn
+                  ? 'Corn Tortilla'
+                  : wantsInlineFlour
+                    ? 'Flour Tortilla'
+                    : null
+            if (!tortMod) {
+              ctx.pending = {
+                kind: 'tortilla',
+                rawDishName: baseName,
+                quantity: qty,
+                modifiers: mods,
+                notes: itemNotes,
+                askedAtMs: Date.now(),
+              }
+              return {
+                reply:
+                  ctx.lang === 'en'
+                    ? 'Would you like corn or flour tortillas with your plate?'
+                    : '¿Su plato lo prefiere con tortillas de maíz o de harina?',
+              }
+            }
+            mods.push(tortMod)
+          } else if (dish.canonical === 'Quesadilla' && wantsInlineCorn && !wantsInlineFlour) {
+            itemNotes = [itemNotes, ctx.lang === 'en' ? 'Corn tortilla' : 'Tortilla de maíz'].filter(Boolean).join(' — ')
+          } else if ((wantsInlineCorn || wantsInlineFlour || wantsInlineNoTort) && dish.canonical !== 'Burrito') {
+            return null
+          }
           if (!dish.family) {
             const finalDishMods =
               dish.canonical === 'Super Nachos' && !mods.some((m) => /queso\s+on\s+the\s+(?:chips|side)/i.test(m))
                 ? [...mods, 'Queso on the chips']
                 : mods
-            return tryCommitFastItem(baseName, finalDishMods, '', customerText)
+            return tryCommitFastItem(baseName, finalDishMods, itemNotes, customerText)
           }
-          // Familia Burrito / Quesadilla / Mulita CON CARNE -> Opción 2 híbrida + v1.6.56 Opción A ("sin crema/aguacate" -> Super)!
+          // Familia Burrito / Quesadilla / Mulita CON CARNE -> Opción 2 híbrida + v1.6.56 Opción A ("sin crema/aguacate/queso" -> Super)!
           const inheritedTier = ctx.sessionMeatTierByFamily.get(dish.family)
           const inferredSuperFromExcl =
             !hasSuperWord && !hasRegularWord && inferSuperFromExcludedSuperOnlyMod(baseName, mods, customerText)
@@ -1395,7 +1465,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
               quantity: qty,
               meat: meatLabel,
               modifiers: mods,
-              notes: '',
+              notes: itemNotes,
               tierAskCount: 1,
               askedAtMs: Date.now(),
             }
@@ -1406,7 +1476,7 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
           }
           const finalTier = chosenTier || 'regular'
           const targetName = finalTier === 'super' ? `Super ${baseName}` : baseName
-          return tryCommitFastItem(targetName, mods, '', `${customerText} ${finalTier}`, true)
+          return tryCommitFastItem(targetName, mods, itemNotes, `${customerText} ${finalTier}`, true)
         }
       }
     }

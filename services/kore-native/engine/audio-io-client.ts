@@ -456,9 +456,19 @@ export class AudioIoClient extends EventEmitter {
         this.pingedStaleStatus = false
         this.emit('status', this.lastStatus)
       } else if (type === MSG_PLAYBACK_DONE) {
-        this.emit('playback_done', json as PlaybackDoneEvent)
+        const doneEv = json as PlaybackDoneEvent
+        if (doneEv.lane === 1 || doneEv.lane === 2) {
+          this.writtenPcmBytesInUttByLane[doneEv.lane] = 0
+          this.droppedPcmBytesInUttByLane[doneEv.lane] = 0
+        }
+        this.emit('playback_done', doneEv)
       } else if (type === MSG_PLAYBACK_ABORTED) {
-        this.emit('playback_aborted', json as PlaybackAbortedEvent)
+        const abortEv = json as PlaybackAbortedEvent
+        if (abortEv.lane === 1 || abortEv.lane === 2) {
+          this.writtenPcmBytesInUttByLane[abortEv.lane] = 0
+          this.droppedPcmBytesInUttByLane[abortEv.lane] = 0
+        }
+        this.emit('playback_aborted', abortEv)
       }
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)

@@ -543,6 +543,7 @@ async function loadKoreRecipeMetaMap(guids: string[]): Promise<Map<string, KoreR
           .not('type', 'like', 'cogs_%')
           .in('toast_menu_item_guid', slice)
           .limit(900)
+          .abortSignal(AbortSignal.timeout(4_500))
         if (error) throw new Error(`recipes chunk error: ${error.message}`)
         if (Array.isArray(data)) {
           rawRecs.push(...(data as Array<{ toast_menu_item_guid: string; inventory_item_id: string | number; type: string | null }>))
@@ -558,6 +559,7 @@ async function loadKoreRecipeMetaMap(guids: string[]): Promise<Map<string, KoreR
           .select('id, name')
           .in('id', idSlice)
           .limit(200)
+          .abortSignal(AbortSignal.timeout(4_500))
         if (invErr) throw new Error(`inventory_items chunk error: ${invErr.message}`)
         for (const row of (invData || []) as Array<{ id: string | number; name: string }>) {
           invNameById.set(String(row.id), String(row.name || ''))
@@ -670,8 +672,9 @@ export async function loadKoreEbtStoreMatrix(opts?: {
             .select('id, name, code, address, has_drive_thru, is_active')
             .eq('is_active', true)
             .order('id', { ascending: true })
-            .limit(50),
-      supabaseAdmin.from('phone_agent_config').select('store_id, accepts_ebt').limit(50)
+            .limit(50)
+            .abortSignal(AbortSignal.timeout(3_500)),
+      supabaseAdmin.from('phone_agent_config').select('store_id, accepts_ebt').limit(50).abortSignal(AbortSignal.timeout(3_500))
     ])
     const hadError = Boolean(storesRes.error || cfgRes.error)
     if (hadError) {
@@ -749,8 +752,9 @@ export async function loadKoreStore(storeId: number): Promise<KoreStoreRow | nul
       .from('stores')
       .select('id, name, code, address, phone, weekly_hours, external_id, has_drive_thru, is_active')
       .eq('id', storeId)
+      .abortSignal(AbortSignal.timeout(3_500))
       .maybeSingle(),
-    supabaseAdmin.from('phone_agent_config').select('accepts_ebt').eq('store_id', storeId).maybeSingle()
+    supabaseAdmin.from('phone_agent_config').select('accepts_ebt').eq('store_id', storeId).abortSignal(AbortSignal.timeout(3_500)).maybeSingle()
   ])
   if (error) throw new Error(`Error consultando la sucursal: ${error.message}`)
   if (!data) return null
@@ -785,6 +789,7 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
     .eq('store_id', storeId)
     .eq('is_available', true)
     .limit(500)
+    .abortSignal(AbortSignal.timeout(4_500))
   if (error) {
     console.warn(`[drive-thru-kore] loadKoreMenu app_menu_cache error (store ${storeId}):`, error.message)
     if (hit) return hit.items
@@ -800,6 +805,7 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
     .eq('is_modifier', false)
     .ilike('group_name', 'In Store%')
     .limit(400)
+    .abortSignal(AbortSignal.timeout(4_500))
   if (inStoreErr) {
     console.warn(`[drive-thru-kore] loadKoreMenu toast_menu_items error (store ${storeId}):`, inStoreErr.message)
     if (hit) return hit.items
@@ -1068,6 +1074,7 @@ export async function loadKoreKnowledge(
       .not('synced_kb_id', 'is', null)
       .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
       .limit(200)
+      .abortSignal(AbortSignal.timeout(3_500))
 
     const phoneLinkedQuery = supabaseAdmin
       .from('phone_learning_items')
@@ -1075,6 +1082,7 @@ export async function loadKoreKnowledge(
       .not('kb_entry_id', 'is', null)
       .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
       .limit(200)
+      .abortSignal(AbortSignal.timeout(3_500))
 
     // Concurrencia acotada <= 3 con columnas escalares explícitas y limit(200) (server-db-protection.md)
     const [{ data, error }, { data: linkedRows, error: linkedErr }, { data: phoneLinkedRows, error: phoneLinkedErr }] =
@@ -1084,7 +1092,8 @@ export async function loadKoreKnowledge(
           .select('id, store_id, category, title, title_en, answer_es, answer_en, is_active, priority, updated_at')
           .eq('is_active', true)
           .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
-          .limit(200),
+          .limit(200)
+          .abortSignal(AbortSignal.timeout(3_500)),
         dtLinkedQuery,
         phoneLinkedQuery
       ])
@@ -1244,6 +1253,7 @@ export async function getKoreStoreTaxRate(
       .gte('business_date', shiftIsoDate(today, -30))
       .lt('business_date', today)
       .limit(35)
+      .abortSignal(AbortSignal.timeout(3_500))
     if (!error && Array.isArray(data)) {
       let net = 0
       let tax = 0
@@ -2979,6 +2989,7 @@ async function loadRecentAuditOrdersFallback(storeId: number): Promise<OffPremis
     .gte('created_at', sinceIso)
     .order('created_at', { ascending: false })
     .limit(60)
+    .abortSignal(AbortSignal.timeout(DRIVER_LOOKUP_TIMEOUT_MS))
   if (error || !Array.isArray(data)) return []
   return data.map((r: any) => {
     const qc = r.quick_checks && typeof r.quick_checks === 'object' ? r.quick_checks : {}

@@ -210,7 +210,7 @@ async function main(): Promise<void> {
   // G1: Engine Version 1.7.0, Vocab <=100, Unprimed Dual-Ear & Contextual-Ear
   // ==========================================================================
   {
-    assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.7.0')
+    assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.[7-9]\.\d+$/)
     assert.ok(
       CORE_TACOS_GAVILAN_VOCABULARY.length >= 90 && CORE_TACOS_GAVILAN_VOCABULARY.length <= 100,
       `CORE_TACOS_GAVILAN_VOCABULARY must be <=100, got ${CORE_TACOS_GAVILAN_VOCABULARY.length}`

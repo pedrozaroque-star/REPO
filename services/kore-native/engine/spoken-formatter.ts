@@ -376,9 +376,9 @@ export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): strin
     .replace(/\buna\s+de\s+cortes[ií]a\b/gi, isEn ? 'a complimentary water cup' : 'un vaso de agua sin costo')
     .replace(/\bambos\s+de\s+cortes[ií]a\b/gi, isEn ? 'both at no extra charge' : 'ambos sin costo')
     .replace(/\s*\(\s*(?:cortes[ií]a|courtesy)\s*\)/gi, '')
-    .replace(/\s*,?\s*\b(?:con|with|de|of|and|y)\s+(?:cortes[ií]a|courtesy)\b/gi, '')
+    .replace(/\s*,?\s*\b(?:con|with|of|and|y)\s+(?:cortes[ií]a|courtesy)\b/gi, '')
     .replace(/\b(?:cortes[ií]a|courtesy)\s*[:|\-]\s*/gi, '')
-    .replace(/\s+\b(?:cortes[ií]a|courtesy)\b/gi, '')
+    .replace(/(?<!\b(?:como|de|por|es|son|viene[n]?)\s)\s+\b(?:Cortes[ií]a|Courtesy)\b/g, '')
     .replace(/^\s*(?:cortes[ií]a|courtesy)\s+/gi, '')
     .replace(/\s*\(\s*\d+\s*(?:oz\.?|onzas?|ounces?)\s*\)/gi, '')
     .replace(/\s*\(\s*\)/g, '')
@@ -390,11 +390,17 @@ export function sanitizeSpokenReadbackLeaks(text: string, lang: KoreLang): strin
     .replace(/\bOther\s+pickup(?:\s+(orders?))?\b/gi, (_m, w: string | undefined) =>
       w ? `online pickup ${w}` : 'online pickup'
     )
+    .replace(/\b(nuestra|su|esta|esa)\s+(?:primera|segunda|1\.?ª|2\.?ª)\s+ventan(?:a|illa)\b/gi, '$1 ventanilla')
     .replace(/\b(?:la\s+)?(?:primera|segunda|1\.?ª|2\.?ª)\s+ventan(?:a|illa)\b/gi, 'la ventanilla')
+    .replace(/\b(nuestra|su|esta|esa)\s+ventan(?:a|illa)\s*(?:#\s*[12]|n[uú]mero\s*[12]|\b[12]\b|\b(?:uno|dos)\b)/gi, '$1 ventanilla')
     .replace(/\b(?:la\s+)?ventan(?:a|illa)\s*(?:#\s*[12]|n[uú]mero\s*[12]|\b[12]\b|\b(?:uno|dos)\b)/gi, 'la ventanilla')
+    .replace(/\b(nuestra|su|esta|esa)\s+la\s+ventanilla\b/gi, '$1 ventanilla')
     .replace(/\bla\s+la\s+ventanilla\b/gi, 'la ventanilla')
+    .replace(/\b(our|your|this|that)\s+(?:first|second|next|1st|2nd)\s+(?:drive[-\s]*thru\s+)?window\b/gi, '$1 window')
     .replace(/\b(?:the\s+)?(?:first|second|next|1st|2nd)\s+(?:drive[-\s]*thru\s+)?window\b/gi, 'the window')
+    .replace(/\b(our|your|this|that)\s+window\s*(?:#\s*[12]|number\s*[12]|\b[12]\b|\b(?:one|two)\b)/gi, '$1 window')
     .replace(/\b(?:the\s+)?window\s*(?:#\s*[12]|number\s*[12]|\b[12]\b|\b(?:one|two)\b)/gi, 'the window')
+    .replace(/\b(our|your|this|that)\s+the\s+window\b/gi, '$1 window')
     .replace(/\bthe\s+the\s+window\b/gi, 'the window')
     .replace(/\b(?:con|with)\s+Solo\b(?=\s*[.;,!?]|$)/gi, isEn ? 'plain' : 'sin condimentos')
   if (lang === 'es') {
@@ -494,6 +500,7 @@ export function getPacificTimeContext(now = new Date()): {
   breakfastOpen: boolean
   dateIso: string
   isTacoTuesday: boolean
+  hour: number
 } {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Los_Angeles',
@@ -517,6 +524,7 @@ export function getPacificTimeContext(now = new Date()): {
     breakfastOpen: hour24 >= 6 && hour24 < 14,
     dateIso,
     isTacoTuesday,
+    hour: hour24,
   }
 }
 

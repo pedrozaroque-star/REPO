@@ -335,15 +335,15 @@ export function buildUnprimedDualEarRescuePrompt(opts?: {
   const lang = opts?.sessionLang ?? null
   const locked = Boolean(opts?.langLocked)
   if (locked && lang === 'en') {
-    return 'Verbatim drive-thru speech transcriber. Customer is speaking ENGLISH; transcribe verbatim in English unless unmistakably full Spanish. ONLY English or Spanish; NEVER Polish, Portuguese, or other languages. Never guess or invent words. Output [NO_SPEECH] if no human voice, [UNINTELLIGIBLE] if unclear.'
+    return 'Verbatim drive-thru transcriber. Customer speaks ENGLISH; transcribe exact English words unless unmistakably Spanish. ONLY English or Spanish; NEVER Polish, Portuguese, other languages, or timestamps (00:00). Never guess words. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.'
   }
   if (locked && lang === 'es') {
-    return 'Verbatim drive-thru speech transcriber. Customer is speaking SPANISH; transcribe verbatim in Spanish unless unmistakably full English. ONLY Spanish or English; NEVER Polish, Portuguese, or other languages. Never guess or invent words. Output [NO_SPEECH] if no human voice, [UNINTELLIGIBLE] if unclear.'
+    return 'Verbatim drive-thru transcriber. Customer speaks SPANISH; transcribe exact Spanish words unless unmistakably English. ONLY Spanish or English; NEVER Polish, Portuguese, other languages, or timestamps (00:00). Never guess words. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.'
   }
   if (lang === 'en') {
-    return 'Verbatim bilingual drive-thru speech transcriber (primarily English, or Spanish). Transcribe exact human words spoken in ONLY English or Spanish; NEVER Polish, Portuguese, or other languages. Never guess or invent words. Output [NO_SPEECH] if no human voice, [UNINTELLIGIBLE] if unclear.'
+    return 'Verbatim bilingual drive-thru transcriber (primarily English, or Spanish). Transcribe exact spoken words in ONLY English or Spanish; NEVER Polish, Portuguese, other languages, or timestamps (00:00). Never guess. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.'
   }
-  return 'Verbatim bilingual drive-thru speech transcriber (Spanish or English ONLY; NEVER Polish, Portuguese, or other languages). Transcribe ONLY exact human words spoken in their exact language. Never guess or invent words. Output [NO_SPEECH] if no human voice, [UNINTELLIGIBLE] if unclear.'
+  return 'Verbatim bilingual drive-thru transcriber (Spanish or English ONLY; NEVER Polish, Portuguese, other languages, or timestamps 00:00). Transcribe ONLY exact human words in their exact language. Never guess. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.'
 }
 
 const FOREIGN_SCRIPT_OR_DIACRITIC_RE =
@@ -416,10 +416,10 @@ export function normalizePlacementAsrReply(raw: string): string {
 }
 
 const FAST_SELF_REPAIR_GATE_RE =
-  /\b(?:perd[oó]n|disculp[ae]|digo|mejor|i\s+mean|wait\s*,?\s*no|sorry|actually\s*,?\s*no|or\s+rather)\b|[—–\-]\s*no\b/i
+  /\b(?:perd[oó]n|disculp[ae]|esp[eé]r[ae](?:te|me)|digo|mejor|i\s+mean|wait\s*,?\s*(?:no|i\s+mean)|sorry|actually\s*,?\s*no|or\s+rather)\b|[—–\-]\s*no\b/i
 
 const INTRA_UTTERANCE_EDIT_MARKER_RE =
-  /(?:[,;—–\-]+\s*|\s+)(?:(?:oh|ah|eh|uh|um)\s*,?\s*)?(?:no\s*[,;—–\-]*\s*(?:perd[oó]n|disculp[ae]|esp[eé]r(?:ate|eme)|mejor|(?<!\b(?:le|les|te)\s+)digo(?!\s+(?:que|lo\s+mismo)\b))|pero\s+digo|(?<!\b(?:le|les|te|c[oó]mo\s+le|c[oó]mo\s+te|qu[eé]\s+le)\s+)digo(?!\s+(?:que|lo\s+mismo)\b)|perd[oó]n(?:\s*,\s*mejor)?|wait\s*,?\s*no(?:\s*,?\s*make\s+(?:it|that))?|i\s+mean|sorry\s*,?\s*(?:no\s*,?\s*)?(?:i\s+mean|make\s+(?:it|that))|actually\s*,?\s*no(?:\s*,?\s*(?:i\s+mean|make\s+(?:it|that)))?|or\s+rather)(?:\s*[,;—–\-]+\s*|\s+)|(?:[—–\-]+\s*no(?:\s*,\s*|\s+)|,\s*no\s*,\s*)(?=(?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|\d+|a|an|de\s+|mejor\b))/i
+  /(?:[,;—–\-]+\s*|\s+)(?:(?:oh|ah|eh|uh|um)\s*,?\s*)?(?:no\s*[,;—–\-]*\s*(?:perd[oó]n|disculp[ae]|esp[eé]r[ae](?:te|me)(?:\s*[,;—–\-]*\s*(?:mejor|s[ií]|si))?|mejor|(?<!\b(?:le|les|te)\s+)digo(?!\s+(?:que|lo\s+mismo)\b))|pero\s+digo|(?<!\b(?:le|les|te|c[oó]mo\s+le|c[oó]mo\s+te|qu[eé]\s+le)\s+)digo(?!\s+(?:que|lo\s+mismo)\b)|perd[oó]n\s*,\s*mejor|perd[oó]n(?=(?:\s*[,;—–\-]+\s*|\s+)(?!por\s+favor\b|gracias\b|(?:y|e|o|ni|pero)\s+|[¿?]|(?:tienen?|hay|cu[aá]nto|qu[eé]|c[oó]mo|d[oó]nde|a\s+qu[eé])\b)(?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|\d+|de\s+|al\s+|sin\s+|con\s+|regular|super|median[ao]|grande|mejor\b|es\s+un[ao]?\b|son\s+|quiero\b|dame\b|me\s+da))|wait\s*,?\s*(?:i\s+mean|no(?:\s*,?\s*(?:i\s+mean|make\s+(?:it|that)))?)|i\s+mean|sorry\s*,?\s*(?:no\s*,?\s*)?(?:i\s+mean|make\s+(?:it|that))|actually\s*,?\s*no(?:\s*,?\s*(?:i\s+mean|make\s+(?:it|that)))?|or\s+rather)(?:\s*[,;—–\-]+\s*|\s+)|(?:[—–\-]+\s*no(?:\s*,\s*|\s+)|,\s*no\s*,\s*)(?=(?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|\d+|a|an|de\s+|mejor\b))/i
 
 const LEADING_BARE_INTER_TURN_CUE_RE =
   /^[¿¡.,!?\s]*(?:(?:oh|ah|eh|uh|um|mm|no|s[ií]|si|este|pues|bueno)\s*[,;—–\-!?.]*\s*)+$/i
@@ -608,14 +608,15 @@ export function normalizeAsrOrderPhrases(raw: string): string {
       }
     )
     .replace(
-      /(?<!\b(?:estoy|estamos|ando|andamos|voy|vamos|viene|vengo|bien|tan|muy)\s+)\b((?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+)?(apurados?)\b/gi,
+      /(?<!\b(?:estoy|estamos|ando|andamos|voy|vamos|viene|vengo|venimos|bien|tan|muy|poco|medio)\s+)\b((?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+)\s+)?(apurados?)\b/gi,
       (_m, qty: string | undefined, word: string) => {
+        if (qty && /^un\s*$/i.test(qty) && /s$/i.test(word)) return _m
         const plural = qty ? !/^(?:un[ao]?|1)\s*$/i.test(qty) : /s$/i.test(word)
         return `${qty || ''}${plural ? 'champurrados' : 'champurrado'}`
       }
     )
     .replace(
-      /(?<!\b(?:hab[ií]a[sn]?|he|has|hemos|han|fue|fueron|est[aá][n]?|estaba[n]?|qued[oó]|lo\s+he|orden)\s+)\b(borrados?)\b(?!\s+(?:la|el|mi|los|las)\b)/gi,
+      /(?<!\b(?:hab[ií]a[sn]?|he|has|hemos|han|fue|fueron|est[aá][n]?|estaba[n]?|qued[oó]|lo\s+he|orden|todo|todos|nada|algo|ya)\s+)\b(borrados?)\b(?!\s+(?:la|el|mi|los|las)\b)/gi,
       (_m, word: string) => (/s$/i.test(word) ? 'champurrados' : 'champurrado')
     )
     .replace(/\btampicos?\b/gi, (m) => (hasHotChampurradoContext ? (/s$/i.test(m) ? 'champurrados' : 'champurrado') : m))
@@ -687,15 +688,22 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     // protegiendo anáforas/preposiciones en inglés ("For those sopes, what comes on the sopes?", "on those tacos", "make those super").
     .replace(/\bthose\s+(?:are|or|our)\s+chatas?\b/gi, 'dos horchatas')
     .replace(
-      /(?<!\b(?:for|on|in|into|with|without|of|about|from|to|at|like|change|cancel|remove|delete|skip|void|make|keep|are|were|all)\s+)\bthose\s+((?:(?:super|regular|large|medium|med|grandes?|median[ao]s?)\s+)?(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|champurrados?|flanes?|de\s+(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|cabeza|lengua|buche|carnitas|chorizo|milanesa)|al\s+pastor))\b/gi,
+      /(?<!\b(?:for|on|in|into|with|without|of|about|from|to|at|like|off|change|cancel|remove|delete|skip|void|make|keep|leave|put|do|does|did|are|were|all)\s+)\bthose\s+((?:(?:super|regular|large|medium|med|grandes?|median[ao]s?)\s+)?(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|champurrados?|flanes?|de\s+(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|cabeza|lengua|buche|carnitas|chorizo|milanesa)|al\s+pastor))\b(?!\s+(?:look|are|were|come|have|with\s+no\b|without\b|plain\b|on\s+a\b|on\s+the\b|separate\b))/gi,
       'dos $1'
     )
-    // v1.7.0 (§C.2): ubicación "<condimento> en/el martes" -> "<condimento> aparte"; "todo el martes" / "en martes" -> "todo aparte"
+    // v1.7.0 (§C.2): ubicación "<condimento> en/el martes" -> "<condimento> aparte"; "todo el martes" / "en martes" -> "todo aparte" (protegiendo preguntas de horario/Martes)
     .replace(
       /\b(salsas?|crema|guacamole|queso|cebollas?|cilantro|chiles?|jalape[ñn]os?|condimentos?)\s+(?:el\s+|en\s+|al\s+)?martes\b/gi,
-      '$1 aparte'
+      (m, cond: string) =>
+        /\b(?:abren|cierran|horario|hora|hacen|tienen|especial(?:es)?|promo|taco\s+tuesday|d[ií]a)\b/i.test(repairedRaw)
+          ? m
+          : `${cond} aparte`
     )
-    .replace(/\b(?:todo\s+(?:el\s+|en\s+)?martes|en\s+martes)\b/gi, 'todo aparte')
+    .replace(/\b(?:todo\s+(?:el\s+|en\s+)?martes|en\s+martes)\b/gi, (m) =>
+      /\b(?:abren|cierran|horario|hora|hacen|tienen|especial(?:es)?|promo|taco\s+tuesday|d[ií]a)\b/i.test(repairedRaw)
+        ? m
+        : 'todo aparte'
+    )
     // v1.7.0 (§C.2 + #168): "sope(s) burrito/quesadilla/mulita" -> "super ...", "<qty> sobres de <carne>" -> "<qty> sopes de <carne>", "sopa al pastor" -> "sope al pastor"
     .replace(
       /\b(?:(un|una|uno|dos|tres|cuatro|cinco|seis|\d+|a|an|one|two|three|four)\s+)?sopes?\s+(burritos?|quesadillas?|mulitas?)\b/gi,
@@ -710,10 +718,10 @@ export function normalizeAsrOrderPhrases(raw: string): string {
       /\b(?:una\s+miga\s+de\s+)?(sopas?)\s+(al\s+pastor)\b/gi,
       (_m, s: string, meat: string) => `${/s$/i.test(s) ? 'sopes' : 'sope'} ${meat}`
     )
-    // v1.7.0 (§C.2): singular agramatical recortado por VOX "otro <platillo plural ES>" -> "cuatro <platillo plural>" (preservando "otros dos tacos" y "otro taco")
+    // v1.7.0 (§C.2): singular agramatical recortado por VOX en inicio de frase "otro <platillo plural ES>" -> "cuatro <platillo plural>" (preservando mitad de frase "y otro burritos")
     .replace(
-      /\botro\s+(tacos|burritos|quesadillas|mulitas|sopes|tortas|champurrados|horchatas|jamaicas|tamarindos|platos|flanes)\b/gi,
-      'cuatro $1'
+      /^(\s*(?:(?:hola|buenas(?:\s+\w+)?|este|uh|um|me\s+das?|me\s+da|dame|deme|quiero|ponme)\s*[,.\s]+)*)otro\s+(tacos|burritos|quesadillas|mulitas|sopes|tortas|champurrados|horchatas|jamaicas|tamarindos|platos|flanes)\b/i,
+      '$1cuatro $2'
     )
     // v1.7.0 (§C.2 + #163): "About all of it" -> "a bottle of water" (protegiendo "That's about all of it"); "inside the frijoles" -> "un side de frijoles"
     .replace(/(?<!\b(?:that'?s|it'?s|is|was|just|cancel|forget|never\s*mind)\s+)\babout\s+all\s+of\s+(?:it|water)\b/gi, 'a bottle of water')
@@ -775,6 +783,17 @@ export function matchUnavailableNonMenuFast(
     return isEn
       ? "Sorry, we don't have California burritos, but we have Regular or Super burritos. Would you like one?"
       : 'Disculpe, no manejamos California burrito, pero tenemos burritos Regular o Super. ¿Le gustaría uno?'
+  }
+
+  // 3b) "café descafeinado" / "decaf coffee" (antes de hasRealCoreMenuWord porque suele incluir la palabra "café"/"coffee")
+  if (
+    /\b(?:descafeinad[oa]s?|decaf(?:feinated)?)\b/i.test(norm) &&
+    !menuHas(/\b(?:descafeinad|decaf)\b/i) &&
+    !/\b(?:tacos?|burritos?|quesadillas?|mulitas?|sopes?|tortas?|vampiros?|nachos?|platos?|plates?)\b/i.test(norm)
+  ) {
+    return isEn
+      ? "Sorry, we don't carry decaf coffee, but we have Regular Coffee, Café de Olla, and Champurrado. Would you like one?"
+      : 'Disculpe, no manejamos café descafeinado, pero tenemos Café Regular, Café de Olla y Champurrado. ¿Le gustaría alguno?'
   }
 
   if (hasRealCoreMenuWord) return null

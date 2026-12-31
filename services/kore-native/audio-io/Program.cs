@@ -972,13 +972,14 @@ internal static class Program
                     RenderChannels = mixFmt.Channels;
                     UpdateStereoVerified();
 
+                    AudioClient? activeAudioClient = null;
                     var ren = new DualLaneStereoRenderer(
                         outRate,
                         _onPlaybackDone,
                         _onPlaybackAborted,
                         () =>
                         {
-                            try { return renderDev.AudioClient.CurrentPadding; }
+                            try { return activeAudioClient?.CurrentPadding ?? 0; }
                             catch { return 0; }
                         });
                     var output = new WasapiOut(renderDev, AudioClientShareMode.Shared, false, WASAPI_LATENCY_MS);
@@ -994,6 +995,9 @@ internal static class Program
                     _renderer = ren;
                     _wasapiOut = output;
                     output.Init(ren);
+                    activeAudioClient = typeof(WasapiOut)
+                        .GetField("audioClient", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        ?.GetValue(output) as AudioClient;
                     output.Play();
                     RenderOk = true;
                     Log($"WASAPI Render attached: '{RenderDeviceName}' ({outRate}Hz {mixFmt.Channels}ch WdlResampler push 24k->{outRate} -> L=Torre1 / R=Torre2)");

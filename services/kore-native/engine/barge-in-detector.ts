@@ -961,16 +961,19 @@ export class BargeInDetector {
       this.histWriteIdx = (wIdx + 1) & HIST_MASK
       if (this.histFilled < HIST_FRAMES) this.histFilled += 1
 
-      // Actualizar contador de silencio de referencia alineado a retardo acústico τ* para Modo 1 (Gap-Listening)
+      // Actualizar contador de silencio de referencia alineado a retardo acústico τ* para Modo 1 (Gap-Listening).
+      // Guardia Turn-2 Onset (v1.7.1 D-3): mientras `histFilled <= hiLag` al iniciar un nuevo turno de habla con
+      // `hasLockedEchoLag=true`, la onda acústica aún no ha llenado la ventana `[loLag..hiLag]`; inspeccionar `[0..histFilled-1]`
+      // impide alucinar `delayedRefPeak = 0` (`gap_speech` falso a los 200 ms sobre el propio eco de Kora).
       let delayedRefPeak = 0
       if (this.hasLockedEchoLag) {
         const loLag = Math.max(0, this.trackedEchoLagSubframes - 1)
         const hiLag = Math.min(MAX_LAG_SUBFRAMES, this.trackedEchoLagSubframes + 1)
-        for (let d = loLag; d <= hiLag; d++) {
-          if (d < this.histFilled) {
-            const rHist = (this.histWriteIdx - 1 - d + HIST_FRAMES * 4) & HIST_MASK
-            if (this.refFrameRmsHist[rHist] > delayedRefPeak) delayedRefPeak = this.refFrameRmsHist[rHist]
-          }
+        const startLag = this.histFilled > loLag ? loLag : 0
+        const endLag = Math.min(hiLag, this.histFilled - 1)
+        for (let d = startLag; d <= endLag; d++) {
+          const rHist = (this.histWriteIdx - 1 - d + HIST_FRAMES * 4) & HIST_MASK
+          if (this.refFrameRmsHist[rHist] > delayedRefPeak) delayedRefPeak = this.refFrameRmsHist[rHist]
         }
       } else {
         const hiLag = Math.min(10, this.histFilled - 1)
@@ -1125,7 +1128,7 @@ export class BargeInDetector {
     const metrics: BargeInMetrics = {
       micRms,
       refRms: inQuietGap ? 0 : bestAlignedRefRms,
-      playoutRefRms,
+      playoutRefRms: Math.max(playoutRefRms, inQuietGap ? 0 : bestAlignedRefRms),
       residualRms,
       erleDb,
       lagMs: bestLag * 20,

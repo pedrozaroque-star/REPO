@@ -126,6 +126,7 @@ export const CORE_TACOS_GAVILAN_VOCABULARY: readonly string[] = [
   'sería todo',
   "that's it",
   "that's all",
+  "that'll be all",
   'DoorDash',
   'Uber Eats',
 ]

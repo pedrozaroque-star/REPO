@@ -218,7 +218,8 @@ export function stripRecentKoreSelfEchoFromTranscript(
     return { cleanedText: rawTx, strippedEcho: false, isPureSelfEcho: false }
   }
   const maxPrefixK = Math.min(KORE_SELF_ECHO_MAX_PREFIX_WORDS, koreSpans.length, txSpans.length)
-  for (let k = maxPrefixK; k >= KORE_SELF_ECHO_MIN_PREFIX_WORDS; k--) {
+  for (let k = maxPrefixK; k >= 2; k--) {
+    if (k === 2 && (msSinceKoreEnded > 2_500 || txSpans.length <= 2)) continue
     let matches = true
     const koreOffset = koreSpans.length - k
     for (let i = 0; i < k; i++) {
@@ -228,12 +229,26 @@ export function stripRecentKoreSelfEchoFromTranscript(
       }
     }
     if (matches) {
+      if (k === 2) {
+        const boundaryBetween = rawTx.slice(txSpans[1].end, txSpans[2].start)
+        if (!/[?.!,;:]/.test(boundaryBetween)) continue
+      }
       if (k >= txSpans.length) return { cleanedText: '', strippedEcho: true, isPureSelfEcho: true }
       const remaining = rawTx.slice(txSpans[k - 1].end).replace(/^[\s.,!?;:…\-—~*"'”»)]+/, '').trim()
       return remaining
         ? { cleanedText: remaining, strippedEcho: true, isPureSelfEcho: false }
         : { cleanedText: '', strippedEcho: true, isPureSelfEcho: true }
     }
+  }
+  if (
+    msSinceKoreEnded >= 0 &&
+    msSinceKoreEnded <= 360 &&
+    txSpans.length === 1 &&
+    koreSpans.length >= 2 &&
+    /\?\s*$/.test(rawKore) &&
+    koreSpans[koreSpans.length - 1].norm === txSpans[0].norm
+  ) {
+    return { cleanedText: '', strippedEcho: true, isPureSelfEcho: true }
   }
   if (
     msSinceKoreEnded <= KORE_SELF_ECHO_SHORT_TAIL_WINDOW_MS &&
@@ -705,8 +720,8 @@ export function evaluateDriveThruClosedHoursResponder(params: {
   if (snap.isClosedAllDayHoliday || snap.todayOpen === 'CLOSED') {
     const hEs = snap.holidayNameEs ? ` por ${snap.holidayNameEs.replace(/\s*\([^)]*\)/g, '')}` : ''
     const hEn = snap.holidayNameEn ? ` for ${snap.holidayNameEn.replace(/\s*\([^)]*\)/g, '')}` : ''
-    const announcementEs = `Gracias por visitar Tacos Gavilan. Hoy permanecemos cerrados todo el día${hEs} y abrimos ${nextDayEs} ${formatAtHourEs(nextOpenEs)}.`
-    const announcementEn = `Thank you for visiting Tacos Gavilan — we are closed all day today${hEn} and reopen ${nextDayEn} at ${nextOpenEn}.`
+    const announcementEs = `Gracias por visitar Tacos Gavilan. Hoy cerramos${hEs}; abrimos ${nextDayEs} ${formatAtHourEs(nextOpenEs)}.`
+    const announcementEn = `Thanks for visiting Tacos Gavilan — closed today${hEn}, reopening ${nextDayEn} at ${nextOpenEn}.`
     return {
       isClosedForDriveThru: true,
       phase: 'closed_all_day',
@@ -722,8 +737,8 @@ export function evaluateDriveThruClosedHoursResponder(params: {
     const closeEn = snap.todayCloseFormattedEn
     const earlyEs = snap.isHoliday ? ' temprano' : ''
     const earlyEn = snap.isHoliday ? ' early' : ''
-    const announcementEs = `Gracias por visitar Tacos Gavilan. En este momento ya estamos cerrados; hoy cerramos${earlyEs} ${formatAtHourEs(closeEs)} y abrimos ${nextDayEs} ${formatAtHourEs(nextOpenEs)}.`
-    const announcementEn = `Thank you for visiting Tacos Gavilan — we closed${earlyEn} today at ${closeEn} and reopen ${nextDayEn} at ${nextOpenEn}.`
+    const announcementEs = `Gracias por visitar Tacos Gavilan. Hoy cerramos${earlyEs} ${formatAtHourEs(closeEs)}; abrimos ${nextDayEs} ${formatAtHourEs(nextOpenEs)}.`
+    const announcementEn = `Thanks for visiting Tacos Gavilan — we closed${earlyEn} at ${closeEn} and reopen ${nextDayEn} at ${nextOpenEn}.`
     return {
       isClosedForDriveThru: true,
       phase: 'after_close',
@@ -737,9 +752,9 @@ export function evaluateDriveThruClosedHoursResponder(params: {
   const todayOpenEs = snap.todayOpenFormattedEs
   const todayOpenEn = snap.todayOpenFormattedEn
   const closedClauseEs = overnightCloseEs ? `cerramos ${formatAtHourEs(overnightCloseEs)} y ` : ''
-  const closedClauseEn = overnightCloseEn ? `we closed at ${overnightCloseEn} and ` : ''
-  const announcementEs = `Gracias por visitar Tacos Gavilan. En este momento aún estamos cerrados; ${closedClauseEs}hoy abrimos ${formatAtHourEs(todayOpenEs)}.`
-  const announcementEn = `Thank you for visiting Tacos Gavilan — we are currently closed; ${closedClauseEn}we open today at ${todayOpenEn}.`
+  const closedClauseEn = overnightCloseEn ? `closed at ${overnightCloseEn}, ` : ''
+  const announcementEs = `Gracias por visitar Tacos Gavilan. Aún estamos cerrados; ${closedClauseEs}abrimos ${formatAtHourEs(todayOpenEs)}.`
+  const announcementEn = `Thanks for visiting Tacos Gavilan — ${closedClauseEn}we open today at ${todayOpenEn}.`
   return {
     isClosedForDriveThru: true,
     phase: 'before_open',
@@ -1173,11 +1188,21 @@ export function parseCliConfig(argv: string[]): KoreNativeConfig {
     'win-x64',
     'TegKoreAudioIO.exe'
   )
+  const pickFreshestExe = (a: string, b: string): string => {
+    const aOk = fs.existsSync(a)
+    const bOk = fs.existsSync(b)
+    if (aOk && bOk) {
+      try {
+        return fs.statSync(a).mtimeMs >= fs.statSync(b).mtimeMs ? a : b
+      } catch {
+        return a
+      }
+    }
+    return aOk ? a : b
+  }
   const defaultExe = fs.existsSync(standaloneExe)
     ? standaloneExe
-    : fs.existsSync(publishExe)
-      ? publishExe
-      : devExe
+    : pickFreshestExe(publishExe, devExe)
   const defaultClipsDir = fs.existsSync(standaloneExe)
     ? path.join(repoRoot, 'cache', 'clips')
     : path.join(repoRoot, 'services', 'kore-native', 'cache', 'clips')
@@ -1229,6 +1254,7 @@ export class KoreLaneRunner {
   private midOrderLoopBounceTimer: ReturnType<typeof setTimeout> | null = null
   private pendingClosedAnnouncementTimer: ReturnType<typeof setTimeout> | null = null
   private pendingCoalescePrefix = ''
+  private pendingCoalesceAtMs = 0
   private askedPullCloserInCar = false
   private lastPostConfirmSilenceAnchorMs = 0
   private lastTakeoverActivityAtMs = 0
@@ -1392,7 +1418,7 @@ export class KoreLaneRunner {
         if (
           !this.isLikelyKoreSelfEchoForTakeover(text, lastKoreAfterConfirm, msAfterConfirmSpeak) &&
           detectKoreCashierVerbalTakeoverCue(text, true, {
-            lastKoreText: msAfterConfirmSpeak < 2_200 ? lastKoreAfterConfirm : undefined,
+            lastKoreText: msAfterConfirmSpeak < 3_600 ? lastKoreAfterConfirm : undefined,
             msSinceLastKoreSpeech: msAfterConfirmSpeak,
             snrHp85Db: finalAcoustics?.snrHp85Db,
             lowRumbleRatioDb: finalAcoustics?.lowRumbleRatioDb,
@@ -1476,6 +1502,22 @@ export class KoreLaneRunner {
     // responder en 1 ms RAM con `repeat_es`/`repeat_en` (y al 2.º consecutivo transferir limpio a cajera).
     this.transcriber.on('speech_unheard', (ev: SpeechUnheardEvent) => {
       const { durationMs } = ev
+      // v1.7.1 (A6): limpiar cualquier prefijo pendiente de coalescencia tras tramo ininteligible
+      this.pendingCoalescePrefix = ''
+      this.pendingCoalesceAtMs = 0
+      // v1.7.1 (Live Fix #3): si un auto recién llegó y el ruido de motor/freno disparó [NO_SPEECH] antes de saludar,
+      // emitir el saludo oficial "Bienvenido a Tacos Gavilan" en vez de abrir con "Disculpe, ¿me podría repetir eso?"!
+      const hasAnyTurnSoFar = this.brain.history.some(
+        (h) => h.role === 'kore' || h.role === 'customer' || h.role === 'cashier'
+      )
+      if (!hasAnyTurnSoFar && this.sessionActive && this.cfg.mode === 'live' && !this.koreSpeaking && !this.isCashierTakeoverActive()) {
+        this.clearPendingGreetingTimer()
+        const greetEpoch = this.sessionEpoch
+        this.processingQueue = this.processingQueue
+          .then(() => this.speakGreeting(greetEpoch, true))
+          .catch(() => {})
+        return
+      }
       const isClosingReaskCandidate =
         Boolean(ev.closingState || this.isClosingTurnPromptActive()) &&
         this.brain.order.lines.length > 0 &&
@@ -2210,7 +2252,7 @@ export class KoreLaneRunner {
     lastKoreText: string,
     msSinceLastKoreSpeech: number
   ): boolean {
-    if (!lastKoreText || msSinceLastKoreSpeech < 0 || msSinceLastKoreSpeech >= 2_200) return false
+    if (!lastKoreText || msSinceLastKoreSpeech < 0 || msSinceLastKoreSpeech >= 3_600) return false
     const txSpans = extractEchoWordSpans(rawFinalText)
     const koreSpans = extractEchoWordSpans(lastKoreText)
     if (txSpans.length === 0 || koreSpans.length === 0) return false
@@ -2684,7 +2726,7 @@ export class KoreLaneRunner {
     let refRms = 0
     if (!this.isCashierTakeoverActive()) {
       const bi = this.bargeIn.pushMicPcm16(pcm16)
-      refRms = this.koreSpeaking ? (bi.metrics.playoutRefRms ?? bi.metrics.refRms) : 0
+      refRms = this.koreSpeaking ? Math.max(bi.metrics.playoutRefRms ?? 0, bi.metrics.refRms) : 0
       if (this.bargeInMode !== 'off' && bi.triggered && this.koreSpeaking) {
         const m = bi.metrics
         if (this.bargeInMode === 'shadow') {
@@ -2752,13 +2794,16 @@ export class KoreLaneRunner {
 
   public handlePlaybackAborted(ev: PlaybackAbortedEvent): void {
     if (ev.lane !== this.lane) return
-    // Si tenemos una utterance activa con ID y el evento abortado corresponde a otra vieja (o vacía de un flush previo), ignorar!
-    if (this.activeUtteranceId) {
+    // Si tenemos una utterance activa o en síntesis Pre-TTFA y el evento abortado corresponde a otra vieja (o vacía de un flush previo), ignorar!
+    const currentTrackedUttId = this.activeUtteranceId || this.synthesizingUtteranceId
+    if (currentTrackedUttId) {
       if (ev.reason === 'device_reset') {
         // Un reset de dispositivo aborta TODO el carril -> desmutear siempre
-      } else if (!ev.utteranceId || ev.utteranceId !== this.activeUtteranceId) {
+      } else if (!ev.utteranceId || ev.utteranceId !== currentTrackedUttId) {
         return
       }
+    } else if (ev.reason !== 'device_reset') {
+      return
     }
     log(`[Lane ${this.lane}] PLAYBACK_ABORTED utt=${ev.utteranceId || '-'} reason=${ev.reason} playedMs=${ev.playedMs ?? -1}`)
     this.voice?.cancelCurrent()
@@ -2826,6 +2871,7 @@ export class KoreLaneRunner {
     this.lastTakeoverActivityAtMs = 0
     this.askedPullCloserInCar = false
     this.pendingCoalescePrefix = ''
+    this.pendingCoalesceAtMs = 0
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
     this.transcriber.setLastAssistantPrompt('')
@@ -2931,18 +2977,14 @@ export class KoreLaneRunner {
             return
           }
           const hasStrayInterim = this.interimText.trim().length > 0
-          const transientActive =
-            hasStrayInterim ||
-            Boolean(this.transcriber?.isSpeechActiveRecently(1_500)) ||
-            Boolean(this.transcriber?.isRescueInFlight())
           let forcedPastTransient = false
-          if (transientActive) {
-            if (this.greetingDeferrals < MAX_GREETING_DEFERRALS) {
+          if (hasStrayInterim) {
+            if (this.greetingDeferrals < 1) {
               this.greetingDeferrals += 1
               log(
-                `[Lane ${this.lane}] Greeting deferred (${hasStrayInterim ? `live_interim="${this.interimText.trim().slice(0, 32)}"` : 'transient VAD/rescue'}) -> retrying in ${GREETING_DEFER_RETRY_MS}ms (${this.greetingDeferrals}/${MAX_GREETING_DEFERRALS})`
+                `[Lane ${this.lane}] Greeting deferred (live_interim="${this.interimText.trim().slice(0, 32)}") -> retrying in 900ms (${this.greetingDeferrals}/1)`
               )
-              scheduleGreetingAttempt(GREETING_DEFER_RETRY_MS)
+              scheduleGreetingAttempt(900)
               return
             }
             forcedPastTransient = true
@@ -3079,7 +3121,7 @@ export class KoreLaneRunner {
     if (
       !this.isLikelyKoreSelfEchoForTakeover(rawText, lastKoreReplyText, quietSinceKoreMs) &&
       detectKoreCashierVerbalTakeoverCue(rawText, true, {
-        lastKoreText: quietSinceKoreMs < 2_200 ? lastKoreReplyText : undefined,
+        lastKoreText: quietSinceKoreMs < 3_600 ? lastKoreReplyText : undefined,
         msSinceLastKoreSpeech: quietSinceKoreMs,
         snrHp85Db: turnAcoustics?.snrHp85Db,
         lowRumbleRatioDb: turnAcoustics?.lowRumbleRatioDb,
@@ -3119,8 +3161,11 @@ export class KoreLaneRunner {
     }
     // Si el cliente empieza a hablar durante los 2 s previos al saludo, cancelar la bienvenida y atender su orden.
     this.clearPendingGreetingTimer()
-    const stashedPrefix = this.pendingCoalescePrefix.trim()
+    const rawStashedPrefix = this.pendingCoalescePrefix.trim()
+    const stashedFresh = rawStashedPrefix.length > 0 && this.pendingCoalesceAtMs > 0 && Date.now() - this.pendingCoalesceAtMs <= 6_000
+    const stashedPrefix = stashedFresh ? rawStashedPrefix : ''
     this.pendingCoalescePrefix = ''
+    this.pendingCoalesceAtMs = 0
     const text = stashedPrefix ? `${stashedPrefix} ${cleanedEchoText}`.replace(/\s{2,}/g, ' ').trim() : cleanedEchoText
     log(`[Lane ${this.lane}] CUSTOMER (${langHint || '?'}${stashedPrefix ? ', coalesced' : ''}): "${text}"`)
     this.clearSilenceNudge()
@@ -3355,10 +3400,11 @@ export class KoreLaneRunner {
     let spokenUtteranceId: string | null = null
     let waitingForSpeakerDrain = false
 
-    // v1.7.0 (§B.1.2): si ya hay habla/turno entrante del cliente antes de iniciar TTS, nunca emitir respuesta obsoleta ni dejar {role:'kore'} fantasma!
+    // v1.7.1 (Live Fix #1 + A4 + A5): suprimir TTS previo SOLO si ya existe turno encolado o texto interino real (cero mudez por ruido de motor),
+    // y si el carrito mutó con otro turno ya encolado (A5), omitir `voice.speak` directamente sin desperdiciar llamada a Cloud TTS.
+    const hasConfirmedIncomingLexicalSpeech = this.queuedCustomerTurns > 0 || this.interimText.trim().length > 0
     if (
-      this.hasIncomingCustomerSpeechPrePlayback() &&
-      !res.shouldCloseSession &&
+      hasConfirmedIncomingLexicalSpeech &&
       !res.shouldHandoffToCashier &&
       res.replyText
     ) {
@@ -3369,33 +3415,19 @@ export class KoreLaneRunner {
         )
         this.brain.hydrateSnapshot(preTurnSnap)
         this.pendingCoalescePrefix = effectiveCustomerText
+        this.pendingCoalesceAtMs = Date.now()
         this.emitSnapshot('live')
         return
       }
-      if (this.queuedCustomerTurns === 0) {
-        // El cliente sigue hablando activamente (interim/VAD): conservar mutación del carrito pero eliminar reply mudo de Kora
-        this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
-        log(
-          `[Lane ${this.lane}] Deferred Kora TTS while customer continues speaking (cart mutated, unspoken Kore reply stripped)`
-        )
-        this.emitSnapshot('live')
-        return
+      this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
+      if (this.brain.order.status === 'confirmed' || this.brain.order.status === 'cancelled') {
+        this.brain.order = { ...this.brain.order, status: 'building' }
       }
-      if (!this.brain.pending) {
-        const trimmedQueuedAck = res.replyText
-          .replace(
-            /\s+(?:¿\s*(?:qu[eé]\s+m[aá]s\s+le\s+pongo|algo\s+m[aá]s(?:\s+para\s+su\s+orden)?)\s*\?|(?:anything\s+else(?:\s+for\s+you)?|what\s+else)\s*\?)\s*$/i,
-            ''
-          )
-          .trim()
-        if (trimmedQueuedAck && trimmedQueuedAck !== res.replyText) {
-          res = { ...res, replyText: trimmedQueuedAck, clipKey: undefined }
-          const lastEntry = this.brain.history[this.brain.history.length - 1]
-          if (lastEntry && lastEntry.role === 'kore' && this.brain.history.length > historyLenBeforeTurn) {
-            lastEntry.text = trimmedQueuedAck
-          }
-        }
-      }
+      log(
+        `[Lane ${this.lane}] Deferred Kora TTS while customer continues speaking (queuedTurns=${this.queuedCustomerTurns}, cart mutated, unspoken Kore reply stripped)`
+      )
+      this.emitSnapshot('live')
+      return
     }
 
     if (this.cfg.mode === 'shadow-only') {
@@ -3478,15 +3510,19 @@ export class KoreLaneRunner {
         } else {
           // 0 bytes de audio salieron a bocina -> JAMÁS dejar turno {role:'kore'} fantasma en transcript/DB!
           const cartMutated = cartFingerprintBeforeTurn !== serializeCartLinesForTts()
-          if (abortedPrePlaybackBySpeech && !cartMutated && !res.shouldCloseSession) {
+          if (abortedPrePlaybackBySpeech && !cartMutated) {
             this.brain.hydrateSnapshot(preTurnSnap)
             this.pendingCoalescePrefix = effectiveCustomerText
+            this.pendingCoalesceAtMs = Date.now()
             log(
               `[Lane ${this.lane}] Aborted pre-playback TTS (0 bytes, unmutated cart) -> restored snapshot & stashed prefix: "${effectiveCustomerText}"`
             )
           } else {
             this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
-            if (abortedPrePlaybackBySpeech && res.shouldCloseSession && this.brain.order.status === 'confirmed') {
+            if (
+              abortedPrePlaybackBySpeech &&
+              (this.brain.order.status === 'confirmed' || this.brain.order.status === 'cancelled')
+            ) {
               this.brain.order = { ...this.brain.order, status: 'building' }
             }
           }
@@ -3604,6 +3640,7 @@ export class KoreLaneRunner {
     this.lastTakeoverActivityAtMs = 0
     this.askedPullCloserInCar = false
     this.pendingCoalescePrefix = ''
+    this.pendingCoalesceAtMs = 0
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
     this.transcriber.setLastAssistantPrompt('')
@@ -3658,6 +3695,7 @@ export class KoreLaneRunner {
     this.lastTakeoverActivityAtMs = 0
     this.askedPullCloserInCar = false
     this.pendingCoalescePrefix = ''
+    this.pendingCoalesceAtMs = 0
     this.remoteTakeover = false
     this.autoFallbackTakeover = false
     this.transcriber.setLastAssistantPrompt('')
@@ -4045,8 +4083,10 @@ function scalePcm16Gain(pcm: Buffer, gain: number): Buffer {
       supabaseClient: sharedSupabase,
       onAudioChunk: (lane, pcm) => {
         const scaled = scalePcm16Gain(pcm, currentOutputGain)
-        runners.get(lane)?.pushRefAudio24k(scaled)
-        audioIo.sendPcmOut(lane, scaled)
+        const sent = audioIo.sendPcmOut(lane, scaled)
+        if (sent) {
+          runners.get(lane)?.pushRefAudio24k(scaled)
+        }
       },
       onUtteranceEnd: (lane, id) => audioIo.markUtteranceEnd(lane, id),
       onLog: log,

@@ -265,7 +265,11 @@ function Invoke-KoreRestartAndCheck {
 
 function Stop-KoreProcesses {
   Stop-ScheduledTask -TaskName 'TEG-KoreNative' -ErrorAction SilentlyContinue
+  Stop-Service -Name 'TEG-KoreNative' -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 2
+  Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -EA SilentlyContinue |
+    Where-Object { $_.CommandLine -match 'run-kore-native' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   Get-CimInstance Win32_Process -Filter "Name='node.exe'" -EA SilentlyContinue |
     Where-Object { $_.CommandLine -match 'kore-native' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -327,9 +331,8 @@ if ($deployExe) {
       Remove-Item -Recurse -Force $exeExtractDir -ErrorAction SilentlyContinue
       throw "AUDIO_IO_ZIP_MISSING_EXE: TegKoreAudioIO.exe not found inside archive"
     }
-    Move-Item -Force $extractedExe.FullName $exeTmp
+    Copy-Item -Force $extractedExe.FullName $exeTmp
     Remove-Item -Force $exeDownloadTmp -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force $exeExtractDir -ErrorAction SilentlyContinue
     Write-Output "AUDIO_IO_EXTRACTED_OK: $((Get-Item $exeTmp).Length) bytes"
   }
 }
@@ -379,6 +382,13 @@ if ($deployExe -and (Test-Path $exeDst)) {
 Move-Item -Force $tmp $dst
 if ($deployExe) {
   Move-Item -Force $exeTmp $exeDst
+  if ($exeIsZip -and (Test-Path $exeExtractDir)) {
+    $exeOutDir = Split-Path -Parent $exeDst
+    Get-ChildItem -Path $exeExtractDir -File -Recurse | Where-Object { $_.Name -ne 'TegKoreAudioIO.exe' } | ForEach-Object {
+      Copy-Item -Force $_.FullName (Join-Path $exeOutDir $_.Name)
+    }
+    Remove-Item -Recurse -Force $exeExtractDir -ErrorAction SilentlyContinue
+  }
   Write-Output "AUDIO_IO_REPLACED_OK: $exeDst"
 }
 $health = Invoke-KoreRestartAndCheck -LogsDir $logsDir -WaitSec $healthWaitSec -ExpectVer $expectedVersion
