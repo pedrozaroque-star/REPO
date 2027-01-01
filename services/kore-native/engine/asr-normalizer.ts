@@ -737,6 +737,13 @@ export function normalizeAsrOrderPhrases(raw: string): string {
       /(?<!\b(?:order|orden|pickup|pick\s+up|confirmation|confirmaci[oó]n|delivery|doordash|door\s*dash|uber|eats|grubhub|hub|pin|access|zip|promo|coupon|error|status|area|pass|security|verify|verification|c[oó]digo)\s+)\bcode\s+zero\b(?!\s+(?:\d{2,}|[a-z0-9]*[a-z]\d[a-z0-9]*|[a-z0-9]*\d[a-z][a-z0-9]*)\b)(?!\s+\d\s*(?:$|[.,!?]|\d\b))(?!\s+(?:zero|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\s+(?:zero|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|\d|[a-z])\b)/gi,
       'Coke Zero'
     )
+    // v1.7.5 (145245 & 141602): rescatar homófono ASR inglés de "and salsa verde" -> "and also very (good)" / repetición aislada "It's also very good. It's also very good." y diminutivo "cafecito(s)" -> "café(s)"
+    .replace(/\bcafecito(s)?\b/gi, 'café$1')
+    .replace(/\b(?:and|with)\s+(?:it'?s\s+)?also\s+very(?:\s+good)?\b/gi, 'and salsa verde')
+    .replace(
+      /^(?:it'?s\s+)?also\s+very\s+good(?:\s*[.,!?]+\s*(?:it'?s\s+)?also\s+very\s+good)+[.!?,\s]*$/i,
+      'and salsa verde'
+    )
     .replace(/\s{2,}/g, ' ')
     .trim()
 }

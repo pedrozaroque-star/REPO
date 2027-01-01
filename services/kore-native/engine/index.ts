@@ -39,6 +39,7 @@
  *     (`MANUAL_START_MAX_SILENCE_MS = 65_000` / `MANUAL_START_EMPTY_IDLE_MS = 25_000`) para auto-cerrar cualquier
  *     sesión disparada por `remote_control action='start'` con carril vacío si nadie habla, evitando mezclar autos.
  *   * Rotación automática a Auto 2 en `DSR` continuo (`>= 8.5 s` saludo+orden nueva, `> 15 s` cualquier apertura de orden o `> 22 s` silencio post-takeover), reapertura inmediata en `"¡Disculpe!"` / `"No! The order is wrong!"` / `"Can you NOT put..."`, y *hard-latch* inmediato de intervención verbal de cajera antes de `stripRecentKoreSelfEchoFromTranscript` sin bloqueo de `1.8 s` y sin `autoConfirmedOnDeparture` en carritos parciales.
+ *   - `v1.7.5` (`2026-12-31`, Auditoría Forense 26 WAVs Tarde `#6 LA Central` `13:59–16:00 PT`): (1) `stripRecentKoreSelfEchoFromTranscript` protege elecciones multi-palabra válidas del cliente (`"On the side"`, `"Con crema y azúcar"`, opción B disyuntiva no-meta tras `"o"`/`"or"`); (2) `shouldReopenConfirmedOrder` ignora verificaciones sin saludo/verbo sobre el propio carrito confirmado de Auto 1 (`154132` `"Two Super Nachos two of them."`, cero Auto 2 fantasma); (3) re-contacto suave a `3.8 s` tras `hold:open_filler_breath` en carrito vacío (`150140`, cero `22 s` de aire muerto); (4) `recordDeferredUnspokenTurnState` preserva verbalización de ítems diferidos (`141602`).
  */
 
 import './env'
@@ -185,6 +186,19 @@ const CUSTOMER_STANDALONE_CHOICE_GUARD_WORDS = new Set([
   'fanta', 'flan', 'cheesecake', 'ambas', 'both',
 ])
 
+/**
+ * v1.7.5 (Fix #1 — 154132 "On the side" x2 & 141602 "Con crema y azúcar"):
+ * Frases multi-palabra de elección válida del cliente que coinciden literalmente con la cola de una pregunta A/B de Kora
+ * (`"...on top or on the side?"`, `"...negro o con crema y azúcar?"`, `"...maíz o de harina?"`, etc.) y JAMÁS deben
+ * descartarse como `isPureSelfEcho` cuando constituyen el turno completo (`k >= txSpans.length`).
+ */
+const VALID_CUSTOMER_MULTIWORD_CHOICE_REPLY_RE =
+  /^(?:(?:everything|all)\s+)?(?:on\s+the\s+side|on\s+top|on\s+the\s+chips|in\s+your\s+dish|on\s+a\s+separate\s+plate|en\s+su\s+platillo|en\s+(?:otro|un)\s+plato|por\s+separado|al\s+lado|a\s+un\s+lado|(?:con|with)\s+(?:crema|creamer)(?:\s+(?:y|and)\s+(?:az[uú]car|sugar))?|(?:crema|creamer)\s+(?:y|and)\s+(?:az[uú]car|sugar)|as[ií]\s+sol[oa]s?|as\s+is|(?:caf[eé]\s+)?de\s+(?:la\s+)?olla|caf[eé]\s+regular|regular\s+coffee|salsa\s+(?:verde|roja)|(?:green|red)\s+salsa|(?:with\s+)?(?:corn|flour)\s+tortillas?|(?:con\s+)?(?:tortillas?\s+)?de\s+(?:ma[ií]z|harina)|(?:no|sin|poco|extra|light)\s+(?:tortillas?|hielo|ice|crema|az[uú]car)|mitad\s+y\s+mitad|half\s+and\s+half|las\s+dos|los\s+dos|de\s+las\s+dos|de\s+los\s+dos|con\s+todo)[.!?,\s]*$/i
+
+/** Colas disyuntivas META de cierre de Kora (después de "o"/"or") que SÍ son auto-eco de bocina y NO elección de menú. */
+const KORE_META_DISJUNCTIVE_TAIL_RE =
+  /\b(?:is\s+that\s+(?:it|all|everything)|(?:eso\s+)?ser[ií]a\s+todo(?:\s+por\s+hoy)?|es\s+todo(?:\s+por\s+hoy)?|agregamos\s+algo\s+m[aá]s|(?:would\s+you\s+like\s+to\s+)?add\s+anything(?:\s+else)?|anything\s+else(?:\s+for\s+(?:you|your\s+order))?|algo\s+m[aá]s(?:\s+para\s+su\s+orden)?|complete\s+your\s+order)\b/i
+
 function extractEchoWordSpans(raw: string): Array<{ norm: string; start: number; end: number }> {
   const spans: Array<{ norm: string; start: number; end: number }> = []
   const re = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu
@@ -238,7 +252,18 @@ export function stripRecentKoreSelfEchoFromTranscript(
         const boundaryBetween = rawTx.slice(txSpans[1].end, txSpans[2].start)
         if (!/[?.!,;:]/.test(boundaryBetween)) continue
       }
-      if (k >= txSpans.length) return { cleanedText: '', strippedEcho: true, isPureSelfEcho: true }
+      if (k >= txSpans.length) {
+        const prevKoreConnector = koreOffset >= 1 ? koreSpans[koreOffset - 1].norm : ''
+        const isDisjunctiveOptionBTail =
+          txSpans.length <= 6 &&
+          /\?\s*$/.test(rawKore) &&
+          (prevKoreConnector === 'or' || prevKoreConnector === 'o') &&
+          !KORE_META_DISJUNCTIVE_TAIL_RE.test(rawTx)
+        if (VALID_CUSTOMER_MULTIWORD_CHOICE_REPLY_RE.test(rawTx.trim()) || isDisjunctiveOptionBTail) {
+          return { cleanedText: rawTx, strippedEcho: false, isPureSelfEcho: false }
+        }
+        return { cleanedText: '', strippedEcho: true, isPureSelfEcho: true }
+      }
       const remaining = rawTx.slice(txSpans[k - 1].end).replace(/^[\s.,!?;:…\-—~*"'”»)]+/, '').trim()
       return remaining
         ? { cleanedText: remaining, strippedEcho: true, isPureSelfEcho: false }
@@ -1032,6 +1057,19 @@ export function shouldReopenConfirmedOrder(input: PostConfirmReopenEvalInput): P
   if (elapsedMs > POST_CONFIRM_CAR2_ROLLOVER_MS) {
     if (elapsedMs <= POST_CONFIRM_EDIT_WINDOW_MS && CAR1_CONTINUATION_LOCK_RE.test(deaccented)) {
       return 'reopen_edit'
+    }
+    const hasExplicitCar2GreetingOrVerb =
+      /\b(?:hola|hello|hi\b|buen(?:os|as)?\s+(?:dias|tardes|noches)|good\s+(?:morning|afternoon|evening)|hey\b|hi\s+there|can\s+(?:i|we)\s+(?:get|have|order|do)|could\s+(?:i|we)\s+(?:get|have|order)|may\s+i\s+(?:get|have)|let\s+me\s+(?:get|have|do)|i(?:'ll|\s+will|'d)\s+(?:take|get|have|like)|i\s+(?:want|need)\b|give\s+me|dame|deme|me\s+(?:da|das|puede\s+dar|puedes\s+dar|regala|pone)|puedo\s+(?:agarrar|ordenar|llevar|tener|tomar|pedir)|quiero|quisiera|doordash|door\s*dash|uber\s*eats?|grubhub|postmates|pick(?:ing)?\s*up|vengo\s+(?:por|a\s+recoger)|recoger\s+(?:un[ao]?\s+)?(?:orden|pedido))\b/i.test(
+        deaccented
+      )
+    // v1.7.5 (154132 -> e61af1df): Si NO hay saludo ni verbo de pedido (ej. "Two Super Nachos two of them.") y los platillos coinciden
+    // con el carrito recién confirmado de Auto 1 (<= 60 s con DSR continuo), es Auto 1 verificando su propia orden con cajera — NO abrir Auto 2 fantasma!
+    if (
+      !hasExplicitCar2GreetingOrVerb &&
+      elapsedMs <= 60_000 &&
+      isLikelyPostConfirmCartReadback(cleanText, input.existingLineNames)
+    ) {
+      return 'ignore'
     }
     if (
       CAR2_NEW_ORDER_OPENER_RE.test(deaccented) ||
@@ -3392,7 +3430,12 @@ export class KoreLaneRunner {
       if (this.brain.pending) {
         this.armPendingSilenceNudge(turnEpoch)
       } else if (!this.orderConfirmedAwaitingDeparture) {
-        this.armCartIdleNudge(turnEpoch)
+        // v1.7.5 (Fix #4 — 150140): tras pausa respiratoria de Turno 1 con carrito vacío ("Yeah", "Eh, me da..."),
+        // no dejar 16-22 s de silencio muerto si el cliente espera respuesta: re-contactar suavemente a los 3.8 s si sigue en silencio.
+        const isEmptyCartFillerHold =
+          this.brain.order.lines.length === 0 &&
+          res.toolsExecuted.some((t) => t === 'hold:open_filler_breath' || t === 'hold:turn1_ack')
+        this.armCartIdleNudge(turnEpoch, isEmptyCartFillerHold ? 3_800 : undefined)
       }
       return
     }
@@ -3462,6 +3505,7 @@ export class KoreLaneRunner {
         this.emitSnapshot('live')
         return
       }
+      this.brain.recordDeferredUnspokenTurnState(preTurnSnap)
       this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
       if (this.brain.order.status === 'confirmed' || this.brain.order.status === 'cancelled') {
         this.brain.order = { ...this.brain.order, status: 'building' }
@@ -3561,6 +3605,9 @@ export class KoreLaneRunner {
               `[Lane ${this.lane}] Aborted pre-playback TTS (0 bytes, unmutated cart) -> restored snapshot & stashed prefix: "${effectiveCustomerText}"`
             )
           } else {
+            if (abortedPrePlaybackBySpeech && cartMutated) {
+              this.brain.recordDeferredUnspokenTurnState(preTurnSnap)
+            }
             this.stripUnspokenTrailingKoreTurn(historyLenBeforeTurn, res.replyText)
             if (
               abortedPrePlaybackBySpeech &&

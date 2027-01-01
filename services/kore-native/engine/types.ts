@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/types
- * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.7.4`
+ * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.7.5`
  *   (cero navegador Edge: capa C# WASAPI/COM3 + cerebro TypeScript/Node.js).
  *
  * @businessRules
@@ -17,7 +17,7 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.7.4'
+export const KORE_NATIVE_ENGINE_VERSION = '1.7.5'
 
 export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
 

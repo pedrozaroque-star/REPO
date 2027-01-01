@@ -60,7 +60,7 @@ const TIER_OK_RE =
   /\b(?:regular|normal|sencill[ao]|super|supreme|suprem[ao]|guacamole|guac|crema|sour\s*cream|queso|cheese|sin|no|plain)\b/i
 
 const DRINK_SIZE_OK_RE =
-  /\b(?:medium|mediana|mediano|med|large|grande|lg|regular|small|chica|chico|sm|22|32|16)\b/i
+  /\b(?:medium|mediana|mediano|media|medio|med|large|grande|lg|regular|small|chica|chico|sm|22|32|16)\b/i
 
 const DRINK_FLAVOR_OK_RE =
   /\b(?:horchata|jamaica|hibiscus|har[\s-]*my[\s-]*ka|harmyka|ha[\s-]*my[\s-]*ka|jamyka|tamarindo|tamarind|pina|pineapple|coca|coke|diet\s+coke|coke\s+zero|zero|pepsi|sprite|fanta|jarritos?|sidral|sangria|lemonade|limonada|iced\s+tea|tea|agua|water|champurrado|cafe|coffee|de\s+la\s+olla|ninguna|none|no)\b/i

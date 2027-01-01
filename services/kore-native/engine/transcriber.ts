@@ -33,6 +33,7 @@
  *   * Anillo continuo pre-unmute de `16` cuadros (`640 ms`) etiquetado `{ pcm, refRms, rawRms }` + `0 ms` de bloqueo post-unmute tras `PLAYBACK_DONE` (`+2` = `80 ms` solo tras `CMD_FLUSH_OUT` abrupto).
  *   * Endpointing semántico+prosódico de 4 niveles (`computePragmaticEndpointMs`: `350 ms` slot cerrado, `560 ms` orden completa, `820 ms` neutro con *Speculative Dual-Ear* a `540 ms`, `1,550–1,650 ms` cláusula abierta/duda cortés), `DANGLING_CLAUSE_END_RE` reparado + `turnAlreadyPaidDanglingVadWait` (cero doble espera `3,100 ms`), y eliminación de guillotina `4.2 s` (tope `9,500 ms`, corte temprano solo en `>= 35` bloques planos sin modulación).
  *   * `SoftLinearLeveler` relativo al ruido (`Math.max(0.0045, noiseFloorRms * 3.0)`) con piso congelado durante habla modulada (cero absorción de vocales a `-28 dBFS` / `33.5 dB` SNR), `lowRumbleRatioDb` en `TurnAcousticMetrics`, prompt *Dual-Ear* sin *menu-stuffing* (`buildUnprimedDualEarRescuePrompt`) con margen `+440 ms` (`11` cuadros) y rechazo de alucinaciones en idiomas ajenos (`Dobrze`, `No jest`).
+ * - `v1.7.4`–`v1.7.5` (`2026-12-31`, Auditoría Forense Tarde `#6 LA Central`): omite *Speculative Dual-Ear* a `540 ms` en `TIER0_CLOSED_SLOT_KINDS` (`143842` `"regular"`), emite `speech_unheard` cuando `isSuspiciousNonDomainInterim` suprimió un interino léxico real y *Dual-Ear* devuelve `[NO_SPEECH]`/`[UNINTELLIGIBLE]`, y cubre habla limpia de ganancia moderada (`SNR >= 8.0 dB`, `blocks >= 5`, `dur >= 960 ms`, `145935` `"And a large jamaica"`) sin dejar `13 s` de silencio mudo.
  */
 
 import { EventEmitter } from 'node:events'
@@ -2422,7 +2423,9 @@ export class KoreNativeTranscriber extends EventEmitter {
             trueDurationMs,
             peakVoiceRms,
             turnAcousticsSnap ?? undefined,
-            false
+            false,
+            false,
+            snapshotInterim
           )
           return
         }
@@ -2477,10 +2480,15 @@ export class KoreNativeTranscriber extends EventEmitter {
           `[Transcriber] Dual-ear skipped (blocks=${voiceBlocks}, dur=${trueDurationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}, snr=${snrSkip !== null ? snrSkip.toFixed(1) : 'n/a'}dB, bytes=${rescuedPcm.length})`
         )
         if (
-          trueDurationMs >= 1_200 &&
-          voiceBlocks >= 4 &&
-          peakVoiceRms >= 0.011 &&
-          (snrSkip === null || snrSkip >= 7.0)
+          (trueDurationMs >= 1_200 &&
+            voiceBlocks >= 4 &&
+            peakVoiceRms >= 0.011 &&
+            (snrSkip === null || snrSkip >= 7.0)) ||
+          (snrSkip !== null &&
+            snrSkip >= 8.0 &&
+            voiceBlocks >= 5 &&
+            trueDurationMs >= 960 &&
+            peakVoiceRms >= 0.0072)
         ) {
           this.emit('speech_unheard', {
             durationMs: trueDurationMs,
@@ -2520,7 +2528,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     peakVoiceRms: number,
     turnAcoustics?: TurnAcousticMetrics,
     fromMaxVadForceFlush = false,
-    isSpeculative = false
+    isSpeculative = false,
+    suppressedFallbackInterim = ''
   ): Promise<void> {
     const t0 = Date.now()
     const ac = new AbortController()
@@ -2620,12 +2629,13 @@ export class KoreNativeTranscriber extends EventEmitter {
         if (emitClosingUnheardOnce('[NO_SPEECH]')) return
         const noSpeechSnr = acousticsPayload?.snrHp85Db ?? null
         if (
-          durationMs >= 700 &&
-          peakVoiceRms >= 0.018 &&
-          (noSpeechSnr === null || noSpeechSnr >= 10.0)
+          (suppressedFallbackInterim.trim().length > 0 && durationMs >= 280) ||
+          (durationMs >= 700 &&
+            peakVoiceRms >= 0.018 &&
+            (noSpeechSnr === null || noSpeechSnr >= 10.0))
         ) {
           this.opts.onLog?.(
-            `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}, snr=${noSpeechSnr !== null ? noSpeechSnr.toFixed(1) : 'n/a'}dB): [NO_SPEECH] sustained real voice -> emitting speech_unheard`
+            `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}, snr=${noSpeechSnr !== null ? noSpeechSnr.toFixed(1) : 'n/a'}dB): [NO_SPEECH] ${suppressedFallbackInterim ? `after suppressed interim "${suppressedFallbackInterim}"` : 'sustained real voice'} -> emitting speech_unheard`
           )
           this.emit('speech_unheard', {
             durationMs,
@@ -2643,7 +2653,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       if (/\[UNINTELLIGIBLE\]|\[OTHER\]/i.test(raw)) {
         if (this.flushWaitingDanglingFinalOnNoiseBlip('[UNINTELLIGIBLE]')) return
         if (emitClosingUnheardOnce('[UNINTELLIGIBLE]')) return
-        if (durationMs < 240) {
+        if (durationMs < 240 && !suppressedFallbackInterim.trim()) {
           this.opts.onLog?.(
             `[Transcriber] Dual-ear rescue (${elapsed}ms, ${durationMs}ms, peakRms=${peakVoiceRms.toFixed(4)}): [UNINTELLIGIBLE] short burst -> ignored`
           )

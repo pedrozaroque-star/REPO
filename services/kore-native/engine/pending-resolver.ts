@@ -234,7 +234,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const reask = formatDrinkSizeQuestion(stripDrinkSizeWords(p.rawDishName), p.quantity || 1, ctx.lang)
         return { reply: `${ack}, ${iceSpoken}. ${reask}` }
       }
-      if (MODIFIER_IN_REPLY_RE.test(cleanedNoIce) && !/\b(?:regular|normal|mediana?s?|indiana|medium|med|grande|large|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)) {
+      if (MODIFIER_IN_REPLY_RE.test(cleanedNoIce) && !/\b(?:regular|normal|mediana?s?|(?:media|medio)(?!\s+(?:docena|libra|hora|orden)\b)|indiana|medium|med|grande|large|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)) {
         return null
       }
       const compoundMedAndSmall =
@@ -254,7 +254,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       }
       const hasPureMeatNoSize =
         /\b(?:carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.test(cleanedNoIce) &&
-        !/\b(?:grandes?|large|lg|32\s*oz|mediana?s?|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)
+        !/\b(?:grandes?|large|lg|32\s*oz|mediana?s?|(?:media|medio)(?!\s+(?:docena|libra|hora|orden)\b)|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)
       if (hasPureMeatNoSize) return null
       const cleanDrinkBase = stripDrinkSizeWords(p.rawDishName)
       const baseDrinkNorm = normalizeKoreText(cleanDrinkBase)
@@ -280,7 +280,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           (Boolean(p.lineId) && EXPLICIT_REPLACE_DRINK_RE.test(cleanedNoIce))) &&
         !EXPLICIT_ANOTHER_DRINK_RE.test(cleanedNoIce)
       const wantsLg = /\b(?:grandes?|large|lg|32\s*oz)\b/i.test(cleanedNoIce)
-      const wantsMed = /\b(?:mediana?s?|indiana|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)
+      const wantsMed = /\b(?:mediana?s?|(?:media|medio)(?!\s+(?:docena|libra|hora|orden)\b)|indiana|medium|med|22\s*oz|regular|normal|chica?s?|pequen[ao]s?|small)\b/i.test(cleanedNoIce)
       const alsoDone =
         /\b(?:ya\s+es\s+todo|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|solamente(?:\s+eso)?|nada\s+m[aá]s|that'?s\s+(?:it|all|everything)|nothing\s+else)\b/i.test(
           customerText

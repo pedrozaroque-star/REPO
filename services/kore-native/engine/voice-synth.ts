@@ -42,6 +42,9 @@
  *   4. Ensamblador composicional de 3 partes `[Opener] + [Core Clause] + [Tail Question]` con
  *      `splicePcm24kZeroCrossingCosine` (ajuste a cruce por cero `±3 ms`, fade cosenoidal `8 ms` y micro-pausas
  *      `55 ms` / `95 ms`), caché automática de cláusulas centrales y propagación de `effectiveRate`.
+ * - **v1.7.5 (Fix #10 — Pre-apertura VOX HME J7)**: `HME_J7_VOX_WAKE_PRIMER_PCM24K` (`36 ms` `285 Hz` Hann `±115` PCM16
+ *   `≈ -49.1 dBFS` + `12 ms` guarda cero) emitido una sola vez tras aprobar `onBeforeFirstAudioChunk` en `emitBufferedPcm`
+ *   y `rawEmitChunk` (sin contaminar `.pcm24k` en bóveda), eliminando el micro-recorte inicial de `~30 ms` en consonantes.
  */
 
 import crypto from 'node:crypto'
@@ -49,6 +52,28 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import type { KoreLaneNum, KoreLang } from './types'
+
+/**
+ * v1.7.5 (Fix #10): Primer sub-audible de pre-apertura VOX para HME Base Station J7 (`48 ms` @ 24 kHz = `2,304 B`):
+ * - `36 ms` (`864` muestras) de tono cálido `285 Hz` con ventana de Hann (`±115` PCM16 pico ≈ `-49.1 dBFS`,
+ *   por encima del umbral VOX de HME J7 `~ -52 dBFS` pero inaudible bajo el ruido exterior del carril)
+ * - seguido de `12 ms` (`288` muestras) de guarda suave a cero antes de la primera consonante de Kora,
+ *   eliminando el micro-recorte inicial de ~25-35 ms (`"'ot it"`, `"'Ny dessert"`, `"'Notado"`).
+ */
+const HME_J7_VOX_WAKE_PRIMER_PCM24K: Buffer = (() => {
+  const activeSamples = 864 // 36 ms @ 24 kHz
+  const guardSamples = 288  // 12 ms @ 24 kHz
+  const totalSamples = activeSamples + guardSamples
+  const buf = Buffer.alloc(totalSamples * 2)
+  const peakAmp = 115
+  const freqHz = 285
+  for (let i = 0; i < activeSamples; i++) {
+    const hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (activeSamples - 1)))
+    const val = Math.round(peakAmp * hann * Math.sin((2 * Math.PI * freqHz * i) / 24_000))
+    buf.writeInt16LE(val, i * 2)
+  }
+  return buf
+})()
 
 export const PREWARMED_CLIPS: Record<string, string> = {
   greeting_v2: 'Bienvenido a Tacos Gavilan. What can I get started for you?',
@@ -2450,6 +2475,8 @@ export class KoreVoiceSynth {
         modelUsed,
       }
     }
+    // v1.7.5 (Fix #10): Pre-abrir compuerta analógica VOX de HME J7 (-49 dBFS, 36ms + 12ms guarda) para cero micro-recorte de consonante inicial ("Got" / "Any" / "Anotado")
+    this.opts.onAudioChunk(lane, HME_J7_VOX_WAKE_PRIMER_PCM24K)
     const { emitted, cancelled } = this.emitStretchedPcmChunks(lane, buf, myToken)
     if (cancelled) {
       return { utteranceId, ttfaMs: 0, fromCache: true, cancelled: true, emittedAudio: emitted, modelUsed }
@@ -2966,6 +2993,7 @@ export class KoreVoiceSynth {
           if (prependStretchedPcm && prependStretchedPcm.length > 0) {
             outBuf = splicePcm24kZeroCrossingCosine(prependStretchedPcm, buf, STITCH_OPENER_GAP_MS, 24000)
           }
+          this.opts.onAudioChunk(lane, HME_J7_VOX_WAKE_PRIMER_PCM24K)
         }
         if (ttfaMs < 0) ttfaMs = Date.now() - t0
         emittedAudio = true
