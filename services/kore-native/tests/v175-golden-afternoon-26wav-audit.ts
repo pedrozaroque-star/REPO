@@ -81,7 +81,7 @@ function makeVoicedHarmonicPcm(sampleRate: number, durationMs: number, f0Hz: num
 
 async function main() {
   console.log(`\n=== Certificando TEG-KoreNative v${KORE_NATIVE_ENGINE_VERSION} — Golden 26-WAV Afternoon Suite ===\n`)
-  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.7\.(?:[5-9]|\d{2,})$/, 'Engine version must be >= 1.7.5')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.(?:7\.(?:[5-9]|\d{2,})|[8-9]\.\d+)$/, 'Engine version must be >= 1.7.5')
 
   // ---------------------------------------------------------------------------
   // T1 (P0 — 154132 & 141602): stripRecentKoreSelfEchoFromTranscript NEVER eats

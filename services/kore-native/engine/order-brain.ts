@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.8.0` (2027-01-01, Opción 1: Cerebro Multimodal de Audio Directo `gemini-helium` + 100% Reglas Pre-1.7): `invokeMultimodalBrainLlm` adjunta el clip `audio/wav` limpio del micrófono directamente a `gemini-helium` en 1 sola llamada ocultando el texto preliminar no verificado de `gemini-transcribe-live-1` (`pureAudioMode`), decodifica `heard_customer_text` antes de `actions[]` y `reply`, alimenta las palabras humanas reales a las 6,300 líneas de reglas deterministas `v1.7` reutilizando `precomputedHeliumOutcome` en memoria con 0 segundas llamadas API, agrega `clear_order` determinista (`"No, no, no, empiezo"`), aclaración de cafés especiales (`"capuchino"`/`"latte"`/`"mocha"`), `"Solamente con guacamole"` en `pending.tier`, cierre `"No, ya, ya"` + `canAutoConfirmOnDeparture` tras oferta de bebida/postre y fallback automático `6.8s -> gemini-3.5-flash-lite`.
  * - v1.7.5 (2026-12-31, Auditoría Forense Completa 26 WAVs Tarde #6 LA Central 13:59–16:00 PT): (1) recordDeferredUnspokenTurnState + prepending en finishTurn (141602 "Sí, un cafecito" diferido hacia "Buenos días, un champurrado" verbaliza ambos ítems y preserva queuedCoffeeLineId); (2) updateLanguageLock inmune a ruido "drive-thru", neutralidad sin bloqueo en SKUs puros de menú ("super quesadilla carne asada", 145245) y giro inmediato ante saludo inequívoco en carrito vacío ("Buenas tardes.", 145146); (3) guardia closing:upsell_unrecognized_clarify en awaitingClosingUpsellReply (142941 "una baja" / 144752 "206.") + bloqueo universal anti-loro de dígitos sueltos sin mutación; (4) fusión determinista de platillo singular mixto en flatActions (145517 "una orden de super nachos de asada y de pollo" -> 1x Super Nachos Asada [Half Pollo]), mención explícita de ambas carnes al preguntar Regular o Super ("quesadilla mitad asada y mitad pastor"), y limpieza de notas/mods de arroz sobre platillos sin arroz en receta (155433 Torta Cubana jamás recibe "Poco arroz").
  * - `v1.6.58` (2026-12-30, Cero Pendientes de Software + Fix Forense Orden `#1049`, `#1101`/`#1100` 9:07 PM y Lote Live `ee1e5ef2`/`aad18897`/`4fcae733`/`7922ae26`): (1) **Agilidad y Oído Orden `#1049`**: extensión de cola vocal suave `+28` cuadros (`1.12 s`, `rms >= max(0.0028, nf*1.42)`) + nivelación suave por bloques (`activeRms < 0.016`) en `transcriber.ts` para finales bajos (`"...de milanesa?"` en Turno 1), `shouldRescueUnderTranscribedStub` rescata stubs de 1 palabra desde `>= 22` bloques vocales (`880 ms`, `"buche"` `32` bloques -> `"cuatro tacos de buche"` en `Dual-Ear`), mantiene `MAX_CONTINUOUS_VAD_MS = 6,800 ms` tras preguntas abiertas `"¿Algo más?"`/`"What else?"` (cero corte a `4.2 s` de `"No, van a ser cuatro... cuatro tacos de buche"`), omite la espera muerta de `1,550 ms` de coalescencia cuando `fromRescue` termina en silencio, y agrega `tryUpdateRecentQuantityFastImpl` (`0 ms`, `"No, van a ser cuatro..."` / `"hacer cuatro"` / `"cuatro, cuatro tacos de buche"` ajusta `1x -> 4x Taco Buche` al instante sin LLM); (2) **Cierres suaves `#1101`/`#1100` (9:06–9:07 PM) y Drenaje de Bocina HME/WASAPI (`ee1e5ef2`/`aad18897`)**: `cleanSoftTwoBlockClosePass` permite rescate `Dual-Ear` desde `voiceBlocks >= 2` (`SNR >= 10.5 dB`, `peakRms >= 0.0065`) para `"Es todo."` y `"No, thank you."` suaves, `DONE_PHRASE_RE` acepta `"Todo, (eso) es todo."` en `0 ms`, y `SILENT_TAIL_MAX_SPEAKER_LEAK_RMS = 0.095` purga colas `>= -20.4 dBFS` post-TTS evitando falsos `SPEECH_UNHEARD`; (3) **Preservación `pending.tier` (`4fcae733`) y rechazo de bebida de cierre (`7922ae26`)**: `mergeMatchingPendingTier` + retención de `priorTierPending` ante `update_item` lateral conservan `4x Mulita Asada` (`"¿Me da lechuga aparte?"`), y `"No, gracias"` en `drink_size` tras `offeredClosingUpsell` cancela la bebida pendiente y confirma la orden sin ciclar `"Antes de cerrar, ¿mediana o grande?"`; (4) **Dual-Ear WAV Real `#900`/`#865`/`d7823306`/`v1640`/`v1650`, Cero Traslape TTS `#794`/`a596feb6`, Vocab `100/100` y Fix Café `v1644`**: `postUnmuteEchoGuardSeq` (`160 ms`), `reverifyHalfTeaAguaFinal` (`#865`), `isSuspiciousNonDomainInterim` (`d7823306`), `shouldSkipPrimedStateList`, `prewarmPhraseInBackground` + `waitForCurrentPlaybackDrain(6_500)` + `queuedCustomerTurns`, y `isBareCoffeeCondimentsSideNote` con `endulzantes`/`splenda`.
  * - `v1.6.57` (2026-12-30, Fixes 3 abandonos en vivo `v1.6.56` — `24c66411`, `a596feb6`, `d7823306` en `#6 LA Central` Torre 1): (1) **Oído sin sesgo (`24c66411`)**: `shouldUseCleanUnprimedReverifyPrompt` usa transcripción limpia sin lista para `dish`, `dish_for_meat` y `nachos_placement`; `cleanMidSpeechPass` acepta `peakVoiceRms >= 0.0105` con `snrHp85Db >= 14.0`; y `4.2 s` VAD no recorta tras `hello_reassure_with_cart`; (2) **Hielo en bebida pendiente y cero `{Sin hielo}` en comida (`a596feb6`)**: `pending-resolver.ts` guarda `"no hielo"`/`"sin hielo"`/`"poco hielo"` en `pending.notes` manteniendo `drink_size` abierto (`Jamaica`), y `update_item` bloquea/redirige cualquier nota/modificador de hielo sobre platillos de comida (`Super Nachos Cabeza`); (3) **Anti-duplicado en recapitulación (`a596feb6`)**: detecta recaps demostrativos de ítems ya en carrito (`"Ese champurrado, los nachos de cabeza y"`) y ecos sueltos post-`remove_item`/recap (`"Champurrado"`, `"sí. Nachos de cabeza."`); (4) **Cierre tras doble `"Thank you"` (`d7823306`)**: `getMissingClosingDrinkDessertOffer` omite la oferta tardía tras dos agradecimientos consecutivos cerrando directo; (5) **Copy `drink_prompt` limpio** en `index.ts`.
@@ -208,6 +209,7 @@ import {
   stripRedundantCheeseModifier,
 } from './modifier-extractor'
 import { type PendingResolverCtx, tryResolvePendingFastImpl } from './pending-resolver'
+import { normalizeRescueSpanPcm16, wrapPcm16MonoToWav } from './transcriber'
 import {
   buildConsolidatedConfirmScriptPure,
   ENGLISH_ACKS,
@@ -401,6 +403,7 @@ interface LlmBrainAction {
     | 'add_items'
     | 'update_item'
     | 'remove_item'
+    | 'clear_order'
     | 'confirm_order'
     | 'register_driver_pickup'
     | 'cancel_order'
@@ -410,6 +413,7 @@ interface LlmBrainAction {
 
 interface LlmBrainJson {
   lang?: 'es' | 'en'
+  heard_customer_text?: string | null
   actions?: LlmBrainAction[]
   reply?: string
   clarify?: {
@@ -446,7 +450,7 @@ const LLM_BRAIN_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
     lang: { type: Type.STRING, enum: ['es', 'en'] },
-    reply: { type: Type.STRING },
+    heard_customer_text: { type: Type.STRING },
     actions: {
       type: Type.ARRAY,
       items: {
@@ -459,6 +463,7 @@ const LLM_BRAIN_RESPONSE_SCHEMA = {
               'add_items',
               'update_item',
               'remove_item',
+              'clear_order',
               'confirm_order',
               'register_driver_pickup',
               'cancel_order',
@@ -499,8 +504,9 @@ const LLM_BRAIN_RESPONSE_SCHEMA = {
         modifiers: { type: Type.ARRAY, items: { type: Type.STRING } },
       },
     },
+    reply: { type: Type.STRING },
   },
-  required: ['lang', 'reply', 'actions'],
+  required: ['lang', 'heard_customer_text', 'actions', 'reply'],
 }
 
 const SIDE_ORDER_CARNE_MEAT_RE =
@@ -595,6 +601,8 @@ export class KoreOrderBrain {
   private queuedFoodItem: { rawDishName: string; quantity: number; meat?: string; tier?: 'regular' | 'super' } | null = null
   private awaitingSeparateContainersChoice = false
   private currentTurnAcoustics: { speechPeakDbFs: number; speechP90DbFs: number; snrHp85Db: number } | null = null
+  private currentTurnPcm16: Buffer | null = null
+  private currentTurnVerifiedByHelium = false
   private sessionNachosPlacement: SessionNachosPlacement | null = null
   private consecutiveNonLockedLangTurns = 0
   private askedPullCloserInCar = false
@@ -1315,6 +1323,7 @@ export class KoreOrderBrain {
       '- add_items: {"items": [{"item_name": "...", "quantity": number, "modifiers": string[], "notes": string}]}',
       '- update_item: {"line_id": "L1", "quantity"?: number, "item_name"?: string, "add_modifiers"?: string[], "remove_modifiers"?: string[], "notes"?: string} — SIEMPRE pasa los modificadores nuevos en add_modifiers[] (NUNCA llames update_item vacío diciendo en reply que agregaste algo!).',
       '- remove_item: {"line_id": "L1"}',
+      '- clear_order: {} (ÚNICAMENTE cuando el cliente pida explícitamente empezar de cero / borrar lo que llevaba: "No, no, empiezo", "Déjame empezar de nuevo", "Let me start over, scratch that" — vacía el carrito actual sin cortar la sesión)',
       '- register_driver_pickup: {"platform": "DoorDash|Uber Eats|Grubhub|Postmates|Tacos Gavilan|Other", "orders": [{"customer_name": string, "order_code"?: string}], "confirm_pickup"?: true} (SIEMPRE pasa `orders` como arreglo de objetos y manda al repartidor a la ventanilla / the window — JAMÁS digas Ventana 2 ni Window 2!)',
       '- confirm_order: {} (SOLO cuando el cliente diga que ya terminó; SIEMPRE incluye confirm_order al cerrar!)',
       '',
@@ -1498,7 +1507,8 @@ export class KoreOrderBrain {
     if (!hasOrder) return false
     const lastKore = [...this.history].reverse().find((h) => h.role === 'kore')
     if (!lastKore) return false
-    return /(?:¿?\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?\s*\?|¿?\s*algo\s+de\s+tomar\s*\?|anything\s+else(?:\s+for\s+your\s+order)?\s*\?|anything\s+to\s+drink\s*\?)\s*$/i.test(
+    if (this.offeredClosingUpsell && this.order.lines.length > 0) return true
+    return /(?:¿?\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?\s*\?|¿?\s*qu[eé]\s+m[aá]s\s+le\s+pongo\s*\?|¿?\s*algo\s+de\s+tomar\s*\?|¿?\s*alguna\s+bebida[^?]*\?|¿?\s*alg[uú]n\s+postre[^?]*\?|¿?\s*le\s+gustar[ií]a\s+agregar\s+algo\s+m[aá]s[^?]*\?|anything\s+else(?:\s+for\s+(?:you|your\s+order))?\s*\?|what\s+else\s*\?|anything\s+to\s+drink\s*\?|any\s+(?:drink|dessert)[^?]*\?)\s*$/i.test(
       lastKore.text.trim()
     )
   }
@@ -1881,10 +1891,14 @@ export class KoreOrderBrain {
     transcriberLangHint?: KoreLang | null,
     turnOpts?: {
       acoustics?: { speechPeakDbFs: number; speechP90DbFs: number; snrHp85Db: number } | null
+      turnPcm16?: Buffer | null
+      verifiedByHelium?: boolean
     }
   ): Promise<BrainTurnResult> {
     const t0 = Date.now()
     this.currentTurnAcoustics = turnOpts?.acoustics ?? null
+    this.currentTurnPcm16 = turnOpts?.turnPcm16 && turnOpts.turnPcm16.length >= 2_560 ? turnOpts.turnPcm16 : null
+    this.currentTurnVerifiedByHelium = Boolean(turnOpts?.verifiedByHelium)
     const normalizedInput = normalizeAsrOrderPhrases(rawCustomerText)
     // Fix Orden #1099 + #1180: tras "¿de qué carne?", "de asada" puede llegar como "ensalada" o "viajada" por ASR -> rescatar solo en pending='meat'.
     let customerText =
@@ -1895,8 +1909,11 @@ export class KoreOrderBrain {
     const toolsExecuted: string[] = []
 
     // Fix Orden #883 (v1.5.5): Ignorar en silencio muletillas puras ("Oh", "Ah", "Eh", "Uh", "Um", "Hmm", "Mmm", "Este", "Pues", "A ver")
-    // SIN hablar y SIN mutear el micrófono para jamás tapar el pedido que viene enseguida.
-    if (BARE_HESITATION_FILLER_RE.test(customerText.trim())) {
+    // SIN hablar y SIN mutear el micrófono para jamás tapar el pedido que viene enseguida (solo si no hay clip WAV largo sin verificar).
+    if (
+      BARE_HESITATION_FILLER_RE.test(customerText.trim()) &&
+      (!this.currentTurnPcm16 || this.currentTurnVerifiedByHelium || this.currentTurnPcm16.length < 35_200)
+    ) {
       return {
         replyText: '',
         lang: this.lang,
@@ -1919,7 +1936,12 @@ export class KoreOrderBrain {
       ])
     }
 
-    this.updateLanguageLock(customerText, transcriberLangHint)
+    const hasUnverifiedDirectAudio = Boolean(
+      this.currentTurnPcm16 && this.currentTurnPcm16.length >= 4_800 && !this.currentTurnVerifiedByHelium
+    )
+    if (!hasUnverifiedDirectAudio) {
+      this.updateLanguageLock(customerText, transcriberLangHint)
+    }
 
     this.history.push({
       id: `c-${Date.now()}-${this.history.length}`,
@@ -1935,8 +1957,85 @@ export class KoreOrderBrain {
     }
 
     let norm = normalizeKoreText(customerText)
-    const customerAskedOunces = /\b(?:oz|onzas?|ounces?|cu[aá]ntas?\s+onzas|how\s+many\s+ounces)\b/i.test(customerText)
-    const askedTotal = customerAskedOrderTotal(customerText)
+    let customerAskedOunces = /\b(?:oz|onzas?|ounces?|cu[aá]ntas?\s+onzas|how\s+many\s+ounces)\b/i.test(customerText)
+    let askedTotal = customerAskedOrderTotal(customerText)
+    let precomputedHeliumOutcome: { parsed: LlmBrainJson; lastErrMsg: string } | null = null
+
+    // v1.8.0 (Opción 1 Pura — Cerebro Multimodal de Audio Directo + 100% Reglas Pre-1.7):
+    // Cuando entra audio real del micrófono (`currentTurnPcm16`) que aún no fue escuchado por `gemini-helium`,
+    // NUNCA pasamos la transcripción sorda de `gemini-transcribe-live-1` ("Gabriel", "Buenas noches", "El queso")
+    // al modelo para no anclar/contaminar su oído. Solo permitimos `0 ms` sin `gemini-helium` en respuestas cerradas
+    // breves inequívocas ("Regular", "Super", "Mediana", "Grande", "Es todo", "No, gracias", "No, ya") con SNR >= 14 dB.
+    // En todo pedido, cambio o turno con ruido: `gemini-helium` escucha el WAV real en 1 SOLA llamada, extrae las palabras
+    // humanas reales (`heard_customer_text`) + `actions[]`, y luego dejamos fluir esas palabras limpias por nuestras 6,300
+    // líneas de reglas deterministas v1.7 (reutilizando `precomputedHeliumOutcome` en memoria con CERO 2da llamada API!).
+    if (hasUnverifiedDirectAudio) {
+      const prevCustEntries = this.history.slice(0, -1).filter((h) => h.role === 'customer')
+      const prevCustNorm = prevCustEntries.length > 0 ? normalizeKoreText(prevCustEntries[prevCustEntries.length - 1].text) : ''
+      const prevLastWord = prevCustNorm ? prevCustNorm.split(/\s+/).filter(Boolean).pop() || '' : ''
+      const currFirstWord = norm ? norm.split(/\s+/).filter(Boolean)[0] || '' : ''
+      const hasCarryoverLeadWord = prevLastWord.length >= 4 && currFirstWord === prevLastWord
+      const snrNow = this.currentTurnAcoustics?.snrHp85Db
+      const isCleanHighSnr = typeof snrNow !== 'number' || !Number.isFinite(snrNow) || snrNow >= 14.0
+      const isSafeClosedSlotFastReply =
+        isCleanHighSnr &&
+        !hasCarryoverLeadWord &&
+        /^(?:regular|super|mediana|mediano|grande|medium|large|ma[ií]z|harina|corn|flour|encima|aparte|on\s+top|on\s+the\s+side|verde|roja|green|red|(?:s[ií]\s*,?\s*)?(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|no(?:\s*,?\s*(?:gracias|thank\s+you|thanks|ya(?:\s+ya)*))?|ya(?:\s+ya)+)[.!?,\s]*$/i.test(
+          customerText.trim()
+        )
+      if (isSafeClosedSlotFastReply) {
+        this.updateLanguageLock(customerText, transcriberLangHint)
+        this.history[this.history.length - 1] = { ...this.history[this.history.length - 1], lang: this.lang }
+      } else {
+        toolsExecuted.push('direct_audio:routed_to_helium_brain')
+        precomputedHeliumOutcome = await this.invokeMultimodalBrainLlm(customerText, true)
+        if (!precomputedHeliumOutcome.lastErrMsg) {
+          const rawHeard = (precomputedHeliumOutcome.parsed.heard_customer_text || '')
+            .replace(/^["'«“]+|["'»”]+$/g, '')
+            .trim()
+          const nonEmptyActions = (precomputedHeliumOutcome.parsed.actions || []).filter((a) => a && a.tool !== 'none')
+          if (/^\[NO_SPEECH\]$/i.test(rawHeard) && nonEmptyActions.length === 0) {
+            this.history.pop()
+            return {
+              replyText: '',
+              lang: this.lang,
+              order: this.order,
+              totals: computeKoreTotals(this.order, this.taxRatePct, { applyTacoTuesday: true, now: this.getSessionNow() }),
+              toolsExecuted: [...toolsExecuted, 'direct_audio:silent_no_speech'],
+              shouldCloseSession: false,
+              usedFastPath: false,
+              brainMs: Date.now() - t0,
+            }
+          }
+          if (rawHeard && rawHeard.length >= 2 && !/\[NO_SPEECH\]|\[UNINTELLIGIBLE\]/i.test(rawHeard)) {
+            const cleanedHeard = normalizeAsrOrderPhrases(rawHeard)
+            const repairedHeard =
+              this.pending?.kind === 'meat' &&
+              /^(?:(?:de|la|y|ah|eh|si|sí)\s*,?\s*)*(?:ensalada|viajada)(?:\s*,?\s*(?:por\s+favor|please))?[.!?]*$/i.test(cleanedHeard)
+                ? 'de asada'
+                : cleanedHeard
+            if (normalizeKoreText(repairedHeard) !== norm) {
+              this.params.onLog?.(`[Brain DirectAudio] Heard from WAV: "${customerText}" -> "${repairedHeard}"`)
+              toolsExecuted.push('direct_audio:updated_transcript')
+            }
+            customerText = repairedHeard
+            this.updateLanguageLock(customerText, precomputedHeliumOutcome.parsed.lang || transcriberLangHint)
+            this.history[this.history.length - 1] = {
+              ...this.history[this.history.length - 1],
+              text: customerText,
+              lang: this.lang,
+            }
+            norm = normalizeKoreText(customerText)
+            customerAskedOunces = /\b(?:oz|onzas?|ounces?|cu[aá]ntas?\s+onzas|how\s+many\s+ounces)\b/i.test(customerText)
+            askedTotal = customerAskedOrderTotal(customerText)
+          } else {
+            this.updateLanguageLock(customerText, precomputedHeliumOutcome.parsed.lang || transcriberLangHint)
+          }
+        } else {
+          this.updateLanguageLock(customerText, transcriberLangHint)
+        }
+      }
+    }
 
     // v1.7.0 (§D.4, #151 #21, #171 #33/#36): Solicitud explícita de persona/cajera/representante SIEMPRE tiene prioridad absoluta
     // en Turno 1 y a mitad/cierre de orden (jamás confirmar un carrito cuando piden una persona en vivo!).
@@ -1959,6 +2058,69 @@ export class KoreOrderBrain {
         askedTotal,
         this.lang === 'en' ? 'handoff_en' : 'handoff_es',
         { shouldHandoffToCashier: true, handoffReason: 'customer_requested_cashier' }
+      )
+    }
+
+    const explicitRestartOrderTurn =
+      (this.order.lines.length > 0 || Boolean(this.pending)) &&
+      !CUSTOMER_QUESTION_RE.test(customerText) &&
+      /\b(?:empiezo(?:\s+(?:de\s+nuevo|otra\s+vez))?|empezamos(?:\s+(?:de\s+nuevo|otra\s+vez))?|empezar\s+(?:de\s+nuevo|otra\s+vez|desde\s+el\s+principio)|borra\s+todo|(?:let'?s\s+)?start\s+(?:all\s+)?over|restart\s+(?:my|the)\s+order|scratch\s+(?:all\s+that|everything))\b/i.test(
+        customerText
+      )
+    if (explicitRestartOrderTurn) {
+      this.order = { ...this.order, lines: [], status: 'building' }
+      this.pending = null
+      this.sessionMeatTierByFamily.clear()
+      this.awaitingClosingUpsellReply = false
+      this.hadCorrectionOrEditInSession = true
+      toolsExecuted.push('clear_order:ok')
+      const strippedRestart = customerText
+        .replace(
+          /\b(?:no|ah|oh|espere|espera|wait|sorry|disculpe|perd[oó]n|mejor|empiezo|empezamos|empezar|de\s+nuevo|otra\s+vez|desde\s+el\s+principio|borra\s+todo|let'?s|start|all|over|restart|my|the|order|scratch|that|everything|please|por\s+favor)\b/gi,
+          ' '
+        )
+        .replace(/[^a-zA-ZáéíóúñÁÉÍÓÚÑ0-9]+/g, ' ')
+        .trim()
+      if (strippedRestart.length < 3) {
+        const reply =
+          this.lang === 'en'
+            ? "Sure, let's start fresh! What would you like to order?"
+            : 'Claro, empezamos de nuevo. ¿Qué le gustaría ordenar?'
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+      }
+      if (precomputedHeliumOutcome?.parsed?.actions) {
+        precomputedHeliumOutcome.parsed.actions = precomputedHeliumOutcome.parsed.actions.filter(
+          (a) => a && a.tool !== 'clear_order' && a.tool !== 'remove_item' && a.tool !== 'cancel_order'
+        )
+      }
+    }
+
+    if (
+      precomputedHeliumOutcome &&
+      !precomputedHeliumOutcome.lastErrMsg &&
+      (precomputedHeliumOutcome.parsed.actions || []).some((a) => a && a.tool === 'clear_order')
+    ) {
+      const llmClear = await this.runStructuredLlmBrain(
+        customerText,
+        askedTotal,
+        toolsExecuted,
+        '',
+        '',
+        precomputedHeliumOutcome
+      )
+      return this.finishTurn(
+        llmClear.reply,
+        toolsExecuted,
+        llmClear.shouldClose,
+        llmClear.closeReason,
+        false,
+        t0,
+        customerAskedOunces,
+        askedTotal,
+        llmClear.clipKey,
+        llmClear.shouldHandoffToCashier
+          ? { shouldHandoffToCashier: true, handoffReason: llmClear.handoffReason || 'consecutive_confusion' }
+          : undefined
       )
     }
 
@@ -2094,7 +2256,9 @@ export class KoreOrderBrain {
         (BARE_NO_DRINK_REPLY_RE.test(customerText) ||
           DONE_PHRASE_RE.test(customerText) ||
           THANKS_ONLY_RE.test(customerText) ||
-          /^(?:no|nope|nah|nel|nada|no\s+gracias|no\s+thanks|no\s+thank\s+you|es\s+todo|that'?s\s+(?:it|all))[.!?,\s]*$/i.test(norm))
+          /^(?:no|nope|nah|nel|nada|no\s+gracias|no\s+thanks|no\s+thank\s+you|es\s+todo|that'?s\s+(?:it|all)|(?:no\s+)?(?:ya(?:\s+ya)*|ya\s+est[aá]|ya\s+estuvo|as[ií]\s+est[aá]\s+bien|est[aá]\s+bien))[.!?,\s]*$/i.test(
+            norm
+          ))
       ) {
         const conf = applyKoreTool(this.order, this.menu, 'confirm_order', {}, this.buildToolOpts(customerText))
         this.order = conf.state
@@ -4169,6 +4333,29 @@ export class KoreOrderBrain {
         return this.finishTurn(askCond, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
     }
+    // v1.8.0 (134259 "Un café capuchino"): aclarar de inmediato variedades de cafetería que no manejamos (capuchino, latte, mocha, frappé, espresso, iced coffee, decaf)
+    const specialtyCoffeeMatch =
+      /\b(capuchinos?|cappuccinos?|lattes?|mochas?|frapp[eé]s?|frappuccinos?|espressos?|macchiatos?|americanos?|iced\s+coffees?|caf[eé]\s+(?:helado|fr[ií]o|descafeinado)|decaf)\b/i.exec(
+        customerText
+      )
+    if (specialtyCoffeeMatch && !hasNonCoffeeFoodInTurn) {
+      const rawSpec = specialtyCoffeeMatch[1].toLowerCase()
+      const specLabelEs = /capuchino|cappuccino/.test(rawSpec) ? 'capuchino' : rawSpec
+      const specLabelEn = /capuchino|cappuccino/.test(rawSpec) ? 'cappuccino' : rawSpec
+      this.pending = {
+        kind: 'coffee_type',
+        rawDishName: 'Coffee',
+        quantity: 1,
+        askedAtMs: Date.now(),
+      }
+      toolsExecuted.push(`coffee:clarify_unavailable_specialty(${specLabelEs})`)
+      const reply =
+        this.lang === 'en'
+          ? `Sorry, we don't carry ${specLabelEn}, only regular coffee or Café de Olla. Would you like either of those?`
+          : `Disculpe, no manejamos ${specLabelEs}, solo café regular o café de la olla. ¿Le gustaría alguno de esos?`
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+
     // v1.6.44 (ff580c36): "large coffee" sin tipo ni bulk -> aclarar tamaño único y preguntar Regular vs Café de Olla (0 ms, cero add silencioso)
     if (
       coffeeWordPresent &&
@@ -8228,8 +8415,15 @@ export class KoreOrderBrain {
       }
     }
 
-    // ─── CEREBRO LLM ESTRUCTURADO RÁPIDO (gemini-3.5-flash-lite + responseSchema + timeout 10s) ───
-    const llmResult = await this.runStructuredLlmBrain(customerText, askedTotal, toolsExecuted, autoResolvedRegularPrefix, autoResolvedRegularName)
+    // ─── CEREBRO LLM ESTRUCTURADO MULTIMODAL (v1.8.0: reutiliza precomputedHeliumOutcome con 0 llamadas extra si ya escuchó el WAV) ───
+    const llmResult = await this.runStructuredLlmBrain(
+      customerText,
+      askedTotal,
+      toolsExecuted,
+      autoResolvedRegularPrefix,
+      autoResolvedRegularName,
+      precomputedHeliumOutcome
+    )
     return this.finishTurn(
       llmResult.reply,
       toolsExecuted,
@@ -8743,20 +8937,16 @@ export class KoreOrderBrain {
       : '¿Me podría aclarar exactamente de qué carne o qué platillo le gustaría?'
   }
 
-  private async runStructuredLlmBrain(
+  private async invokeMultimodalBrainLlm(
     customerText: string,
-    askedTotal: boolean,
-    toolsExecuted: string[],
-    autoResolvedRegularPrefix = '',
-    autoResolvedRegularName = ''
-  ): Promise<{
-    reply: string
-    shouldClose: boolean
-    closeReason?: 'order_confirmed' | 'customer_cancelled'
-    clipKey?: string
-    shouldHandoffToCashier?: boolean
-    handoffReason?: string
-  }> {
+    hideUnverifiedPreliminaryText: boolean
+  ): Promise<{ parsed: LlmBrainJson; lastErrMsg: string }> {
+    const turnWavB64 =
+      this.currentTurnPcm16 && this.currentTurnPcm16.length >= 2_560
+        ? wrapPcm16MonoToWav(normalizeRescueSpanPcm16(this.currentTurnPcm16).pcm, 16_000).toString('base64')
+        : null
+    const pureAudioMode = Boolean(turnWavB64 && hideUnverifiedPreliminaryText)
+
     const showSubOrderTags = this.expectedSubOrders >= 2 || this.order.lines.some((l) => (l.subOrder ?? 1) >= 2)
     const cartSummary =
       this.order.lines.length > 0
@@ -8772,7 +8962,8 @@ export class KoreOrderBrain {
       ? `AGOTADOS HOY (86'd — PROHIBIDO AGREGAR): ${this.outOfStock.map((o) => `${o.labelEs} / ${o.labelEn}`).join(', ')}`
       : 'Todos los productos disponibles.'
 
-    const recentTurns = this.history
+    const historySource = pureAudioMode ? this.history.slice(0, -1) : this.history
+    const recentTurns = historySource
       .slice(-8)
       .map((h) => `${h.role === 'customer' ? 'Cliente' : 'Kora'}: ${h.text}`)
       .join('\n')
@@ -8789,8 +8980,8 @@ export class KoreOrderBrain {
 
     const staticSystemPrompt = this.getOrBuildStaticSystemPrompt()
 
-    const infoSnippet = this.buildStoreInfoAndHoursSnippet(customerText, ptClock)
-    const kbSnippet = this.buildMatchedKnowledgeSnippet(customerText)
+    const infoSnippet = pureAudioMode ? '' : this.buildStoreInfoAndHoursSnippet(customerText, ptClock)
+    const kbSnippet = pureAudioMode ? '' : this.buildMatchedKnowledgeSnippet(customerText)
     const dynamicTurnPrompt = [
       `IDIOMA ACTUAL DEL CLIENTE: "${this.lang}" (${this.lang === 'en' ? 'INGLÉS' : 'ESPAÑOL'})${this.langLocked ? ' — BLOQUEADO, responde SIEMPRE en este idioma salvo que pida explícitamente cambiar.' : ''}`,
       `HORA ACTUAL EN CALIFORNIA: ${ptClock.localTimeLabel}. DESAYUNOS: ${ptClock.breakfastOpen ? 'DISPONIBLES (hasta las 2:00 PM PT)' : 'CERRADOS por hoy (solo hasta 2:00 PM PT; ofrece menú regular; Café/Champurrado todo el día)'}. ${ebtNote}`,
@@ -8803,67 +8994,92 @@ export class KoreOrderBrain {
       showSubOrderTags ? `SUB-ÓRDENES ACTIVAS: tomando ORDEN ${this.activeSubOrder} de ${this.expectedSubOrders} (el sistema etiqueta line.subOrder automáticamente — NO pongas [Orden 1]/[Orden 2] en notes!).` : '',
       `CARRITO ACTUAL: ${cartSummary}`,
       pendingNote,
-      `HISTORIAL RECIENTE:\n${recentTurns}`,
-      `ÚLTIMO TURNO DEL CLIENTE:\n${customerText}`,
+      `HISTORIAL PREVIO:\n${recentTurns || '(inicio de conversación)'}`,
+      pureAudioMode
+        ? `AUDIO REAL DEL CLIENTE ADJUNTO (ÚLTIMO TURNO EN VIVO — FUENTE DE VERDAD ÚNICA): Escucha directamente el clip de audio WAV adjunto del cliente en el Drive-Thru con todo el contexto humano (tono, intención, autocorrecciones y respuesta a la última pregunta de Kora). Primero escribe en heard_customer_text las palabras exactas que dice el cliente en este audio (o "[NO_SPEECH]" si solo hay motor/viento sin voz humana, o "[UNINTELLIGIBLE]" si es totalmente ininteligible), detecta lang ("es" o "en"), y enseguida genera actions[] y reply obedeciendo 100% a lo que escuchaste en el audio.`
+        : turnWavB64
+          ? `AUDIO REAL DEL CLIENTE ADJUNTO + TRANSCRIPCIÓN VERIFICADA:\n${customerText}`
+          : `ÚLTIMO TURNO DEL CLIENTE (escribe este mismo texto en heard_customer_text):\n${customerText}`,
     ]
       .filter((line) => line !== '')
       .join('\n')
 
     const serviceTierEnv = process.env.KORE_LLM_SERVICE_TIER
     const usePriorityTier = serviceTierEnv === 'priority'
+    const llmContents = turnWavB64
+      ? [dynamicTurnPrompt, { inlineData: { mimeType: 'audio/wav', data: turnWavB64 } }]
+      : dynamicTurnPrompt
 
     let parsed: LlmBrainJson = {}
     let lastErrMsg = ''
     let omitThinkingOnRetry = false
     for (let attempt = 0; attempt < 2; attempt++) {
+      const activeBrainModel = attempt === 0 ? 'gemini-helium' : 'gemini-3.5-flash-lite'
       try {
         const response = await this.ai.models.generateContent({
-          model: 'gemini-3.5-flash-lite',
-          contents: dynamicTurnPrompt,
+          model: activeBrainModel,
+          contents: llmContents,
           config: {
             systemInstruction: staticSystemPrompt,
             responseMimeType: 'application/json',
             responseSchema: LLM_BRAIN_RESPONSE_SCHEMA,
             temperature: 0.1,
-            maxOutputTokens: 450,
+            maxOutputTokens: 600,
             ...(!omitThinkingOnRetry ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } : {}),
             ...(usePriorityTier ? { serviceTier: 'priority' as never } : {}),
-            abortSignal: AbortSignal.timeout(4_500),
+            abortSignal: AbortSignal.timeout(attempt === 0 ? 6_800 : 5_200),
           },
         })
         const usage = (response as { usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number; thoughtsTokenCount?: number } }).usageMetadata
         if (usage) {
           this.params.onLog?.(
-            `[Brain] LLM usage prompt=${usage.promptTokenCount ?? 0} cached=${usage.cachedContentTokenCount ?? 0} thoughts=${usage.thoughtsTokenCount ?? 0}${usePriorityTier ? ' tier=priority' : ''}`
+            `[Brain ${activeBrainModel}${turnWavB64 ? '+WAV' : ''}] LLM usage prompt=${usage.promptTokenCount ?? 0} cached=${usage.cachedContentTokenCount ?? 0} thoughts=${usage.thoughtsTokenCount ?? 0}${usePriorityTier ? ' tier=priority' : ''}`
           )
         }
         parsed = JSON.parse(response.text || '{}') as LlmBrainJson
         lastErrMsg = ''
         break
       } catch (e: unknown) {
-        const err = e as { message?: string; cause?: { code?: string; message?: string } }
+        const err = e as { message?: string; name?: string; cause?: { code?: string; message?: string } }
         const causeDetail = err?.cause ? ` (${err.cause.code || err.cause.message || String(err.cause)})` : ''
-        lastErrMsg = `${err?.message || String(e)}${causeDetail}`
+        lastErrMsg = `${err?.name ? `${err.name}: ` : ''}${err?.message || String(e)}${causeDetail}`
         const isThinkingConfigUnsupported =
           !omitThinkingOnRetry &&
           /\b(?:thinking(?:Config|Level|_level|_config)?|MINIMAL)\b/i.test(lastErrMsg) &&
           /\b(?:400|INVALID_ARGUMENT|unsupported|not\s+supported|unknown)\b/i.test(lastErrMsg)
         if (isThinkingConfigUnsupported && attempt === 0) {
           omitThinkingOnRetry = true
-          this.params.onLog?.(`[Brain] thinkingConfig rejected (${lastErrMsg}) -> retrying once without thinkingConfig`)
+          this.params.onLog?.(`[Brain] thinkingConfig rejected (${lastErrMsg}) -> retrying fallback without thinkingConfig`)
           continue
         }
-        const isRetryableLlmGlitch =
-          /fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|JSON|SyntaxError|Unexpected\s+(?:end|token)|Unterminated\s+string|Expected\s+['",}\]]/i.test(
-            lastErrMsg
-          )
-        if (isRetryableLlmGlitch && attempt === 0) {
-          this.params.onLog?.(`[Brain] Transient LLM/JSON error on attempt 1: ${lastErrMsg} -> retrying once`)
+        const isPermanentAuthError = /\b(?:401|403|API_KEY_INVALID|PERMISSION_DENIED)\b/i.test(lastErrMsg)
+        if (!isPermanentAuthError && attempt === 0) {
+          this.params.onLog?.(`[Brain] Attempt 1 (${activeBrainModel}) error: ${lastErrMsg} -> falling back to gemini-3.5-flash-lite`)
           continue
         }
         break
       }
     }
+    return { parsed, lastErrMsg }
+  }
+
+  private async runStructuredLlmBrain(
+    customerText: string,
+    askedTotal: boolean,
+    toolsExecuted: string[],
+    autoResolvedRegularPrefix = '',
+    autoResolvedRegularName = '',
+    precomputedOutcome: { parsed: LlmBrainJson; lastErrMsg: string } | null = null
+  ): Promise<{
+    reply: string
+    shouldClose: boolean
+    closeReason?: 'order_confirmed' | 'customer_cancelled'
+    clipKey?: string
+    shouldHandoffToCashier?: boolean
+    handoffReason?: string
+  }> {
+    const { parsed, lastErrMsg } =
+      precomputedOutcome ?? (await this.invokeMultimodalBrainLlm(customerText, false))
     if (lastErrMsg) {
       this.params.onLog?.(`[Brain] LLM error/timeout: ${lastErrMsg}`)
       this.consecutiveFailureTurns += 1
@@ -9701,6 +9917,25 @@ export class KoreOrderBrain {
       const args: Record<string, unknown> = { ...rawArgs }
       let actionOpts: KoreToolOptions = opts
 
+      if (toolName === 'clear_order') {
+        const customerExplicitlyAskedRestart =
+          /\b(?:empiez\w*|empezar(?:\s+de\s+nuevo|\s+otra\s+vez)?|desde\s+el\s+principio|borra\s+todo|cancela\s+eso\s+y|start\s+over|from\s+the\s+beginning|scratch\s+(?:all\s+)?that|clear\s+(?:it|everything))\b/i.test(
+            customerText
+          ) || /\bno\s*,\s*no\s*,\s*no\b/i.test(customerText)
+        if (!customerExplicitlyAskedRestart) {
+          toolsExecuted.push('clear_order:blocked_unrequested')
+          continue
+        }
+        this.order = { ...this.order, lines: [], status: 'building' }
+        this.pending = null
+        this.sessionMeatTierByFamily.clear()
+        this.hadCorrectionOrEditInSession = true
+        hadRemoveSuccess = true
+        hadSuccessfulMutation = true
+        toolsExecuted.push('clear_order:ok')
+        continue
+      }
+
       // #9a16c222: una transcripción ambigua no puede cancelar el carrito por decisión del LLM.
       if (toolName === 'cancel_order' && shouldBlockUnconfirmedCancelOrder(
         customerText, String(args.reason || ''), priorKoreReply
@@ -10270,7 +10505,18 @@ export class KoreOrderBrain {
             if (typeof args.notes === 'string' && /\b(?:arroz|rice)\b/i.test(args.notes)) {
               const cleanedNotes = args.notes
                 .split(/\s*(?:[;|—]|,(?!\s*\d))\s*/)
-                .filter((seg) => !/^(?:poco|poquito|menos|mucho|extra|sin|no|light|easy|less|without)\s+(?:de\s+)?(?:arroz|rice)$/i.test(seg.trim()))
+                .map((seg) => {
+                  const s = seg.trim()
+                  if (/^(?:con\s+|with\s+)?(?:poco|poquito|menos|light|easy|less)\s+(?:de\s+)?(?:arroz|rice)\s+(?:y|and)\s+(?:pocos?\s+|light\s+)?(?:frijol(?:es)?|beans?)$/i.test(s)) {
+                    return /beans?/i.test(s) ? 'Light beans' : 'Pocos frijoles'
+                  }
+                  return s
+                    .replace(/\b(?:con\s+|with\s+)?(?:poco|poquito|menos|mucho|extra|sin|no|light|easy|less|without)?\s*(?:de\s+)?(?:arroz|rice)\b/gi, ' ')
+                    .replace(/^(?:y|and|con|with)\b|\b(?:y|and|con|with)$/gi, ' ')
+                    .replace(/\s{2,}/g, ' ')
+                    .trim()
+                })
+                .filter((seg) => seg.length >= 3 && !/\b(?:arroz|rice)\b/i.test(seg))
                 .join('; ')
                 .trim()
               if (cleanedNotes !== args.notes.trim()) {
@@ -11074,7 +11320,18 @@ export class KoreOrderBrain {
           if (typeof args.notes === 'string' && /\b(?:arroz|rice)\b/i.test(args.notes)) {
             const cleanedUpdNotes = args.notes
               .split(/\s*(?:[;|—]|,(?!\s*\d))\s*/)
-              .filter((seg) => !/^(?:poco|poquito|menos|mucho|extra|sin|no|light|easy|less|without)\s+(?:de\s+)?(?:arroz|rice)$/i.test(seg.trim()))
+              .map((seg) => {
+                const s = seg.trim()
+                if (/^(?:con\s+|with\s+)?(?:poco|poquito|menos|light|easy|less)\s+(?:de\s+)?(?:arroz|rice)\s+(?:y|and)\s+(?:pocos?\s+|light\s+)?(?:frijol(?:es)?|beans?)$/i.test(s)) {
+                  return /beans?/i.test(s) ? 'Light beans' : 'Pocos frijoles'
+                }
+                return s
+                  .replace(/\b(?:con\s+|with\s+)?(?:poco|poquito|menos|mucho|extra|sin|no|light|easy|less|without)?\s*(?:de\s+)?(?:arroz|rice)\b/gi, ' ')
+                  .replace(/^(?:y|and|con|with)\b|\b(?:y|and|con|with)$/gi, ' ')
+                  .replace(/\s{2,}/g, ' ')
+                  .trim()
+              })
+              .filter((seg) => seg.length >= 3 && !/\b(?:arroz|rice)\b/i.test(seg))
               .join('; ')
               .trim()
             if (cleanedUpdNotes !== args.notes.trim()) {

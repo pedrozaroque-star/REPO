@@ -339,7 +339,7 @@ export const SILENT_TAIL_ACOUSTIC_DRAIN_FRAMES = 9 // 360 ms (9 × 40 ms) teleme
 export const SILENT_TAIL_PREROLL_MAX_CHUNKS = 16 // v1.7.0 (§B.2): 640 ms (~650 ms, 16 × 40 ms @ 16 kHz PCM16) anillo continuo pre-unmute
 export const SILENT_TAIL_MAX_REF_RMS = 0.006 // umbral de referencia en reposo
 export const SILENT_TAIL_REPLAY_MAX_REF_RMS = 0.008 // v1.7.0 (§B.2): sufijo contiguo libre de eco refRms < 0.008
-export const SILENT_TAIL_MIN_SPEECH_PEAK_RMS = 0.011 // v1.7.0 (§B.2): umbral sensible para respuestas rápidas <0.5s ("Regular", "Es todo")
+export const SILENT_TAIL_MIN_SPEECH_PEAK_RMS = 0.0072 // v1.8.0 (133242 00:25.2): captura respuestas suaves ("Regular", "No") justo al desmutear
 export const SILENT_TAIL_MAX_SPEAKER_LEAK_RMS = 0.095 // >= -20.4 dBFS tras TTS activo = sangrado físico bocina HME/WASAPI
 export const MAX_CONTINUOUS_VAD_MS = 9_500 // v1.7.0 (§B.3.3): tope de seguridad 9.5 s (cero guillotina a mitad de frase)
 export const SHORT_ANSWER_MAX_CONTINUOUS_VAD_MS = 9_500 // v1.7.0 (§B.3.3): eliminada guillotina 4.2 s en estados pending
@@ -593,7 +593,7 @@ export function isSuspiciousNonDomainInterim(text: string): boolean {
   return !VALID_DOMAIN_INTERIM_WORD_RE.test(clean)
 }
 
-function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
+export function wrapPcm16MonoToWav(pcm16: Buffer, sampleRate = 16_000): Buffer {
   const header = Buffer.alloc(44)
   header.write('RIFF', 0)
   header.writeUInt32LE(36 + pcm16.length, 4)
@@ -1210,7 +1210,13 @@ export class KoreNativeTranscriber extends EventEmitter {
   private unheardTurnTimer: ReturnType<typeof setTimeout> | null = null
   private lastPromotedFallback: { text: string; atMs: number } | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
-  private pendingCoalescedFinal: { text: string; lang: KoreLang | null; startedAtMs: number; merges: number } | null = null
+  private pendingCoalescedFinal: {
+    text: string
+    lang: KoreLang | null
+    startedAtMs: number
+    merges: number
+    pcmParts: Buffer[]
+  } | null = null
   private coalesceTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempts = 0
   private lastSpeechAtMs = 0
@@ -1346,7 +1352,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
     this.pendingCoalescedFinal = null
     this.opts.onLog?.(`[Transcriber] Flushed pending coalesced FINAL immediately before mute: "${pending.text}"`)
-    this.emitFinalTranscript(pending.text, pending.lang, Date.now())
+    const mergedPcm = pending.pcmParts.length > 0 ? Buffer.concat(pending.pcmParts) : null
+    this.emitFinalTranscript(pending.text, pending.lang, Date.now(), mergedPcm, false)
     return true
   }
 
@@ -2264,7 +2271,7 @@ export class KoreNativeTranscriber extends EventEmitter {
     )
     const rescueSnrOk = !turnAcousticsSnap || turnAcousticsSnap.snrHp85Db >= 5.0
     const cleanShortSnrPass = Boolean(
-      turnAcousticsSnap && turnAcousticsSnap.snrHp85Db >= 12.0 && peakVoiceRms >= 0.008
+      turnAcousticsSnap && turnAcousticsSnap.snrHp85Db >= 8.2 && peakVoiceRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS
     )
     const cleanSustainedSnrPass = Boolean(
       turnAcousticsSnap && turnAcousticsSnap.snrHp85Db >= 14.0 && peakVoiceRms >= 0.012
@@ -2272,25 +2279,25 @@ export class KoreNativeTranscriber extends EventEmitter {
     const sustainedNoisySpeechPass = Boolean(
       turnAcousticsSnap &&
         turnAcousticsSnap.snrHp85Db >= 7.5 &&
-        peakVoiceRms >= 0.009 &&
-        ((voiceBlocks >= 5 && spanFrames >= 30 && rescuedPcm && rescuedPcm.length >= 24_000) ||
+        peakVoiceRms >= 0.008 &&
+        ((voiceBlocks >= 4 && spanFrames >= 20 && rescuedPcm && rescuedPcm.length >= 16_000) ||
           (voiceBlocks >= 10 && rescuedPcm && rescuedPcm.length >= 16_000))
     )
     const cleanMidSpeechPass = Boolean(
       turnAcousticsSnap &&
-        turnAcousticsSnap.snrHp85Db >= 12.0 &&
-        voiceBlocks >= 4 &&
-        (peakVoiceRms >= 0.012 || (turnAcousticsSnap.snrHp85Db >= 14.0 && peakVoiceRms >= 0.0105)) &&
+        turnAcousticsSnap.snrHp85Db >= 10.0 &&
+        voiceBlocks >= 3 &&
+        (peakVoiceRms >= 0.008 || (turnAcousticsSnap.snrHp85Db >= 13.0 && peakVoiceRms >= 0.007)) &&
         rescuedPcm &&
-        rescuedPcm.length >= 16_000
+        rescuedPcm.length >= 12_800
     )
     const cleanSoftTwoBlockClosePass = Boolean(
       isShortAnswerState &&
         voiceBlocks >= 2 &&
         rescuedPcm &&
-        rescuedPcm.length >= 16_000 &&
+        rescuedPcm.length >= 9_600 &&
         turnAcousticsSnap &&
-        turnAcousticsSnap.snrHp85Db >= 10.5 &&
+        turnAcousticsSnap.snrHp85Db >= 8.2 &&
         peakVoiceRms >= SHORT_CLOSE_POST_HPF_MIN_PEAK_RMS
     )
     return Boolean(
@@ -2574,7 +2581,8 @@ export class KoreNativeTranscriber extends EventEmitter {
     this.opts.onLog?.(
       `[Transcriber] Preserved & flushed waiting dangling FINAL after ${reasonTag} blip: "${pending.text}"`
     )
-    this.emitFinalTranscript(pending.text, pending.lang, Date.now())
+    const mergedPcm = pending.pcmParts.length > 0 ? Buffer.concat(pending.pcmParts) : null
+    this.emitFinalTranscript(pending.text, pending.lang, Date.now(), mergedPcm, false)
     return true
   }
 
@@ -2959,13 +2967,19 @@ export class KoreNativeTranscriber extends EventEmitter {
     }, Math.min(DANGLING_FINAL_COALESCE_MS, remainingCap))
   }
 
-  private emitFinalTranscript(text: string, lang: KoreLang | null, receivedAtMs: number): void {
+  private emitFinalTranscript(
+    text: string,
+    lang: KoreLang | null,
+    receivedAtMs: number,
+    pcm16: Buffer | null = null,
+    verifiedByHelium = false
+  ): void {
     this.lastTurnFinalText = text
     this.turnSeq++
     this.lastInterimTurnSeq = -1
     this.unmutedFramesInCurrentTurn = 0
     this.liveWsInterimAcceptedInTurn = false
-    this.emit('final', { text, lang, receivedAtMs })
+    this.emit('final', { text, lang, receivedAtMs, pcm16, verifiedByHelium })
   }
 
   private flushCoalescedFinal(expectedEpoch: number): void {
@@ -2988,7 +3002,8 @@ export class KoreNativeTranscriber extends EventEmitter {
       return
     }
     this.pendingCoalescedFinal = null
-    this.emitFinalTranscript(pending.text, pending.lang, Date.now())
+    const mergedPcm = pending.pcmParts.length > 0 ? Buffer.concat(pending.pcmParts) : null
+    this.emitFinalTranscript(pending.text, pending.lang, Date.now(), mergedPcm, false)
   }
 
   /**
@@ -3010,6 +3025,11 @@ export class KoreNativeTranscriber extends EventEmitter {
       clearTimeout(this.coalesceTimer)
       this.coalesceTimer = null
     }
+    const currentRawPcm = this.lastFinalRawPcm
+    const mergedPcmParts = [
+      ...(prev?.pcmParts || []),
+      ...(currentRawPcm && currentRawPcm.length >= 1_280 ? [currentRawPcm] : []),
+    ]
     const mergedText = prev ? `${prev.text} ${text}`.replace(/\s{2,}/g, ' ').trim() : text
     const mergedLang = lang ?? prev?.lang ?? null
     const merges = prev ? prev.merges + 1 : 0
@@ -3025,7 +3045,15 @@ export class KoreNativeTranscriber extends EventEmitter {
       now - startedAtMs < MAX_COALESCE_WINDOW_MS &&
       isDanglingFinalFragment(mergedText)
     ) {
-      this.pendingCoalescedFinal = { text: mergedText, lang: mergedLang, startedAtMs, merges }
+      this.lastFinalRawPcm = null
+      this.lastFinalVoiceBlocks = 0
+      this.pendingCoalescedFinal = {
+        text: mergedText,
+        lang: mergedLang,
+        startedAtMs,
+        merges,
+        pcmParts: mergedPcmParts,
+      }
       const expectedEpoch = this.connEpoch
       const delay = Math.min(DANGLING_FINAL_COALESCE_MS, Math.max(200, MAX_COALESCE_WINDOW_MS - (now - startedAtMs)))
       this.coalesceTimer = setTimeout(() => {
@@ -3036,14 +3064,18 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
 
     this.pendingCoalescedFinal = null
-    const rawSnap = this.lastFinalRawPcm
+    const rawSnap =
+      mergedPcmParts.length > 1
+        ? Buffer.concat(mergedPcmParts)
+        : mergedPcmParts.length === 1
+          ? mergedPcmParts[0]
+          : this.lastFinalRawPcm
     const finalVoiceBlocks = this.lastFinalVoiceBlocks
     this.lastFinalRawPcm = null
     this.lastFinalVoiceBlocks = 0
-    // v1.6.50 (#826 / b17aac0a): JAMÁS encadenar una 2ª pasada de RESCUE_ASR_MODEL sobre texto que YA provino de Dual-ear rescue
-    // (evita +1.1s extra de silencio muerto y la alucinación "Sí" -> "un Café de olla").
+    // v1.6.50 (#826 / b17aac0a) + v1.8.0: texto proveniente de Dual-Ear rescue YA fue escuchado directamente por `gemini-helium`
     if (fromRescue) {
-      this.emitFinalTranscript(mergedText, mergedLang, now)
+      this.emitFinalTranscript(mergedText, mergedLang, now, rawSnap, true)
       return
     }
     // v1.6.45 (131428) + v1.6.50 (#826) + v1.6.51 (#3 003b3ddf): solo re-verificar "Yes."/"Sí." aislado cuando el prompt previo
@@ -3080,7 +3112,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       void this.reverifySuspiciousLiveFinal(this.connEpoch, mergedText, mergedLang, rawSnap, finalVoiceBlocks, now)
       return
     }
-    this.emitFinalTranscript(mergedText, mergedLang, now)
+    this.emitFinalTranscript(mergedText, mergedLang, now, rawSnap, false)
   }
 
   /**
@@ -3164,7 +3196,7 @@ export class KoreNativeTranscriber extends EventEmitter {
           this.opts.onLog?.(
             `[Transcriber] Suspicious live final verified via Helium (${Date.now() - t0}ms): "${originalText}" -> "${candidate}"`
           )
-          this.emitFinalTranscript(candidate, lang, receivedAtMs)
+          this.emitFinalTranscript(candidate, lang, receivedAtMs, pcm16, true)
           return
         }
       }
@@ -3176,7 +3208,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.reverifyInFlight = false
     }
     if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
-    this.emitFinalTranscript(originalText, lang, receivedAtMs)
+    this.emitFinalTranscript(originalText, lang, receivedAtMs, pcm16, false)
   }
 
   /**
@@ -3222,7 +3254,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(
           `[Transcriber] Under-transcribed stub rescue (${voiceBlocks * 40}ms voice, ${Date.now() - t0}ms): "${originalText}" -> "${candidate}"`
         )
-        this.emitFinalTranscript(candidate, lang, receivedAtMs)
+        this.emitFinalTranscript(candidate, lang, receivedAtMs, pcm16, true)
         return
       }
     } catch (err: unknown) {
@@ -3233,7 +3265,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.reverifyInFlight = false
     }
     if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
-    this.emitFinalTranscript(originalText, lang, receivedAtMs)
+    this.emitFinalTranscript(originalText, lang, receivedAtMs, pcm16, false)
   }
 
   /**
@@ -3300,7 +3332,7 @@ export class KoreNativeTranscriber extends EventEmitter {
         this.opts.onLog?.(
           `[Transcriber] Contextual-ear fix (${spec.stateLabel}, ${Date.now() - t0}ms): "${originalText}" -> "${candidate}"`
         )
-        this.emitFinalTranscript(candidate, lang, receivedAtMs)
+        this.emitFinalTranscript(candidate, lang, receivedAtMs, pcm16, true)
         return
       }
     } catch {
@@ -3310,6 +3342,6 @@ export class KoreNativeTranscriber extends EventEmitter {
       this.reverifyInFlight = false
     }
     if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
-    this.emitFinalTranscript(originalText, lang, receivedAtMs)
+    this.emitFinalTranscript(originalText, lang, receivedAtMs, pcm16, false)
   }
 }

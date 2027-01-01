@@ -89,7 +89,7 @@ function makeHarmonicVoicePcm24k(durationMs: number, f0Hz: number, amp = 0.22): 
 
 async function main() {
   console.log(`\n=== Certificando TEG-KoreNative v${KORE_NATIVE_ENGINE_VERSION} — Jan 1 Forensic Ear & Brain Suite ===\n`)
-  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.7\.(?:[6-9]|\d{2,})$/, 'Engine version must be >= 1.7.6')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.(?:7\.(?:[6-9]|\d{2,})|[8-9]\.\d+)$/, 'Engine version must be >= 1.7.6')
 
   // ---------------------------------------------------------------------------
   // T1 (11:47 AM df3ebcc9): Deterministic America/Los_Angeles Time-of-Day Greeting Clamp

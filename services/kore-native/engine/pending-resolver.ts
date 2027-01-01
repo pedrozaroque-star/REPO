@@ -2107,6 +2107,9 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
           (partialMods.length > 0 || effectiveRawDishName !== p.rawDishName) &&
           !/\b(?:supers?|supreme|suprem[ao]s?|regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|small|grandes?|large)\b/i.test(
             norm
+          ) &&
+          !/(?:solamente|solo|nom[aá]s|no\s+m[aá]s|puro|only|just)\s+(?:con\s+|with\s+)?(?:guacamole|aguacate|guac|avocado|crema|sour\s+cream)\b/i.test(
+            norm
           )
         ) {
           ctx.pending = {
@@ -2124,7 +2127,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const extracted = extractExplicitModifiers(
           tierTextForModCheck
             .replace(/\b(?:carne\s+asada|carne\s+de\s+res|de\s+res|al\s+pastor|adobada|asada|pastor|pollo|chicken|beef\s+head|cabeza|beef\s+tongue|tongue|lengua|buche|chorizo|carnitas|steak|beef|res)\b/gi, ' ')
-            .replace(/\b(?:burritos?|quesadillas?|mulitas?|de|of|adentro|inside|jack|queso|cheese|crema|sour\s+cream|guacamole|guac|aguacate|avocado|doble\s+carne|double\s+meat|extra\s+carne|tortillas?\s+dorad[ao]s?|dorad[ao]s?|grilled|toasted)\b/gi, ' ')
+            .replace(/\b(?:burritos?|quesadillas?|mulitas?|de|of|adentro|inside|jack|queso|cheese|crema|sour\s+cream|guacamole|guac|aguacate|avocado|doble\s+carne|double\s+meat|extra\s+carne|tortillas?\s+dorad[ao]s?|dorad[ao]s?|grilled|toasted|solamente|solo|nom[aá]s|no\s+m[aá]s|puro|only|just|con|with|y|and|por\s+favor|please)\b/gi, ' ')
         )
         if (partialMods.length === 0 || extracted.remaining.length > 0) {
           return null
@@ -2150,7 +2153,15 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         .trim()
 
       const hasPositiveSuper = !negatedSuper && /\b(?:supers?|supreme|suprem[ao]s?|grandes?|large)\b/i.test(cleanedNegs)
-      const hasPositiveRegular = !negatedRegular && /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|pequen[ao]s?|small)\b/i.test(cleanedNegs)
+      const explicitSingleToppingRegularCue =
+        !hasPositiveSuper &&
+        /(?:solamente|solo|nom[aá]s|no\s+m[aá]s|puro|only|just)\s+(?:con\s+|with\s+)?(?:guacamole|aguacate|guac|avocado|crema|sour\s+cream)\b/i.test(
+          cleanedNegs
+        )
+      const hasPositiveRegular =
+        (!negatedRegular &&
+          /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|pequen[ao]s?|small)\b/i.test(cleanedNegs)) ||
+        explicitSingleToppingRegularCue
 
       // v1.7.6 (12:08 PM a00f3f18): partición explícita en 0 ms cuando el cliente pide una parte Regular y otra Super
       // ("Uno regular y uno super", "One regular and one super", "Dos regulares y uno super", "Mitad regular y mitad super").

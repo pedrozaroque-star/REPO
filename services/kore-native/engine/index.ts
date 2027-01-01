@@ -1394,7 +1394,21 @@ export class KoreLaneRunner {
       this.emitSnapshot()
     })
 
-    this.transcriber.on('final', ({ text, lang, receivedAtMs }) => {
+    this.transcriber.on(
+      'final',
+      ({
+        text,
+        lang,
+        receivedAtMs,
+        pcm16,
+        verifiedByHelium,
+      }: {
+        text: string
+        lang: 'es' | 'en' | null
+        receivedAtMs: number
+        pcm16?: Buffer | null
+        verifiedByHelium?: boolean
+      }) => {
       this.clearBargeInSorryTimer()
       this.interimText = ''
       this.consecutiveUnheardCount = 0
@@ -1533,7 +1547,7 @@ export class KoreLaneRunner {
       this.processingQueue = this.processingQueue
         .then(async () => {
           this.queuedCustomerTurns = Math.max(0, this.queuedCustomerTurns - 1)
-          await this.handleCustomerUtterance(text, lang, receivedAtMs, turnEpoch)
+          await this.handleCustomerUtterance(text, lang, receivedAtMs, turnEpoch, pcm16 ?? null, Boolean(verifiedByHelium))
         })
         .catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err)
@@ -1996,7 +2010,7 @@ export class KoreLaneRunner {
     const lastKoreText = [...this.brain.history].reverse().find((h) => h.role === 'kore')?.text || ''
     if (!lastKoreText) return false
     if (
-      /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
+      /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*alg[uú]n\s+postre[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|any\s+dessert[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
         lastKoreText
       )
     ) {
@@ -3184,7 +3198,9 @@ export class KoreLaneRunner {
     rawText: string,
     langHint: 'es' | 'en' | null,
     receivedAtMs: number,
-    turnEpoch: number
+    turnEpoch: number,
+    turnPcm16: Buffer | null = null,
+    verifiedByHelium = false
   ): Promise<void> {
     if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return
     const lastKoreReplyText =
@@ -3343,7 +3359,11 @@ export class KoreLaneRunner {
     const customerTurnIndex = this.brain.history.filter((h) => h.role === 'customer').length + 1
     let res: Awaited<ReturnType<KoreOrderBrain['processCustomerTurn']>>
     try {
-      res = await this.brain.processCustomerTurn(effectiveCustomerText, langHint, { acoustics: turnAcoustics })
+      res = await this.brain.processCustomerTurn(effectiveCustomerText, langHint, {
+        acoustics: turnAcoustics,
+        turnPcm16,
+        verifiedByHelium,
+      })
     } finally {
       if (microAckTimer) clearTimeout(microAckTimer)
     }
@@ -3451,7 +3471,7 @@ export class KoreLaneRunner {
 
     const buildNextActiveExpectation = (spokenReply: string) => {
       const askedDrinkOrDessertNow =
-        /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
+        /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?[^?]*|¿\s*alg[uú]n\s+postre[^?]*|¿\s*algo\s+de\s+tomar|any\s+drink(?:\s+or\s+dessert)?[^?]*|any\s+dessert[^?]*|anything\s+to\s+drink)\s*\?\s*$/i.test(
           spokenReply
         )
       const askedTierNow = /(?:regular\s+(?:o|or)\s+s[uú]per|s[uú]per\s+(?:o|or)\s+regular)\s*\?\s*$/i.test(spokenReply)
@@ -4032,9 +4052,19 @@ async function runOfflineReplay(cfg: KoreNativeConfig, brain: KoreOrderBrain): P
     log(`[Replay] Transcriber error: ${err instanceof Error ? err.message : String(err)}`)
   })
 
-  const heardTurns: Array<{ text: string; lang: 'es' | 'en' | null }> = []
+  const heardTurns: Array<{
+    text: string
+    lang: 'es' | 'en' | null
+    pcm16?: Buffer | null
+    verifiedByHelium?: boolean
+  }> = []
   transcriber.on('final', (ev) => {
-    heardTurns.push({ text: ev.text, lang: ev.lang })
+    heardTurns.push({
+      text: ev.text,
+      lang: ev.lang,
+      pcm16: ev.pcm16 ?? null,
+      verifiedByHelium: Boolean(ev.verifiedByHelium),
+    })
   })
 
   await transcriber.openForCar()
@@ -4048,10 +4078,13 @@ async function runOfflineReplay(cfg: KoreNativeConfig, brain: KoreOrderBrain): P
   await new Promise((r) => setTimeout(r, 2500))
   await transcriber.closeForCar()
 
-  log(`Transcribed ${heardTurns.length} turn(s). Running KoreOrderBrain on each turn...`)
+  log(`Transcribed ${heardTurns.length} turn(s). Running KoreOrderBrain (Direct Audio Multimodal v1.8.0) on each turn...`)
   brain.resetForNewCar()
   for (const [i, t] of heardTurns.entries()) {
-    const res = await brain.processCustomerTurn(t.text, t.lang)
+    const res = await brain.processCustomerTurn(t.text, t.lang, {
+      turnPcm16: t.pcm16 ?? null,
+      verifiedByHelium: Boolean(t.verifiedByHelium),
+    })
     log(`  T${i + 1} [${t.lang ?? '?'}] "${t.text}"`)
     log(`      -> (${res.usedFastPath ? 'FAST' : 'LLM'} ${res.brainMs}ms, tools=[${res.toolsExecuted.join(',')}]) "${res.replyText}"`)
   }
