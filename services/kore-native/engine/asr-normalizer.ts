@@ -264,17 +264,19 @@ export const HUMAN_CASHIER_REQUEST_RE = {
   },
 }
 
-/** Contenedores de bebida caliente para llevar (Orden #764: "galón de champurrado" -> Champurrado To-Go Box 96oz). */
-export const BULK_CONTAINER_RE = /\b(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|ollas?|termo|jug)\b/i
+/** Contenedores de bebida caliente para llevar (Orden #764 + bb7989ca 11:25 AM: "galón / caja / container de champurrado" -> Champurrado To-Go Box 96oz). */
+export const BULK_CONTAINER_RE = /\b(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|ollas?|termo|jug|containers?|contenedor(?:es)?)\b/i
 
 export const MULTI_BULK_RE =
-  /\b(?:dos|2|2x|tres|3|3x|cuatro|4|two|three|four)\s+(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|ollas?)\b/i
+  /\b(?:dos|2|2x|tres|3|3x|cuatro|4|two|three|four)\s+(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|ollas?|containers?|contenedor(?:es)?)\b/i
 
-/** Fix v1.5.8 (bb117fef): detecta contenedor grande (galón/caja/olla/box/termo) SIN confundir "café de olla" ni "frijol de la olla". */
+/** Fix v1.5.8 (bb117fef) + v1.7.6 (bb7989ca): detecta contenedor grande (galón/caja/olla/box/termo/container) SIN confundir "café de olla", "frijol de la olla" ni "beans container". */
 export function hasBulkDrinkContainer(text: string): boolean {
   const scrubbed = text
     .replace(/\bcaf[eé]s?\s+de\s+(?:la\s+)?olla\b/gi, ' ')
     .replace(/\bfrijol(?:es)?\s+de\s+(?:la\s+)?olla\b/gi, ' ')
+    .replace(/\b(?:frijol(?:es)?|beans?|arroz|rice|salsas?)\s+containers?\b/gi, ' ')
+    .replace(/\bcontainers?\s+(?:of|de)\s+(?:frijol(?:es)?|beans?|arroz|rice|salsas?)\b/gi, ' ')
   return BULK_CONTAINER_RE.test(scrubbed)
 }
 
@@ -326,7 +328,34 @@ export const REPEAT_NOISE_REPLY_EN =
 /** +440 ms (11 × 40 ms @ 16 kHz) pre-onset margin so soft greetings ("Buenas tardes") never clip to "linternas". */
 export const KORE_RESCUE_PRE_ONSET_FRAMES = 11
 
-/** Builds <=45-word zero-menu-stuffing verbatim Dual-Ear prompt anchored to sticky session language. */
+function buildDualEarQuestionContextClause(stateHint?: string): string {
+  switch (stateHint) {
+    case 'quantity':
+    case 'high_qty':
+      return ' Context: Assistant just asked HOW MANY (a numeric quantity); listen carefully for short numbers rather than greetings.'
+    case 'tier':
+      return ' Context: Assistant just asked preparation style (Regular or Super).'
+    case 'nachos_placement':
+    case 'condiment_placement':
+      return ' Context: Assistant just asked topping placement (on top/encima or on the side/aparte).'
+    case 'drink_size':
+      return ' Context: Assistant just asked drink size (medium/mediana or large/grande).'
+    case 'tortilla':
+      return ' Context: Assistant just asked tortilla type (corn/maíz or flour/harina).'
+    case 'salsa_color':
+      return ' Context: Assistant just asked green/verde or red/roja salsa.'
+    case 'close_condiments':
+    case 'drink_or_dessert':
+      return ' Context: Assistant just asked if the customer wants anything else or if that completes the order.'
+    case 'sopes_confirm':
+    case 'burrito_confirm':
+      return ' Context: Assistant just asked a short confirmation question.'
+    default:
+      return ''
+  }
+}
+
+/** Builds zero-menu-stuffing verbatim Dual-Ear prompt anchored to sticky session language and conversational question type. */
 export function buildUnprimedDualEarRescuePrompt(opts?: {
   sessionLang?: KoreLang | null
   langLocked?: boolean
@@ -334,16 +363,17 @@ export function buildUnprimedDualEarRescuePrompt(opts?: {
 }): string {
   const lang = opts?.sessionLang ?? null
   const locked = Boolean(opts?.langLocked)
+  const ctxClause = buildDualEarQuestionContextClause(opts?.stateHint)
   if (locked && lang === 'en') {
-    return 'Verbatim drive-thru transcriber. Customer speaks ENGLISH; transcribe exact English words unless unmistakably Spanish. ONLY English or Spanish; NEVER Polish, Portuguese, other languages, or timestamps (00:00). Never guess words. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.'
+    return `Verbatim Mexican taqueria drive-thru transcriber. Customer speaks ENGLISH; transcribe exact English words unless unmistakably Spanish.${ctxClause} ONLY English or Spanish; NEVER Polish, Portuguese, other languages, or timestamps (00:00). Never guess from noise or sirens. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.`
   }
   if (locked && lang === 'es') {
-    return 'Verbatim drive-thru transcriber. Customer speaks SPANISH; transcribe exact Spanish words unless unmistakably English. ONLY Spanish or English; NEVER Polish, Portuguese, other languages, or timestamps (00:00). Never guess words. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.'
+    return `Verbatim Mexican taqueria drive-thru transcriber. Customer speaks SPANISH; transcribe exact Spanish words unless unmistakably English.${ctxClause} ONLY Spanish or English; NEVER Polish, Portuguese, other languages, or timestamps (00:00). Never guess from noise or sirens. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.`
   }
   if (lang === 'en') {
-    return 'Verbatim bilingual drive-thru transcriber (primarily English, or Spanish). Transcribe exact spoken words in ONLY English or Spanish; NEVER Polish, Portuguese, other languages, or timestamps (00:00). Never guess. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.'
+    return `Verbatim bilingual Mexican taqueria drive-thru transcriber (primarily English, or Spanish).${ctxClause} Transcribe exact spoken words in ONLY English or Spanish; NEVER Polish, Portuguese, other languages, or timestamps (00:00). Never guess from noise or sirens. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.`
   }
-  return 'Verbatim bilingual drive-thru transcriber (Spanish or English ONLY; NEVER Polish, Portuguese, other languages, or timestamps 00:00). Transcribe ONLY exact human words in their exact language. Never guess. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.'
+  return `Verbatim bilingual Mexican taqueria drive-thru transcriber (Spanish or English ONLY; NEVER Polish, Portuguese, other languages, or timestamps 00:00).${ctxClause} Transcribe ONLY exact human words in their exact language. Never guess from noise or sirens. Output [NO_SPEECH] if no voice, [UNINTELLIGIBLE] if unclear.`
 }
 
 const FOREIGN_SCRIPT_OR_DIACRITIC_RE =
@@ -743,6 +773,29 @@ export function normalizeAsrOrderPhrases(raw: string): string {
     .replace(
       /^(?:it'?s\s+)?also\s+very\s+good(?:\s*[.,!?]+\s*(?:it'?s\s+)?also\s+very\s+good)+[.!?,\s]*$/i,
       'and salsa verde'
+    )
+    // v1.7.6 (63fc0c53 11:47 AM): "(Me da) un champurrado" fusionado por ASR como "mucho / mucha / muchas champurrado(s)" -> "un champurrado"
+    .replace(/(?<!\bno\s+)\b(?:much[oa]s?)\s+champurrados?\b/gi, 'un champurrado')
+    // v1.7.6 (aaafcc70 11:21 AM): autocorrección intra-frase de cantidad antes de platillo/bebida ("¿Me da dos un burrito?" -> "¿Me da un burrito?", "two, one regular burrito" -> "one regular burrito")
+    // preservando "orden uno, dos tacos" y repeticiones idénticas ("cuatro, cuatro tacos" #1049).
+    .replace(
+      /(?<!\b(?:orden|order|combo|n[uú]mero|number|num|lane|carril|ventana|window|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\s+)\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})(?:\s*[,;…—–-]+\s*|\s+)(?:(?:no|digo|perd[oó]n|mejor|eh|uh|um|i\s+mean|sorry|actually)\s*[,;…]*\s*)?(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|a|an|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})(\s+(?:(?:super|regular(?:es)?|normal(?:es)?|medium|large|mediana?s?|grandes?)\s+){0,2}(?:tacos?|taquitos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|champurrados?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|cocas?|cokes?|sprites?|fantas?|aguas?|caf[eé]s?|coffees?|flan(?:es)?|cheesecakes?))\b/gi,
+      (full, q1: string, q2: string, dishTail: string) => {
+        const toNum = (tok: string): number => {
+          const low = tok.toLowerCase()
+          const map: Record<string, number> = {
+            a: 1, an: 1, un: 1, una: 1, uno: 1, one: 1,
+            dos: 2, two: 2, tres: 3, three: 3, cuatro: 4, four: 4,
+            cinco: 5, five: 5, seis: 6, six: 6, siete: 7, seven: 7,
+            ocho: 8, eight: 8, nueve: 9, nine: 9, diez: 10, ten: 10,
+          }
+          return map[low] ?? Number.parseInt(low, 10)
+        }
+        const n1 = toNum(q1)
+        const n2 = toNum(q2)
+        if (!Number.isFinite(n1) || !Number.isFinite(n2) || n1 === n2) return full
+        return `${q2}${dishTail}`
+      }
     )
     .replace(/\s{2,}/g, ' ')
     .trim()

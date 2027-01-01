@@ -100,7 +100,7 @@ const EGG_STYLE_OK_RE =
   /\b(?:over\s+easy|sunny\s+side|scrambled|revueltos?|medium\s+well|well\s+done|no\s+yolk|sin\s+yema|aparte|separate|encima|on\s+top|normal|regular|asada|pollo|chorizo|jamon|ham|salchicha|sausage|a\s+la\s+mexicana|mexicana|rancheros?|queso)\b/i
 
 const PLACEMENT_OK_RE =
-  /\b(?:inside|adentro|dentro|en\s+su\s+platillo|on\s+top|encima|arriba|on\s+the\s+chips|todo\s+encima|side|aparte|al\s+lado|a\s+un\s+lado|separad[oa]|separate|both|todo|all|everything|yes|si|no|igual|same|crema|sour\s*cream|cream|guac|guacamole|aguacate|avocado|queso|cheese|nacho\s+cheese|salsa|cebolla|onion|cilantro|normal|regular|no\s+crema|no\s+guac|sin\s+crema|sin\s+guacamole|sin\s+queso)\b/i
+  /\b(?:inside|adentro|dentro|en\s+su\s+platillo|on\s+top|encima|empima|en\s+cima|en\s+sima|encina|arriba|on\s+the\s+chips|todo\s+encima|side|aparte|al\s+lado|a\s+un\s+lado|separad[oa]|separate|both|todo|all|everything|yes|si|no|igual|same|crema|sour\s*cream|cream|guac|guacamole|aguacate|avocado|queso|cheese|nacho\s+cheese|salsa|cebolla|onion|cilantro|normal|regular|no\s+crema|no\s+guac|sin\s+crema|sin\s+guacamole|sin\s+queso)\b/i
 
 const COFFEE_TYPE_OK_RE =
   /\b(?:regular|normal|de\s+la\s+olla|olla|black|negro|solo|crema|creamer|azucar|sugar|splenda|coffee|cafe|side|aparte|al\s+lado|none|ningun[ao]|nothing|nada|no|zero|cero)\b/i
@@ -200,13 +200,13 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'tortilla':
       return {
         stateLabel: 'tortilla',
-        promptHint: `Context: The customer is answering a short tortilla preference question in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
+        promptHint: `Context: The customer is answering a short tortilla preference question (e.g. corn/maíz or flour/harina) in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => TORTILLA_OK_RE.test(n),
       }
     case 'drink_size':
       return {
         stateLabel: 'drink_size',
-        promptHint: `Context: The customer is answering a short drink size question in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
+        promptHint: `Context: The customer is answering a short drink size question (e.g. medium/mediana or large/grande) in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => DRINK_SIZE_OK_RE.test(n),
       }
     case 'drink_flavor':
@@ -218,7 +218,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'tier':
       return {
         stateLabel: 'tier',
-        promptHint: `Context: The customer is answering a short preparation style choice question in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
+        promptHint: `Context: The customer is answering a short preparation style choice question (e.g. regular or super) in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => TIER_OK_RE.test(n),
       }
     case 'breakfast_burrito':
@@ -237,7 +237,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'salsa_color':
       return {
         stateLabel: 'salsa_color',
-        promptHint: `Context: The customer is answering a short salsa preference question in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
+        promptHint: `Context: The customer is answering a short salsa preference question (e.g. green/verde, red/roja, or both/las dos) in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => SALSA_COLOR_OK_RE.test(n),
       }
     case 'egg_style':
@@ -249,13 +249,13 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'nachos_placement':
       return {
         stateLabel: 'nachos_placement',
-        promptHint: `Context: The customer is answering a short topping placement question in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
+        promptHint: `Context: The customer is answering a short topping placement question (e.g. on top/encima or on the side/aparte) in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => PLACEMENT_OK_RE.test(n),
       }
     case 'condiment_placement':
       return {
         stateLabel: 'condiment_placement',
-        promptHint: `Context: The customer is answering a short condiment placement question in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
+        promptHint: `Context: The customer is answering a short condiment placement question (e.g. inside/adentro, on top/encima, or on the side/aparte) in Spanish or English. ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => PLACEMENT_OK_RE.test(n),
       }
     case 'coffee_type':
@@ -290,7 +290,7 @@ export function buildContextualEarSpec(exp: ActiveEarExpectation | null): Contex
     case 'close_condiments':
       return {
         stateLabel: 'close_condiments',
-        promptHint: `Context: The customer is replying in Spanish or English to whether that completes their order. ${STRICT_VERBATIM_EAR_RULE}`,
+        promptHint: `Context: The customer is replying in Spanish or English to whether that completes their order (e.g. no thank you, that's it, that'll be all, es todo). ${STRICT_VERBATIM_EAR_RULE}`,
         matchesChoice: (n) => CLOSE_EXTRA_OK_RE.test(n),
       }
     default:

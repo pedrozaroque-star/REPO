@@ -5338,6 +5338,12 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
           if (/^guacamole\s+aparte$/.test(plainNorm)) {
             return lang === 'en' ? 'guacamole on the side' : 'guacamole aparte'
           }
+          if (/^(?:(?:todo|all|everything)\s+)?(?:encima|arriba|on\s+top|on\s+the\s+chips)$/.test(plainNorm)) {
+            return lang === 'en' ? 'everything on top' : 'todo encima'
+          }
+          if (/^(?:(?:todo|all|everything)\s+)?(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side)$/.test(plainNorm)) {
+            return lang === 'en' ? 'everything on the side' : 'todo aparte'
+          }
           if (plainNorm === 'scrambled') return lang === 'en' ? 'scrambled' : 'revueltos'
           if (plainNorm === 'sunny side up') return lang === 'en' ? 'sunny-side-up' : 'estrellados'
           if (plainNorm === 'over easy') return lang === 'en' ? 'over-easy' : 'tiernos'

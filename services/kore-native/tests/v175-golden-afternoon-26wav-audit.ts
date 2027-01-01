@@ -81,7 +81,7 @@ function makeVoicedHarmonicPcm(sampleRate: number, durationMs: number, f0Hz: num
 
 async function main() {
   console.log(`\n=== Certificando TEG-KoreNative v${KORE_NATIVE_ENGINE_VERSION} — Golden 26-WAV Afternoon Suite ===\n`)
-  assert.equal(KORE_NATIVE_ENGINE_VERSION, '1.7.5', 'Engine version must be 1.7.5')
+  assert.match(KORE_NATIVE_ENGINE_VERSION, /^1\.7\.(?:[5-9]|\d{2,})$/, 'Engine version must be >= 1.7.5')
 
   // ---------------------------------------------------------------------------
   // T1 (P0 — 154132 & 141602): stripRecentKoreSelfEchoFromTranscript NEVER eats
@@ -340,7 +340,7 @@ async function main() {
     assert.equal(bMix.pending?.kind, 'tier')
     assert.match(
       rQues.replyText,
-      /mitad asada y mitad pastor/i,
+      /mitad (?:asada y mitad pastor|pastor y mitad asada)/i,
       `Mixed-meat tier prompt must mention both meats, got: "${rQues.replyText}"`
     )
     await bMix.processCustomerTurn('regular', 'es')

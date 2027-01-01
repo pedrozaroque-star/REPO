@@ -1085,8 +1085,12 @@ export function isVerifiedFemalePitch(
     }
     return { ok: true, analysis }
   }
+  // v1.7.6 (12:18:42 PM 6a6716d0): la voz femenina cálida de Kore en cadencia descendente de confirmación cae naturalmente
+  // en F0=146–168 Hz con 0% cuadros masculinos graves (`lowMaleRatio === 0`, `p25 >= 136 Hz`). Mantener bloqueo estricto
+  // contra cualquier voz masculina (`median < 135 Hz` o `lowMaleRatio > 0.08`) sin silenciar confirmaciones femeninas limpias.
   const ok = strictLite
-    ? analysis.medianHz >= 172 && analysis.p25Hz >= 145 && analysis.lowMaleRatio < 0.16
+    ? (analysis.medianHz >= 172 && analysis.p25Hz >= 145 && analysis.lowMaleRatio < 0.16) ||
+      (analysis.medianHz >= 145 && analysis.p25Hz >= 136 && analysis.lowMaleRatio <= 0.08)
     : analysis.medianHz >= MIN_FEMALE_PITCH_HZ && analysis.p25Hz >= 115 && analysis.lowMaleRatio < 0.48
   return { ok, analysis }
 }

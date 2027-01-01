@@ -149,11 +149,13 @@ export interface PragmaticEndpointResult {
 }
 
 /**
- * v1.7.0 (§B.3.2): Endpointing Semántico + Prosódico de 4 niveles:
- * - Tier 0 (Slot Cerrado Esperado): 350 ms VAD (390 ms sin caída prosódica) + 140 ms post-flush.
- * - Tier 1 (Cláusula Completa de Orden / Cierre): 560 ms VAD (640 ms sin caída prosódica) + 180 ms post-flush.
- * - Tier 2 (Neutro / Sin Interim Vivo): 820 ms VAD (920 ms Turno 1) + 220 ms post-flush + Speculative Dual-Ear a 540 ms.
- * - Tier 3 (Cláusula Abierta / Duda Cortés "ahm...", "uh...", "este..."): 1,550–1,650 ms VAD + 320 ms post-flush.
+ * v1.7.6: Endpointing Semántico + Prosódico Calmado de 4 niveles (cero Speculative Dual-Ear prematuro a 540 ms):
+ * - Tier 0 (Slot Cerrado Esperado: Regular/Super, Mediana/Grande, Encima/Aparte): 380 ms VAD (430 ms sin caída prosódica) + 280 ms post-flush.
+ * - Tier 1 (Cierre terminal corto vs. Cláusula de Orden Completa):
+ *     * Cierre terminal ("Es todo", "That's it", "No, gracias"): 520 ms VAD (600 ms sin caída) + 280 ms post-flush.
+ *     * Cláusula de orden ("Quiero cuatro tacos de asada... [respiro] ...y dos sopes"): 780 ms VAD (860 ms sin caída) + 360 ms post-flush.
+ * - Tier 2 (Neutro / Sin Interim Vivo): 920 ms VAD (1,050 ms Turno 1) + 380 ms post-flush (`speculativeDualEarAtMs = null`).
+ * - Tier 3 (Cláusula Abierta / Duda Cortés "ahm...", "uh...", "este..."): 1,550–1,650 ms VAD + 380 ms post-flush.
  */
 export function computePragmaticEndpointMs(input: PragmaticEndpointInput): PragmaticEndpointResult {
   const clean = String(input.lastInterim || '').trim()
@@ -164,10 +166,10 @@ export function computePragmaticEndpointMs(input: PragmaticEndpointInput): Pragm
 
   if (clean.length > 0) {
     if (BARE_HESITATION_FILLER_RE.test(clean) || POLITE_HESITATION_TAIL_RE.test(clean)) {
-      return { tier: 3, vadSilenceMs: 1_650, postFlushFallbackMs: 320, speculativeDualEarAtMs: null }
+      return { tier: 3, vadSilenceMs: 1_650, postFlushFallbackMs: 380, speculativeDualEarAtMs: null }
     }
     if (isDanglingFinalFragment(clean)) {
-      return { tier: 3, vadSilenceMs: 1_550, postFlushFallbackMs: 320, speculativeDualEarAtMs: null }
+      return { tier: 3, vadSilenceMs: 1_550, postFlushFallbackMs: 380, speculativeDualEarAtMs: null }
     }
 
     const exp = input.activeExpectation ?? null
@@ -177,8 +179,8 @@ export function computePragmaticEndpointMs(input: PragmaticEndpointInput): Pragm
       if (SHORT_TERMINAL_INTERIM_RE.test(clean) || Boolean(spec?.matchesChoice(norm))) {
         return {
           tier: 0,
-          vadSilenceMs: prosodyDrop ? 350 : 390,
-          postFlushFallbackMs: 140,
+          vadSilenceMs: prosodyDrop ? 380 : 430,
+          postFlushFallbackMs: 280,
           speculativeDualEarAtMs: null,
         }
       }
@@ -188,14 +190,23 @@ export function computePragmaticEndpointMs(input: PragmaticEndpointInput): Pragm
     const isBinaryOrDrinkNo =
       !isBareNo ||
       Boolean(exp && (TIER0_CLOSED_SLOT_KINDS.has(exp.kind) || exp.kind === 'drink_or_dessert'))
+    const isShortTerminalOrClosing =
+      (SHORT_TERMINAL_INTERIM_RE.test(clean) && isBinaryOrDrinkNo) ||
+      DONE_PHRASE_RE.test(clean) ||
+      THANKS_ONLY_RE.test(clean)
+    if (isShortTerminalOrClosing) {
+      return {
+        tier: 1,
+        vadSilenceMs: prosodyDrop ? 520 : 600,
+        postFlushFallbackMs: 280,
+        speculativeDualEarAtMs: null,
+      }
+    }
     const wordCount = clean.split(/\s+/).filter(Boolean).length
     const isTwoWordCompleteItem =
       wordCount === 2 &&
       /^(?:un|una|unos|unas|a|an|one|dos|two|tres|three|cuatro|four|cinco|five|more|extra|m[aá]s|\d+)\s+/i.test(clean)
     if (
-      (SHORT_TERMINAL_INTERIM_RE.test(clean) && isBinaryOrDrinkNo) ||
-      DONE_PHRASE_RE.test(clean) ||
-      THANKS_ONLY_RE.test(clean) ||
       COMPLETE_SIZE_OR_QTY_REPLY_RE.test(clean) ||
       /\?\s*$/.test(clean) ||
       ((wordCount >= 3 || isTwoWordCompleteItem) &&
@@ -205,8 +216,8 @@ export function computePragmaticEndpointMs(input: PragmaticEndpointInput): Pragm
     ) {
       return {
         tier: 1,
-        vadSilenceMs: prosodyDrop ? 560 : 640,
-        postFlushFallbackMs: 180,
+        vadSilenceMs: prosodyDrop ? 780 : 860,
+        postFlushFallbackMs: 360,
         speculativeDualEarAtMs: null,
       }
     }
@@ -216,15 +227,13 @@ export function computePragmaticEndpointMs(input: PragmaticEndpointInput): Pragm
     typeof input.explicitSilenceFlushMs === 'number' && Number.isFinite(input.explicitSilenceFlushMs)
       ? input.explicitSilenceFlushMs
       : input.isTurn1EmptyCart
-        ? 920
-        : 820
-  const speculativeAt =
-    clean.length === 0 && (input.voiceEnergyBlocksInTurn ?? 0) >= 3 ? Math.min(540, Math.max(360, baseNeutralMs - 220)) : null
+        ? 1_050
+        : 920
   return {
     tier: 2,
     vadSilenceMs: baseNeutralMs,
-    postFlushFallbackMs: 220,
-    speculativeDualEarAtMs: speculativeAt,
+    postFlushFallbackMs: 380,
+    speculativeDualEarAtMs: null,
   }
 }
 
@@ -317,7 +326,8 @@ const CLEAR_SPEECH_RMS_FLOOR = 0.042
 const COMFORT_NOISE_AMP_PCM16 = 22 // ~ -60 dB / -63 dB inaudible comfort noise & anti-Noise-Gate dither
 const PREWARM_COMFORT_FRAMES = 10 // 10 × 40 ms = 400 ms de calibración VAD tras setupComplete
 const SETUP_COMPLETE_TIMEOUT_MS = 1_500
-const RESCUE_ASR_MODEL = 'gemini-3.5-flash-lite'
+export const RESCUE_ASR_MODEL = 'gemini-helium'
+export const RESCUE_ASR_FALLBACK_MODEL = 'gemini-3.5-flash-lite'
 const RESCUE_ASR_TIMEOUT_MS = 4_200
 const RESCUE_PREROLL_CHUNKS = 16 // 640 ms pre-roll @ 40 ms/chunk (v1.7.0: cubre +440 ms pre-onset + margen)
 const RESCUE_MAX_TURN_CHUNKS = 300 // 12.0 s máx. @ 40 ms/chunk (~384 KB RAM — anillo continuo post-HPF/notch)
@@ -427,14 +437,26 @@ const SINGLE_WORD_PENDING_EXPECTATION_KINDS = new Set<ActiveEarExpectation['kind
  *   (`>= 880 ms` de voz activa), salvo saludos cortos o respuestas esperadas a un `pending` puntual.
  * - 2 palabras cortas (`<= 18` chars, ej. `"y cebolla"`) -> rescate desde `>= 30` bloques (`>= 1.20 s` de voz activa).
  */
+const BARE_ORPHAN_PROTEIN_STUB_RE =
+  /^(?:de\s+)?(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|chicken|steak|beef|carnitas|cabeza|lengua|buche|chorizo|milanesa|cubana)[.!?]*$/i
+
 export function shouldRescueUnderTranscribedStub(
   text: string,
   activeVoiceBlocks: number,
   activeExpectation?: ActiveEarExpectation | null
 ): boolean {
-  if (activeVoiceBlocks < 22) return false
   const clean = String(text || '').trim()
   if (!clean || clean.length > 18) return false
+  // v1.7.6 (11:43 AM cb08c112): si Live ASR suelta solo una proteína huérfana ("asada") en `open_menu` (sin pregunta de carne)
+  // tras >= 12 bloques (>= 480 ms de voz activa, ej. "Una quesadilla de asada"), rescatar el platillo completo con Gemini Helium.
+  if (
+    activeExpectation?.kind === 'open_menu' &&
+    activeVoiceBlocks >= 12 &&
+    BARE_ORPHAN_PROTEIN_STUB_RE.test(clean)
+  ) {
+    return true
+  }
+  if (activeVoiceBlocks < 22) return false
   if (DONE_PHRASE_RE.test(clean) || BARE_NO_DRINK_REPLY_RE.test(clean) || THANKS_ONLY_RE.test(clean)) {
     return false
   }
@@ -453,6 +475,40 @@ export function shouldRescueUnderTranscribedStub(
   }
   if (words.length === 2) {
     return activeVoiceBlocks >= 30
+  }
+  return false
+}
+
+const SUSPICIOUS_LIVE_ASR_ANOMALY_RE =
+  /(?:\b(?:qu[eé]\s+quieres\s+comer|c[oó]mo\s+te\s+puedo\s+ayudar|qu[eé]\s+le\s+puedo\s+servir|what\s+would\s+you\s+like\s+to\s+eat)\b|\b(?:un\s+poquito\s+de|poquit[oa]\s+de)\s+(?:carne\s+asada|asada|pastor|pollo|carnitas|cabeza|lengua|buche|chorizo)\b|(?<!\bno\s+)\b(?:much[oa]s?)\s+(?:champurrados?|horchatas?|jamaicas?|tamarindos?|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?)\b)/i
+
+/**
+ * v1.7.6: Detecta transcripciones anómalas de `gemini-transcribe-live-1` que un humano jamás diría en ese contexto
+ * ("¿Qué quieres comer?" cuando el repartidor dijo "I'm picking up an order", "un poquito de carnitas" por "un burrito de carnitas",
+ * "mucho champurrado" por "un champurrado", "Buenas noches" a las 11:47 AM, o palabras sueltas fuera del dominio como "Gabriel" / "fórmula")
+ * para verificarlas contra el WAV real en RAM con `gemini-helium`.
+ */
+export function shouldReverifySuspiciousLiveFinal(
+  text: string,
+  activeExpectation?: ActiveEarExpectation | null,
+  now = new Date()
+): boolean {
+  const clean = String(text || '').trim()
+  if (!clean) return false
+  if (SUSPICIOUS_LIVE_ASR_ANOMALY_RE.test(clean)) return true
+  if (/^(?:buenas?\s+noches|good\s+evening|good\s+night)[.!?]*$/i.test(clean)) {
+    const laHourStr = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: 'numeric',
+      hour12: false,
+    }).format(now)
+    const laHour = Number.parseInt(laHourStr, 10) % 24
+    if (Number.isFinite(laHour) && laHour >= 5 && laHour < 17) {
+      return true
+    }
+  }
+  if ((!activeExpectation || activeExpectation.kind === 'open_menu') && isSuspiciousNonDomainInterim(clean)) {
+    return true
   }
   return false
 }
@@ -1891,7 +1947,9 @@ export class KoreNativeTranscriber extends EventEmitter {
       }
       const turnAcoustics = this.snapshotCurrentTurnAcoustics()
       if (turnAcoustics) this.lastTurnAcoustics = turnAcoustics
-      this.lastFinalVoiceBlocks = this.voiceEnergyBlocksInTurn
+      if (this.voiceEnergyBlocksInTurn > 0) {
+        this.lastFinalVoiceBlocks = this.voiceEnergyBlocksInTurn
+      }
       this.turnSeq++
       this.lastInterimTurnSeq = -1
       this.unmutedFramesInCurrentTurn = 0
@@ -2520,6 +2578,55 @@ export class KoreNativeTranscriber extends EventEmitter {
     return true
   }
 
+  private async callRescueAudioModel(
+    wavB64: string,
+    promptText: string,
+    maxTokens: number,
+    abortSignal: AbortSignal
+  ): Promise<{ text?: string | null }> {
+    const safeMaxTokens = Math.max(192, maxTokens)
+    try {
+      return await this.rescueAi.models.generateContent({
+        model: RESCUE_ASR_MODEL,
+        contents: [{ inlineData: { mimeType: 'audio/wav', data: wavB64 } }, promptText],
+        config: {
+          temperature: 0,
+          maxOutputTokens: safeMaxTokens,
+          thinkingConfig: { thinkingLevel: 'MINIMAL' as any },
+          abortSignal,
+        },
+      })
+    } catch (err: unknown) {
+      if (abortSignal.aborted) throw err
+      const msg = err instanceof Error ? err.message : String(err)
+      this.opts.onLog?.(
+        `[Transcriber] Primary rescue model ${RESCUE_ASR_MODEL} error (${msg.slice(0, 90)}) -> falling back to ${RESCUE_ASR_FALLBACK_MODEL}`
+      )
+      return await this.rescueAi.models.generateContent({
+        model: RESCUE_ASR_FALLBACK_MODEL,
+        contents: [{ inlineData: { mimeType: 'audio/wav', data: wavB64 } }, promptText],
+        config: {
+          temperature: 0,
+          maxOutputTokens: Math.min(160, safeMaxTokens),
+          abortSignal,
+        },
+      })
+    }
+  }
+
+  private inferCurrentQuestionStateHint(): string | undefined {
+    const activeSpec = buildContextualEarSpec(this.activeExpectation)
+    if (activeSpec?.stateLabel) return activeSpec.stateLabel
+    const lastPromptProbe = (this.activeExpectation?.lastKoreText || this.lastAssistantPrompt || '').trim()
+    if (/(?:¿\s*cu[aá]nt[oa]s?\b|\bhow\s+many\b)[^?]*\?\s*$/i.test(lastPromptProbe)) {
+      return 'quantity'
+    }
+    if (isClosingTurnExpectation(this.activeExpectation, this.lastAssistantPrompt)) {
+      return 'close_condiments'
+    }
+    return undefined
+  }
+
   private async runMultimodalRescue(
     expectedEpoch: number,
     seq: number,
@@ -2539,25 +2646,14 @@ export class KoreNativeTranscriber extends EventEmitter {
     try {
       const { pcm: normalizedPcm } = normalizeRescueSpanPcm16(pcm16)
       const wavB64 = wrapPcm16MonoToWav(normalizedPcm, 16_000).toString('base64')
-      const activeSpec = buildContextualEarSpec(this.activeExpectation)
-      // v1.7.0 (§B.3.4): Prompt 100% libre de listas de menú (buildUnprimedDualEarRescuePrompt) anclado al idioma de sesión
+      const inferredStateHint = this.inferCurrentQuestionStateHint()
+      // v1.7.0 (§B.3.4) + v1.7.6: Prompt libre de listas de menú anclado al idioma de sesión y tipo de pregunta activa de Kora
       const rescuePromptText = buildUnprimedDualEarRescuePrompt({
         sessionLang: this.sessionLang,
         langLocked: this.sessionLangLocked,
-        stateHint: activeSpec?.stateLabel,
+        stateHint: inferredStateHint,
       })
-      const resp = await this.rescueAi.models.generateContent({
-        model: RESCUE_ASR_MODEL,
-        contents: [
-          { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          rescuePromptText,
-        ],
-        config: {
-          temperature: 0,
-          maxOutputTokens: 120,
-          abortSignal: ac.signal,
-        },
-      })
+      const resp = await this.callRescueAudioModel(wavB64, rescuePromptText, 224, ac.signal)
 
       const isCommittedPostFlush = () => fromMaxVadForceFlush || this.committedFlushRescueAborts.has(seq)
       const committedAtReturn = isCommittedPostFlush()
@@ -2968,14 +3064,119 @@ export class KoreNativeTranscriber extends EventEmitter {
     }
     if (
       rawSnap &&
-      rawSnap.length >= 16_000 &&
+      rawSnap.length >= 12_800 &&
       !this.reverifyInFlight &&
       shouldRescueUnderTranscribedStub(mergedText, finalVoiceBlocks, this.activeExpectation)
     ) {
       void this.reverifyUnderTranscribedFinal(this.connEpoch, mergedText, mergedLang, rawSnap, finalVoiceBlocks, now)
       return
     }
+    if (
+      rawSnap &&
+      rawSnap.length >= 8_000 &&
+      !this.reverifyInFlight &&
+      shouldReverifySuspiciousLiveFinal(mergedText, this.activeExpectation)
+    ) {
+      void this.reverifySuspiciousLiveFinal(this.connEpoch, mergedText, mergedLang, rawSnap, finalVoiceBlocks, now)
+      return
+    }
     this.emitFinalTranscript(mergedText, mergedLang, now)
+  }
+
+  /**
+   * v1.7.6: Re-verifica con `gemini-helium` finales anómalos o fuera del dominio de `gemini-transcribe-live-1`
+   * ("¿Qué quieres comer?", "un poquito de carnitas", "mucho champurrado", "Buenas noches" en la mañana, "Gabriel").
+   */
+  private async reverifySuspiciousLiveFinal(
+    expectedEpoch: number,
+    originalText: string,
+    lang: KoreLang | null,
+    pcm16: Buffer,
+    voiceBlocks: number,
+    receivedAtMs: number
+  ): Promise<void> {
+    const reverifyTurnSeq = this.turnSeq
+    this.reverifyInFlight = true
+    const t0 = Date.now()
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 2_800)
+    try {
+      const { pcm: normPcm } = normalizeRescueSpanPcm16(pcm16)
+      const peakRms = computeRawPcm16Rms(normPcm)
+      const wavB64 = wrapPcm16MonoToWav(normPcm, 16_000).toString('base64')
+      const unprimedPrompt = buildUnprimedDualEarRescuePrompt({
+        sessionLang: this.sessionLang,
+        langLocked: this.sessionLangLocked,
+        stateHint: this.inferCurrentQuestionStateHint(),
+      })
+      const resp = await this.callRescueAudioModel(wavB64, unprimedPrompt, 224, ac.signal)
+      if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
+      const rawOut = String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
+      if (/\[NO_SPEECH\]|\[UNINTELLIGIBLE\]|\[OTHER\]/i.test(rawOut)) {
+        if (isSuspiciousNonDomainInterim(originalText)) {
+          const isClosingExp = isClosingTurnExpectation(this.activeExpectation, this.lastAssistantPrompt)
+          const approxDurMs = Math.max(voiceBlocks * 40, Math.round(((pcm16.length >> 1) / 16_000) * 1000))
+          if (isClosingExp && this.closingUnheardCountInCar < 2) {
+            this.closingUnheardCountInCar += 1
+            const isSecond = this.closingUnheardCountInCar === 2
+            const cLang = (this.activeExpectation?.lang ?? this.sessionLang) === 'en' ? 'en' : 'es'
+            const suggestedReplyText = isSecond
+              ? cLang === 'en'
+                ? "Sorry, I didn't catch that — is that everything, or would you like to add something?"
+                : 'Disculpe, no alcancé a escucharle — ¿sería todo o agregamos algo más?'
+              : cLang === 'en'
+                ? 'Will that complete your order?'
+                : '¿Sería todo por hoy?'
+            this.opts.onLog?.(
+              `[Transcriber] Suspicious non-domain final "${originalText}" -> ${rawOut} (${Date.now() - t0}ms) on closing -> "${suggestedReplyText}"`
+            )
+            this.emit('speech_unheard', {
+              durationMs: approxDurMs,
+              peakVoiceRms: peakRms,
+              closingState: true,
+              expectationKind: this.activeExpectation?.kind ?? null,
+              suggestedReplyText,
+              receivedAtMs: Date.now(),
+              acoustics: this.lastTurnAcoustics ?? undefined,
+            })
+            return
+          }
+          if (/\[NO_SPEECH\]/i.test(rawOut)) {
+            this.opts.onLog?.(
+              `[Transcriber] Dropped non-domain noise hallucination "${originalText}" -> [NO_SPEECH] (${Date.now() - t0}ms)`
+            )
+            return
+          }
+          this.opts.onLog?.(
+            `[Transcriber] Non-domain mishear "${originalText}" -> [UNINTELLIGIBLE] (${Date.now() - t0}ms) -> emitting speech_unheard`
+          )
+          this.emit('speech_unheard', {
+            durationMs: approxDurMs,
+            peakVoiceRms: peakRms,
+            receivedAtMs: Date.now(),
+            acoustics: this.lastTurnAcoustics ?? undefined,
+          })
+          return
+        }
+      } else {
+        const candidate = cleanTranscriptFragment(rawOut)
+        if (candidate && candidate.length <= 220) {
+          this.opts.onLog?.(
+            `[Transcriber] Suspicious live final verified via Helium (${Date.now() - t0}ms): "${originalText}" -> "${candidate}"`
+          )
+          this.emitFinalTranscript(candidate, lang, receivedAtMs)
+          return
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      this.opts.onLog?.(`[Transcriber] Suspicious live final reverify error (${Date.now() - t0}ms): ${msg}`)
+    } finally {
+      clearTimeout(timer)
+      this.reverifyInFlight = false
+    }
+    if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
+    this.emitFinalTranscript(originalText, lang, receivedAtMs)
   }
 
   /**
@@ -3002,15 +3203,9 @@ export class KoreNativeTranscriber extends EventEmitter {
       const unprimedPrompt = buildUnprimedDualEarRescuePrompt({
         sessionLang: this.sessionLang,
         langLocked: this.sessionLangLocked,
+        stateHint: this.inferCurrentQuestionStateHint(),
       })
-      const resp = await this.rescueAi.models.generateContent({
-        model: RESCUE_ASR_MODEL,
-        contents: [
-          { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          unprimedPrompt,
-        ],
-        config: { temperature: 0, maxOutputTokens: 120, abortSignal: ac.signal },
-      })
+      const resp = await this.callRescueAudioModel(wavB64, unprimedPrompt, 224, ac.signal)
       if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
       const candidate = cleanTranscriptFragment(
         String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()
@@ -3078,14 +3273,7 @@ export class KoreNativeTranscriber extends EventEmitter {
       const promptText = useCleanUnprimedPrompt
         ? `${baseUnprimed} If unclear, reply [OTHER].`
         : `${baseUnprimed} ${spec.promptHint}`
-      const resp = await this.rescueAi.models.generateContent({
-        model: RESCUE_ASR_MODEL,
-        contents: [
-          { inlineData: { mimeType: 'audio/wav', data: wavB64 } },
-          promptText,
-        ],
-        config: { temperature: 0, maxOutputTokens: useCleanUnprimedPrompt ? 48 : 28, abortSignal: ac.signal },
-      })
+      const resp = await this.callRescueAudioModel(wavB64, promptText, 192, ac.signal)
       if (expectedEpoch !== this.connEpoch || this.turnSeq !== reverifyTurnSeq || !this.isReadyForAudio() || this.muted) return
       const candidate = cleanTranscriptFragment(
         String(resp?.text || '').replace(/^["'«“]+|["'»”]+$/g, '').trim()

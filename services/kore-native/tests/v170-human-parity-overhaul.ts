@@ -522,7 +522,7 @@ async function main(): Promise<void> {
     }
     assert.equal(DANGLING_CLAUSE_END_RE.test('Y un champurrado tambien'), false)
 
-    // 4-Tier computePragmaticEndpointMs + 9,500 ms safety cap
+    // 4-Tier computePragmaticEndpointMs + 9,500 ms safety cap (v1.7.6 calm human endpointing, zero 540ms speculative chop)
     assert.equal(MAX_CONTINUOUS_VAD_MS, 9_500)
     const t0 = computePragmaticEndpointMs({
       lastInterim: 'Regular',
@@ -530,14 +530,16 @@ async function main(): Promise<void> {
       prosodyDropRatio: 0.25,
     })
     assert.equal(t0.tier, 0)
-    assert.equal(t0.vadSilenceMs, 350)
+    assert.equal(t0.vadSilenceMs, 380)
+    assert.equal(t0.postFlushFallbackMs, 280)
 
     const t1 = computePragmaticEndpointMs({
       lastInterim: 'Quiero cuatro tacos de asada',
       prosodyDropRatio: 0.25,
     })
     assert.equal(t1.tier, 1)
-    assert.equal(t1.vadSilenceMs, 560)
+    assert.equal(t1.vadSilenceMs, 780)
+    assert.equal(t1.postFlushFallbackMs, 360)
 
     const t2 = computePragmaticEndpointMs({
       lastInterim: '',
@@ -545,8 +547,8 @@ async function main(): Promise<void> {
       isTurn1EmptyCart: false,
     })
     assert.equal(t2.tier, 2)
-    assert.equal(t2.vadSilenceMs, 820)
-    assert.ok(t2.speculativeDualEarAtMs !== null && t2.speculativeDualEarAtMs <= 600)
+    assert.equal(t2.vadSilenceMs, 920)
+    assert.equal(t2.speculativeDualEarAtMs, null)
 
     const t3 = computePragmaticEndpointMs({
       lastInterim: 'Quiero dos tacos de',

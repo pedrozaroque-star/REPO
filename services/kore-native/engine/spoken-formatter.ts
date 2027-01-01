@@ -538,15 +538,47 @@ export function getPacificTimeContext(now = new Date()): {
  * - Si el cliente NO pidió total, elimina la cláusula de total (incluyendo `"más impuesto"` / `"plus tax"`)
  *   preservando el resto de la frase y **jamás devolviendo `""` vacío** si toda la frase era el total.
  */
+/**
+ * v1.7.6 (63fc0c53 11:47 AM "Buenas noches" & 1639feb1 11:13 AM "Buenas tardes"):
+ * Candado físico determinista de saludo por hora real de California (`America/Los_Angeles`).
+ * - Mañana (`05:00–11:59 PT`): únicamente `"Buenos días"` / `"Good morning"`.
+ * - Tarde (`12:00–18:59 PT`): únicamente `"Buenas tardes"` / `"Good afternoon"`.
+ * - Noche (`19:00–04:59 PT`): únicamente `"Buenas noches"` / `"Good evening"`.
+ */
+export function clampSpokenTimeOfDayGreeting(rawText: string, now: Date = new Date()): string {
+  const text = String(rawText || '')
+  if (!text || !/\b(?:buenos\s+d[ií]as|buenas\s+(?:tardes|noches)|good\s+(?:morning|afternoon|evening|night))\b/i.test(text)) {
+    return text
+  }
+  const { hour } = getPacificTimeContext(now)
+  const period: 'morning' | 'afternoon' | 'night' =
+    hour >= 5 && hour < 12 ? 'morning' : hour >= 12 && hour < 19 ? 'afternoon' : 'night'
+  const targetEs =
+    period === 'morning' ? 'buenos días' : period === 'afternoon' ? 'buenas tardes' : 'buenas noches'
+  const targetEn =
+    period === 'morning' ? 'good morning' : period === 'afternoon' ? 'good afternoon' : 'good evening'
+  const preserveCase = (matched: string, replacementLower: string): string => {
+    const first = matched.trim()[0]
+    if (first && first === first.toUpperCase() && first !== first.toLowerCase()) {
+      return replacementLower[0].toUpperCase() + replacementLower.slice(1)
+    }
+    return replacementLower
+  }
+  return text
+    .replace(/\b(?:buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches)\b/gi, (m) => preserveCase(m, targetEs))
+    .replace(/\bgood\s+(?:morning|afternoon|evening|night)\b/gi, (m) => preserveCase(m, targetEn))
+}
+
 export function sanitizeKoreSpokenReply(
   rawText: string,
   lang: KoreLang,
-  opts: { customerAskedOunces?: boolean; customerAskedTotal?: boolean; ackIndex?: number } = {}
+  opts: { customerAskedOunces?: boolean; customerAskedTotal?: boolean; ackIndex?: number; now?: Date } = {}
 ): string {
   let text = String(rawText || '').trim()
   if (!text) return ''
   const hadOriginalText = true
 
+  text = clampSpokenTimeOfDayGreeting(text, opts.now)
   text = text.replace(/Tacos\s+El\s+Gavil[aá]n/gi, 'Tacos Gavilan')
   text = sanitizeCustomerStoreReferencesInText(text, lang)
   // v1.6.31 (#945): PROHIBIDO hablar de "al carbón" / "charcoal" / "charbroiled" — Tacos Gavilan cocina a la plancha.
@@ -659,6 +691,10 @@ export function sanitizeKoreSpokenReply(
     )
 
   return text
+    .replace(/\bwith\s+on\s+top\b/gi, 'with everything on top')
+    .replace(/\bwith\s+on\s+the\s+side\b/gi, 'with everything on the side')
+    .replace(/\bcon\s+encima\b/gi, 'con todo encima')
+    .replace(/\bcon\s+aparte\b/gi, 'con todo aparte')
     .replace(/\b(?:con|with)\s+Cortes[ií]a\b/gi, '')
     .replace(/\s*\((?:cortes[ií]a|courtesy)\)/gi, '')
     .replace(/\bcon\s+con\b/gi, 'con')

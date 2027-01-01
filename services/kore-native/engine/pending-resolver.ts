@@ -2152,7 +2152,99 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
       const hasPositiveSuper = !negatedSuper && /\b(?:supers?|supreme|suprem[ao]s?|grandes?|large)\b/i.test(cleanedNegs)
       const hasPositiveRegular = !negatedRegular && /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?|chicos?|chicas?|pequen[ao]s?|small)\b/i.test(cleanedNegs)
 
-      // Fix 5:35 PM ("Super Regular."): si el cliente dijo ambas palabras sin negar ninguna, confirmar en 0 ms sin adivinar Super!
+      // v1.7.6 (12:08 PM a00f3f18): partición explícita en 0 ms cuando el cliente pide una parte Regular y otra Super
+      // ("Uno regular y uno super", "One regular and one super", "Dos regulares y uno super", "Mitad regular y mitad super").
+      if (hasPositiveSuper && hasPositiveRegular && (!p.partialSelectedMeats || p.partialSelectedMeats.length < 2)) {
+        const parseTierSplitQty = (tok: string | undefined): number => {
+          if (!tok) return 0
+          const low = tok.toLowerCase()
+          if (/^(?:un|una|uno|one|1)$/.test(low)) return 1
+          return NUMBER_WORD_MAP[low] ?? (Number.parseInt(low, 10) || 0)
+        }
+        const regPre =
+          /\b(\d+|un|una|uno|dos|tres|cuatro|cinco|seis|one|two|three|four|five|six)\s+(?:(?:de\s+|los?\s+|las?\s+|que\s+sean?\s+)*)(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?)\b/i.exec(
+            cleanedNegs
+          )
+        const regPost =
+          /\b(?:regular(?:es)?|normal(?:es)?|sencill[ao]s?)\s+(?:son\s+|que\s+sean?\s+)?(\d+|un|una|uno|dos|tres|cuatro|one|two|three|four)\b/i.exec(
+            cleanedNegs
+          )
+        const supPre =
+          /\b(\d+|un|una|uno|dos|tres|cuatro|cinco|seis|one|two|three|four|five|six)\s+(?:(?:de\s+|los?\s+|las?\s+|que\s+sean?\s+)*)(?:supers?|supreme|suprem[ao]s?)\b/i.exec(
+            cleanedNegs
+          )
+        const supPost =
+          /\b(?:supers?|supreme|suprem[ao]s?)\s+(?:son\s+|que\s+sean?\s+)?(\d+|un|una|uno|dos|tres|cuatro|one|two|three|four)\b/i.exec(
+            cleanedNegs
+          )
+        let regQty = parseTierSplitQty(regPre?.[1] || regPost?.[1])
+        let supQty = parseTierSplitQty(supPre?.[1] || supPost?.[1])
+        if (
+          regQty === 0 &&
+          supQty === 0 &&
+          (p.quantity || 1) >= 2 &&
+          (p.quantity || 1) % 2 === 0 &&
+          /\b(?:mitad|half)\b/i.test(cleanedNegs)
+        ) {
+          regQty = (p.quantity || 2) / 2
+          supQty = (p.quantity || 2) / 2
+        }
+        const maxExpectedSplit = Math.max(2, (p.quantity || 2) + 2)
+        if (regQty >= 1 && supQty >= 1 && regQty + supQty <= maxExpectedSplit) {
+          const regTarget = effectiveRawDishName.replace(/\bsuper\s+/gi, '').replace(/\s{2,}/g, ' ').trim()
+          const supTarget = /^meat\s+only\s+burrito\b/i.test(regTarget)
+            ? regTarget.replace(/^meat\s+only\s+burrito\b/i, 'Meat Only Super Burrito')
+            : `Super ${regTarget}`
+          const mergedMods = cleanTierMods(mergeModifiersUnique(p.modifiers || [], extraMods))
+          const outReg = p.replaceLineId
+            ? applyKoreTool(
+                ctx.order,
+                ctx.menu,
+                'update_item',
+                {
+                  line_id: p.replaceLineId,
+                  item_name: regTarget,
+                  quantity: regQty,
+                  add_modifiers: mergedMods,
+                  notes: resolvedTierNotes || undefined,
+                },
+                ctx.buildToolOpts(`${regTarget} regular ${customerText}`)
+              )
+            : applyKoreTool(
+                ctx.order,
+                ctx.menu,
+                'add_item',
+                { item_name: regTarget, quantity: regQty, modifiers: mergedMods, notes: resolvedTierNotes },
+                ctx.buildToolOpts(`${regTarget} regular ${customerText}`)
+              )
+          if (outReg.result.ok) {
+            const outSup = applyKoreTool(
+              outReg.state,
+              ctx.menu,
+              'add_item',
+              { item_name: supTarget, quantity: supQty, modifiers: mergedMods, notes: resolvedTierNotes },
+              ctx.buildToolOpts(`${supTarget} super ${customerText}`)
+            )
+            if (outSup.result.ok) {
+              ctx.order = outSup.state
+              ctx.pending = null
+              toolsExecuted.push(`add_item(${regQty}x ${regTarget})`, `add_item(${supQty}x ${supTarget})`)
+              const regLine = ctx.order.lines.find((l) =>
+                p.replaceLineId ? l.lineId === p.replaceLineId : l.name === regTarget
+              ) || ctx.order.lines[ctx.order.lines.length - 2]
+              const supLine = ctx.order.lines[ctx.order.lines.length - 1]
+              const splitLines = [regLine, supLine].filter(Boolean)
+              const spoken = formatKoreSpokenOrderReadback(
+                { ...ctx.order, lines: splitLines },
+                { lang: ctx.lang, includeTotal: false }
+              ).itemsReadback
+              return { reply: `${ctx.nextAck(ctx.lang)}, ${spoken}. ${ctx.nextTailPrompt()}` }
+            }
+          }
+        }
+      }
+
+      // Fix 5:35 PM ("Super Regular."): si el cliente dijo ambas palabras sin cantidades ni negar ninguna, confirmar en 0 ms sin adivinar Super!
       if (hasPositiveSuper && hasPositiveRegular) {
         ctx.pending = { ...p, askedAtMs: Date.now() }
         return {

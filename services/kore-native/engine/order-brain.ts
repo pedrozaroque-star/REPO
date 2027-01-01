@@ -1170,8 +1170,16 @@ export class KoreOrderBrain {
    * indica que ya terminó ("ya es todo" / "that's it"), si todavía no pidió alguno de ellos.
    * Nunca se repite más de 1 vez por carro y usa clips RAM de 0 ms.
    */
-  public getMissingClosingDrinkDessertOffer(customerText: string): { reply: string; clipKey?: string } | null {
-    if (this.offeredClosingUpsell || this.pending || this.order.status === 'confirmed' || this.canAdvanceSubOrder()) {
+  public getMissingClosingDrinkDessertOffer(
+    customerText: string,
+    opts?: { ignoreConfirmedStatus?: boolean }
+  ): { reply: string; clipKey?: string } | null {
+    if (
+      this.offeredClosingUpsell ||
+      this.pending ||
+      (!opts?.ignoreConfirmedStatus && this.order.status === 'confirmed') ||
+      this.canAdvanceSubOrder()
+    ) {
       return null
     }
     if (this.sessionErrorOrCorrectionCount >= 2) {
@@ -1321,7 +1329,7 @@ export class KoreOrderBrain {
       '8. SALSA / CEBOLLA / CILANTRO / CON TODO / YA PREPARADOS: Ningún platillo lleva verdura ni salsa adentro por defecto (van gratis aparte). Si piden "sin cebolla" o "sin cilantro" en un burrito o taco, aclara brevemente con calidez que de por sí no llevan cebolla ni cilantro adentro ("Claro, el burrito de por sí no lleva cebolla ni cilantro adentro, se lo dejo así. ¿Algo más?"). Si piden "con todo" / "with everything" sin indicar verde o roja, pasa "Con Todo" en modifiers[] (pone Onions & Cilantro adentro y luego preguntamos "¿Salsa verde o salsa roja?" 1 sola vez para toda la orden). Si dicen "ya preparados" / "dressed", va ADENTRO (add_modifiers=["Onions & Cilantro", ...], notes="Preparados"). Si piden "sobres de salsa verde/roja", agrégalos aparte ($0.00). Si piden salsa/cebolla/cilantro sin ubicación, pregunta "¿En su platillo o aparte?". "Cebolla guisada" = "Cebolla Asada" ($0.00). Los jalapeños asados / en grill / dorados / fritos / chiles dorados / chiles toreados / grilled jalapeños / grilled peppers vienen SIEMPRE juntos con la cebolla asada ("Cebolla Asada" $0.00); si el cliente pide separarlos, solo jalapeños asados (sin cebolla), o solo cebolla asada (sin jalapeños), SÍ se hace gratis ($0.00) usando "Cebolla Asada" con notes ("Jalapeño asado separado de la cebolla" | "Solo jalapeños asados (sin cebolla)" | "Solo cebolla asada (sin jalapeños)"). Aparte también manejamos en vinagre ("Pickled Jalapeños" $0.00). Los chiles asados, chiles serranos, jalapeños asados o en vinagre SIEMPRE van APARTE ($0.00) — JAMÁS preguntes "¿aparte o en su platillo?" ni llames update_item sobre los tacos; si solo dicen "chiles", pregunta breve "¿Chiles asados con cebolla o en vinagre?". "Hot carrots" / "pickled carrots" / "zanahorias en vinagre" = "Pickled Jalapeños". PROHIBIDO ofrecer o preguntar proactivamente por condimentos extras ("Ya lleva sus condimentos, ¿gusta algo extra?", "¿algún condimento extra?", "need anything extra?", "any extra condiments?"), ni al saludar, ni durante la orden, ni al cerrar con "es todo" / "that\'s it". Si el cliente pide explícitamente salsa verde/roja o cualquier condimento extra en cualquier momento sin nombrar un platillo, agrégalo aparte vía add_item con notes="EXTRA" para que resalte como EXTRA en la pantalla de cajera (PROHIBIDO meterlo adentro de un taco/burrito/torta/quesadilla con update_item). NUNCA afirmes que los frijoles o la cebolla asada vienen incluidos por defecto — solo se agregan si el cliente los pide. Si piden "free side beans", "free beans container", "the free ones" o "frijoles gratis/de cortesía", usa SIEMPRE item_name="Frijol de la Olla (Cortesía)" ($0.00), JAMÁS "Beans" ($2.49); si "Beans" ya estaba en el carrito y aclaran "the free ones", usa remove_item + add_item("Frijol de la Olla (Cortesía)").',
       '9. RECETAS 100%: Plato <Carne> lleva carne a elegir, arroz, frijoles, guacamole (excepto Plato Milanesa, que no lleva guacamole), tortillas de maíz o harina, y una pequeña ensalada lateral de lechuga y tomate (internamente llamada "papelito" — PROHIBIDO decir "papelito" al cliente; di siempre "ensalada" o "lechuga y tomate"). Si piden "sin ensalada" / "no salad" o "en vez de la ensalada, extra frijol", aplica update_item en el Plato con add_modifiers=["No Lettuce", "No Tomato"] y notes="Mas Frijol" (o "Extra frijol"/"Extra arroz", $0.00) — JAMÁS digas "no manejamos ensalada" en un Plato o Torta! Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. BURRITO DE FRIJOLES (SIN ARROZ NI QUESO — Orden #807): cuando pidan "burrito de frijoles", "burrito de puro frijol", "solamente frijoles" o "bean burrito" sin mencionar arroz ni queso, usa SIEMPRE item_name="Burrito Rice/Beans" + modifiers=["No Rice"] ($6.09), JAMÁS "Burrito Beans/Cheese/Rice" ($6.59)! NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". En Super Nachos pasa siempre "Queso on the chips" (o "Queso on the side" si dicen aparte) y recuerda que llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). En "mitad X y mitad Y" usa el SKU de la primera carne + modifier "Half <SegundaCarne>". Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa. RECETA OFICIAL DE FRIJOLES Y MANTECA (confirmada con Bodega 2026-12-17): los frijoles molidos/refritos (refried beans) SÍ llevan manteca de cerdo (pork lard) y NO son vegetarianos ni veganos; los frijoles enteros/de la olla (whole pot beans) actualmente se preparan con aceite vegetal (sin manteca), pero próximamente cambiarán a manteca sin fecha exacta aún — PROHIBIDO inventar caldo de pollo (chicken broth), y para dietas o alergias estrictas indicar confirmar en caja. POLÍTICAS OFICIALES DEL DUEÑO (v1.6.5): (a) Carne asada "well done" / "bien cocida" SÍ se acepta en notes ($0.00). (b) Super Burrito: crema y guacamole aparte = gratis ($0.00) en notes. (c) Quesadilla de queso con frijoles/arroz adentro: primero sugerir cambiar a burrito; si no quiere burrito, cobrar side SKU "Rice" ($2.49). (d) Super Nachos ya incluye queso amarillo (Nacho Cheese); si piden "add cheese" sin tipo, agregar "Side Order Nacho Cheese" ($2.39). (e) Ni el burrito ni la quesadilla regulares son "a la mexicana" (burrito regular = carne+arroz+frijol; quesadilla regular = carne+queso). (f) Torta solo con frijoles (sin carne): ofrecer "Pan Tostado con Fri/Que" ($3.39) o "Pan Tostado" ($2.59) + "Beans" ($2.49). (g) Refrescos "de lata": NO vendemos latas; ofrecer vaso (Medium/Large) o botella. (h) Si dicen "grande" al preguntar Regular o Super en quesadilla, confirmar "¿Se refiere a Super Quesadilla?" (y Regular para "chica"). (i) Si el cliente repite un platillo recién agregado, asumir que solo confirma la primera orden (NO duplicar). (j) Si dice "estaba hablando con un robot", transparencia cordial y ofrecer pasarle con un cajero en ventanilla si lo prefiere. (k) Propinas en Drive-Thru: indicar preguntar directamente en la ventanilla al pagar.',
       '10. DESAYUNOS (>2:00 PM PT), HUEVOS A LA MEXICANA Y PERSONALIZACIÓN DE BURRITOS DE DESAYUNO: Si el cliente pide huevos/desayuno cuando DESAYUNOS está CERRADO, responde breve "Desayunos solo hasta las 2 PM. ¿Qué más le ofrezco?" — NUNCA digas "regular o super" al rechazar un desayuno cerrado. INGREDIENTES EXACTOS DE DESAYUNO (CERO INVENTOS): Los Burritos de Desayuno llevan huevo, arroz y frijoles en tortilla de harina más la opción elegida (chorizo, jamón, asada, salchicha, a la mexicana o queso); el plato de Huevos a la Mexicana lleva ÚNICAMENTE huevos revueltos guisados con tomate fresco, cebolla y chile jalapeño, servidos con arroz, frijoles y tortillas calientitas de maíz o de harina (PROHIBIDO inventar que lleva queso fresco, queso cotija, guacamole, crema o lechuga!). En TODOS los burritos de desayuno (Asada, Chorizo, Jamón, Salchicha, Queso, Mexicana): (a) permitimos half-and-half / combinaciones entre CUALQUIER carne de nuestro inventario (Asada, Pastor, Pollo, Chorizo, Jamón, Salchicha, Cabeza, Lengua, Buche, Carnitas — ej. "jamón con chorizo", "jamón con salchicha", "mitad asada y mitad chorizo" usando el SKU base + modifier "Half <SegundaCarne>" $0.00; JAMÁS uses carnes que no manejamos como Tripa, Tocino/Bacon o Fajita); (b) permitimos cambiar huevos con asada por huevos con pollo (`item_name="Burrito Huevos con Asada"`, `notes="CAMBIAR ASADA POR POLLO"`, igual precio $9.19, o pasa `"Burrito Huevos con Pollo"` directo); (c) si piden el huevo NO revuelto / aparte encima de la asada en término medio o well done, pasa modifiers=["Huevo aparte encima", "Medium Well"|"Well Done"|"Over Easy"|"Sunny Side Up"|"No Yolk"] (o via update_item si lo aclaran en el siguiente turno).',
-      '11. EMPATÍA, RUIDO Y CERO ALUCINACIONES DE MENÚ O EXTERNAS: PROHIBIDO ABSOLUTO decir "al carbón", "a las brasas", "charcoal" ni "charbroiled" — en Tacos Gavilan la carne es recién hecha A LA PLANCHA, NUNCA al carbón. PROHIBIDO responder "no manejamos <palabra rara>" cuando el transcriptor oye una palabra absurda ajena a comida (ej. "linternas", "martillos", "llantas", "flashlights" — casi siempre es un saludo como "Buenas tardes" mal escuchado): en ese caso pide con cortesía que se acerque un poco a la pantalla y repita. Respeta siempre la HORA ACTUAL EN CALIFORNIA: después de las 7:00 PM PT JAMÁS digas "Buenas tardes" (di "Buenas noches" o ve directo al grano). Si el cliente suena molesto ("I already told you", "ya te dije", "are you listening"), discúlpate brevemente en 4 palabras, resume en 1 frase lo que YA anotaste en CARRITO ACTUAL y pide solo el dato puntual faltante. Si dice que no escuchó por ruido/sirena, responde breve: "Disculpe el ruido de afuera, ¿me lo repite por favor?". PROHIBIDO inventar información en tiempo real que no tienes (clima, lluvia, tráfico, noticias, deportes); si preguntan por el clima, responde breve: "No tengo información del clima, pero con gusto le tomo su orden." / "I don\'t have weather updates, but I\'d be happy to take your order.".',
+      '11. EMPATÍA, RUIDO Y CERO ALUCINACIONES DE MENÚ O EXTERNAS: PROHIBIDO ABSOLUTO decir "al carbón", "a las brasas", "charcoal" ni "charbroiled" — en Tacos Gavilan la carne es recién hecha A LA PLANCHA, NUNCA al carbón. PROHIBIDO responder "no manejamos <palabra rara>" cuando el transcriptor oye una palabra absurda ajena a comida (ej. "linternas", "martillos", "llantas", "flashlights" — casi siempre es un saludo como "Buenas tardes" mal escuchado): en ese caso pide con cortesía que se acerque un poco a la pantalla y repita. Respeta siempre la HORA ACTUAL EN CALIFORNIA: de 5:00 AM a 11:59 AM PT solo "Buenos días" (JAMÁS "Buenas tardes" ni "Buenas noches"); de 12:00 PM a 6:59 PM PT solo "Buenas tardes" (JAMÁS "Buenas noches"); de 7:00 PM a 4:59 AM PT solo "Buenas noches" (JAMÁS "Buenas tardes"). Si el cliente suena molesto ("I already told you", "ya te dije", "are you listening"), discúlpate brevemente en 4 palabras, resume en 1 frase lo que YA anotaste en CARRITO ACTUAL y pide solo el dato puntual faltante. Si dice que no escuchó por ruido/sirena, responde breve: "Disculpe el ruido de afuera, ¿me lo repite por favor?". PROHIBIDO inventar información en tiempo real que no tienes (clima, lluvia, tráfico, noticias, deportes); si preguntan por el clima, responde breve: "No tengo información del clima, pero con gusto le tomo su orden." / "I don\'t have weather updates, but I\'d be happy to take your order.".',
       '12. ESTILO FORMAL, GÉNERO EN ESPAÑOL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" ni frases robóticas como "añadido el queso" o "agente humano" — usa español cálido de Drive-Thru ("Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?"). NUNCA ofrezcas bebida ni postre a mitad de la orden (se ofrecen una sola vez al final cuando dicen "es todo"). Al abrir una orden separada (Orden 2/3), sé ULTRA breve (6–8 palabras, p. ej. "Claro, ¿qué va en la segunda orden?" / "Sure, what\'s for order two?") para devolver el micrófono de inmediato y no cortar al cliente. GÉNERO Y NÚMERO ESTRICTOS EN ESPAÑOL: quesadilla(s), mulita(s), torta(s), Horchata, Jamaica, Coca, Sprite, Fanta, limonada, soda, orden(es) y bebida(s) son FEMENINAS — di SIEMPRE "una quesadilla", "una mulita", "una torta", "una Horchata mediana", "una Jamaica grande", "una Coca mediana", "una Sprite grande", "¿La prefiere Regular o Super?", "¿Las prefiere Regular o Super?", "¿La prefiere mediana o grande?", "¿Las prefiere medianas o grandes?", "partida en dos" / "partidas en dos"; "agua" singular lleva "un agua de piña mediana" / "un agua embotellada" (plural "aguas ... medianas"); burrito(s), taco(s), sope(s), plato(s), champurrado y tamarindo son masculinos ("¿Lo/Los prefiere...?", "mediano/medianos"). Cuando pregunten qué bebida desean, sé breve: "¿Qué bebida le gustaría?" (jamás "¿tomar para beber?"). En inglés: "Got it, ... Anything else?". IDIOMA FIJO: responde 100% en el idioma del turno (jamás mezcles Spanglish como "a mediana y un small"). CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
       this.meatlessSkusSummary ? `PLATILLOS SIN CARNE OFICIALES (0 preguntas de carne ni Regular/Super): ${this.meatlessSkusSummary}` : '',
       compactLearned,
@@ -4489,7 +4497,7 @@ export class KoreOrderBrain {
       const isChamp = /\bchampurrados?\b/i.test(customerText)
       // Fix v1.5.9 (C12/C16): extraer cantidad real en pedidos bulk ("dos cajas de café de olla" / "dos ollas de café de olla" -> qty=2, nunca 1!)
       const bulkQtyMatch =
-        /\b(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|ollas?|termo|jug)\b/i.exec(
+        /\b(\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:gal[oó]n(?:es)?|gallons?|caj(?:a|ita)s?|box(?:es)?|containers?|contenedor(?:es)?|ollas?|termo|jug)\b/i.exec(
           norm
         )
       const rawBulkQty = bulkQtyMatch ? bulkQtyMatch[1].toLowerCase() : ''
@@ -4533,7 +4541,7 @@ export class KoreOrderBrain {
         )
       const isReplacementCue =
         Boolean(existingCup) &&
-        /\b(?:no|mejor|en\s+vez|instead|c[aá]mbi\w*|quise\s+decir|era|un\s+gal[oó]n|una\s+caja|una\s+olla|gal[oó]n)\b/i.test(
+        /\b(?:no|mejor|en\s+vez|instead|c[aá]mbi\w*|quise\s+decir|era|un\s+gal[oó]n|una\s+caja|un\s+container|un\s+contenedor|una\s+olla|gal[oó]n)\b/i.test(
           customerText
         )
       const replaceTarget = isBulkReplaceCue && existingBulk ? existingBulk : isReplacementCue && existingCup ? existingCup : null
@@ -4745,6 +4753,78 @@ export class KoreOrderBrain {
         this.syncSessionMeatTierFromOrder()
         return this.finishTurn(fastDishSwap.reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
+      // v1.7.6 (11:21 AM 2ab352c4): Corrección compuesta de cantidad + nuevo platillo en la misma frase
+      // ("No, no, solamente quiero un burrito. Y me da dos sopes." / "No, I only want one burrito, and two sopes"):
+      // ajusta la cantidad de la línea existente en 0 ms (evitando que el LLM sume un 3.er burrito) y procesa o deja pendiente el 2.º platillo.
+      const compoundCapMatch =
+        /^[¿¡.,!?\s]*(?:(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|sorry|actually)\s*[,!?.…\s]+)*(?:solamente|solo|nom[aá]s|no\s+m[aá]s|only|just|eran|son|make\s+(?:it|that))(?:\s+(?:quiero|dame|deme|me\s+das?|era[n]?|son|i\s+want|i\s+wanted))?\s+(un[ao]?|one|dos|two|tres|three|cuatro|four|\d+)\s+(tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?)(?:\s+de\s+(?:carne\s+asada|asada|al\s+pastor|pastor|pollo|carnitas|cabeza|lengua|buche|chorizo))?\s*(?:[.,;!?]+\s*(?:y|e|and)\s+|[,;]+\s*|\s+(?:y|e|and)\s+)(.+)$/i.exec(
+          customerText.trim()
+        )
+      if (compoundCapMatch) {
+        const capTok = compoundCapMatch[1].toLowerCase()
+        const capQty = /^(?:un|una|uno|one|1)$/.test(capTok) ? 1 : NUMBER_WORD_MAP[capTok] ?? Number.parseInt(capTok, 10)
+        const capFamNorm = normalizeKoreText(compoundCapMatch[2]).replace(/s$/, '')
+        const rightClause = compoundCapMatch[3].trim()
+        const activeSub = this.activeSubOrder ?? 1
+        const capTarget = [...this.order.lines]
+          .reverse()
+          .find((l) => (l.subOrder ?? 1) === activeSub && normalizeKoreText(l.name).includes(capFamNorm))
+        const bareTrailingDishMatch =
+          /^(?:(?:me\s+(?:da|das|puede\s+dar|puedes\s+dar)|dame|deme|ponme|quiero|quisiera|agrega|give\s+me|can\s+i\s+(?:get|have)|i\s+want)\s+)?(un[ao]?|one|dos|two|tres|three|cuatro|four|cinco|five|seis|six|\d+)\s+(tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?)[.!?]*$/i.exec(
+            rightClause
+          )
+        if (capTarget && Number.isFinite(capQty) && capQty >= 1 && capTarget.quantity !== capQty && bareTrailingDishMatch) {
+          const trailQtyTok = bareTrailingDishMatch[1].toLowerCase()
+          const trailQty = /^(?:un|una|uno|one|1)$/.test(trailQtyTok)
+            ? 1
+            : NUMBER_WORD_MAP[trailQtyTok] ?? Number.parseInt(trailQtyTok, 10)
+          const trailFamNorm = normalizeKoreText(bareTrailingDishMatch[2]).replace(/s$/, '')
+          const canonicalTrailDish =
+            trailFamNorm === 'sope' ? 'Sope'
+              : trailFamNorm === 'taco' ? 'Taco'
+                : trailFamNorm === 'burrito' ? 'Burrito'
+                  : trailFamNorm === 'quesadilla' ? 'Quesadilla'
+                    : trailFamNorm === 'mulita' ? 'Mulita'
+                      : trailFamNorm === 'torta' ? 'Torta'
+                        : trailFamNorm === 'nacho' ? 'Super Nachos'
+                          : trailFamNorm === 'plato' ? 'Plato'
+                            : null
+          if (canonicalTrailDish && extractCanonicalMeats(rightClause).length === 0) {
+            const updOut = applyKoreTool(
+              this.order,
+              this.menu,
+              'update_item',
+              { line_id: capTarget.lineId, quantity: capQty },
+              this.buildToolOpts(customerText)
+            )
+            if (updOut.result.ok) {
+              this.order = updOut.state
+              this.hadCorrectionOrEditInSession = true
+              this.pending = {
+                kind: 'meat',
+                rawDishName: canonicalTrailDish,
+                quantity: Math.max(1, trailQty || 1),
+                askedAtMs: Date.now(),
+              }
+              toolsExecuted.push(`update_item(${capTarget.lineId}:qty=${capQty})`, `pending:meat(${trailQty}x ${canonicalTrailDish})`)
+              const updatedLine = this.order.lines.find((l) => l.lineId === capTarget.lineId) || capTarget
+              const capSpoken = formatKoreSpokenOrderReadback(
+                { ...this.order, lines: [updatedLine] },
+                { lang: this.lang, includeTotal: false }
+              ).itemsReadback
+              const trailPluralEs =
+                trailQty > 1 ? `sus ${trailQty} ${trailFamNorm === 'nacho' ? 'nachos' : `${trailFamNorm}s`}` : `su ${trailFamNorm}`
+              const trailPluralEn =
+                trailQty > 1 ? `your ${trailQty} ${trailFamNorm === 'nacho' ? 'nachos' : `${trailFamNorm}s`}` : `your ${trailFamNorm}`
+              const reply =
+                this.lang === 'en'
+                  ? `Got it, just ${capSpoken}. What meat would you like for ${trailPluralEn}?`
+                  : `Perfecto, solamente ${capSpoken}. ¿De qué carne le gustaría ${trailPluralEs}?`
+              return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+            }
+          }
+        }
+      }
     }
     if (!this.pending && this.lastAddedLineId && this.order.lines.length > 0 && Date.now() - this.lastAddedAtMs <= 25_000) {
       const lastLine = this.order.lines[this.order.lines.length - 1]
@@ -4832,6 +4912,67 @@ export class KoreOrderBrain {
             return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
           }
         }
+        // v1.7.6 (11:44 AM cb08c112): Elipsis aditiva explícita con conjunción + cantidad/pronombre + carne
+        // ("Y uno de pastor" tras 3x Super Mulita Asada, "Y dos de pollo" tras 2x Taco Asada, "And one al pastor"):
+        // hereda en 0 ms la familia y el tier (Super / Meat Only / Regular) de la línea recién agregada sin preguntar de nuevo!
+        const additivePronounMeatMatch =
+          /^\s*(?:y|e|and|tambi[eé]n|tambien|also|plus)\s+(?:(?:me\s+(?:da|das)|dame|quiero|give\s+me)\s+)?(\d+|un|una|uno|otro|otra|one|another|dos|two|tres|three|cuatro|four|cinco|five|seis|six)\s+(?:m[aá]s\s+|more\s+)?(?:(?:de|al|con|with|of)\s+)?(?:carne\s+asada|al\s+pastor|asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|steak)(?:\s+(?:por\s+favor|please|tambi[eé]n|tambien|also|too))?[.!?]*$/i.exec(
+            norm
+          )
+        if (
+          lastDishFam &&
+          lastMeats.length === 1 &&
+          turnMeatsBare.length === 1 &&
+          additivePronounMeatMatch
+        ) {
+          const addMeat = turnMeatsBare[0]
+          const rawAddTok = additivePronounMeatMatch[1].toLowerCase()
+          const addQty = /^(?:un|una|uno|otro|otra|one|another|1)$/.test(rawAddTok)
+            ? 1
+            : NUMBER_WORD_MAP[rawAddTok] ?? (Number.parseInt(rawAddTok, 10) || 1)
+          const inheritedIsSuper = /\bsuper\b/i.test(lastLine.name)
+          const inheritedIsMeatOnly = /\bmeat\s+only\b/i.test(lastLine.name)
+          const candidateSku =
+            inheritedIsMeatOnly && lastDishFam === 'Burrito'
+              ? `${inheritedIsSuper ? 'Meat Only Super Burrito' : 'Meat Only Burrito'} ${addMeat}`
+              : `${inheritedIsSuper ? `Super ${lastDishFam}` : lastDishFam} ${addMeat}`
+          const addOut = applyKoreTool(
+            this.order,
+            this.menu,
+            'add_item',
+            { item_name: candidateSku, quantity: addQty },
+            this.buildToolOpts(`${candidateSku} ${customerText}`)
+          )
+          if (addOut.result.ok) {
+            this.order = addOut.state
+            const addedLine = this.order.lines[this.order.lines.length - 1]
+            if (addedLine) {
+              this.lastAddedLineId = addedLine.lineId
+              this.lastAddedAtMs = Date.now()
+              this.lastTurnAddedLineIds = new Set([addedLine.lineId])
+              this.lastTurnAddedAtMs = this.lastAddedAtMs
+            }
+            toolsExecuted.push(`add_item(${addQty}x ${candidateSku})`)
+            const spoken = addedLine
+              ? formatKoreSpokenOrderReadback(
+                  { ...this.order, lines: [addedLine] },
+                  { lang: this.lang, includeTotal: false }
+                ).itemsReadback
+              : candidateSku
+            const ack = addedLine ? this.ackForLines([addedLine], this.lang) : this.nextAck(this.lang)
+            return this.finishTurn(
+              `${ack}, ${spoken}. ${this.nextTailPrompt()}`,
+              toolsExecuted,
+              false,
+              undefined,
+              true,
+              t0,
+              customerAskedOunces,
+              askedTotal
+            )
+          }
+        }
+
         // Guardia Orden #222 (v1.5.2): carne distinta suelta ("carnitas", "al pastor") SIN palabra de cambio/reemplazo
         // JAMÁS debe sobrescribir la carne de la última línea confirmada -> preguntar qué platillo quiere de esa carne en 0 ms!
         const bareMeatWithQtyAfterItem =
@@ -11382,7 +11523,7 @@ export class KoreOrderBrain {
           hadSuccessfulMutation = true
           confirmedReadbackReply = advanced.reply
         } else {
-          const closingOfferLlm = this.getMissingClosingDrinkDessertOffer(customerText)
+          const closingOfferLlm = this.getMissingClosingDrinkDessertOffer(customerText, { ignoreConfirmedStatus: true })
           if (closingOfferLlm) {
             this.order = { ...this.order, status: 'building' }
             toolsExecuted.push('closing:offer_drink_or_dessert')
@@ -13074,10 +13215,57 @@ export class KoreOrderBrain {
       }
     }
 
+    // v1.7.6 (11:05 AM 6629250c & 11:47 AM df3ebcc9):
+    // 1) Bloquear eco de nombre propio alucinado ("Got it, Gabriel. Anything else?") cuando no es pickup y el carrito no cambió.
+    // 2) Romper bucle de 3ra pregunta consecutiva idéntica "¿Cuántos <X> le gustaría?" -> handoff cálido a cajera.
+    const hadAnyCartOrPickupMutation = toolsExecuted.some(
+      (t) =>
+        /^(?:add_item|add_items|update_item|remove_item|confirm_order|cancel_order|register_driver_pickup)[:(]/i.test(t) &&
+        !/:err|:clarify|:missing|:blocked/i.test(t)
+    )
+    if (
+      !handoff?.shouldHandoffToCashier &&
+      this.order.sessionKind !== 'driver_pickup' &&
+      !hadAnyCartOrPickupMutation &&
+      /^(?:got\s+it|all\s+set|sounds\s+good|sure(?:\s+thing)?|perfect|okay|muy\s+bien|perfecto|claro|anotado|con\s+gusto)\s*,\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,15}[.!]\s*(?:anything\s+else[^?]*|what\s+else[^?]*|¿\s*algo\s+m[aá]s[^?]*)\?\s*$/i.test(
+        rawReply.trim()
+      )
+    ) {
+      rawReply =
+        this.order.lines.length > 0
+          ? this.lang === 'en'
+            ? 'Will that complete your order, or would you like to add something else?'
+            : '¿Sería todo por hoy, o le gustaría agregar algo más?'
+          : this.lang === 'en'
+            ? REPEAT_NOISE_REPLY_EN
+            : REPEAT_NOISE_REPLY_ES
+      clipKey = undefined
+      toolsExecuted.push('guard:blocked_hallucinated_proper_name_parrot')
+    }
+    if (
+      !handoff?.shouldHandoffToCashier &&
+      /(?:¿\s*cu[aá]nt[oa]s?\s+[^?]+\?\s*$|how\s+many\s+[^?]+\?\s*$)/i.test(rawReply.trim())
+    ) {
+      const prevKoreTurns = this.history.filter((h) => h.role === 'kore').slice(-2)
+      if (
+        prevKoreTurns.length === 2 &&
+        prevKoreTurns.every((h) => /(?:¿\s*cu[aá]nt[oa]s?\s+[^?]+\?\s*$|how\s+many\s+[^?]+\?\s*$)/i.test(h.text.trim()))
+      ) {
+        handoff = { shouldHandoffToCashier: true, handoffReason: 'repeated_quantity_loop' }
+        rawReply =
+          this.lang === 'en'
+            ? 'One moment please, let me have my teammate assist you right away.'
+            : 'Permítame un momento por favor, enseguida le atiende mi compañera.'
+        clipKey = undefined
+        toolsExecuted.push('guard:broke_3x_how_many_loop_handoff')
+      }
+    }
+
     const cleanReply = sanitizeKoreSpokenReply(rawReply, this.lang, {
       customerAskedOunces,
       customerAskedTotal,
       ackIndex: this.ackCounter++,
+      now: this.getSessionNow(),
     })
 
     // Fix v1.6.0 (#1162/#1165): si la propia respuesta de Kora (LLM sin herramienta) avanza a la siguiente sub-orden,

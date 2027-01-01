@@ -255,7 +255,7 @@ const BARE_DISH_FAMILY_CORRECTION_RE =
  * + TTS frío (`~0.9 s`) ni preguntar erróneamente `"¿De qué carne le gustaría los otros tres tacos?"`.
  */
 const EXPLICIT_QTY_CORRECTION_LEAD_RE =
-  /^[¿¡.,!?\s]*(?:(?:(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|sorry|actually|oh)\s*[,!?.…]*\s*)?(?:(?:van\s+)?a\s+ser|hacer|haz(?:l[ao]s?|me)?|o\s+sea|es\s+decir|que\s+sean|sean|eran|son|dije|quise\s+decir|mejor|solo|solamente|nom[aá]s|no\s+m[aá]s|make\s+(?:it|that|them)|i\s+(?:said|meant)|change\s+(?:it|that|them)\s+to|only|just)\s+(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|mejor|sorry|actually)\s*[,!?.…\s]+(?:(?:quiero|dame|deme|me\s+das?|i\s+want)\s+)?(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\s*[,!?.…\s]+\3\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|champurrados?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|cocas?|cokes?|sprites?|fantas?)\b)/i
+  /^[¿¡.,!?\s]*(?:(?:(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|sorry|actually|oh)\s*[,!?.…]*\s*)?(?:(?:van\s+)?a\s+ser|hacer|haz(?:l[ao]s?|me)?|o\s+sea|es\s+decir|que\s+sean|sean|eran|son|dije|quise\s+decir|mejor|solo|solamente|nom[aá]s|no\s+m[aá]s|make\s+(?:it|that|them)|i\s+(?:said|meant)|change\s+(?:it|that|them)\s+to|only|just)\s+(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(?:no(?:\s*,?\s*no)*|perd[oó]n|disculp[ae]|mejor|sorry|actually)\s*[,!?.…\s]+(?:(?:quiero|dame|deme|me\s+das?|i\s+want)\s+)?(un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|one|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\b|(un[ao]?|one|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\s*[,!?.…\s]+\3\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|champurrados?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|cocas?|cokes?|sprites?|fantas?)\b|(un[ao]?|one|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|two|three|four|five|six|seven|eight|nine|ten|twelve|\d+)\s+(tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|champurrados?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|cocas?|cokes?|sprites?|fantas?)\s*[,!?.…\s]+\4\s+\5\b)/i
 
 export function tryUpdateRecentQuantityFastImpl(
   ctx: FastPathsCtx,
@@ -289,7 +289,7 @@ export function tryUpdateRecentQuantityFastImpl(
 
   const m = EXPLICIT_QTY_CORRECTION_LEAD_RE.exec(rawTrimmed)
   if (!m) return null
-  const rawNumToken = (m[1] || m[2] || m[3] || '').toLowerCase()
+  const rawNumToken = (m[1] || m[2] || m[3] || m[4] || '').toLowerCase()
   const nextQty = /^(?:un|una|uno|one|1)$/.test(rawNumToken)
     ? 1
     : NUMBER_WORD_MAP[rawNumToken] ?? Number.parseInt(rawNumToken, 10)
@@ -638,6 +638,19 @@ export function tryFastPathSingleItemImpl(ctx: FastPathsCtx, customerText: strin
       if (!Number.isFinite(parsedQ) || parsedQ <= 0 || parsedQ > 999) return null
       qty = parsedQ
       body = qtyLead[2].trim()
+      // v1.7.6 (11:21 AM 2ab352c4): autocorrección inmediata de cantidad ("¿Me da dos un burrito?" -> qty=1, body="burrito")
+      const innerSelfCorrectedQty =
+        /^(un|una|uno|dos|tres|cuatro|cinco|seis|one|two|three|four|five|six)\s+((?:super\s+)?(?:tacos?|burritos?|burros?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|champurrados?|horchatas?|jamaicas?|tamarindos?|pi[ñn]as?|cocas?|cokes?|sprites?|fantas?)\b.*)$/i.exec(
+          body
+        )
+      if (innerSelfCorrectedQty) {
+        const innerTok = innerSelfCorrectedQty[1].toLowerCase()
+        const innerQ = /^(?:un|una|uno|one)$/.test(innerTok) ? 1 : NUMBER_WORD_MAP[innerTok]
+        if (typeof innerQ === 'number' && innerQ >= 1 && innerQ !== qty) {
+          qty = innerQ
+          body = innerSelfCorrectedQty[2].trim()
+        }
+      }
     }
     // v1.7.0 (§D.2): soportar "<N> más <platillo>" / "<N> <platillo> más" / "<N> more <dish>" como estrictamente aditivos
     const ADDITIVE_MORE_BODY_RE =

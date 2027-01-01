@@ -2015,6 +2015,8 @@ export class KoreLaneRunner {
       if (
         !this.sessionActive ||
         this.sessionEpoch !== expectedEpoch ||
+        this.cfg.mode !== 'live' ||
+        !this.voice ||
         this.isCashierTakeoverActive() ||
         this.koreSpeaking ||
         this.silenceNudgeCount >= 2
@@ -2714,6 +2716,7 @@ export class KoreLaneRunner {
     this.cfg.mode = nextMode
     if (nextMode === 'shadow-only') {
       log(`[Lane ${this.lane}] MODE -> shadow-only (${source}) — Torre ${this.lane} SILENCIADA (sigue grabando)`)
+      this.clearSilenceNudge()
       this.voice?.cancelCurrent()
       this.audioIo?.flushOut(this.lane)
       this.clearSpeakingAndUnmute('remote_set_shadow')
@@ -3619,6 +3622,52 @@ export class KoreLaneRunner {
           this.clearSpeakingAndUnmute('speak_no_audio_or_cancelled')
           this.emitSnapshot('live')
           if (abortedPrePlaybackBySpeech) return
+          // v1.7.6 (12:18:42 PM 6a6716d0): Fail-safe absoluto en cierre confirmado — si TTS devolvió 0 bytes (sin barge-in),
+          // reproducir al instante el clip oficial pre-calentado en RAM (`fast_sendoff_es` / `fast_sendoff_en`) para JAMÁS dejar mudo al cliente!
+          if (
+            res.shouldCloseSession &&
+            res.closeReason !== 'customer_cancelled' &&
+            this.sessionEpoch === turnEpoch &&
+            !this.isCashierTakeoverActive() &&
+            this.cfg.mode === 'live'
+          ) {
+            const fallbackClipKey = res.lang === 'en' ? 'fast_sendoff_en' : 'fast_sendoff_es'
+            const fallbackText =
+              res.lang === 'en'
+                ? 'All set, thank you so much, please pull forward to the window!'
+                : '¡Perfecto, muchas gracias, pase a la ventanilla por favor!'
+            const fbUttId = this.nextUtteranceId('sendoff-fb')
+            log(`[Lane ${this.lane}] Confirm TTS emitted 0 bytes -> firing RAM fail-safe ${fallbackClipKey}`)
+            const fbSp = await this.voice.speak(this.lane, fallbackText, {
+              clipKey: fallbackClipKey,
+              utteranceId: fbUttId,
+              lang: res.lang,
+              onBeforeFirstAudioChunk: () => {
+                if (!this.sessionActive || this.sessionEpoch !== turnEpoch || this.isCashierTakeoverActive()) return false
+                this.commitPlaybackStarted(fbUttId, computeSpeakingWatchdogMs(fallbackText))
+                this.emitSnapshot('live')
+                return true
+              },
+            })
+            if (fbSp.emittedAudio) {
+              this.lastKoreSpokenText = fallbackText
+              this.brain.history.push({
+                id: `k-sendoff-fb-${Date.now()}`,
+                role: 'kore',
+                text: fallbackText,
+                final: true,
+                at: new Date().toISOString(),
+                lang: res.lang,
+              })
+              this.emitSnapshot('live')
+              if (fbSp.cancelled || !this.audioIo) {
+                this.clearSpeakingAndUnmute('speak_sendoff_fb_immediate')
+              } else {
+                spokenUtteranceId = fbUttId
+                waitingForSpeakerDrain = true
+              }
+            }
+          }
         }
       } catch (e: unknown) {
         this.synthesizingUtteranceId = null

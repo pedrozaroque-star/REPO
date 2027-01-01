@@ -99,11 +99,17 @@ export function parseNachosPlacementFromText(
     /\b(?:tacos?|tuesday|especial(?:es)?|specials?|promoci[oó]n|descuento|horario|abren|cierran|abierto|cerrado|hours?|open|close|d[ií]a|day)\b/i.test(
       rawNorm
     )
-  const norm =
+  const baseNorm =
     !isTuesdayScheduleOrPromoContext &&
     (isFollowUpPending || /\b(?:nachos?|crema|sour\s*cream|guacamole|guac|aguacate|queso|cheese|todo)\b/i.test(rawNorm))
       ? rawNorm.replace(/\bmartes\b/gi, 'aparte')
       : rawNorm
+  // v1.7.6 (252592c4 11:43 AM): cuando Kora acaba de preguntar "¿encima o aparte?", rescatar homófonos fonéticos reales de "encima" ("sí, mamá", "empima", "en cima", "en sima", "encina")
+  const norm = isFollowUpPending
+    ? baseNorm
+        .replace(/^(?:si\s+mama|empima|en\s+cima|en\s+sima|encina)$/i, 'encima')
+        .replace(/\b(?:empima|en\s+cima|en\s+sima|encina)\b/gi, 'encima')
+    : baseNorm
 
   const mentionsTop =
     /\b(?:on\s+top|on\s+the\s+chips|encima|arriba|adentro|por\s+dentro|todo\s+junto|all\s+on\s+top|everything\s+on\s+top|together|junto)\b/i.test(
