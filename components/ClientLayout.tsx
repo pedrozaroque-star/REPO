@@ -23,6 +23,9 @@
  * - [2026-12-11] Se agrega `/drive-thru` a `hideSupportChatRoutes` y se habilita `?kiosk=1` / `?fullscreen=1` en
  *   `checkDedicatedKioskSync` para `/drive-thru`, permitiendo que las Mini PCs fanless (MeLE Quieter 4C) en modo
  *   Dual-Lane 24/7 operen sin barras `backdrop-blur-xl` ni animaciones `animate-ping` (`0%` GPU en reposo).
+ * - [2027-01-01] Estabilización del árbol React al alternar modo kiosco dinámico (`?board=1`/`?kiosk=1` en `/actividades`,
+ *   `/order-ready-board`, `/drive-thru`, `/app`): `ProtectedMainContent` soporta `chromeless={isDynamicChromeless}` manteniendo
+ *   idéntica ruta de fibra para `{children}` y evitando el desmontaje/remontaje de `AsignacionDiariaTab`, `useTabletFullscreen` y `useWakeLock`.
  */
 
 'use client'
@@ -44,11 +47,13 @@ function ProtectedMainContent({
     pathname,
     isCollapsed,
     isFullWidth,
+    chromeless = false,
     children,
 }: {
     pathname: string | null
     isCollapsed: boolean
     isFullWidth: boolean
+    chromeless?: boolean
     children: React.ReactNode
 }) {
     const { user } = useAuth()
@@ -76,42 +81,52 @@ function ProtectedMainContent({
 
     return (
         <>
-            {/* Background pattern (hidden on mobile OS Home & modern full-bleed mobile routes, intact on desktop) */}
-            <div
-                className={`${isMobileOSHome || isModernFullBleedMobile ? 'hidden lg:block ' : ''}fixed inset-0 z-0 opacity-[0.2] dark:opacity-[0.4] invert dark:invert-0 pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] print:hidden`}
-                aria-hidden="true"
-            />
+            {/* Background pattern (hidden on chromeless kiosk, mobile OS Home & modern full-bleed mobile routes, intact on desktop) */}
+            {!chromeless && (
+                <div
+                    className={`${isMobileOSHome || isModernFullBleedMobile ? 'hidden lg:block ' : ''}fixed inset-0 z-0 opacity-[0.2] dark:opacity-[0.4] invert dark:invert-0 pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] print:hidden`}
+                    aria-hidden="true"
+                />
+            )}
 
-            {/* Main Content Area */}
+            {/* Main Content Area — keeps identical fiber path for {children} even when toggling chromeless kiosk mode */}
             <div
-                className={`relative min-h-screen overflow-x-clip ml-0 lg:transition-[margin] duration-200 ease-in-out print:ml-0! print:pt-0! print:pb-0! ${
-                    /* Desktop: offset by sidebar width */
-                    isCollapsed ? 'lg:ml-[64px]' : 'lg:ml-[276px]'
-                } ${
-                    /* Mobile: full-bleed on OS Home & modern routes, offset by top bar + bottom dock otherwise */
-                    isMobileOSHome
-                        ? 'pt-0 pb-0 lg:pt-14 lg:pb-0'
-                        : isModernFullBleedMobile
-                            ? 'pt-14 lg:pt-0 pb-[calc(80px+env(safe-area-inset-bottom))] lg:pb-8 bg-slate-50 dark:bg-slate-950 lg:bg-transparent'
-                            : 'pt-14 pb-[calc(102px+env(safe-area-inset-bottom))] lg:pt-14 lg:pb-0'
-                }`}
+                className={
+                    chromeless
+                        ? 'w-full'
+                        : `relative min-h-screen overflow-x-clip ml-0 lg:transition-[margin] duration-200 ease-in-out print:ml-0! print:pt-0! print:pb-0! ${
+                              /* Desktop: offset by sidebar width */
+                              isCollapsed ? 'lg:ml-[64px]' : 'lg:ml-[276px]'
+                          } ${
+                              /* Mobile: full-bleed on OS Home & modern routes, offset by top bar + bottom dock otherwise */
+                              isMobileOSHome
+                                  ? 'pt-0 pb-0 lg:pt-14 lg:pb-0'
+                                  : isModernFullBleedMobile
+                                      ? 'pt-14 lg:pt-0 pb-[calc(80px+env(safe-area-inset-bottom))] lg:pb-8 bg-slate-50 dark:bg-slate-950 lg:bg-transparent'
+                                      : 'pt-14 pb-[calc(102px+env(safe-area-inset-bottom))] lg:pt-14 lg:pb-0'
+                          }`
+                }
             >
                 <main
-                    className={`w-full mx-auto animate-in fade-in duration-500 print:max-w-none! print:p-0! ${
-                        pathname === '/inicio'
-                            ? isMobileOSHome
-                                ? 'max-w-[1720px] px-0 lg:px-8 pt-0 pb-0 lg:pt-2 lg:pb-6'
-                                : 'max-w-[1720px] px-4 sm:px-6 lg:px-8 pt-2 pb-6'
-                            : isKitchenFullBleed
-                                ? 'max-w-full p-0'
-                                : isModernFullBleedMobile
-                                    ? isFullWidth
-                                        ? 'max-w-full p-0 lg:px-6 lg:pb-6 lg:pt-14'
-                                        : 'max-w-[1600px] p-0 lg:px-6 lg:pb-6 lg:pt-14'
-                                    : isFullWidth
-                                        ? 'max-w-full px-2 sm:px-4 lg:px-5 py-3 lg:py-4'
-                                        : 'max-w-[1600px] p-4 sm:p-6 lg:p-8'
-                    }`}
+                    className={
+                        chromeless
+                            ? 'w-full'
+                            : `w-full mx-auto animate-in fade-in duration-500 print:max-w-none! print:p-0! ${
+                                  pathname === '/inicio'
+                                      ? isMobileOSHome
+                                          ? 'max-w-[1720px] px-0 lg:px-8 pt-0 pb-0 lg:pt-2 lg:pb-6'
+                                          : 'max-w-[1720px] px-4 sm:px-6 lg:px-8 pt-2 pb-6'
+                                      : isKitchenFullBleed
+                                          ? 'max-w-full p-0'
+                                          : isModernFullBleedMobile
+                                              ? isFullWidth
+                                                  ? 'max-w-full p-0 lg:px-6 lg:pb-6 lg:pt-14'
+                                                  : 'max-w-[1600px] p-0 lg:px-6 lg:pb-6 lg:pt-14'
+                                              : isFullWidth
+                                                  ? 'max-w-full px-2 sm:px-4 lg:px-5 py-3 lg:py-4'
+                                                  : 'max-w-[1600px] p-4 sm:p-6 lg:p-8'
+                              }`
+                    }
                 >
                     {children}
                 </main>
@@ -282,11 +297,10 @@ export default function ClientLayout({
     const isStaticChromelessProtected = chromelessProtectedRoutes.some(
         r => pathname === r || pathname.startsWith(r + '/')
     )
-    const isChromelessProtectedPage =
-        isStaticChromelessProtected ||
+    const isStaticChromelessPage = isStaticChromelessProtected || isPathProtectedAppFullscreen
+    const isDynamicChromeless =
         isDedicatedKiosk ||
         (clientReady && checkDedicatedKioskSync(pathname)) ||
-        isPathProtectedAppFullscreen ||
         isProtectedAppFullscreen ||
         (clientReady && checkProtectedAppFullscreenSync(pathname))
 
@@ -327,7 +341,7 @@ export default function ClientLayout({
                 <SurpriseLoader />
             ) : isPublicPage ? (
                 children
-            ) : isChromelessProtectedPage ? (
+            ) : isStaticChromelessPage ? (
                 <ProtectedRoute>
                     {children}
                 </ProtectedRoute>
@@ -343,46 +357,57 @@ export default function ClientLayout({
                 </ProtectedRoute>
             ) : (
                 <ProtectedRoute>
-                    <div className="min-h-screen bg-transparent relative overflow-x-clip transition-colors duration-300">
-                        {/* Sidebar (desktop) + Mobile top bar + Mobile drawer (oculto al imprimir) */}
-                        <div className="print:hidden">
-                            <AppSidebar
-                                isCollapsed={isCollapsed}
-                                setIsCollapsed={setIsCollapsed}
-                                mobileDrawerOpen={mobileDrawerOpen}
-                                setMobileDrawerOpen={setMobileDrawerOpen}
-                            />
-                        </div>
+                    <div
+                        className={
+                            isDynamicChromeless
+                                ? 'w-full'
+                                : 'min-h-screen bg-transparent relative overflow-x-clip transition-colors duration-300'
+                        }
+                    >
+                        {/* Sidebar (desktop) + Mobile top bar + Mobile drawer (oculto al imprimir y en kiosco dinámico) */}
+                        {!isDynamicChromeless && (
+                            <div className="print:hidden">
+                                <AppSidebar
+                                    isCollapsed={isCollapsed}
+                                    setIsCollapsed={setIsCollapsed}
+                                    mobileDrawerOpen={mobileDrawerOpen}
+                                    setMobileDrawerOpen={setMobileDrawerOpen}
+                                />
+                            </div>
+                        )}
 
                         <ProtectedMainContent
                             pathname={pathname}
                             isCollapsed={isCollapsed}
                             isFullWidth={isFullWidth}
+                            chromeless={isDynamicChromeless}
                         >
                             {children}
                         </ProtectedMainContent>
 
-                        {/* Bottom Tab Bar (mobile only) & floating widgets (ocultos al imprimir) */}
-                        <div className="print:hidden">
-                            <BottomTabBar
-                                onOpenDrawer={() => setMobileDrawerOpen(prev => !prev)}
-                                isDrawerOpen={mobileDrawerOpen}
-                            />
+                        {/* Bottom Tab Bar (mobile only) & floating widgets (ocultos al imprimir y en kiosco dinámico) */}
+                        {!isDynamicChromeless && (
+                            <div className="print:hidden">
+                                <BottomTabBar
+                                    onOpenDrawer={() => setMobileDrawerOpen(prev => !prev)}
+                                    isDrawerOpen={mobileDrawerOpen}
+                                />
 
-                            {/* TEG Assistant Chat Widget (hidden on mobile during inspection form capture so Save/GPS buttons stay unobstructed) */}
-                            {!shouldHideSupportChat && (
-                                isInspectionFormRoute ? (
-                                    <div className="hidden lg:block">
+                                {/* TEG Assistant Chat Widget (hidden on mobile during inspection form capture so Save/GPS buttons stay unobstructed) */}
+                                {!shouldHideSupportChat && (
+                                    isInspectionFormRoute ? (
+                                        <div className="hidden lg:block">
+                                            <SupportChatWidget />
+                                        </div>
+                                    ) : (
                                         <SupportChatWidget />
-                                    </div>
-                                ) : (
-                                    <SupportChatWidget />
-                                )
-                            )}
+                                    )
+                                )}
 
-                            {/* Supervisor Smart Mileage Auto-Tracker */}
-                            <SupervisorAutoTracker />
-                        </div>
+                                {/* Supervisor Smart Mileage Auto-Tracker */}
+                                <SupervisorAutoTracker />
+                            </div>
+                        )}
                     </div>
                 </ProtectedRoute>
             )}

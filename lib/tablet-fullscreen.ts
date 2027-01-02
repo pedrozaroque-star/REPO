@@ -218,6 +218,32 @@ export function shouldAutoLockTabletOnMount(input: AutoLockMountInput): boolean 
   return /(?:^|[?&])(kiosk|tablet)=(1|true)(?:&|$)/i.test(input.search || '')
 }
 
+export interface AutoReloadRouteInput {
+  pathname: string | null | undefined
+  isStandalone: boolean
+  hasVisualBoardPortal: boolean
+}
+
+/**
+ * Decide si `SystemUpdateDetector` debe ejecutar `window.location.reload()` automático en reposo
+ * cuando Vercel publica una nueva versión.
+ * - En `/inventory/preparador`: permitido (los cocineros tocan la pantalla constantemente y re-enganchan Fullscreen).
+ * - En `/actividades` (Tablero en pared): SOLO recargar automáticamente si corre como PWA instalada
+ *   (`isStandalone = true`, donde `display: fullscreen` nunca muestra barra de Chrome tras recargar).
+ *   En pestaña normal de navegador (`browser_tab`), NO auto-recargar porque `location.reload()` expulsa
+ *   el Fullscreen nativo de Chrome Android sin gesto humano y el Tablero ya recibe datos en vivo vía Realtime.
+ */
+export function shouldAutoReloadRouteOnUpdate(input: AutoReloadRouteInput): boolean {
+  const path = input.pathname || ''
+  if (path === '/inventory/preparador' || path.startsWith('/inventory/preparador/')) {
+    return true
+  }
+  if (path === '/actividades' || path.startsWith('/actividades/')) {
+    return Boolean(input.hasVisualBoardPortal && input.isStandalone)
+  }
+  return false
+}
+
 export interface FullscreenDropDecisionInput {
   exitingIntent: boolean
   wantsNative: boolean

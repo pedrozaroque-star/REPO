@@ -32,6 +32,7 @@
  *   - Fix: Al abrir una estación en el Tablero Operativo (`selectedSlotForCard`), el panel de actividades soporta Zoom táctil con 2 dedos (`pinch-to-zoom`), controles `- / 100% / +` (hasta 250% con reacomodo automático de columnas y tipografía fluida) y vista ampliada de tarjeta individual al tocar cualquier actividad (con navegación `< Anterior / Siguiente >`).
  *   - Fix [2026-11-25]: Hidratación unificada de nómina + turnos vía servidor autenticado (`GET /api/roles/employees?...&include_shifts=1` con `getTabletNoCacheHeaders`, auto-refresh 401 + reintento), partición completa de selectores en 3 grupos (`scheduledActiveEmployees`, `otherShiftEmployees`, `offDutyEmployees`) + fallback para asignados archivados, rastreo `isDirty` multi-turno (`AM`+`PM`) con guardado secuencial serializado (`savingLockRef`), blindaje contra trampa de medianoche (`00:00–05:59 AM`: auto-avance restringido a `showVisualBoard` + banner ámbar en fechas pasadas) y franja compacta interactiva de Liderazgo y Actividades Extra en `showVisualBoard`.
  *   - Brand [2026-12-15]: Identidad visual oficial Tacos Gavilan en el Tablero de Posiciones (`BoardSlot`, `showVisualBoard`, franja Liderazgo/Extras, `selectedSlotForCard`, lightbox ampliado, panel `isReassigning` y barra de entrada): Pantone 485 C Rojo Gavilán (`#DA291C` / hover `#B01F15`), Pantone 123 C Oro Sombrero (`#FFC72C` / borde `#D99B00` / crema `#FFF7D6`), Pantone 021 C Naranja (`#FE5000`), Crema Cálida (`#FFFAF5`), Carbón (`#171614`), cinta dual oficial y logo `/logo.png`, replicando `app/descansos/page.tsx` y cumpliendo `ui-design-native-teg.md` con soporte `dark:*`.
+ *   - Upgrade [2027-01-01]: (1) Copiar Día Anterior (ayer → hoy) en Paso 3 vía botón dividido `Copiar Día Anterior | ▾` (`lib/actividades-daily-copy.ts`), cargando borrador editable local con aviso inteligente de personal en otro turno o descanso hoy; (2) Blindaje integral de Pantalla Completa del Tablero: auto-activación de Candado Kiosco en tabletas táctiles al abrir el Tablero, llamada síncrona de Fullscreen + WakeLock, franja ámbar de recuperación de 1 toque (`needsFullscreenRetry`) y confirmación inline sin `window.confirm()` al marcar ausente.
  */
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
@@ -77,7 +78,12 @@ import {
 import { useLanguage } from '@/lib/i18n';
 import { useAuth } from '@/components/ProtectedRoute';
 import { useWakeLock } from '@/lib/use-wake-lock';
-import { useTabletFullscreen } from '@/lib/tablet-fullscreen';
+import { isTouchTabletDevice, useTabletFullscreen } from '@/lib/tablet-fullscreen';
+import {
+  buildCopiedShiftAssignments,
+  computeSourceCopyDateISO,
+  mergeShiftDraftIntoAssignments,
+} from '@/lib/actividades-daily-copy';
 import ManagerExitPinModal from '@/components/preparador/ManagerExitPinModal';
 import {
   clearClientAuthSession,
@@ -677,8 +683,19 @@ export default function AsignacionDiariaTab() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const [copying, setCopying] = useState(false);
+  const [copyingMode, setCopyingMode] = useState<null | 'prev_day' | 'prev_week'>(null);
   const [copyingAll, setCopyingAll] = useState(false);
+  const [copyMenuOpen, setCopyMenuOpen] = useState(false);
+  const copyMenuRef = useRef<HTMLDivElement | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{
+    tone: 'success' | 'info' | 'error';
+    title: string;
+    subtitle?: string;
+    otherShiftNames?: string[];
+    offDutyNames?: string[];
+    inactiveNames?: string[];
+  } | null>(null);
+  const [confirmingAbsentEmpId, setConfirmingAbsentEmpId] = useState<string | null>(null);
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [shifts, setShifts] = useState<ShiftRecord[]>([]);
@@ -805,8 +822,33 @@ export default function AsignacionDiariaTab() {
   useEffect(() => {
     setBoardActivitiesZoom(1);
     setExpandedBoardActivityIndex(null);
+    setConfirmingAbsentEmpId(null);
     pinchStartDistRef.current = null;
   }, [selectedSlotForCard?.stationKey, selectedSlotForCard?.label]);
+
+  useEffect(() => {
+    if (!confirmingAbsentEmpId) return;
+    const t = window.setTimeout(() => setConfirmingAbsentEmpId(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [confirmingAbsentEmpId]);
+
+  useEffect(() => {
+    if (!copyMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (copyMenuRef.current && !copyMenuRef.current.contains(e.target as Node)) {
+        setCopyMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCopyMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [copyMenuOpen]);
 
   const handleActivitiesTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
@@ -911,14 +953,14 @@ export default function AsignacionDiariaTab() {
     const urlKiosk = params.get('kiosk') === '1';
     const urlBoard = params.get('board') === '1' || params.get('fullscreen') === '1';
     let savedBoard = false;
-    let savedLock = false;
+    let rawSavedLock: string | null = null;
     try {
       savedBoard =
         localStorage.getItem(KIOSK_BOARD_STORAGE_KEY) === '1' ||
         sessionStorage.getItem(KIOSK_BOARD_STORAGE_KEY) === '1';
-      savedLock =
-        localStorage.getItem(KIOSK_LOCK_STORAGE_KEY) === '1' ||
-        sessionStorage.getItem(KIOSK_LOCK_STORAGE_KEY) === '1';
+      rawSavedLock =
+        localStorage.getItem(KIOSK_LOCK_STORAGE_KEY) ??
+        sessionStorage.getItem(KIOSK_LOCK_STORAGE_KEY);
     } catch {}
 
     if (urlKiosk) {
@@ -928,7 +970,11 @@ export default function AsignacionDiariaTab() {
       retryNativeFullscreenRef.current(true);
     } else if (urlBoard || savedBoard) {
       setShowVisualBoard(true);
-      if (savedLock) setIsKioskLocked(true);
+      // En tabletas táctiles blindar automáticamente con Candado Kiosco (anti-gesto Atrás Android),
+      // respetando únicamente un desbloqueo manual reciente con PIN ('0') mientras el tablero sigue abierto.
+      if (rawSavedLock === '1' || (rawSavedLock !== '0' && isTouchTabletDevice())) {
+        setIsKioskLocked(true);
+      }
       retryNativeFullscreenRef.current(true);
     }
     setKioskHydrated(true);
@@ -940,14 +986,12 @@ export default function AsignacionDiariaTab() {
       if (showVisualBoard) {
         localStorage.setItem(KIOSK_BOARD_STORAGE_KEY, '1');
         sessionStorage.setItem(KIOSK_BOARD_STORAGE_KEY, '1');
+        const lockVal = isKioskLocked ? '1' : '0';
+        localStorage.setItem(KIOSK_LOCK_STORAGE_KEY, lockVal);
+        sessionStorage.setItem(KIOSK_LOCK_STORAGE_KEY, lockVal);
       } else {
         localStorage.removeItem(KIOSK_BOARD_STORAGE_KEY);
         sessionStorage.removeItem(KIOSK_BOARD_STORAGE_KEY);
-      }
-      if (isKioskLocked) {
-        localStorage.setItem(KIOSK_LOCK_STORAGE_KEY, '1');
-        sessionStorage.setItem(KIOSK_LOCK_STORAGE_KEY, '1');
-      } else {
         localStorage.removeItem(KIOSK_LOCK_STORAGE_KEY);
         sessionStorage.removeItem(KIOSK_LOCK_STORAGE_KEY);
       }
@@ -1950,6 +1994,7 @@ export default function AsignacionDiariaTab() {
           saveSucceeded = true;
           setBoardAutoSaveError(null);
           setRemoteUpdatePending(false);
+          setCopyFeedback(null);
           setSaveSuccess(true);
           setTimeout(() => setSaveSuccess(false), 3000);
         }
@@ -2161,7 +2206,12 @@ export default function AsignacionDiariaTab() {
     setAssignments(persistedAssignmentsRef.current);
     isDirtyRef.current = false;
     setRemoteUpdatePending(false);
+    setCopyFeedback(null);
   }, []);
+
+  useEffect(() => {
+    setCopyFeedback(null);
+  }, [selectedStoreId, selectedDateStr, activeShift]);
 
   const handleOpenPublishPreview = useCallback(async () => {
     if (!selectedStoreGuid) return;
@@ -2190,71 +2240,127 @@ export default function AsignacionDiariaTab() {
     }
   }, [selectedStoreGuid, currentWeekStart, fetchWithTabletAuth]);
 
-  const handleCopyPreviousWeek = useCallback(async () => {
-    if (!selectedStoreGuid) return;
-    setCopying(true);
-    try {
-      const prevDate = subDays(selectedDay, 7);
-      const prevDateStr = formatDateISO(prevDate);
-      
-      const res = await fetchWithTabletAuth(
-        `/api/roles?store_id=${encodeURIComponent(selectedStoreGuid)}&start_date=${encodeURIComponent(prevDateStr)}&end_date=${encodeURIComponent(prevDateStr)}`
-      );
-      if (!res.ok) throw new Error('Failed to fetch previous week assignments');
-      
-      const data = await res.json();
-      if (Array.isArray(data)) {
-        if (data.length === 0) {
-          alert(language === 'es' ? 'No se encontraron asignaciones del mismo día de la semana anterior para copiar.' : 'No assignments found for the same day of the previous week.');
-          setCopying(false);
+  const handleCopyFromPreviousDate = useCallback(
+    async (daysBack: 1 | 7) => {
+      if (!selectedStoreGuid || !canEditAssignments) return;
+      const mode: 'prev_day' | 'prev_week' = daysBack === 1 ? 'prev_day' : 'prev_week';
+      setCopyMenuOpen(false);
+      setCopyingMode(mode);
+      setCopyFeedback(null);
+      try {
+        const sourceDateStr = computeSourceCopyDateISO(selectedDateStr, daysBack);
+        const sourceDateObj = subDays(selectedDay, daysBack);
+        const sourceDateLabel = format(sourceDateObj, 'EEE dd MMM', { locale });
+
+        const res = await fetchWithTabletAuth(
+          `/api/roles?store_id=${encodeURIComponent(selectedStoreGuid)}&start_date=${encodeURIComponent(sourceDateStr)}&end_date=${encodeURIComponent(sourceDateStr)}`
+        );
+        if (!res.ok) throw new Error('Failed to fetch source assignments');
+
+        const data = await res.json();
+        if (!Array.isArray(data) || data.length === 0) {
+          setCopyFeedback({
+            tone: 'info',
+            title:
+              daysBack === 1
+                ? t('actividades.daily.copy_prev_day_empty')
+                : t('actividades.daily.copy_prev_week_empty'),
+            subtitle: sourceDateLabel,
+          });
           return;
         }
 
-        const prevShiftSuffix = `_${activeShift}`;
-        const shiftFiltered = data
-          .map((a: any) => ({
-            ...a,
-            sub_position: normalizeAssignmentSubPosition(a.main_station, a.sub_position, 'AM'),
-          }))
-          .filter((a: any) => a.sub_position?.endsWith(prevShiftSuffix));
-
-        if (shiftFiltered.length === 0) {
-          alert(language === 'es' ? `No se encontraron asignaciones en el turno ${activeShift} para el mismo día de la semana anterior.` : `No assignments found in ${activeShift} shift for the same day of the previous week.`);
-          setCopying(false);
-          return;
+        const employeesById = new Map<
+          string,
+          { id: string; first_name?: string | null; last_name?: string | null; deleted?: boolean | null }
+        >();
+        for (const emp of employees) {
+          employeesById.set(String(emp.id), emp);
+        }
+        for (const row of data) {
+          const empId = row?.employee_id ? String(row.employee_id) : '';
+          if (empId && !employeesById.has(empId) && row?.toast_employees) {
+            employeesById.set(empId, {
+              id: empId,
+              first_name: row.toast_employees.first_name,
+              last_name: row.toast_employees.last_name,
+              deleted: row.toast_employees.deleted,
+            });
+          }
         }
 
-        const clonedAssignments = shiftFiltered
-          .filter((a: any) => a.employee_id)
-          .map((a: any) => ({
-            store_id: selectedStoreGuid,
-            employee_id: a.employee_id,
-            assignment_date: selectedDateStr,
-            main_station: a.main_station,
-            sub_position: normalizeAssignmentSubPosition(a.main_station, a.sub_position, activeShift),
-            station_group: getSectionForStation(a.main_station) || a.station_group,
-            tasks: Array.isArray(a.tasks) ? a.tasks : [],
-          }));
+        const otherShiftIds = new Set(otherShiftEmployees.map((item) => String(item.employee.id)));
+        const built = buildCopiedShiftAssignments({
+          sourceRows: data,
+          storeGuid: selectedStoreGuid,
+          targetDateISO: selectedDateStr,
+          activeShift,
+          resolveSection: getSectionForStation,
+          scheduledActiveIds: availableIdsSet,
+          otherShiftIds,
+          employeesById,
+        });
+
+        if (built.totalStationsCopied === 0) {
+          const emptyKey =
+            daysBack === 1
+              ? t('actividades.daily.copy_prev_day_shift_empty')
+              : t('actividades.daily.copy_prev_week_shift_empty');
+          setCopyFeedback({
+            tone: 'info',
+            title: emptyKey.replace('{shift}', activeShift),
+            subtitle: sourceDateLabel,
+          });
+          return;
+        }
 
         setAssignments((prev) => {
-          const otherShifts = prev.filter(
-            (a) => !(a.assignment_date === selectedDateStr && a.sub_position?.endsWith(`_${activeShift}`))
+          const next = mergeShiftDraftIntoAssignments(
+            prev,
+            selectedDateStr,
+            activeShift,
+            built.assignments
           );
-          const next = [...otherShifts, ...clonedAssignments];
           latestAssignmentsRef.current = next;
           return next;
         });
-        
+
         setSaveSuccess(false);
-        alert(language === 'es' ? '¡Asignaciones de la semana anterior copiadas! Revisa los cambios y haz clic en Guardar Cambios para confirmarlos.' : 'Previous week assignments copied! Review and click Save Changes to confirm.');
+        setCopyFeedback({
+          tone: 'success',
+          title: t('actividades.daily.copy_draft_banner_title')
+            .replace('{source}', sourceDateLabel)
+            .replace('{count}', String(built.totalStationsCopied))
+            .replace('{shift}', activeShift),
+          subtitle: t('actividades.daily.copy_draft_banner_hint'),
+          otherShiftNames: built.otherShiftNames,
+          offDutyNames: built.offDutyNames,
+          inactiveNames: built.inactiveNames,
+        });
+      } catch (err) {
+        console.error('Error copying assignments from previous date:', err);
+        setCopyFeedback({
+          tone: 'error',
+          title: t('actividades.daily.copy_error'),
+        });
+      } finally {
+        setCopyingMode(null);
       }
-    } catch (err) {
-      console.error('Error copying previous week assignments:', err);
-      alert(language === 'es' ? 'Hubo un error al copiar las asignaciones.' : 'An error occurred while copying assignments.');
-    } finally {
-      setCopying(false);
-    }
-  }, [selectedStoreGuid, selectedDay, selectedDateStr, activeShift, language, fetchWithTabletAuth]);
+    },
+    [
+      selectedStoreGuid,
+      canEditAssignments,
+      selectedDateStr,
+      selectedDay,
+      activeShift,
+      locale,
+      t,
+      employees,
+      otherShiftEmployees,
+      availableIdsSet,
+      fetchWithTabletAuth,
+    ]
+  );
 
   const handleCopyPreviousWeekAll = useCallback(async () => {
     if (!canEditAssignments || !selectedStoreGuid) return;
@@ -2513,40 +2619,110 @@ export default function AsignacionDiariaTab() {
                 </span>
               </div>
 
-              {/* Clonar Semana Completa */}
+              {/* Botón dividido: Copiar Día Anterior (1 clic) + Menú Copiar Semana */}
               {canEditAssignments && (
-                <motion.button
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={handleCopyPreviousWeekAll}
-                  disabled={copyingAll}
-                  className="px-4 py-2.5 rounded-xl text-sm font-bold bg-white dark:bg-slate-800 text-[#171614] dark:text-slate-200 border border-[#D8D0C2] dark:border-slate-700 hover:bg-[#FFFAF5] dark:hover:bg-slate-700/50 shadow-2xs transition-all flex items-center gap-2 disabled:opacity-60"
-                >
-                  {copyingAll ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#DA291C]" />
-                  ) : (
-                    <Calendar className="w-4 h-4 text-[#DA291C]" />
-                  )}
-                  {copyingAll ? t('actividades.daily.copying_prev_week_all') : t('actividades.daily.copy_prev_week_all')}
-                </motion.button>
-              )}
+                <div ref={copyMenuRef} className="relative inline-flex rounded-xl shadow-2xs">
+                  <button
+                    type="button"
+                    data-testid="copy-prev-day-btn"
+                    onClick={() => void handleCopyFromPreviousDate(1)}
+                    disabled={copyingMode !== null || copyingAll}
+                    className="px-3.5 py-2.5 rounded-l-xl text-sm font-bold bg-white dark:bg-slate-800 text-[#171614] dark:text-slate-200 border border-[#D8D0C2] dark:border-slate-700 hover:bg-[#FFF7D6]/70 hover:border-[#FFC72C] dark:hover:bg-slate-700/60 transition-all flex items-center gap-2 disabled:opacity-60 active:scale-[0.98]"
+                  >
+                    {copyingMode === 'prev_day' ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#DA291C]" />
+                    ) : (
+                      <Copy className="w-4 h-4 text-[#DA291C]" />
+                    )}
+                    <span>
+                      {copyingMode === 'prev_day'
+                        ? t('actividades.daily.copying_prev_day')
+                        : copyingMode === 'prev_week'
+                          ? t('actividades.daily.copying_prev_week')
+                          : copyingAll
+                            ? t('actividades.daily.copying_prev_week_all')
+                            : t('actividades.daily.copy_prev_day')}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="copy-options-menu-btn"
+                    aria-haspopup="menu"
+                    aria-expanded={copyMenuOpen}
+                    disabled={copyingMode !== null || copyingAll}
+                    onClick={() => setCopyMenuOpen((v) => !v)}
+                    title={t('actividades.daily.copy_menu_btn')}
+                    className="px-2.5 py-2.5 rounded-r-xl bg-white dark:bg-slate-800 text-[#57534E] dark:text-slate-300 border border-l-0 border-[#D8D0C2] dark:border-slate-700 hover:bg-[#FFFAF5] dark:hover:bg-slate-700/60 transition-all flex items-center justify-center disabled:opacity-60"
+                  >
+                    <ChevronDown
+                      className={`w-4 h-4 transition-transform ${copyMenuOpen ? 'rotate-180' : ''}`}
+                    />
+                  </button>
 
-              {/* Clonar por Día y Turno */}
-              {canEditAssignments && (
-                <motion.button
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={handleCopyPreviousWeek}
-                  disabled={copying}
-                  className="px-4 py-2.5 rounded-xl text-sm font-bold bg-white dark:bg-slate-800 text-[#171614] dark:text-slate-200 border border-[#D8D0C2] dark:border-slate-700 hover:bg-[#FFFAF5] dark:hover:bg-slate-700/50 shadow-2xs transition-all flex items-center gap-2 disabled:opacity-60"
-                >
-                  {copying ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#DA291C]" />
-                  ) : (
-                    <Copy className="w-4 h-4 text-[#DA291C]" />
+                  {copyMenuOpen && (
+                    <div
+                      role="menu"
+                      data-testid="copy-options-popover"
+                      className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-white dark:bg-slate-900 border border-[#D8D0C2] dark:border-slate-700 shadow-xl p-1.5 z-50"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleCopyFromPreviousDate(1)}
+                        className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[#FFF7D6]/70 dark:hover:bg-slate-800 transition-colors flex items-start gap-2.5"
+                      >
+                        <Copy className="w-4 h-4 text-[#DA291C] mt-0.5 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-bold text-[#171614] dark:text-white">
+                            {t('actividades.daily.copy_prev_day')}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {t('actividades.daily.copy_prev_day_desc')}
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleCopyFromPreviousDate(7)}
+                        className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[#FFFAF5] dark:hover:bg-slate-800 transition-colors flex items-start gap-2.5"
+                      >
+                        <Copy className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-bold text-[#171614] dark:text-white">
+                            {t('actividades.daily.copy_prev_week')}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {t('actividades.daily.copy_prev_week_desc')}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCopyMenuOpen(false);
+                          void handleCopyPreviousWeekAll();
+                        }}
+                        className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[#FFFAF5] dark:hover:bg-slate-800 transition-colors flex items-start gap-2.5"
+                      >
+                        <Calendar className="w-4 h-4 text-slate-600 dark:text-slate-300 mt-0.5 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-bold text-[#171614] dark:text-white">
+                            {t('actividades.daily.copy_prev_week_all')}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {t('actividades.daily.copy_prev_week_all_desc')}
+                          </div>
+                        </div>
+                      </button>
+                    </div>
                   )}
-                  {copying ? t('actividades.daily.copying_prev_week') : t('actividades.daily.copy_prev_week')}
-                </motion.button>
+                </div>
               )}
 
               {/* Vista Previa Correo / Publicación */}
@@ -2571,8 +2747,13 @@ export default function AsignacionDiariaTab() {
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 onClick={() => {
-                  setShowVisualBoard(true);
+                  // Ejecutar Fullscreen + WakeLock SINCRÓNICAMENTE primero dentro del click confiable
                   tabletFullscreen.retryNativeFullscreen();
+                  void wakeLock.requestNow();
+                  if (isTouchTabletDevice()) {
+                    setIsKioskLocked(true);
+                  }
+                  setShowVisualBoard(true);
                 }}
                 className="px-5 py-2.5 rounded-xl text-sm font-black bg-[#DA291C] hover:bg-[#B01F15] text-white border border-[#B01F15] shadow-md shadow-[#DA291C]/20 transition-all flex items-center gap-2"
               >
@@ -2784,6 +2965,73 @@ export default function AsignacionDiariaTab() {
                 className="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition-all shrink-0"
               >
                 {t('actividades.daily.go_to_today_btn')}
+              </button>
+            </div>
+          )}
+
+          {/* Banner Inteligente de Borrador Copiado (Día Anterior / Semana Pasada) */}
+          {copyFeedback && (
+            <div
+              role="status"
+              data-testid="copy-draft-feedback-banner"
+              className={`flex items-start justify-between gap-3 px-4 py-3 rounded-2xl border shadow-2xs ${
+                copyFeedback.tone === 'success'
+                  ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100'
+                  : copyFeedback.tone === 'error'
+                    ? 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-100'
+                    : 'bg-slate-50 dark:bg-slate-800/70 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 text-xs sm:text-sm min-w-0">
+                {copyFeedback.tone === 'success' ? (
+                  <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400 mt-0.5" />
+                ) : (
+                  <AlertCircle
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      copyFeedback.tone === 'error'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  />
+                )}
+                <div className="space-y-1.5 min-w-0">
+                  <p className="font-extrabold leading-snug">{copyFeedback.title}</p>
+                  {copyFeedback.subtitle && (
+                    <p className="text-[11px] sm:text-xs font-medium opacity-85">{copyFeedback.subtitle}</p>
+                  )}
+                  {((copyFeedback.otherShiftNames?.length || 0) > 0 ||
+                    (copyFeedback.offDutyNames?.length || 0) > 0 ||
+                    (copyFeedback.inactiveNames?.length || 0) > 0) && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {(copyFeedback.otherShiftNames?.length || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-300/80 dark:border-amber-700/70">
+                          {t('actividades.daily.copy_draft_other_shift_warn')}{' '}
+                          {copyFeedback.otherShiftNames!.join(', ')}
+                        </span>
+                      )}
+                      {(copyFeedback.offDutyNames?.length || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-orange-100 dark:bg-orange-950/70 text-orange-900 dark:text-orange-200 border border-orange-300/80 dark:border-orange-700/70">
+                          {t('actividades.daily.copy_draft_off_duty_warn')}{' '}
+                          {copyFeedback.offDutyNames!.join(', ')}
+                        </span>
+                      )}
+                      {(copyFeedback.inactiveNames?.length || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-100 dark:bg-rose-950/70 text-rose-900 dark:text-rose-200 border border-rose-300/80 dark:border-rose-700/70">
+                          {t('actividades.daily.copy_draft_inactive_warn')}{' '}
+                          {copyFeedback.inactiveNames!.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCopyFeedback(null)}
+                aria-label="Cerrar"
+                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
           )}
@@ -3340,6 +3588,24 @@ export default function AsignacionDiariaTab() {
                     </button>
                   </div>
                 </div>
+
+                {/* Franja 1-Toque para restaurar Pantalla Completa Nativa (0px cuando está en Fullscreen o PWA) */}
+                {tabletFullscreen.needsFullscreenRetry && !tabletFullscreen.isNativeUnsupported && (
+                  <button
+                    type="button"
+                    data-testid="visual-board-fullscreen-strip"
+                    data-fullscreen-retry="true"
+                    data-no-touch-booster="true"
+                    onClick={() => {
+                      tabletFullscreen.retryNativeFullscreen();
+                      void wakeLock.requestNow();
+                    }}
+                    className="w-full px-3 py-2 flex items-center justify-center gap-2 text-xs sm:text-sm font-black uppercase tracking-wide shrink-0 cursor-pointer touch-manipulation select-none bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border-b border-[#D97706] dark:bg-[#B45309] dark:hover:bg-[#D97706] dark:text-white dark:border-[#F59E0B] transition-colors"
+                  >
+                    <Maximize2 className="w-4 h-4 shrink-0" />
+                    <span>{t('actividades.daily.kiosk_fullscreen_strip')}</span>
+                  </button>
+                )}
 
                 {/* Auth Expired Warning in Visual Board */}
                 {authExpiredBanner && (
@@ -4018,28 +4284,59 @@ export default function AsignacionDiariaTab() {
                                     </button>
                                   )}
                                   {currentEmp && (
-                                    <button
-                                      type="button"
-                                      data-no-touch-booster="true"
-                                      onClick={() => {
-                                        if (!isKioskLocked && !confirm(t('actividades.board.confirm_absent'))) {
-                                          return;
-                                        }
-                                        requestOrExecuteBoardAction({
-                                          type: 'mark_absent_all',
-                                          employeeId: String(currentEmp.id),
-                                        });
-                                      }}
-                                      className="w-full flex items-center justify-center gap-2 py-[1.3vh] px-3 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B01F15] border-2 border-[#DA291C]/35 dark:bg-[#DA291C]/15 dark:hover:bg-[#DA291C]/25 dark:text-[#FF8A80] dark:border-[#DA291C]/50 rounded-[1.2vh] font-black uppercase tracking-wider transition-all shadow-2xs active:scale-95"
-                                      style={{ fontSize: 'clamp(11px, 1.3vh, 15px)' }}
-                                    >
-                                      <UserMinus className="w-[1.8vh] h-[1.8vh] min-w-[15px] min-h-[15px] flex-shrink-0" />
-                                      <span>
-                                        {empAssignments.length > 1
-                                          ? `${t('actividades.daily.mark_absent_all_stations')} (${empAssignments.length})`
-                                          : t('actividades.daily.mark_absent')}
-                                      </span>
-                                    </button>
+                                    !isKioskLocked && confirmingAbsentEmpId === String(currentEmp.id) ? (
+                                      <div className="w-full flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          data-no-touch-booster="true"
+                                          onClick={() => {
+                                            setConfirmingAbsentEmpId(null);
+                                            requestOrExecuteBoardAction({
+                                              type: 'mark_absent_all',
+                                              employeeId: String(currentEmp.id),
+                                            });
+                                          }}
+                                          className="flex-1 flex items-center justify-center gap-1.5 py-[1.3vh] px-2.5 bg-[#DA291C] hover:bg-[#B01F15] text-white rounded-[1.2vh] font-black uppercase tracking-wider transition-all shadow-sm active:scale-95"
+                                          style={{ fontSize: 'clamp(10px, 1.2vh, 14px)' }}
+                                        >
+                                          <UserMinus className="w-[1.6vh] h-[1.6vh] min-w-[14px] min-h-[14px] shrink-0" />
+                                          <span>{t('actividades.daily.board_confirm_absent_inline')}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-no-touch-booster="true"
+                                          onClick={() => setConfirmingAbsentEmpId(null)}
+                                          className="py-[1.3vh] px-3 bg-white dark:bg-[#292420] text-[#57534E] dark:text-[#D6CEC5] border border-[#D8D0C2] dark:border-[#3A342F] rounded-[1.2vh] font-extrabold uppercase tracking-wider transition-all active:scale-95"
+                                          style={{ fontSize: 'clamp(10px, 1.2vh, 14px)' }}
+                                        >
+                                          {t('actividades.daily.board_cancel_inline')}
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        data-no-touch-booster="true"
+                                        onClick={() => {
+                                          if (isKioskLocked) {
+                                            requestOrExecuteBoardAction({
+                                              type: 'mark_absent_all',
+                                              employeeId: String(currentEmp.id),
+                                            });
+                                            return;
+                                          }
+                                          setConfirmingAbsentEmpId(String(currentEmp.id));
+                                        }}
+                                        className="w-full flex items-center justify-center gap-2 py-[1.3vh] px-3 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B01F15] border-2 border-[#DA291C]/35 dark:bg-[#DA291C]/15 dark:hover:bg-[#DA291C]/25 dark:text-[#FF8A80] dark:border-[#DA291C]/50 rounded-[1.2vh] font-black uppercase tracking-wider transition-all shadow-2xs active:scale-95"
+                                        style={{ fontSize: 'clamp(11px, 1.3vh, 15px)' }}
+                                      >
+                                        <UserMinus className="w-[1.8vh] h-[1.8vh] min-w-[15px] min-h-[15px] flex-shrink-0" />
+                                        <span>
+                                          {empAssignments.length > 1
+                                            ? `${t('actividades.daily.mark_absent_all_stations')} (${empAssignments.length})`
+                                            : t('actividades.daily.mark_absent')}
+                                        </span>
+                                      </button>
+                                    )
                                   )}
                                   <button
                                     type="button"

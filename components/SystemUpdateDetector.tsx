@@ -11,12 +11,14 @@
  * @notes
  *   - Fix: Se corrigió la posición en desktop (antes md:right-6) que provocaba que el banner se encimara directamente sobre el botón del chatbot en la esquina inferior derecha.
  *   - Fix 2026-11-19: Corregido bug de Rules of Hooks (antes `if (isTvMode) return null` ejecutaba antes de los `useEffect`), se pasa `0` en modo TV (antes `undefined` caía al default de 60s) y se ajustó el intervalo web a 5 minutos.
+ *   - Fix 2027-01-01: En el Tablero de `/actividades`, desactivada la auto-recarga (`window.location.reload()`) cuando corre en pestaña normal de navegador (`!isStandaloneDisplayMode()`), porque cada despliegue en Vercel expulsaba el Fullscreen nativo de Chrome Android en tabletas de pared sin gesto humano; se permite solo si corre como PWA instalada (`standalone`/`fullscreen`).
  */
 
 'use client'
 
 import React, { useState, useEffect } from 'react'
 import { useSystemUpdate } from '@/hooks/useSystemUpdate'
+import { isStandaloneDisplayMode, shouldAutoReloadRouteOnUpdate } from '@/lib/tablet-fullscreen'
 import { RefreshCcw, Zap, CheckCircle2, X } from 'lucide-react'
 import { usePathname } from 'next/navigation'
 
@@ -61,8 +63,10 @@ export function SystemUpdateDetector() {
         }
     }, [])
 
-    // En tabletas táctiles de cocina (/inventory/preparador) y tableros fullscreen de /actividades, aplicar nuevas versiones automáticamente en reposo (>45s desde detección y >15s sin toques)
-    // Nota: /order-ready-board NO recarga solo en despliegues normales para preservar el AudioContext desbloqueado en PCs Windows.
+    // En tabletas táctiles de cocina (/inventory/preparador) y Tablero /actividades SOLO si corre como PWA instalada (`standalone`/`fullscreen`),
+    // aplicar nuevas versiones automáticamente en reposo (>45s desde detección y >15s sin toques).
+    // Nota: /order-ready-board (preserva AudioContext) y /actividades en pestaña normal de Chrome (preserva Fullscreen nativo en tabletas de pared)
+    // NO recargan solos en despliegues normales.
     useEffect(() => {
         if (typeof window === 'undefined' || !hasUpdate) return
         const isPrepTabletRoute = Boolean(
@@ -83,7 +87,12 @@ export function SystemUpdateDetector() {
         const detectedAt = Date.now()
         const checkIdleReload = setInterval(() => {
             if (document.visibilityState !== 'visible') return
-            if (isActividadesRoute && !document.querySelector('[data-testid="visual-board-portal"]')) return
+            const allowed = shouldAutoReloadRouteOnUpdate({
+                pathname,
+                isStandalone: isStandaloneDisplayMode(),
+                hasVisualBoardPortal: Boolean(document.querySelector('[data-testid="visual-board-portal"]')),
+            })
+            if (!allowed) return
             if (Date.now() - detectedAt < 45_000) return
             if (Date.now() - lastTouchAt < 15_000) return
             try {

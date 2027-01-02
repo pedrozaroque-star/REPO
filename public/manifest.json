@@ -34,6 +34,11 @@
       "url": "/descansos"
     },
     {
+      "name": "Tablero Actividades",
+      "short_name": "Tablero",
+      "url": "/actividades?kiosk=1"
+    },
+    {
       "name": "Blindaje Delivery",
       "short_name": "Delivery",
       "url": "/tablet/blindaje-delivery"
