@@ -3387,6 +3387,7 @@ export class KoreLaneRunner {
         acoustics: turnAcoustics,
         turnPcm16,
         verifiedByHelium,
+        coalescedPrefix: stashedPrefix || undefined,
       })
     } finally {
       if (microAckTimer) clearTimeout(microAckTimer)

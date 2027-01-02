@@ -615,6 +615,7 @@ export class KoreOrderBrain {
   private awaitingSeparateContainersChoice = false
   private currentTurnAcoustics: { speechPeakDbFs: number; speechP90DbFs: number; snrHp85Db: number } | null = null
   private currentTurnPcm16: Buffer | null = null
+  private currentTurnCoalescedPrefix: string | null = null
   private currentTurnVerifiedByHelium = false
   private sessionNachosPlacement: SessionNachosPlacement | null = null
   private consecutiveNonLockedLangTurns = 0
@@ -1945,12 +1946,14 @@ export class KoreOrderBrain {
       acoustics?: { speechPeakDbFs: number; speechP90DbFs: number; snrHp85Db: number } | null
       turnPcm16?: Buffer | null
       verifiedByHelium?: boolean
+      coalescedPrefix?: string
     }
   ): Promise<BrainTurnResult> {
     const t0 = Date.now()
     this.currentTurnAcoustics = turnOpts?.acoustics ?? null
     this.currentTurnPcm16 = turnOpts?.turnPcm16 && turnOpts.turnPcm16.length >= 2_560 ? turnOpts.turnPcm16 : null
     this.currentTurnVerifiedByHelium = Boolean(turnOpts?.verifiedByHelium)
+    this.currentTurnCoalescedPrefix = turnOpts?.coalescedPrefix?.trim() || null
     const normalizedInput = normalizeAsrOrderPhrases(rawCustomerText)
     // Fix Orden #1099 + #1180: tras "¿de qué carne?", "de asada" puede llegar como "ensalada" o "viajada" por ASR -> rescatar solo en pending='meat'.
     let customerText =
@@ -2009,6 +2012,18 @@ export class KoreOrderBrain {
     }
 
     let norm = normalizeKoreText(customerText)
+    if (
+      this.pending?.kind === 'tier' &&
+      Array.isArray(this.pending.modifiers) &&
+      this.pending.modifiers.some((m) => /^half\s+/i.test(String(m).trim())) &&
+      /\b(?:entero|entera|whole|separad[oa]s?|separate|son\s+dos|two\s+(?:separate|whole))\b|\b(?:y|e|and)\s+(?:un[oa]?|otr[oa]|one|another)\s+(?:de\s+|al\s+|con\s+|of\s+|with\s+)?(?:(?:carne\s+)?asada|steak|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?)\b/i.test(
+        customerText
+      ) &&
+      !/\b(?:mitad|half|50\s*\/\s*50|mixt[oa])\b/i.test(customerText)
+    ) {
+      this.pending = null
+      toolsExecuted.push('guard:cleared_bogus_half_pending_on_dual_correction')
+    }
     let customerAskedOunces = /\b(?:oz|onzas?|ounces?|cu[aá]ntas?\s+onzas|how\s+many\s+ounces)\b/i.test(customerText)
     let askedTotal = customerAskedOrderTotal(customerText)
     let precomputedHeliumOutcome: { parsed: LlmBrainJson; lastErrMsg: string } | null = null
@@ -2087,11 +2102,18 @@ export class KoreOrderBrain {
               /^(?:(?:de|la|y|ah|eh|si|sí)\s*,?\s*)*(?:ensalada|viajada)(?:\s*,?\s*(?:por\s+favor|please))?[.!?]*$/i.test(cleanedHeard)
                 ? 'de asada'
                 : cleanedHeard
-            if (normalizeKoreText(repairedHeard) !== norm) {
-              this.params.onLog?.(`[Brain DirectAudio] Heard from WAV: "${customerText}" -> "${repairedHeard}"`)
+            const prefixForCoalesce = this.currentTurnCoalescedPrefix
+            const repairedNorm = normalizeKoreText(repairedHeard)
+            const prefixNorm = prefixForCoalesce ? normalizeKoreText(prefixForCoalesce) : ''
+            const mergedHeard =
+              prefixForCoalesce && prefixNorm && !repairedNorm.startsWith(prefixNorm)
+                ? `${prefixForCoalesce} ${repairedHeard}`.replace(/\s{2,}/g, ' ').trim()
+                : repairedHeard
+            if (normalizeKoreText(mergedHeard) !== norm) {
+              this.params.onLog?.(`[Brain DirectAudio] Heard from WAV: "${customerText}" -> "${mergedHeard}"`)
               toolsExecuted.push('direct_audio:updated_transcript')
             }
-            customerText = repairedHeard
+            customerText = mergedHeard
             this.updateLanguageLock(customerText, precomputedHeliumOutcome.parsed.lang || transcriberLangHint)
             this.history[this.history.length - 1] = {
               ...this.history[this.history.length - 1],
@@ -2101,6 +2123,18 @@ export class KoreOrderBrain {
             norm = normalizeKoreText(customerText)
             customerAskedOunces = /\b(?:oz|onzas?|ounces?|cu[aá]ntas?\s+onzas|how\s+many\s+ounces)\b/i.test(customerText)
             askedTotal = customerAskedOrderTotal(customerText)
+            if (
+              this.pending?.kind === 'tier' &&
+              Array.isArray(this.pending.modifiers) &&
+              this.pending.modifiers.some((m) => /^half\s+/i.test(String(m).trim())) &&
+              /\b(?:entero|entera|whole|separad[oa]s?|separate|son\s+dos|two\s+(?:separate|whole))\b|\b(?:y|e|and)\s+(?:un[oa]?|otr[oa]|one|another)\s+(?:de\s+|al\s+|con\s+|of\s+|with\s+)?(?:(?:carne\s+)?asada|steak|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?)\b/i.test(
+                customerText
+              ) &&
+              !/\b(?:mitad|half|50\s*\/\s*50|mixt[oa])\b/i.test(customerText)
+            ) {
+              this.pending = null
+              toolsExecuted.push('guard:cleared_bogus_half_pending_on_dual_correction')
+            }
           } else {
             this.updateLanguageLock(customerText, precomputedHeliumOutcome.parsed.lang || transcriberLangHint)
           }
@@ -9406,6 +9440,9 @@ export class KoreOrderBrain {
       showSubOrderTags ? `SUB-ÓRDENES ACTIVAS: tomando ORDEN ${this.activeSubOrder} de ${this.expectedSubOrders} (el sistema etiqueta line.subOrder automáticamente — NO pongas [Orden 1]/[Orden 2] en notes!).` : '',
       `CARRITO ACTUAL: ${cartSummary}`,
       pendingNote,
+      pureAudioMode && this.currentTurnCoalescedPrefix
+        ? `FRAGMENTO PREVIO DE ESTA MISMA FRASE (DICHOS ANTES DEL AUDIO ADJUNTO — COMBÍNALOS, NO LO DESCARTES): "${this.currentTurnCoalescedPrefix}"`
+        : '',
       pureAudioMode && this.pending?.kind === 'meat'
         ? `ATENCIÓN FONÉTICA (CARNE PENDIENTE): Las 8 carnes oficiales son Asada (Carne Asada, en acento inglés suena "kahr-nee uh-sah-duh" / "more asada"), Pastor (Al Pastor), Pollo (Chicken), Cabeza, Lengua, Buche, Chorizo y Carnitas; distingue con cuidado las vocales reales del audio (ej. "-a-sa-da" vs "-pas-tor").`
         : '',
@@ -9606,7 +9643,7 @@ export class KoreOrderBrain {
           customerText
         )
       const hasDualOrPluralOrderCue =
-        /\b(?:dos|two|2|ambos|ambas|both|cada|each|separad[oa]s?|separate|(?:un[oa]?|otra?)\s+(?:orden\s+)?de\s+[a-záéíóúñ\s]{2,20}?\s+y\s+(?:otra?|un[oa])\s+(?:orden\s+)?de|(?:one|an?)\s+[a-z\s]{2,20}?\s+and\s+(?:another|one)\b)/i.test(
+        /\b(?:dos|two|2|ambos|ambas|both|cada|each|separad[oa]s?|separate|entero|entera|whole|cambia\w*|change|quita\w*|remove|cancel\w*)\b|\b(?:y|e|and|plus)\s+(?:un[oa]?|otr[ao]|one|another|an?)\s+(?:de\s+|al\s+|con\s+|of\s+|with\s+)?(?:(?:carne\s+)?asada|steak|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?)\b|(?:un[oa]?|otra?)\s+(?:orden\s+)?de\s+[a-záéíóúñ\s]{2,20}?\s+y\s+(?:otra?|un[oa])\s+(?:orden\s+)?de|(?:one|an?)\s+[a-z\s]{2,20}?\s+and\s+(?:another|one)\b/i.test(
           customerText
         )
       const dishNounMentions = (customerText.match(/\b(?:nachos?|quesadillas?|burritos?|mulitas?|tortas?|sopes?)\b/gi) || []).length
@@ -9664,7 +9701,9 @@ export class KoreOrderBrain {
           customerText
         )
       const hasDualOrPluralOrderCue =
-        /\b(?:dos|two|2|ambos|ambas|both|cada|each|separad[oa]s?|separate)\b/i.test(customerText)
+        /\b(?:dos|two|2|ambos|ambas|both|cada|each|separad[oa]s?|separate|entero|entera|whole|cambia\w*|change|quita\w*|remove|cancel\w*)\b|\b(?:y|e|and|plus)\s+(?:un[oa]?|otr[ao]|one|another|an?)\s+(?:de\s+|al\s+|con\s+|of\s+|with\s+)?(?:(?:carne\s+)?asada|steak|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?)\b|(?:un[oa]?|otra?)\s+(?:orden\s+)?de\s+[a-záéíóúñ\s]{2,20}?\s+y\s+(?:otra?|un[oa])\s+(?:orden\s+)?de|(?:one|an?)\s+[a-z\s]{2,20}?\s+and\s+(?:another|one)\b/i.test(
+          customerText
+        )
       const dishNounMentions = (customerText.match(/\b(?:nachos?|quesadillas?|burritos?|mulitas?|tortas?|sopes?|tacos?|platos?)\b/gi) || []).length
       if (
         q0 === 1 &&
@@ -9702,8 +9741,9 @@ export class KoreOrderBrain {
         /\b(?:una\s+orden\s+de|un|una|1|one(?:\s+order\s+of)?|an?\s+(?:order\s+of\s+)?)\s+(?:super\s+|supreme\s+)?(?:nachos?|quesadilla|burrito|mulita|torta|sope)\b/i.test(
           customerText
         )
+      const hasExplicitMixedHalfCue = /\b(?:mitad|half|50\s*\/\s*50|mixt[oa]|mixed|half\s+and\s+half)\b/i.test(customerText)
       const hasDualOrPluralOrderCue =
-        /\b(?:dos|two|2|ambos|ambas|both|cada|each|separad[oa]s?|separate|cambia\w*|change|quita\w*|remove|cancel\w*)\b/i.test(
+        /\b(?:dos|two|2|ambos|ambas|both|cada|each|separad[oa]s?|separate|entero|entera|whole|cambia\w*|change|quita\w*|remove|cancel\w*)\b|\b(?:y|e|and|plus)\s+(?:un[oa]?|otr[ao]|one|another|an?)\s+(?:de\s+|al\s+|con\s+|of\s+|with\s+)?(?:(?:carne\s+)?asada|steak|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?)\b|(?:un[oa]?|otra?)\s+(?:orden\s+)?de\s+[a-záéíóúñ\s]{2,20}?\s+y\s+(?:otra?|un[oa])\s+(?:orden\s+)?de|(?:one|an?)\s+[a-z\s]{2,20}?\s+and\s+(?:another|one)\b/i.test(
           customerText
         )
       const dishNounMentions = (customerText.match(/\b(?:nachos?|quesadillas?|burritos?|mulitas?|tortas?|sopes?|tacos?|platos?)\b/gi) || []).length
@@ -9729,6 +9769,7 @@ export class KoreOrderBrain {
                           : null
       if (
         inferredBase &&
+        (hasExplicitMixedHalfCue || inferredBase === 'Super Nachos') &&
         turnMeats.length === 2 &&
         turnMeats[0] !== turnMeats[1] &&
         hasSingularDishLeadIn &&
@@ -12911,7 +12952,15 @@ export class KoreOrderBrain {
         const inferredQty = Math.max(1, extractExplicitQuantityNearDish(customerText, hitTierDish[1]))
         const primaryMeat = turnMeats[0]
         const singleDishMention = (customerText.match(/\b(?:quesadillas?|burritos?|mulitas?)\b/gi) || []).length <= 1
-        const secondMeat = turnMeats.length === 2 && inferredQty === 1 && singleDishMention ? turnMeats[1] : null
+        const explicitHalfTierCue = /\b(?:mitad|half|50\s*\/\s*50|mixt[oa]|mixed|half\s+and\s+half)\b/i.test(customerText)
+        const dualSeparateTierCue =
+          /\b(?:dos|two|2|ambos|ambas|both|cada|each|separad[oa]s?|separate|entero|entera|whole)\b|\b(?:y|e|and|plus)\s+(?:un[oa]?|otr[oa]|one|another|an?)\s+(?:de\s+|al\s+|con\s+|of\s+|with\s+)?(?:(?:carne\s+)?asada|steak|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?)\b/i.test(
+            customerText
+          )
+        const secondMeat =
+          turnMeats.length === 2 && inferredQty === 1 && singleDishMention && explicitHalfTierCue && !dualSeparateTierCue
+            ? turnMeats[1]
+            : null
         this.pending = {
           kind: 'tier',
           rawDishName: `${hitTierDish[1]} ${primaryMeat}`,
@@ -12934,7 +12983,12 @@ export class KoreOrderBrain {
     ) {
       const turnMeatsForHalf = extractCanonicalMeats(customerText)
       const singleTierDishMention = (customerText.match(/\b(?:quesadillas?|burritos?|mulitas?)\b/gi) || []).length === 1
-      if (turnMeatsForHalf.length === 2 && singleTierDishMention && !/\b(?:dos|two|2|cada|each)\b/i.test(customerText)) {
+      const explicitHalfCue = /\b(?:mitad|half|50\s*\/\s*50|mixt[oa]|mixed|half\s+and\s+half)\b/i.test(customerText)
+      const dualSeparateCue =
+        /\b(?:dos|two|2|ambos|ambas|both|cada|each|separad[oa]s?|separate|entero|entera|whole)\b|\b(?:y|e|and|plus)\s+(?:un[oa]?|otr[oa]|one|another|an?)\s+(?:de\s+|al\s+|con\s+|of\s+|with\s+)?(?:(?:carne\s+)?asada|steak|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|burritos?|tortas?|quesadillas?|mulitas?|sopes?|nachos?)\b/i.test(
+          customerText
+        )
+      if (turnMeatsForHalf.length === 2 && singleTierDishMention && explicitHalfCue && !dualSeparateCue) {
         const m1 = turnMeatsForHalf[0]
         const m2 = turnMeatsForHalf[1]
         if (normalizeKoreText(this.pending.rawDishName || '').includes(normalizeKoreText(m1))) {
