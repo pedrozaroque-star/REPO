@@ -179,8 +179,8 @@ export function computePragmaticEndpointMs(input: PragmaticEndpointInput): Pragm
       if (SHORT_TERMINAL_INTERIM_RE.test(clean) || Boolean(spec?.matchesChoice(norm))) {
         return {
           tier: 0,
-          vadSilenceMs: prosodyDrop ? 380 : 430,
-          postFlushFallbackMs: 280,
+          vadSilenceMs: prosodyDrop ? 280 : 340,
+          postFlushFallbackMs: 200,
           speculativeDualEarAtMs: null,
         }
       }
@@ -197,8 +197,8 @@ export function computePragmaticEndpointMs(input: PragmaticEndpointInput): Pragm
     if (isShortTerminalOrClosing) {
       return {
         tier: 1,
-        vadSilenceMs: prosodyDrop ? 520 : 600,
-        postFlushFallbackMs: 280,
+        vadSilenceMs: prosodyDrop ? 400 : 480,
+        postFlushFallbackMs: 200,
         speculativeDualEarAtMs: null,
       }
     }

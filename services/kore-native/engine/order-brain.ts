@@ -715,9 +715,40 @@ export class KoreOrderBrain {
         )
       }
     }
+    this.warmupHotPaths()
     this.params.onLog?.(
       `[Brain v${KORE_NATIVE_ENGINE_VERSION}] Loaded store='${this.store?.name || this.params.storeId}' (${custStoreName}) source=${loadedFromDisk ? 'ssd_cache' : 'supabase'} menuItems=${this.menu.length} tax=${this.taxRatePct}% oos=${this.outOfStock.length} learned=${this.learnedRules.length} kb=${this.knowledgeEntries.length} autoDefaultRegular=${this.autoDefaultRegular}`
     )
+  }
+
+  /**
+   * v1.8.5 (Fix Orden 467 cold JIT): precalienta en memoria las rutas críticas (`resolveKoreMenuItem`,
+   * `applyKoreTool`, `parseDishPlacementFromText`) usando un carrito desechable al arrancar,
+   * eliminando la penalización fría de 0.8–1.5 s en el primer carro tras cada reinicio.
+   */
+  private warmupHotPaths(): void {
+    if (this.menu.length === 0) return
+    try {
+      const t0 = Date.now()
+      let warmState = createKoreOrderState()
+      const addRes = applyKoreTool(warmState, this.menu, 'add_item', {
+        item_name: 'Burrito Asada',
+        quantity: 1,
+        modifiers: [],
+      })
+      if (addRes.result.ok && addRes.state.lines[0]) {
+        warmState = addRes.state
+        applyKoreTool(warmState, this.menu, 'update_item', {
+          line_id: warmState.lines[0].lineId,
+          add_modifiers: ['Onions & Cilantro'],
+        })
+      }
+      parseDishPlacementFromText('crema y guacamole aparte', 'nachos', null, false)
+      parseDishPlacementFromText('el arroz y los frijoles aparte', 'burrito_regular', null, false)
+      this.params.onLog?.(`[Brain v${KORE_NATIVE_ENGINE_VERSION}] V8 JIT warmup ok (${Date.now() - t0}ms)`)
+    } catch {
+      // No bloquear arranque si el menú en pruebas no contiene Burrito Asada
+    }
   }
 
   public async refreshKnowledgeAndRulesIfNeeded(force = false): Promise<void> {
@@ -1997,8 +2028,20 @@ export class KoreOrderBrain {
       const currFirstWord = norm ? norm.split(/\s+/).filter(Boolean)[0] || '' : ''
       const hasCarryoverLeadWord = prevLastWord.length >= 4 && currFirstWord === prevLastWord
       const snrNow = this.currentTurnAcoustics?.snrHp85Db
-      const isCleanClosedSnr = typeof snrNow !== 'number' || !Number.isFinite(snrNow) || snrNow >= 8.5
+      // v1.8.5 (Orden 467): bajar umbral de slot cerrado de 8.5 -> 5.0 dB porque el mic HME en Drive-Thru
+      // suele reportar 5–8 dB en respuestas inequívocas ("regular", "no", "es todo"), evitando 2–3.6 s en LLM.
+      const isCleanClosedSnr = typeof snrNow !== 'number' || !Number.isFinite(snrNow) || snrNow >= 5.0
       const isCleanPendingMeatSnr = typeof snrNow !== 'number' || !Number.isFinite(snrNow) || snrNow >= 11.5
+      const lastKoreTextForClosed = [...this.history].slice(0, -1).reverse().find((h) => h.role === 'kore')?.text || ''
+      const isEstoClosingAsr =
+        this.order.lines.length >= 1 &&
+        !this.pending &&
+        /(?:algo\s+m[aá]s|qu[eé]\s+m[aá]s|anything\s+else|what\s+else)/i.test(lastKoreTextForClosed) &&
+        /^esto[.!?,\s]*$/i.test(customerText.trim())
+      if (isEstoClosingAsr) {
+        customerText = 'Es todo.'
+        norm = normalizeKoreText(customerText)
+      }
       const isCanonicalPendingMeatFastReply =
         this.pending?.kind === 'meat' &&
         isCleanPendingMeatSnr &&
@@ -2009,9 +2052,10 @@ export class KoreOrderBrain {
         !hasCarryoverLeadWord &&
         (isCanonicalPendingMeatFastReply ||
           (isCleanClosedSnr &&
-            /^(?:regular|super|mediana|mediano|media|grande|medium|large|ma[ií]z|harina|corn|flour|encima|aparte|on\s+top|on\s+the\s+side|verde|roja|green|red|(?:(?:solamente|solo)\s*,?\s*)?(?:s[ií]\s*,?\s*)?(?:(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|nothing\s+else|(?:i'?m\s+)?all\s+set|i'?m\s+good)(?:\s*,?\s*(?:gracias|thank\s+you|thanks))?|(?:ah\s*,?\s*)?no(?:\s*,?\s*(?:(?:gracias|thank\s+you|thanks|est[aá]\s+bien|ya(?:\s*,?\s*ya)*)(?:\s*,?\s*(?:that'?s\s+(?:it|all)|(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s))?|(?:that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|nothing\s+else|i'?m\s+(?:good|all\s+set|done)|all\s+set)(?:\s*,?\s*(?:gracias|thank\s+you|thanks))?))?|ya(?:\s*,?\s*ya)+)[.!?,\s]*$/i.test(
-              customerText.trim()
-            )))
+            (isEstoClosingAsr ||
+              /^(?:regular|super|mediana|mediano|media|grande|medium|large|ma[ií]z|harina|corn|flour|encima|aparte|on\s+top|on\s+the\s+side|verde|roja|green|red|(?:(?:solamente|solo)\s*,?\s*)?(?:s[ií]\s*,?\s*)?(?:(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|nothing\s+else|(?:i'?m\s+)?all\s+set|i'?m\s+good)(?:\s*,?\s*(?:gracias|thank\s+you|thanks))?|(?:ah\s*,?\s*)?no(?:\s*,?\s*(?:(?:gracias|thank\s+you|thanks|est[aá]\s+bien|ya(?:\s*,?\s*ya)*)(?:\s*,?\s*(?:that'?s\s+(?:it|all)|(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s))?|(?:that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|nothing\s+else|i'?m\s+(?:good|all\s+set|done)|all\s+set)(?:\s*,?\s*(?:gracias|thank\s+you|thanks))?))?|ya(?:\s*,?\s*ya)+)[.!?,\s]*$/i.test(
+                customerText.trim()
+              ))))
       if (isSafeClosedSlotFastReply) {
         this.updateLanguageLock(customerText, transcriberLangHint)
         this.history[this.history.length - 1] = { ...this.history[this.history.length - 1], lang: this.lang }
