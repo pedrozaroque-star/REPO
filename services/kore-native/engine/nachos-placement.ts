@@ -164,16 +164,22 @@ export function parseNachosPlacementFromText(
     }
   }
 
-  // Respuesta mixta específica: ej. "solo guacamole aparte", "crema y guacamole aparte", "cheese on top, guac on the side"
+  // Respuesta mixta específica: ej. "solo guacamole aparte", "crema y guacamole aparte", "cheese on top, guac on the side",
+  // "el queso y la carne adentro, aguacate y crema aparte" (Fix 4:24 PM bb7416ec)
   if (mentionsSide && hasAnyItem && !mentionsAllSide) {
+    const gapBetween = '(?:\\s+(?:y|e|and|con|with|lo|la|el|the|carne|meat|totopos|chips)){0,4}'
+    const topWords = '(?:encima|arriba|on\\s+top|on\\s+the\\s+chips|adentro|dentro|inside)'
+    const creamOnTop = new RegExp(`\\b(?:crema|sour\\s*cream|cream)${gapBetween}\\s+${topWords}\\b`, 'i').test(norm)
+    const guacOnTop = new RegExp(`\\b(?:guacamole|guac|aguacate|avocado)${gapBetween}\\s+${topWords}\\b`, 'i').test(norm)
+    const cheeseOnTop = new RegExp(`\\b(?:queso|cheese)${gapBetween}\\s+${topWords}\\b`, 'i').test(norm)
     const picked: NachosTopping[] = []
-    if (hasCream && !/\b(?:crema|sour\s*cream|cream)\s+(?:encima|arriba|on\s+top|adentro)\b/i.test(norm)) {
+    if (hasCream && !creamOnTop) {
       picked.push('sour_cream')
     }
-    if (hasGuac && !/\b(?:guacamole|guac|aguacate|avocado)\s+(?:encima|arriba|on\s+top|adentro)\b/i.test(norm)) {
+    if (hasGuac && !guacOnTop) {
       picked.push('guacamole')
     }
-    if (hasCheese && !/\b(?:queso|cheese)\s+(?:encima|arriba|on\s+top|on\s+the\s+chips|adentro)\b/i.test(norm)) {
+    if (hasCheese && !cheeseOnTop) {
       picked.push('cheese')
     }
     if (picked.length > 0) {

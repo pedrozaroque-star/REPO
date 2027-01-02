@@ -448,7 +448,46 @@ async function main() {
     }
   }
 
-  console.log('\n[ALL v1.8.2 DIRECT AUDIO MULTIMODAL BRAIN CERTIFICATIONS PASSED!]\n')
+  // G5.5 (Fixes 4:21 PM b647ba66 Burrito Regular + 4:24 PM bb7416ec Super Nachos mixed placement & cheese inside)
+  {
+    // (a) Burrito Regular vs Super — NUNCA afirmar cebolla/cilantro/salsa adentro!
+    const bBurr = createBrain('2027-01-01T16:21:45-08:00')
+    await bBurr.processCustomerTurn('Y dos burritos de asada', 'es')
+    assert.equal(bBurr.pending?.kind, 'tier')
+    const rDiff = await bBurr.processCustomerTurn('¿Qué diferencia tiene el super?', 'es')
+    assert.match(rDiff.replyText, /no\s+lleva\s+cebolla,\s*cilantro\s+ni\s+salsa\s+adentro/i, `Wrong burrito diff: "${rDiff.replyText}"`)
+    assert.match(rDiff.replyText, /gratis\s+aparte/i)
+    assert.match(rDiff.replyText, /regular\s+o\s+s[uú]per/i)
+    assert.equal(bBurr.pending?.kind, 'tier', 'pending.tier MUST remain open after asking difference!')
+    console.log('PASS G5.5a (4:21 PM b647ba66): "¿Qué diferencia tiene el super?" clarifies NO salsa/onion inside & free on side')
+
+    // (b) Super Nachos: recordar colocación mixta dicha antes de la carne + corregir "el queso adentro" sin No Cheese!
+    const bNach = createBrain('2027-01-01T16:23:45-08:00')
+    await bNach.processCustomerTurn('Una torta de milanesa', 'es')
+    await bNach.processCustomerTurn('Pero los nachos solamente le voy a querer el queso y la carne adentro, lo que es el aguacate, crema aparte en el side.', 'es')
+    const rAddNach = await bNach.processCustomerTurn('de asada', 'es')
+    const nLine = bNach.order.lines.find((l) => /^super\s+nachos\s+asada$/i.test(l.name))
+    assert.ok(nLine, `Expected Super Nachos Asada line! Reply: "${rAddNach.replyText}"`)
+    assert.ok(nLine.modifiers.some((m) => /queso\s+on\s+the\s+chips/i.test(m.name)), `Expected Queso on the chips! Mods: ${JSON.stringify(nLine.modifiers)}`)
+    assert.ok(!nLine.modifiers.some((m) => /no\s+cheese|queso\s+on\s+the\s+side/i.test(m.name)), `Must NOT put No Cheese / Queso on side! Mods: ${JSON.stringify(nLine.modifiers)}`)
+    assert.match(String(nLine.notes || ''), /crema\s+y\s+guacamole\s+aparte/i, `Must preserve Crema y guacamole aparte! notes="${nLine.notes}"`)
+    assert.doesNotMatch(rAddNach.replyText, /encima\s+o\s+aparte/i, `Must NOT re-ask placement after customer already specified it! Reply: "${rAddNach.replyText}"`)
+
+    // (c) Post-add correction: "No, el queso adentro. El queso lo quiero adentro de los nachos." -> Queso on the chips, NEVER No Cheese!
+    const bCorr = createBrain('2027-01-01T16:24:25-08:00')
+    await bCorr.processCustomerTurn('Unos nachos de asada', 'es')
+    await bCorr.processCustomerTurn('aparte', 'es')
+    const rFix = await bCorr.processCustomerTurn('No, el queso adentro. El queso lo quiero adentro de los nachos.', 'es')
+    const fixedLine = bCorr.order.lines.find((l) => /^super\s+nachos\s+asada$/i.test(l.name))
+    assert.ok(fixedLine, 'Super Nachos line must remain')
+    assert.ok(fixedLine.modifiers.some((m) => /queso\s+on\s+the\s+chips/i.test(m.name)), `Expected Queso on the chips after fix! Mods: ${JSON.stringify(fixedLine.modifiers)}`)
+    assert.ok(!fixedLine.modifiers.some((m) => /no\s+cheese|queso\s+on\s+the\s+side/i.test(m.name)), `Must remove No Cheese / Queso on side! Mods: ${JSON.stringify(fixedLine.modifiers)}`)
+    assert.match(String(fixedLine.notes || ''), /crema\s+y\s+guacamole\s+aparte/i, `Must keep Crema y guacamole aparte! notes="${fixedLine.notes}"`)
+    assert.doesNotMatch(rFix.replyText, /sin\s+queso|adentro\s+sin\s+queso|crema\s+y\s+guacamole\s+adentro/i, `Bad reply: "${rFix.replyText}"`)
+    console.log(`PASS G5.5b/c (4:24 PM bb7416ec): Super Nachos preserves Queso on the chips + Crema y guacamole aparte -> "${rFix.replyText}"`)
+  }
+
+  console.log('\n[ALL v1.8.3 DIRECT AUDIO MULTIMODAL BRAIN CERTIFICATIONS PASSED!]\n')
 }
 
 main().catch((err) => {

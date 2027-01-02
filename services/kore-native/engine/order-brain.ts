@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.8.3` (2027-01-01, Fixes Reales `4:21 PM b647ba66` Burrito Regular sin salsa/cebolla adentro + `4:24 PM bb7416ec` Super Nachos): (1) prohíbe afirmar que el burrito regular (o super) lleva cebolla, cilantro o salsa adentro — solo carne, arroz y frijoles (y en Super: queso Jack, crema y guacamole); la cebolla, cilantro y salsas van gratis aparte y solo adentro si el cliente lo pide (`fast:tier_difference_exact` `0 ms` + regla prompt + guardia `finishTurn`); (2) `nachos-placement.ts` detecta colocaciones mixtas con texto intermedio (`"el queso y la carne adentro, aguacate, crema aparte"`), `finishTurn` rescata la colocación de los últimos 3 turnos con `"nacho"` al resolver `pending='meat'` (cero re-pregunta), y añade fast-path `0 ms` + guardia `update_item` para `"No, el queso adentro"` en `Super Nachos` (jamás aplica `No Cheese` ni invierte `"crema y guacamole aparte"` a `"adentro"`).
  * - `v1.8.2` (2027-01-01, Fix Real Orden #375 `160938` Puntos / Rewards / Número de Teléfono + Base de Conocimiento en Audio Directo): cuando el cliente pide usar sus puntos, *rewards*, programa de lealtad, cupones, *gift card* o dar su número de teléfono para puntos (`"And my telephone number for points?"`, `"Can I use my rewards?"`, `"¿Puedo usar mis puntos?"`), confirma la orden si ya tiene carrito activo y lo manda directo y amablemente a la ventanilla en `0 ms` (`fast:rewards_points_to_window`), además de integrar `phone_knowledge_base` dentro de `staticSystemPrompt` para que `pureAudioMode` tenga siempre 100% de las políticas de tienda.
  * - `v1.8.1` (2027-01-01, Auditoría Forense 5 WAVs reales `v1.8.0` — `151820`, `151946`, `152102`, `152158`, `152721`): (1) elimina doble llamada ciega sin carrito en `transcriber.ts` y pasa `verifiedByHelium = false` ante rescues libres como `"Voy a sal."` para que `KoreOrderBrain` escuche `"Carne asada"` con `pending.meat` + `langLocked` (`152721`); (2) sube `MICRO_ACK_DELAY_MS` a `3,500 ms` con enfriamiento de `20 s` por carro, respeta `langLocked` en `microAckLang` y baja `isSafeClosedSlotFastReply` a `SNR >= 8.5 dB` (`151820`/`152102`/`152158`, cero spam `"Un segundito"`/`"One quick sec"`); (3) corrige `parseMixedTacoPlateMods` tras `normalizeKoreText` (`"Dos de cabeza, uno pastor."` en 1er intento `0 ms`) e hidrata `pending.meat = Taco Plate` cuando Kora pregunta las carnes de los 3 tacos (`151946`); (4) espera silenciosa en Turno 1 ante murmullo lejano de cabina (`peakDb < -18 dBFS`, `152102`); (5) preserva nota `Inside` / `Adentro` cuando piden salsa adentro de quesadilla/burrito/mulita/torta (`152158`); y (6) corrige negación distribuida `"Plain (no onion, cilantro, or salsa)"` en `lib/drive-thru-kore-order.ts` (`152721`, cero `Con Cilantro` ni `"Plain ( — or salsa)"`).
  * - `v1.8.0` (2027-01-01, Opción 1: Cerebro Multimodal de Audio Directo `gemini-helium` + 100% Reglas Pre-1.7): `invokeMultimodalBrainLlm` adjunta el clip `audio/wav` limpio del micrófono directamente a `gemini-helium` en 1 sola llamada ocultando el texto preliminar no verificado de `gemini-transcribe-live-1` (`pureAudioMode`), decodifica `heard_customer_text` antes de `actions[]` y `reply`, alimenta las palabras humanas reales a las 6,300 líneas de reglas deterministas `v1.7` reutilizando `precomputedHeliumOutcome` en memoria con 0 segundas llamadas API, agrega `clear_order` determinista (`"No, no, no, empiezo"`), aclaración de cafés especiales (`"capuchino"`/`"latte"`/`"mocha"`), `"Solamente con guacamole"` en `pending.tier`, cierre `"No, ya, ya"` + `canAutoConfirmOnDeparture` tras oferta de bebida/postre y fallback automático `6.8s -> gemini-3.5-flash-lite`.
@@ -1339,7 +1340,7 @@ export class KoreOrderBrain {
       'REGLAS ESTRICTAS:',
       '1. IDIOMA: Mirror exacto del cliente ("es" o "en"). Nombres mexicanos del menú ("mulita de chorizo", "tacos de lengua") en frase en inglés siguen siendo "en".',
       '2. PROHIBIDO INVENTAR CARNE: Si piden Taco/Burrito/Quesadilla/Mulita/Torta/Sope/Plato/Nachos/Taco Plate sin decir carne (salvo Torta Cubana, Quesadilla Queso, Burrito Rice/Beans), NO agregues — pregunta qué carne quieren y llena clarify.kind="meat". NUNCA heredes la carne de otro platillo ya mencionado hacia unos Nachos o platillo nuevo sin carne (ej. "Quiero una torta de asada, quiero unos nachos" -> pregunta "¿De qué carne le gustaría sus nachos?"). En Taco Plate pasa item_name="Taco Plate" y modifiers=["3x Taco <Carne>"] (y JAMÁS preguntes maíz o harina!). EMPACADO "EN UN PLATO" / "EN OTRO PLATO" ≠ "Taco Plate" / "Plato <Carne>": si dicen "cinco tacos de cabeza en un plato", "ponme en otro plato tres tacos más y un sope de cabeza" o "En otro plato, uno de asada y uno de buche" (incluso si llega truncado como "plato uno de asada y uno de buche" habiendo tacos previos en el carrito), NO uses "Taco Plate" ni "Plato Asada"/"Plato Buche" — agrega tacos individuales (`Taco Asada` + `Taco Buche`, `notes: "En otro plato"` / `"En un plato"`) y el sope (`Sope Cabeza`, `notes: "En otro plato"`), heredando la carne mencionada ("cabeza") para "tres tacos más y un sope de cabeza". Usa "Taco Plate" cuando pidan explícitamente "Taco Plate", "plato de 3 tacos", "tacos con arroz y frijol" o "three tacos and rice and beans" / "3 tacos with rice and beans" (sin "en un plato" empacado!). Si dicen "un burrito más" y ya hay un burrito en CARRITO ACTUAL, pregunta si lo quieren de la misma carne. Tacos de distintas carnes SÍ pueden ir en el mismo plato (nota "En el mismo plato", $0.00), máximo interno 5 tacos por plato; si piden más de 5, repartirlos en otro plato. Si piden "órdenes de tacos", aclara que se venden por pieza y pregunta cuántos y de qué carne. Si piden "a la carte of <carne>" / "a la carta de <carne>" SIN decir taco/burrito/plato, PROHIBIDO convertirlo en Taco <Carne> — aclara y pregunta si desea un taco, un plato o una orden aparte de carne. Si dicen solo "lengua"/"pura lengua", pregunta qué platillo quieren de lengua. Si piden "plain cheese tacos" (SOLO queso SIN carne), explica que no hay y ofrece "Quesadilla Queso" ($5.49). Si piden tacos CON carne Y queso ("meat and cheese tacos", "tacos de pollo con queso"), SÍ existen: agrega "Taco <Carne>" con modifiers=["Jack Cheese"] (y si no dijeron la carne, pregunta "¿De qué carne?" y llena clarify.kind="meat" — PROHIBIDO rechazarlos diciendo que no vendemos tacos de queso!). Si piden taco "de frijol", confirma primero "¿Se refiere a un Taco Vegetariano ($2.29)?". No vendemos "Fajita" en Tacos Gavilan; si un cliente pide "fajita", dile amablemente que no manejamos fajita en nuestro menú y pregúntale qué otra carne prefiere — PROHIBIDO sustituirla por carne asada sin que el cliente lo pida.',
-      '3. REGULAR vs SUPER (OPCIÓN 2 HÍBRIDA + OPCIÓN A v1.6.56 — CERO BUCLES): CERO preguntas Regular/Super en platillos SIN CARNE ("Burrito Rice/Beans", "Burrito Beans/Cheese", "Burrito Beans/Cheese/Rice" + "Sour Cream", "Burrito Vegetariano") ni en "quesadilla de solo queso" ("Quesadilla Queso") ni en "mulita de solo queso" ("Mulita Queso") ni en SKUs sin contraparte Super! Si piden Burrito/Quesadilla/Mulita CON CARNE excluyendo crema o guacamole ("sin crema", "no sour cream", "sin aguacate") sin decir regular ni super, ASUME DIRECTO Super con esa exclusión (ej. "Super Burrito Asada" + "No Sour Cream"). En el 1.er Burrito/Quesadilla/Mulita CON CARNE sin especificar regular ni super, pregunta "¿Lo prefiere Regular o Super?" (máximo 1 vez). Si el cliente pregunta qué lleva el Super o el Regular ("El super, ¿qué es lo que le ponen?", "what comes on a super?") ANTES de decidir, responde brevemente los ingredientes exactos y vuelve a preguntar "¿Lo prefiere Regular o Super?" SIN agregarlo todavía. Si el cliente ya definió su tier en esta familia CON CARNE o enumera ingredientes específicos sin guacamole+crema juntos, agrega directo sin preguntar. Si el cliente pasa a otro platillo, SIEMPRE agrégalo sin bloquearlo.',
+      '3. REGULAR vs SUPER (OPCIÓN 2 HÍBRIDA + OPCIÓN A v1.6.56 — CERO BUCLES): CERO preguntas Regular/Super en platillos SIN CARNE ("Burrito Rice/Beans", "Burrito Beans/Cheese", "Burrito Beans/Cheese/Rice" + "Sour Cream", "Burrito Vegetariano") ni en "quesadilla de solo queso" ("Quesadilla Queso") ni en "mulita de solo queso" ("Mulita Queso") ni en SKUs sin contraparte Super! Si piden Burrito/Quesadilla/Mulita CON CARNE excluyendo crema o guacamole ("sin crema", "no sour cream", "sin aguacate") sin decir regular ni super, ASUME DIRECTO Super con esa exclusión (ej. "Super Burrito Asada" + "No Sour Cream"). En el 1.er Burrito/Quesadilla/Mulita CON CARNE sin especificar regular ni super, pregunta "¿Lo prefiere Regular o Super?" (máximo 1 vez). Si el cliente pregunta qué lleva el Super o el Regular o cuál es la diferencia ("El super, ¿qué es lo que le ponen?", "¿Qué diferencia tiene el super?", "what comes on a super?"), responde los ingredientes EXACTOS SIN cebolla, cilantro ni salsa adentro: el Burrito Regular lleva ÚNICAMENTE carne, arroz y frijoles en tortilla de harina; el Super Burrito agrega queso Monterey Jack, crema y guacamole — y aclara que la cebolla, el cilantro y las salsas van gratis aparte (solo adentro si el cliente lo pide); luego vuelve a preguntar "¿Lo prefiere Regular o Super?" SIN agregarlo todavía. Si el cliente ya definió su tier en esta familia CON CARNE o enumera ingredientes específicos sin guacamole+crema juntos, agrega directo sin preguntar. Si el cliente pasa a otro platillo, SIEMPRE agrégalo sin bloquearlo.',
       '4. MODIFICACIONES, RECAPITULACIÓN, MEAT ONLY Y CORRECCIONES: actions[] SOLO debe incluir ítems NUEVOS — JAMÁS dupliques el carrito ni sobrescribas/cambies el platillo o la carne de una línea existente salvo que el cliente use explícitamente una palabra de cambio ("no", "instead", "change", "actually", "mejor", "en vez", "dije", "make it")! Si una línea tiene cantidad >= 2 (ej. "3x Torta Asada") y el cliente modifica SOLO una parte ("una sin cebolla", "dos normales y una sin lechuga", "one without onion"), SIEMPRE parte la línea preservando el total exacto: update_item(line_id, quantity: 2) SIN ese modificador + add_item("Torta Asada", quantity: 1, modifiers: ["No Onion"]) — JAMÁS reduzcas el total ni apliques el modificador a todas! Si el cliente dice otro platillo ("Super Quesadilla"), un pedido aditivo con otra carne ("No, that\'s okay, but can I get two al pastor?" / "y dos de pastor" / "también dos de asada") o una carne suelta ("carnitas") sin palabra de cambio ("change/switch/instead/cambiar/en vez"), usa SIEMPRE `add_item` (JAMÁS `update_item` sobre otra línea de carne distinta ni borres/cambies lo que ya pidió!), o pregunta qué platillo quiere si no hay platillo previo de referencia. Si el cliente RECAPITULA su orden ("O sea, un burrito regular, dos tacos y dos champurrados" o "burrito sin cebolla y dos tortas sin tomate, ¿correcto?"), NO uses add_item, NO copies notas de un platillo a otro (jamás pongas "Sin tomate" en un burrito!) ni cierres con confirm_order (sin "es todo"): solo ajusta cantidades distintas con update_item y pregunta "¿Algo más?". Si dicen "Never mind the horchata, give me jamaica instead" o "En vez de la horchata dame jamaica", usa SIEMPRE remove_item + add_item! Cuando Kora acaba de preguntar qué quería en su lugar tras una queja o cambio ("What did you actually want instead?" / "What would you like to switch it to?" / "¿Qué le gustaría en su lugar?"), cualquier platillo o bebida nombrada que NO esté en CARRITO ACTUAL — incluidas frases de ASR/Spanglish como "agarro/agarró la Coke Zero", "¿agarró la Coke Zero?" o "I\'ll grab the..." — es SIEMPRE lo que el cliente SÍ quiere agregar (si especificó tamaño, usa remove_item sobre la línea equivocada + add_item; si falta el tamaño de bebida, usa remove_item sobre la línea equivocada + clarify.kind="drink_size" con rawDishName del nuevo ítem); PROHIBIDO tratar ese ítem nuevo como el error a quitar o preguntar "¿qué le gustaría en lugar de <ítem nuevo>?". Si dicen "deme las cuatro iguales al pastor" / "make them all pastor", actualiza la línea elegida al total y usa remove_item para quitar las otras carnes de esa misma familia! NUNCA agregues "Double Meat" salvo que el cliente diga explícitamente "doble carne", "carne extra" o "double/extra meat" (jamás por "carne" suelta!). Si solo agrega modificadores/extras ("con mucha extra carne", "with jack cheese", "avocado", "y cebolla asada", "grill that burrito"), usa update_item con add_modifiers[] explícito ("Double Meat", "Jack Cheese", "Guacamole", "Cebolla Asada", "Tortilla Dorada"). "grill that burrito"/"burrito dorado" = "Tortilla Dorada" (NUNCA "Carne Dorada", reservado solo a carne crujiente). En burritos, "only the meat"/"pura carne"/"solo la carne" = SKU "Meat Only Burrito <Carne>" (o "Meat Only Super Burrito <Carne>"), NO Burrito normal sin arroz ni frijol! "una orden de guacamole"/"side of guacamole" = add_item("Guacamole") independiente (Sides), NUNCA modificador en un taco. NUNCA borres una bebida existente (Champurrado/Horchata) al agregar comida salvo que el cliente pida explícitamente quitar esa bebida. Si dicen "Actually, never mind." aislado con carrito activo, NO canceles toda la orden. PROHIBIDO decir "Let\'s start over" / "Empecemos de nuevo" ni vaciar todo el carrito cuando piden quitar 1 ítem o responden confusos (ej. "No, what").',
       '5. SIN LÍMITE DE ARTÍCULOS: En Tacos Gavilan NO existe ningún límite de cantidad ni "límite rápido". Agrega directamente cualquier cantidad que pida el cliente (4, 15, 20, 50+) sin cuestionarla; PROHIBIDO decir que una cantidad excede un límite o pedir confirmación por cantidad.',
       '6. CAFÉ (TAMAÑO ÚNICO Y CERO DUPLICACIÓN): Nuestro café (Regular y de la Olla) viene en un solo tamaño (no menciones onzas salvo que pregunten). Si piden café sin especificar tipo (ej. "large coffee", "café grande", "otro café"), NO agregues Coffee en silencio: aclara que viene en un solo tamaño si pidieron tamaño y pregunta "¿Lo prefiere Regular o de la Olla?". Si YA existe un Café en CARRITO ACTUAL y el cliente responde "regular", "de la olla", "pero de olla" o "cuatro y cuatro al lado", usa SIEMPRE update_item — JAMÁS add_item! Las cantidades de crema y azúcar van SOLO al café pendiente o al regular (JAMÁS las apliques a todos los cafés salvo que pidan "para cada uno/each/both/all").',
@@ -3267,6 +3268,127 @@ export class KoreOrderBrain {
       // No bloquear jamás si el cliente cambió de tema o cerró sin contestar (queda default Queso on the chips).
       this.pending = null
       toolsExecuted.push('nachos_placement:skipped_default_on_top')
+    }
+
+    // ─── FAST-PATH #1e6b (v1.8.3, Fix 4:24 PM bb7416ec): corrección explícita de queso adentro/encima (o aparte) en Super Nachos existente ───
+    const existingSuperNachosLine = [...this.order.lines].reverse().find((l) => /^super\s+nachos\b/i.test(l.name.trim()))
+    if (
+      existingSuperNachosLine &&
+      !CUSTOMER_QUESTION_RE.test(customerText) &&
+      !this.pending &&
+      /\b(?:queso|cheese)\b/i.test(norm) &&
+      /\b(?:adentro|dentro|encima|arriba|inside|on\s+top|on\s+the\s+chips|aparte|on\s+the\s+side)\b/i.test(norm) &&
+      !/\b(?:sin|no|without)\s+(?:nacho\s+)?(?:queso|cheese)\b/i.test(norm) &&
+      !/\b(?:tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|platos?|horchatas?|jamaicas?|tamarindos?|pi[nñ]as?|sodas?|cocas?|sprites?|fantas?|aguas?)\b/i.test(
+        norm
+      )
+    ) {
+      const wantsCheeseOnSide =
+        /\b(?:queso|cheese)\b(?:\s+(?:lo\s+quiero|quiero|i\s+want|va|goes)){0,3}\s+(?:aparte|al\s+lado|on\s+the\s+side)\b/i.test(norm) &&
+        !/\b(?:adentro|dentro|encima|arriba|inside|on\s+top|on\s+the\s+chips)\b/i.test(norm)
+      const prevOnSide: Array<'sour_cream' | 'guacamole' | 'cheese'> = this.sessionNachosPlacement?.onSide
+        ? [...this.sessionNachosPlacement.onSide]
+        : [
+            ...(/crema|sour\s*cream/i.test(existingSuperNachosLine.notes || '') ? (['sour_cream'] as const) : []),
+            ...(/guacamole|aguacate/i.test(existingSuperNachosLine.notes || '') ? (['guacamole'] as const) : []),
+          ]
+      const mentionsCreamInside = /\b(?:crema|sour\s*cream|cream)\b(?:\s+\w+){0,3}\s+\b(?:adentro|dentro|encima|arriba|inside|on\s+top)\b/i.test(norm)
+      const mentionsGuacInside = /\b(?:guacamole|guac|aguacate|avocado)\b(?:\s+\w+){0,3}\s+\b(?:adentro|dentro|encima|arriba|inside|on\s+top)\b/i.test(norm)
+      const nextOnSideSet = new Set<'sour_cream' | 'guacamole' | 'cheese'>(prevOnSide)
+      if (wantsCheeseOnSide) {
+        nextOnSideSet.add('cheese')
+      } else {
+        nextOnSideSet.delete('cheese')
+      }
+      if (mentionsCreamInside) nextOnSideSet.delete('sour_cream')
+      if (mentionsGuacInside) nextOnSideSet.delete('guacamole')
+      if (/\b(?:crema|sour\s*cream|cream)\b(?:\s+\w+){0,3}\s+\b(?:aparte|on\s+the\s+side)\b/i.test(norm)) nextOnSideSet.add('sour_cream')
+      if (/\b(?:guacamole|guac|aguacate|avocado)\b(?:\s+\w+){0,3}\s+\b(?:aparte|on\s+the\s+side)\b/i.test(norm)) nextOnSideSet.add('guacamole')
+      const nextOnSide = (['sour_cream', 'guacamole', 'cheese'] as const).filter((t) => nextOnSideSet.has(t))
+      const nextQuesoMod = nextOnSide.includes('cheese') ? 'Queso on the side' : 'Queso on the chips'
+      const nextSideNotes = buildNachosSideNotes([...nextOnSide])
+      const cleanedNachoLines = this.order.lines.map((l) => {
+        if (l.lineId !== existingSuperNachosLine.lineId) return l
+        const withoutOldQueso = l.modifiers.filter(
+          (m) => !/^(?:no\s+(?:nacho\s+)?cheese|queso\s+on\s+the\s+(?:side|chips))$/i.test(normalizeKoreText(m.name))
+        )
+        return { ...l, modifiers: withoutOldQueso, notes: nextSideNotes }
+      })
+      this.order = { ...this.order, lines: cleanedNachoLines }
+      const updN = applyKoreTool(
+        this.order,
+        this.menu,
+        'update_item',
+        { line_id: existingSuperNachosLine.lineId, add_modifiers: [nextQuesoMod], notes: nextSideNotes },
+        this.buildToolOpts(customerText)
+      )
+      if (updN.result.ok) {
+        this.order = updN.state
+      }
+      this.sessionNachosPlacement = { allOnSide: nextOnSide.length === 3, onSide: [...nextOnSide] }
+      toolsExecuted.push(`nachos_placement:corrected_queso(${nextQuesoMod})`)
+      const nonCheeseSide = nextOnSide.filter((t) => t !== 'cheese')
+      const ackN = this.nextAck(this.lang)
+      const cheesePhraseEs = nextOnSide.includes('cheese') ? 'el queso aparte' : 'el queso encima'
+      const cheesePhraseEn = nextOnSide.includes('cheese') ? 'the cheese on the side' : 'the cheese on top'
+      const sideTailEs =
+        nonCheeseSide.length > 0 ? ` y ${formatNachosToppingsSpoken(nonCheeseSide, 'es')} aparte` : ''
+      const sideTailEn =
+        nonCheeseSide.length > 0 ? ` and ${formatNachosToppingsSpoken(nonCheeseSide, 'en')} on the side` : ''
+      const nachoDisplayEs = existingSuperNachosLine.name
+        .replace(/^Super\s+Nachos\s+/i, 'super nachos de ')
+        .toLowerCase()
+      const reply =
+        this.lang === 'en'
+          ? `${ackN}, ${localizeDishNameEn(existingSuperNachosLine.name)} with ${cheesePhraseEn}${sideTailEn}. ${this.nextTailPrompt()}`
+          : `${ackN}, ${nachoDisplayEs} con ${cheesePhraseEs}${sideTailEs}. ${this.nextTailPrompt()}`
+      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
+    }
+
+    // ─── FAST-PATH #1e5b (v1.8.3, Fix 4:21 PM b647ba66): diferencia exacta Regular vs Super en 0 ms (burrito regular SIN cebolla/cilantro/salsa adentro!) ───
+    const asksTierDifference =
+      /\b(?:qu[eé]\s+diferencia|cu[aá]l\s+es\s+la\s+diferencia|what(?:'s|\s+is)\s+the\s+difference|qu[eé]\s+lleva\s+el\s+s[uú]per|qu[eé]\s+trae\s+el\s+s[uú]per|what\s+comes\s+on\s+(?:a|the)\s+super)\b/i.test(
+        customerText
+      ) && !/\b(?:orden(?:ar)?|dame|quiero|ponme|give\s+me|i\s+want|i'?ll\s+have)\b/i.test(customerText)
+    if (asksTierDifference) {
+      const refTierDish =
+        /quesadilla/.test(`${norm} ${this.pending?.rawDishName || ''}`.toLowerCase())
+          ? 'quesadilla'
+          : /mulita/.test(`${norm} ${this.pending?.rawDishName || ''}`.toLowerCase())
+            ? 'mulita'
+            : 'burrito'
+      const isPluralDiff = (this.pending?.quantity || 1) > 1
+      let diffReply = ''
+      if (refTierDish === 'quesadilla') {
+        diffReply =
+          this.lang === 'en'
+            ? 'Our regular quesadilla has your choice of meat and melted Monterey Jack cheese in a flour tortilla; the super adds guacamole and sour cream. Onion, cilantro, and salsas come on the side for free and only go inside if you ask.'
+            : 'La quesadilla regular lleva carne a elegir y queso Monterey Jack derretido; la super agrega guacamole y crema. La cebolla, el cilantro y las salsas van gratis aparte, y solo se ponen adentro si usted lo pide.'
+      } else if (refTierDish === 'mulita') {
+        diffReply =
+          this.lang === 'en'
+            ? 'Our regular mulita has your choice of meat and Monterey Jack cheese between two corn tortillas; the super adds guacamole and sour cream. Onion, cilantro, and salsas come on the side for free and only go inside if you ask.'
+            : 'La mulita regular lleva carne a elegir y queso Monterey Jack entre dos tortillas de maíz; la super agrega guacamole y crema. La cebolla, el cilantro y las salsas van gratis aparte, y solo se ponen adentro si usted lo pide.'
+      } else {
+        diffReply =
+          this.lang === 'en'
+            ? 'Our regular burrito comes with your choice of meat, rice, and beans inside — no onion, cilantro, or salsa unless you ask; they come on the side for free. The super adds Monterey Jack cheese, sour cream, and guacamole.'
+            : 'El burrito regular lleva solo carne, arroz y frijoles adentro; no lleva cebolla, cilantro ni salsa adentro a menos que usted lo pida, pero van gratis aparte. El super agrega queso Monterey Jack, crema y guacamole.'
+      }
+      if (this.pending?.kind === 'tier') {
+        this.pending = { ...this.pending, askedAtMs: Date.now() }
+        const reask =
+          this.lang === 'en'
+            ? isPluralDiff
+              ? ' Would you like those Regular or Super?'
+              : ' Would you like it Regular or Super?'
+            : ` ${formatRegularOrSuperQuestion(this.pending.rawDishName, this.pending.quantity || 1, 'es')}`
+        diffReply += reask
+      } else {
+        diffReply += this.lang === 'en' ? ' Would you like Regular or Super?' : ' ¿Lo prefiere Regular o Super?'
+      }
+      toolsExecuted.push(`fast:tier_difference_exact(${refTierDish})`)
+      return this.finishTurn(diffReply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
     // ─── FAST-PATH #1e5a (v1.6.38 #2 / #96): Ingredientes exactos de Breakfast Burritos y Huevos a la Mexicana en 0 ms (cero queso/guacamole/lechuga inventados) ───
@@ -10670,7 +10792,13 @@ export class KoreOrderBrain {
             Array.isArray(args.modifiers) &&
             args.modifiers.some((m) => /\b(?:salsa|jalape[nñ]|onion|cebolla|cilantro)\b/i.test(String(m)))
           ) {
-            const cleanPrior = typeof args.notes === 'string' ? args.notes.replace(/\b(?:hot\s+sauce|salsa|picante)\s+(?:inside|adentro)\b/gi, '').trim() : ''
+            const cleanPrior = typeof args.notes === 'string'
+              ? args.notes
+                  .replace(/\b(?:hot\s+sauce|salsa|picante)\s+(?:inside|adentro)\b/gi, '')
+                  .replace(/\b(?:most\s+)?spiciest\s*(?:\(\s*\))?\s*(?:inside)?\b/gi, '')
+                  .replace(/\(\s*\)/g, '')
+                  .trim()
+              : ''
             args.notes = appendNoteUnique(cleanPrior, this.lang === 'en' ? 'Inside' : 'Adentro')
           }
           // v1.6.0: line.subOrder se estampa automáticamente dentro de toolAddItem desde state.activeSubOrder (cero [Orden N] en notes).
@@ -11392,6 +11520,24 @@ export class KoreOrderBrain {
         ) {
           args.notes = appendNoteUnique(args.notes || existingLine?.notes, 'Preparados')
         }
+        // v1.8.3 (Fix 4:24 PM bb7416ec): si el cliente pidió positivamente "queso adentro / encima / on top / on the chips"
+        // en Super Nachos, JAMÁS aplicar No Cheese ni Queso on the side — forzar Queso on the chips y limpiar No Cheese!
+        if (
+          /^super\s+nachos\b/i.test(targetCheckName.trim()) &&
+          /\b(?:queso|cheese)\b/i.test(normTurnForGuards) &&
+          /\b(?:adentro|dentro|encima|arriba|inside|on\s+top|on\s+the\s+chips)\b/i.test(normTurnForGuards) &&
+          !/\b(?:sin|no|without)\s+(?:nacho\s+)?(?:queso|cheese)\b/i.test(normTurnForGuards)
+        ) {
+          if (Array.isArray(args.add_modifiers)) {
+            args.add_modifiers = args.add_modifiers.filter((m) => !/^no\s+(?:nacho\s+)?cheese$|^queso\s+on\s+the\s+side$/i.test(normalizeKoreText(String(m))))
+          }
+          if (Array.isArray(args.modifiers)) {
+            args.modifiers = args.modifiers.filter((m) => !/^no\s+(?:nacho\s+)?cheese$|^queso\s+on\s+the\s+side$/i.test(normalizeKoreText(String(m))))
+          }
+          args.add_modifiers = mergeModifiersUnique(args.add_modifiers, ['Queso on the chips'])
+          args.remove_modifiers = mergeModifiersUnique(args.remove_modifiers, ['No Cheese', 'Queso on the side'])
+          toolsExecuted.push('guard:forced_nacho_queso_on_chips')
+        }
         // v1.8.1 (Fix 152158 "Could you add your most spiciest hot sauce inside the quesadilla?"): Salsa Roja = la más picosa + nota Inside/Adentro
         if (
           !ANY_DRINK_LINE_RE.test(targetCheckName) &&
@@ -11409,7 +11555,13 @@ export class KoreOrderBrain {
           Array.isArray(args.add_modifiers) &&
           args.add_modifiers.some((m) => /\b(?:salsa|jalape[nñ]|onion|cebolla|cilantro)\b/i.test(String(m)))
         ) {
-          const cleanPrior = typeof args.notes === 'string' ? args.notes.replace(/\b(?:hot\s+sauce|salsa|picante)\s+(?:inside|adentro)\b/gi, '').trim() : (existingLine?.notes || '')
+          const cleanPrior = typeof args.notes === 'string'
+            ? args.notes
+                .replace(/\b(?:hot\s+sauce|salsa|picante)\s+(?:inside|adentro)\b/gi, '')
+                .replace(/\b(?:most\s+)?spiciest\s*(?:\(\s*\))?\s*(?:inside)?\b/gi, '')
+                .replace(/\(\s*\)/g, '')
+                .trim()
+            : (existingLine?.notes || '')
           args.notes = appendNoteUnique(cleanPrior, this.lang === 'en' ? 'Inside' : 'Adentro')
         }
         // v1.8.1 (Fix 152721 "for the tacos, can I have it plain?"): si piden tacos plain en update_item, limpiar modificadores erróneos de verdura
@@ -13314,11 +13466,29 @@ export class KoreOrderBrain {
       }
     }
 
-    // v1.6.30: Si en este turno se agregó un Super Nachos nuevo, detectar colocación o preguntar como humano (con memoria para el 2.º+ nachos).
+    // v1.6.30 + v1.8.3 (Fix 4:24 PM bb7416ec): Si en este turno se agregó un Super Nachos nuevo, buscar colocación en
+    // el turno actual O en los últimos 3 turnos del cliente que mencionen "nacho" (para no perder "queso adentro, crema y
+    // guacamole aparte" dicho antes de aclarar la carne y jamás re-preguntar!).
     if (!shouldCloseSession && newlyAddedInTurn.length > 0) {
       const nachosLine = [...newlyAddedInTurn].reverse().find((l) => /^super\s+nachos\b/i.test(l.name.trim()))
       if (nachosLine) {
-        const inlineNp = parseNachosPlacementFromText(lastCustText, this.sessionNachosPlacement, false)
+        let inlineNp = parseNachosPlacementFromText(lastCustText, this.sessionNachosPlacement, false)
+        let placementSourceText = lastCustText
+        if (!inlineNp.specified) {
+          const priorNachoTurns = this.history
+            .slice(0, -1)
+            .filter((h) => h.role === 'customer' && /\bnachos?\b/i.test(h.text))
+            .slice(-3)
+            .reverse()
+          for (const prevN of priorNachoTurns) {
+            const candidateNp = parseNachosPlacementFromText(prevN.text, this.sessionNachosPlacement, false)
+            if (candidateNp.specified) {
+              inlineNp = candidateNp
+              placementSourceText = prevN.text
+              break
+            }
+          }
+        }
         if (inlineNp.specified) {
           const quesoMod = inlineNp.onSide.includes('cheese') ? 'Queso on the side' : 'Queso on the chips'
           const sideNote = buildNachosSideNotes(inlineNp.onSide)
@@ -13331,11 +13501,21 @@ export class KoreOrderBrain {
               add_modifiers: [quesoMod],
               ...(sideNote ? { notes: sideNote } : {}),
             },
-            this.buildToolOpts(lastCustText)
+            this.buildToolOpts(placementSourceText)
           )
           if (upd.result.ok) this.order = upd.state
           this.sessionNachosPlacement = { allOnSide: inlineNp.allOnSide, onSide: [...inlineNp.onSide] }
           toolsExecuted.push(`nachos_placement:inline(${inlineNp.onSide.length ? inlineNp.onSide.join('+') : 'on_top'})`)
+          if (inlineNp.onSide.length > 0 && !/aparte|on\s+the\s+side/i.test(rawReply)) {
+            const sideSpoken = formatNachosToppingsSpoken(inlineNp.onSide, this.lang)
+            const tailRe = /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?\s*\?|¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?\s*\?|¿\s*qu[eé]\s+m[aá]s\s+le\s+pongo\s*\?|any\s+drink(?:\s+or\s+dessert)?\s*\?|anything\s+else(?:\s+for\s+(?:you|your\s+order))?\s*\?|what\s+else\s*\?)\s*$/i
+            const baseBody = rawReply.replace(tailRe, '').replace(/[.!]\s*$/, '').trim()
+            rawReply =
+              this.lang === 'en'
+                ? `${baseBody} with ${sideSpoken} on the side. ${this.nextTailPrompt()}`
+                : `${baseBody} con ${sideSpoken} aparte. ${this.nextTailPrompt()}`
+            clipKey = undefined
+          }
         } else if (!this.pending) {
           const askNp = formatNachosPlacementQuestion(this.lang, this.sessionNachosPlacement)
           this.pending = {
@@ -13355,6 +13535,30 @@ export class KoreOrderBrain {
           )
         }
       }
+    }
+
+    // v1.8.3 (Fix 4:21 PM b647ba66): jamás permitir que el LLM afirme que un burrito regular o super lleva cebolla/cilantro/salsa adentro!
+    if (
+      /\bburritos?\b/i.test(rawReply) &&
+      /(?:lleva|trae|incluye|comes?\s+with)\s+[^.]{0,80}(?:cebolla,\s*cilantro\s+y\s+salsa|onions?,\s*cilantro,?\s+and\s+salsa)/i.test(
+        rawReply
+      ) &&
+      !/aparte|on\s+the\s+side/i.test(rawReply)
+    ) {
+      rawReply =
+        this.lang === 'en'
+          ? 'Our regular burrito comes with your choice of meat, rice, and beans inside — no onion, cilantro, or salsa unless you ask; they come on the side for free. The super adds Monterey Jack cheese, sour cream, and guacamole.'
+          : 'El burrito regular lleva solo carne, arroz y frijoles adentro; no lleva cebolla, cilantro ni salsa adentro a menos que usted lo pida, pero van gratis aparte. El super agrega queso Monterey Jack, crema y guacamole.'
+      if (this.pending?.kind === 'tier') {
+        rawReply +=
+          this.lang === 'en'
+            ? (this.pending.quantity || 1) > 1
+              ? ' Would you like those Regular or Super?'
+              : ' Would you like it Regular or Super?'
+            : ` ${formatRegularOrSuperQuestion(this.pending.rawDishName, this.pending.quantity || 1, 'es')}`
+      }
+      clipKey = undefined
+      toolsExecuted.push('guard:fixed_burrito_no_salsa_onion_inside_claim')
     }
 
     // v1.8.1 (Fix 151946 "deme la orden que lleva tres taquitos" -> Kora explicó Taco Plate y preguntó carne sin setear `pending`):

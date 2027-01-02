@@ -461,7 +461,8 @@ async function main(): Promise<void> {
     throw new Error('Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY')
   }
 
-  const sb = createTimeoutSupabaseClient(supabaseUrl, supabaseServiceKey, 30_000)
+  const sb = createTimeoutSupabaseClient(supabaseUrl, supabaseServiceKey, 20_000)
+  const sbStorage = createTimeoutSupabaseClient(supabaseUrl, supabaseServiceKey, 90_000)
 
   let devQuery = sb
     .from('remote_fleet_devices')
@@ -481,7 +482,7 @@ async function main(): Promise<void> {
   const tmpKeys: string[] = []
   const storageKey = `deploy-tmp/kore-native-v${args.version}-${Date.now()}.bundle.cjs`
   console.log(`[2/5] Uploading temporary bundle to ${STORAGE_BUCKET}/${storageKey}...`)
-  const up = await sb.storage.from(STORAGE_BUCKET).upload(storageKey, buf, {
+  const up = await sbStorage.storage.from(STORAGE_BUCKET).upload(storageKey, buf, {
     contentType: 'application/javascript',
     upsert: true,
   })
