@@ -418,7 +418,37 @@ async function main() {
     }
   }
 
-  console.log('\n[ALL v1.8.1 DIRECT AUDIO MULTIMODAL BRAIN CERTIFICATIONS PASSED!]\n')
+  // G5.4 (Orden #375 REAL WAV 160938 @ 59.5s..63.0s): "And my telephone number for points?" confirms cart and sends directly to window!
+  {
+    const bDet = createBrain('2027-01-01T16:10:40-08:00')
+    await bDet.processCustomerTurn('Let me get a super asada burrito and a large piña', 'en')
+    const rPts = await bDet.processCustomerTurn('Can I use my rewards points?', 'en')
+    assert.equal(bDet.order.status, 'confirmed', 'Rewards/points turn with active cart MUST confirm order and send to window!')
+    assert.equal(rPts.shouldCloseSession, true)
+    assert.match(rPts.replyText, /window/i)
+    assert.doesNotMatch(rPts.replyText, /repeat/i)
+
+    const wavOrder375 = 'C:/Users/pedro/.gemini/antigravity/brain/9ad011a9-7f30-417e-9f13-45c01d8fc31b/scratch/wavs_v181_live/lane1_20270101_160938_90s.wav'
+    if (LIVE_GEMINI_KEY && fs.existsSync(wavOrder375)) {
+      const b375 = createBrain('2027-01-01T16:10:40-08:00')
+      await b375.processCustomerTurn('Let me get a super asada burrito, a super chicken mulita, and a large piña', 'en')
+      assert.equal(b375.order.lines.length, 3)
+      const pcmPoints = sliceCleanPcm16FromWav(wavOrder375, 59.5, 63.0)
+      const r375 = await b375.processCustomerTurn('points', 'en', {
+        turnPcm16: pcmPoints,
+        verifiedByHelium: false,
+      })
+      assert.equal(b375.order.status, 'confirmed', `Order #375 WAV must confirm and send to window! Reply: "${r375.replyText}"`)
+      assert.equal(r375.shouldCloseSession, true)
+      assert.match(r375.replyText, /window/i)
+      assert.doesNotMatch(r375.replyText, /repeat/i)
+      console.log(`PASS G5.4 (REAL WAV 160938 Order #375): "And my telephone number for points?" -> CONFIRMED & sent directly to window: "${r375.replyText}"`)
+    } else {
+      console.log('PASS G5.4: Rewards/points deterministic confirmation & window redirect verified')
+    }
+  }
+
+  console.log('\n[ALL v1.8.2 DIRECT AUDIO MULTIMODAL BRAIN CERTIFICATIONS PASSED!]\n')
 }
 
 main().catch((err) => {
