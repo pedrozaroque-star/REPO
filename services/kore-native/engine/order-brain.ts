@@ -116,10 +116,20 @@ import {
 import { getOfficialStoreHolidaySchedule, getUpcomingOfficialStoreHolidays } from '../../../lib/holidays'
 import { shouldBlockUnconfirmedCancelOrder } from '../../../lib/kore-shared-speech'
 import {
+  BURRITO_REGULAR_PAID_ADDONS,
   buildNachosSideNotes,
+  buildPlacementNotes,
+  detectBurritoPlacementKind,
   formatNachosPlacementQuestion,
   formatNachosToppingsSpoken,
+  formatPlacementItemsSpoken,
+  isSuperNachosName,
+  mergePlacementIntoNotes,
+  parseDishPlacementFromText,
+  parseExistingPlacementFromNotes,
   parseNachosPlacementFromText,
+  resolveNachosQuesoModifier,
+  type PlacementIngredient,
   type SessionNachosPlacement,
 } from './nachos-placement'
 import {
@@ -1346,7 +1356,7 @@ export class KoreOrderBrain {
       '6. CAFÉ (TAMAÑO ÚNICO Y CERO DUPLICACIÓN): Nuestro café (Regular y de la Olla) viene en un solo tamaño (no menciones onzas salvo que pregunten). Si piden café sin especificar tipo (ej. "large coffee", "café grande", "otro café"), NO agregues Coffee en silencio: aclara que viene en un solo tamaño si pidieron tamaño y pregunta "¿Lo prefiere Regular o de la Olla?". Si YA existe un Café en CARRITO ACTUAL y el cliente responde "regular", "de la olla", "pero de olla" o "cuatro y cuatro al lado", usa SIEMPRE update_item — JAMÁS add_item! Las cantidades de crema y azúcar van SOLO al café pendiente o al regular (JAMÁS las apliques a todos los cafés salvo que pidan "para cada uno/each/both/all").',
       '7. BEBIDAS, MEZCLAS MITAD Y MITAD ($0.00) Y CAJAS PARA LLEVAR: SÍ preparamos cualquier mezcla mitad y mitad de aguas frescas o bebidas frías (ej. mitad Piña y mitad Jamaica, mitad Horchata y mitad Jamaica, Arnold Palmer = Iced Tea + Lemonade) al precio de 1 sola bebida del tamaño pedido ($0.00 extra): pasa item_name="<Medium|Large> <PrimerSabor>" (ej. "Large Jamaica") y notes="Mitad <Sabor1> / Mitad <Sabor2>". Usa nombres exactos con tamaño ("Medium Coke", "Medium Horchata", "Large Horchata", "Medium Jamaica", "Medium Piña", etc.). En aguas frescas/Sprite/Fanta/Lemonade/Iced Tea, "regular" equivale a Medium; en "Coca regular" SÍ pregunta "Mediana o Grande". Guarda preferencias de hielo ("Poco hielo", "Sin hielo") en notes. NUNCA menciones 16 oz, 22 oz, 32 oz ni 96 oz salvo que pregunten. CHAMPURRADO vaso es tamaño único; si piden "galón/caja/olla de champurrado", usa "Champurrado To-Go Box (96oz)" (JAMÁS "Gallon Agua Fresca"!). "un café de olla" / "dos cafés de olla" = vaso individual "Café de olla" ($3.79); SOLO usa "Olla Café de olla" ($25.39) cuando pidan explícitamente "olla de café de olla", "caja", "box", "96 oz" o "galón". POLÍTICA OFICIAL DE AGUA Y HIELO (DOS PRODUCTOS DISTINTOS — JAMÁS CONFUNDIRLOS): (a) "Bottled Water" ($1.19 USD) es la botella de agua de VENTA; (b) "Courtesy Water Bottle (Cortesía)" ($0.00) es la botellita chica gratuita. En DRIVE-THRU SÍ damos de cortesía ($0.00): "Water Cup (Cortesía)" (vaso con agua o agua con hielo, notes="Con hielo y agua"), "Ice Cup (Cortesía)" (vaso con hielo) y "Courtesy Water Bottle (Cortesía)" (botellita de agua gratis). Si piden "cup of water" / "vaso de agua" / "fountain cup" / "foam cup", agrega DIRECTO "Water Cup (Cortesía)" ($0.00) — PROHIBIDO meter "Bottled Water" ($1.19). Si preguntan por el DINING ROOM (comedor): únicamente damos botellitas de agua de cortesía — NO damos vasos ni hielo porque los clientes tienen acceso a la fuente de sodas y aguas frescas (por eso se venden los vasos con logotipo de Tacos Gavilan).',
       '8. SALSA / CEBOLLA / CILANTRO / CON TODO / YA PREPARADOS: Ningún platillo lleva verdura ni salsa adentro por defecto (van gratis aparte). Si piden "sin cebolla" o "sin cilantro" en un burrito o taco, aclara brevemente con calidez que de por sí no llevan cebolla ni cilantro adentro ("Claro, el burrito de por sí no lleva cebolla ni cilantro adentro, se lo dejo así. ¿Algo más?"). Si piden "con todo" / "with everything" sin indicar verde o roja, pasa "Con Todo" en modifiers[] (pone Onions & Cilantro adentro y luego preguntamos "¿Salsa verde o salsa roja?" 1 sola vez para toda la orden). Si dicen "ya preparados" / "dressed", va ADENTRO (add_modifiers=["Onions & Cilantro", ...], notes="Preparados"). Si piden "sobres de salsa verde/roja", agrégalos aparte ($0.00). Si piden salsa/cebolla/cilantro sin ubicación, pregunta "¿En su platillo o aparte?". "Cebolla guisada" = "Cebolla Asada" ($0.00). Los jalapeños asados / en grill / dorados / fritos / chiles dorados / chiles toreados / grilled jalapeños / grilled peppers vienen SIEMPRE juntos con la cebolla asada ("Cebolla Asada" $0.00); si el cliente pide separarlos, solo jalapeños asados (sin cebolla), o solo cebolla asada (sin jalapeños), SÍ se hace gratis ($0.00) usando "Cebolla Asada" con notes ("Jalapeño asado separado de la cebolla" | "Solo jalapeños asados (sin cebolla)" | "Solo cebolla asada (sin jalapeños)"). Aparte también manejamos en vinagre ("Pickled Jalapeños" $0.00). Los chiles asados, chiles serranos, jalapeños asados o en vinagre SIEMPRE van APARTE ($0.00) — JAMÁS preguntes "¿aparte o en su platillo?" ni llames update_item sobre los tacos; si solo dicen "chiles", pregunta breve "¿Chiles asados con cebolla o en vinagre?". "Hot carrots" / "pickled carrots" / "zanahorias en vinagre" = "Pickled Jalapeños". PROHIBIDO ofrecer o preguntar proactivamente por condimentos extras ("Ya lleva sus condimentos, ¿gusta algo extra?", "¿algún condimento extra?", "need anything extra?", "any extra condiments?"), ni al saludar, ni durante la orden, ni al cerrar con "es todo" / "that\'s it". Si el cliente pide explícitamente salsa verde/roja o cualquier condimento extra en cualquier momento sin nombrar un platillo, agrégalo aparte vía add_item con notes="EXTRA" para que resalte como EXTRA en la pantalla de cajera (PROHIBIDO meterlo adentro de un taco/burrito/torta/quesadilla con update_item). NUNCA afirmes que los frijoles o la cebolla asada vienen incluidos por defecto — solo se agregan si el cliente los pide. Si piden "free side beans", "free beans container", "the free ones" o "frijoles gratis/de cortesía", usa SIEMPRE item_name="Frijol de la Olla (Cortesía)" ($0.00), JAMÁS "Beans" ($2.49); si "Beans" ya estaba en el carrito y aclaran "the free ones", usa remove_item + add_item("Frijol de la Olla (Cortesía)").',
-      '9. RECETAS 100%: Plato <Carne> lleva carne a elegir, arroz, frijoles, guacamole (excepto Plato Milanesa, que no lleva guacamole), tortillas de maíz o harina, y una pequeña ensalada lateral de lechuga y tomate (internamente llamada "papelito" — PROHIBIDO decir "papelito" al cliente; di siempre "ensalada" o "lechuga y tomate"). Si piden "sin ensalada" / "no salad" o "en vez de la ensalada, extra frijol", aplica update_item en el Plato con add_modifiers=["No Lettuce", "No Tomato"] y notes="Mas Frijol" (o "Extra frijol"/"Extra arroz", $0.00) — JAMÁS digas "no manejamos ensalada" en un Plato o Torta! Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. BURRITO DE FRIJOLES (SIN ARROZ NI QUESO — Orden #807): cuando pidan "burrito de frijoles", "burrito de puro frijol", "solamente frijoles" o "bean burrito" sin mencionar arroz ni queso, usa SIEMPRE item_name="Burrito Rice/Beans" + modifiers=["No Rice"] ($6.09), JAMÁS "Burrito Beans/Cheese/Rice" ($6.59)! NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". En Super Nachos pasa siempre "Queso on the chips" (o "Queso on the side" si dicen aparte) y recuerda que llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). En "mitad X y mitad Y" usa el SKU de la primera carne + modifier "Half <SegundaCarne>". Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa. RECETA OFICIAL DE FRIJOLES Y MANTECA (confirmada con Bodega 2026-12-17): los frijoles molidos/refritos (refried beans) SÍ llevan manteca de cerdo (pork lard) y NO son vegetarianos ni veganos; los frijoles enteros/de la olla (whole pot beans) actualmente se preparan con aceite vegetal (sin manteca), pero próximamente cambiarán a manteca sin fecha exacta aún — PROHIBIDO inventar caldo de pollo (chicken broth), y para dietas o alergias estrictas indicar confirmar en caja. POLÍTICAS OFICIALES DEL DUEÑO (v1.6.5): (a) Carne asada "well done" / "bien cocida" SÍ se acepta en notes ($0.00). (b) Super Burrito: crema y guacamole aparte = gratis ($0.00) en notes. (c) Quesadilla de queso con frijoles/arroz adentro: primero sugerir cambiar a burrito; si no quiere burrito, cobrar side SKU "Rice" ($2.49). (d) Super Nachos ya incluye queso amarillo (Nacho Cheese); si piden "add cheese" sin tipo, agregar "Side Order Nacho Cheese" ($2.39). (e) Ni el burrito ni la quesadilla regulares son "a la mexicana" (burrito regular = carne+arroz+frijol; quesadilla regular = carne+queso). (f) Torta solo con frijoles (sin carne): ofrecer "Pan Tostado con Fri/Que" ($3.39) o "Pan Tostado" ($2.59) + "Beans" ($2.49). (g) Refrescos "de lata": NO vendemos latas; ofrecer vaso (Medium/Large) o botella. (h) Si dicen "grande" al preguntar Regular o Super en quesadilla, confirmar "¿Se refiere a Super Quesadilla?" (y Regular para "chica"). (i) Si el cliente repite un platillo recién agregado, asumir que solo confirma la primera orden (NO duplicar). (j) Si dice "estaba hablando con un robot", transparencia cordial y ofrecer pasarle con un cajero en ventanilla si lo prefiere. (k) Propinas en Drive-Thru: indicar preguntar directamente en la ventanilla al pagar. (l) PUNTOS / REWARDS / NÚMERO DE TELÉFONO / CUPONES / GIFT CARDS (Orden #375): En la bocina del Drive-Thru NO pedimos ni tecleamos números de teléfono para puntos ni códigos de rewards — TODO número de teléfono para puntos, rewards, recompensas, cupones o gift cards se toma directamente en la ventanilla con la cajera. Si el cliente ya tiene productos en CARRITO ACTUAL y pide dar su número de teléfono o usar sus puntos/rewards, incluye confirm_order y mándalo directo y amablemente a la ventanilla ("Of course! You can give your phone number or use your rewards right at the window. Thank you so much, please pull forward to the window!" / "¡Claro que sí! En la ventanilla le toman su número y le aplican sus puntos. ¡Muchas gracias, pase a la ventanilla por favor!").',
+      '9. RECETAS 100%: Plato <Carne> lleva carne a elegir, arroz, frijoles, guacamole (excepto Plato Milanesa, que no lleva guacamole), tortillas de maíz o harina, y una pequeña ensalada lateral de lechuga y tomate (internamente llamada "papelito" — PROHIBIDO decir "papelito" al cliente; di siempre "ensalada" o "lechuga y tomate"). Si piden "sin ensalada" / "no salad" o "en vez de la ensalada, extra frijol", aplica update_item en el Plato con add_modifiers=["No Lettuce", "No Tomato"] y notes="Mas Frijol" (o "Extra frijol"/"Extra arroz", $0.00) — JAMÁS digas "no manejamos ensalada" en un Plato o Torta! Torta NO lleva crema (lleva mayonesa, frijol, aguacate, lechuga, tomate, queso fresco). Regular Burrito solo carne+arroz+frijol. BURRITO DE FRIJOLES (SIN ARROZ NI QUESO — Orden #807): cuando pidan "burrito de frijoles", "burrito de puro frijol", "solamente frijoles" o "bean burrito" sin mencionar arroz ni queso, usa SIEMPRE item_name="Burrito Rice/Beans" + modifiers=["No Rice"] ($6.09), JAMÁS "Burrito Beans/Cheese/Rice" ($6.59)! NUNCA agregues "Jack Cheese" (+$1.99) como add-on en platillos que YA incluyen queso ("Burrito Beans/Cheese/Rice", "Burrito Beans/Cheese", "Super Burrito", "Quesadilla", "Mulita", "Super Nachos") salvo que pidan explícitamente "extra cheese/extra queso". En Super Nachos pasa siempre "Queso on the chips" (o "Queso on the side" si dicen aparte o totopos/chips aparte sin queso encima) y recuerda que llevan TOTOPOS / CHIPS (JAMÁS digas "papas" ni "fries"!). TANTO en Super Nachos como en Burrito Regular y Super Burrito el cliente puede pedir CUALQUIER combinación de ingredientes aparte/on the side o adentro/encima (crema, guacamole, queso, frijoles, arroz en burritos, carne, totopos/chips en nachos, cebolla, cilantro, jalapeños, salsas, limones): ponlos en notes (ej. "Frijoles, crema y guacamole aparte", "Arroz y frijoles aparte", "Cebolla y salsa verde adentro") y JAMÁS conviertas un ingrediente pedido "aparte" en "No <Ingrediente>"! En "mitad X y mitad Y" usa el SKU de la primera carne + modifier "Half <SegundaCarne>". Sope no lleva lechuga por defecto (pero si la piden, gratis $0.00). NO vendemos Tripa. RECETA OFICIAL DE FRIJOLES Y MANTECA (confirmada con Bodega 2026-12-17): los frijoles molidos/refritos (refried beans) SÍ llevan manteca de cerdo (pork lard) y NO son vegetarianos ni veganos; los frijoles enteros/de la olla (whole pot beans) actualmente se preparan con aceite vegetal (sin manteca), pero próximamente cambiarán a manteca sin fecha exacta aún — PROHIBIDO inventar caldo de pollo (chicken broth), y para dietas o alergias estrictas indicar confirmar en caja. POLÍTICAS OFICIALES DEL DUEÑO (v1.6.5): (a) Carne asada "well done" / "bien cocida" SÍ se acepta en notes ($0.00). (b) Super Burrito: crema y guacamole aparte = gratis ($0.00) en notes. (c) Quesadilla de queso con frijoles/arroz adentro: primero sugerir cambiar a burrito; si no quiere burrito, cobrar side SKU "Rice" ($2.49). (d) Super Nachos ya incluye queso amarillo (Nacho Cheese); si piden "add cheese" sin tipo, agregar "Side Order Nacho Cheese" ($2.39). (e) Ni el burrito ni la quesadilla regulares son "a la mexicana" (burrito regular = carne+arroz+frijol; quesadilla regular = carne+queso). (f) Torta solo con frijoles (sin carne): ofrecer "Pan Tostado con Fri/Que" ($3.39) o "Pan Tostado" ($2.59) + "Beans" ($2.49). (g) Refrescos "de lata": NO vendemos latas; ofrecer vaso (Medium/Large) o botella. (h) Si dicen "grande" al preguntar Regular o Super en quesadilla, confirmar "¿Se refiere a Super Quesadilla?" (y Regular para "chica"). (i) Si el cliente repite un platillo recién agregado, asumir que solo confirma la primera orden (NO duplicar). (j) Si dice "estaba hablando con un robot", transparencia cordial y ofrecer pasarle con un cajero en ventanilla si lo prefiere. (k) Propinas en Drive-Thru: indicar preguntar directamente en la ventanilla al pagar. (l) PUNTOS / REWARDS / NÚMERO DE TELÉFONO / CUPONES / GIFT CARDS (Orden #375): En la bocina del Drive-Thru NO pedimos ni tecleamos números de teléfono para puntos ni códigos de rewards — TODO número de teléfono para puntos, rewards, recompensas, cupones o gift cards se toma directamente en la ventanilla con la cajera. Si el cliente ya tiene productos en CARRITO ACTUAL y pide dar su número de teléfono o usar sus puntos/rewards, incluye confirm_order y mándalo directo y amablemente a la ventanilla ("Of course! You can give your phone number or use your rewards right at the window. Thank you so much, please pull forward to the window!" / "¡Claro que sí! En la ventanilla le toman su número y le aplican sus puntos. ¡Muchas gracias, pase a la ventanilla por favor!").',
       '10. DESAYUNOS (>2:00 PM PT), HUEVOS A LA MEXICANA Y PERSONALIZACIÓN DE BURRITOS DE DESAYUNO: Si el cliente pide huevos/desayuno cuando DESAYUNOS está CERRADO, responde breve "Desayunos solo hasta las 2 PM. ¿Qué más le ofrezco?" — NUNCA digas "regular o super" al rechazar un desayuno cerrado. INGREDIENTES EXACTOS DE DESAYUNO (CERO INVENTOS): Los Burritos de Desayuno llevan huevo, arroz y frijoles en tortilla de harina más la opción elegida (chorizo, jamón, asada, salchicha, a la mexicana o queso); el plato de Huevos a la Mexicana lleva ÚNICAMENTE huevos revueltos guisados con tomate fresco, cebolla y chile jalapeño, servidos con arroz, frijoles y tortillas calientitas de maíz o de harina (PROHIBIDO inventar que lleva queso fresco, queso cotija, guacamole, crema o lechuga!). En TODOS los burritos de desayuno (Asada, Chorizo, Jamón, Salchicha, Queso, Mexicana): (a) permitimos half-and-half / combinaciones entre CUALQUIER carne de nuestro inventario (Asada, Pastor, Pollo, Chorizo, Jamón, Salchicha, Cabeza, Lengua, Buche, Carnitas — ej. "jamón con chorizo", "jamón con salchicha", "mitad asada y mitad chorizo" usando el SKU base + modifier "Half <SegundaCarne>" $0.00; JAMÁS uses carnes que no manejamos como Tripa, Tocino/Bacon o Fajita); (b) permitimos cambiar huevos con asada por huevos con pollo (`item_name="Burrito Huevos con Asada"`, `notes="CAMBIAR ASADA POR POLLO"`, igual precio $9.19, o pasa `"Burrito Huevos con Pollo"` directo); (c) si piden el huevo NO revuelto / aparte encima de la asada en término medio o well done, pasa modifiers=["Huevo aparte encima", "Medium Well"|"Well Done"|"Over Easy"|"Sunny Side Up"|"No Yolk"] (o via update_item si lo aclaran en el siguiente turno).',
       '11. EMPATÍA, RUIDO Y CERO ALUCINACIONES DE MENÚ O EXTERNAS: PROHIBIDO ABSOLUTO decir "al carbón", "a las brasas", "charcoal" ni "charbroiled" — en Tacos Gavilan la carne es recién hecha A LA PLANCHA, NUNCA al carbón. PROHIBIDO responder "no manejamos <palabra rara>" cuando el transcriptor oye una palabra absurda ajena a comida (ej. "linternas", "martillos", "llantas", "flashlights" — casi siempre es un saludo como "Buenas tardes" mal escuchado): en ese caso pide con cortesía que se acerque un poco a la pantalla y repita. Respeta siempre la HORA ACTUAL EN CALIFORNIA: de 5:00 AM a 11:59 AM PT solo "Buenos días" (JAMÁS "Buenas tardes" ni "Buenas noches"); de 12:00 PM a 6:59 PM PT solo "Buenas tardes" (JAMÁS "Buenas noches"); de 7:00 PM a 4:59 AM PT solo "Buenas noches" (JAMÁS "Buenas tardes"). Si el cliente suena molesto ("I already told you", "ya te dije", "are you listening"), discúlpate brevemente en 4 palabras, resume en 1 frase lo que YA anotaste en CARRITO ACTUAL y pide solo el dato puntual faltante. Si dice que no escuchó por ruido/sirena, responde breve: "Disculpe el ruido de afuera, ¿me lo repite por favor?". PROHIBIDO inventar información en tiempo real que no tienes (clima, lluvia, tráfico, noticias, deportes); si preguntan por el clima, responde breve: "No tengo información del clima, pero con gusto le tomo su orden." / "I don\'t have weather updates, but I\'d be happy to take your order.".',
       '12. ESTILO FORMAL, GÉNERO EN ESPAÑOL Y CIERRE: En español usa trato formal "usted" y NUNCA digas "Ok"/"Okay"/"Okey"/"Listo"/"Sale"/"Entendido" ni frases robóticas como "añadido el queso" o "agente humano" — usa español cálido de Drive-Thru ("Muy bien,", "Perfecto,", "Claro,", "Con gusto," o "Anotado," + platillo + "¿Algo más?"). NUNCA ofrezcas bebida ni postre a mitad de la orden (se ofrecen una sola vez al final cuando dicen "es todo"). Al abrir una orden separada (Orden 2/3), sé ULTRA breve (6–8 palabras, p. ej. "Claro, ¿qué va en la segunda orden?" / "Sure, what\'s for order two?") para devolver el micrófono de inmediato y no cortar al cliente. GÉNERO Y NÚMERO ESTRICTOS EN ESPAÑOL: quesadilla(s), mulita(s), torta(s), Horchata, Jamaica, Coca, Sprite, Fanta, limonada, soda, orden(es) y bebida(s) son FEMENINAS — di SIEMPRE "una quesadilla", "una mulita", "una torta", "una Horchata mediana", "una Jamaica grande", "una Coca mediana", "una Sprite grande", "¿La prefiere Regular o Super?", "¿Las prefiere Regular o Super?", "¿La prefiere mediana o grande?", "¿Las prefiere medianas o grandes?", "partida en dos" / "partidas en dos"; "agua" singular lleva "un agua de piña mediana" / "un agua embotellada" (plural "aguas ... medianas"); burrito(s), taco(s), sope(s), plato(s), champurrado y tamarindo son masculinos ("¿Lo/Los prefiere...?", "mediano/medianos"). Cuando pregunten qué bebida desean, sé breve: "¿Qué bebida le gustaría?" (jamás "¿tomar para beber?"). En inglés: "Got it, ... Anything else?". IDIOMA FIJO: responde 100% en el idioma del turno (jamás mezcles Spanglish como "a mediana y un small"). CERO total en dólares salvo que el cliente pregunte cuánto es. Si terminó ("es todo", "solamente", "that\'s it"), incluye confirm_order.',
@@ -1999,7 +2009,7 @@ export class KoreOrderBrain {
         !hasCarryoverLeadWord &&
         (isCanonicalPendingMeatFastReply ||
           (isCleanClosedSnr &&
-            /^(?:regular|super|mediana|mediano|media|grande|medium|large|ma[ií]z|harina|corn|flour|encima|aparte|on\s+top|on\s+the\s+side|verde|roja|green|red|(?:(?:solamente|solo)\s*,?\s*)?(?:s[ií]\s*,?\s*)?(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|(?:ah\s*,?\s*)?no(?:\s*,?\s*(?:gracias|thank\s+you|thanks|est[aá]\s+bien|ya(?:\s+ya)*))?|ya(?:\s+ya)+)[.!?,\s]*$/i.test(
+            /^(?:regular|super|mediana|mediano|media|grande|medium|large|ma[ií]z|harina|corn|flour|encima|aparte|on\s+top|on\s+the\s+side|verde|roja|green|red|(?:(?:solamente|solo)\s*,?\s*)?(?:s[ií]\s*,?\s*)?(?:(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|nothing\s+else|(?:i'?m\s+)?all\s+set|i'?m\s+good)(?:\s*,?\s*(?:gracias|thank\s+you|thanks))?|(?:ah\s*,?\s*)?no(?:\s*,?\s*(?:(?:gracias|thank\s+you|thanks|est[aá]\s+bien|ya(?:\s*,?\s*ya)*)(?:\s*,?\s*(?:that'?s\s+(?:it|all)|(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s))?|(?:that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|nothing\s+else|i'?m\s+(?:good|all\s+set|done)|all\s+set)(?:\s*,?\s*(?:gracias|thank\s+you|thanks))?))?|ya(?:\s*,?\s*ya)+)[.!?,\s]*$/i.test(
               customerText.trim()
             )))
       if (isSafeClosedSlotFastReply) {
@@ -3227,21 +3237,35 @@ export class KoreOrderBrain {
       }
     }
 
-    // ─── FAST-PATH #1e6 (v1.6.30): respuesta a crema/guacamole/queso encima vs aparte en Super Nachos (0 ms + memoria del carro) ───
+    // ─── FAST-PATH #1e6 (v1.6.30 + v1.8.3): respuesta flexible a cualquier combinación encima/adentro vs aparte en Super Nachos (0 ms + memoria del carro) ───
     if (this.pending?.kind === 'nachos_placement' && this.pending.lineId) {
-      const parsedNp = parseNachosPlacementFromText(customerText, this.sessionNachosPlacement, true)
+      const parsedNp = parseDishPlacementFromText(customerText, 'nachos', this.sessionNachosPlacement, true)
       if (parsedNp.specified) {
         const targetId = this.pending.lineId
-        const quesoMod = parsedNp.onSide.includes('cheese') ? 'Queso on the side' : 'Queso on the chips'
-        const sideNote = buildNachosSideNotes(parsedNp.onSide)
+        const existingTarget = this.order.lines.find((l) => l.lineId === targetId)
+        const nachoSide = parsedNp.onSide.filter((x): x is Exclude<PlacementIngredient, 'rice'> => x !== 'rice')
+        const quesoMod = resolveNachosQuesoModifier(parsedNp.onSide, parsedNp.onTopOrInside)
+        const built = buildPlacementNotes(parsedNp.onSide, parsedNp.onTopOrInside, 'nachos')
+        const mergedNotes = mergePlacementIntoNotes(existingTarget?.notes, built.sideNote, built.insideNote)
+        const addMods: string[] = [quesoMod]
+        if (parsedNp.onTopOrInside.includes('onions')) addMods.push('Con Cebolla')
+        if (parsedNp.onTopOrInside.includes('cilantro')) addMods.push('Con Cilantro')
+        if (parsedNp.onTopOrInside.includes('salsa_verde')) addMods.push('Salsa Verde')
+        if (parsedNp.onTopOrInside.includes('salsa_roja')) addMods.push('Salsa Roja')
+        const existingModNorms = new Set((existingTarget?.modifiers || []).map((m) => normalizeKoreText(m.name)))
+        const removeMods: string[] = []
+        if ((parsedNp.onSide.includes('cheese') || parsedNp.onTopOrInside.includes('cheese')) && existingModNorms.has('no cheese')) removeMods.push('No Cheese')
+        if ((parsedNp.onSide.includes('sour_cream') || parsedNp.onTopOrInside.includes('sour_cream')) && existingModNorms.has('no sour cream')) removeMods.push('No Sour Cream')
+        if ((parsedNp.onSide.includes('guacamole') || parsedNp.onTopOrInside.includes('guacamole')) && existingModNorms.has('no guacamole')) removeMods.push('No Guacamole')
         const upd = applyKoreTool(
           this.order,
           this.menu,
           'update_item',
           {
             line_id: targetId,
-            add_modifiers: [quesoMod],
-            ...(sideNote ? { notes: sideNote } : {}),
+            add_modifiers: addMods,
+            ...(removeMods.length ? { remove_modifiers: removeMods } : {}),
+            ...(mergedNotes ? { notes: mergedNotes } : {}),
           },
           this.buildToolOpts(customerText)
         )
@@ -3250,7 +3274,7 @@ export class KoreOrderBrain {
         }
         this.sessionNachosPlacement = {
           allOnSide: parsedNp.allOnSide,
-          onSide: [...parsedNp.onSide],
+          onSide: [...nachoSide],
         }
         this.pending = null
         toolsExecuted.push(`nachos_placement:${parsedNp.onSide.length ? parsedNp.onSide.join('+') : 'on_top'}`)
@@ -3261,8 +3285,8 @@ export class KoreOrderBrain {
               ? `${ack}, sour cream, guacamole, and cheese on top. ${this.nextTailPrompt()}`
               : `${ack}, la crema, el guacamole y el queso encima. ${this.nextTailPrompt()}`
             : this.lang === 'en'
-              ? `${ack}, ${formatNachosToppingsSpoken(parsedNp.onSide, 'en')} on the side. ${this.nextTailPrompt()}`
-              : `${ack}, ${formatNachosToppingsSpoken(parsedNp.onSide, 'es')} aparte. ${this.nextTailPrompt()}`
+              ? `${ack}, ${formatPlacementItemsSpoken(parsedNp.onSide, 'en')} on the side. ${this.nextTailPrompt()}`
+              : `${ack}, ${formatPlacementItemsSpoken(parsedNp.onSide, 'es')} aparte. ${this.nextTailPrompt()}`
         return this.finishTurn(confirmText, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
       // No bloquear jamás si el cliente cambió de tema o cerró sin contestar (queda default Queso on the chips).
@@ -3270,79 +3294,228 @@ export class KoreOrderBrain {
       toolsExecuted.push('nachos_placement:skipped_default_on_top')
     }
 
-    // ─── FAST-PATH #1e6b (v1.8.3, Fix 4:24 PM bb7416ec): corrección explícita de queso adentro/encima (o aparte) en Super Nachos existente ───
-    const existingSuperNachosLine = [...this.order.lines].reverse().find((l) => /^super\s+nachos\b/i.test(l.name.trim()))
-    if (
-      existingSuperNachosLine &&
-      !CUSTOMER_QUESTION_RE.test(customerText) &&
-      !this.pending &&
-      /\b(?:queso|cheese)\b/i.test(norm) &&
-      /\b(?:adentro|dentro|encima|arriba|inside|on\s+top|on\s+the\s+chips|aparte|on\s+the\s+side)\b/i.test(norm) &&
-      !/\b(?:sin|no|without)\s+(?:nacho\s+)?(?:queso|cheese)\b/i.test(norm) &&
-      !/\b(?:tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|platos?|horchatas?|jamaicas?|tamarindos?|pi[nñ]as?|sodas?|cocas?|sprites?|fantas?|aguas?)\b/i.test(
+    // ─── FAST-PATH #1e6b (v1.8.3): actualización/corrección flexible de ingredientes aparte vs encima/adentro en Super Nachos, Burrito Regular o Super Burrito existente ───
+    const isUnrelatedNewDishTurn =
+      /\b(?:tacos?|tortas?|quesadillas?|mulitas?|sopes?|platos?|horchatas?|jamaicas?|tamarindos?|pi[nñ]as?|sodas?|cocas?|sprites?|fantas?|aguas?)\b/i.test(
+        norm
+      ) ||
+      (/\b(?:dame|deme|quiero\s+un|quiero\s+una|quiero\s+unos|ponme|me\s+das?|otr[oa]s?|agregar|add\s+a|can\s+i\s+get|i'?ll\s+have|give\s+me|another)\b/i.test(
+        norm
+      ) &&
+        /\b(?:nachos?|burritos?)\b/i.test(norm))
+    const hasDishSpecificPlacementToken =
+      /\b(?:queso|cheese|crema|sour\s*cream|cream|guacamole|guac|aguacate|avocado|arroz|rice|frijol(?:es)?|beans?|carne|meat|totopos?|chips|todo|everything|all)\b/i.test(
         norm
       )
-    ) {
-      const wantsCheeseOnSide =
-        /\b(?:queso|cheese)\b(?:\s+(?:lo\s+quiero|quiero|i\s+want|va|goes)){0,3}\s+(?:aparte|al\s+lado|on\s+the\s+side)\b/i.test(norm) &&
-        !/\b(?:adentro|dentro|encima|arriba|inside|on\s+top|on\s+the\s+chips)\b/i.test(norm)
-      const prevOnSide: Array<'sour_cream' | 'guacamole' | 'cheese'> = this.sessionNachosPlacement?.onSide
-        ? [...this.sessionNachosPlacement.onSide]
-        : [
-            ...(/crema|sour\s*cream/i.test(existingSuperNachosLine.notes || '') ? (['sour_cream'] as const) : []),
-            ...(/guacamole|aguacate/i.test(existingSuperNachosLine.notes || '') ? (['guacamole'] as const) : []),
-          ]
-      const mentionsCreamInside = /\b(?:crema|sour\s*cream|cream)\b(?:\s+\w+){0,3}\s+\b(?:adentro|dentro|encima|arriba|inside|on\s+top)\b/i.test(norm)
-      const mentionsGuacInside = /\b(?:guacamole|guac|aguacate|avocado)\b(?:\s+\w+){0,3}\s+\b(?:adentro|dentro|encima|arriba|inside|on\s+top)\b/i.test(norm)
-      const nextOnSideSet = new Set<'sour_cream' | 'guacamole' | 'cheese'>(prevOnSide)
-      if (wantsCheeseOnSide) {
-        nextOnSideSet.add('cheese')
-      } else {
-        nextOnSideSet.delete('cheese')
-      }
-      if (mentionsCreamInside) nextOnSideSet.delete('sour_cream')
-      if (mentionsGuacInside) nextOnSideSet.delete('guacamole')
-      if (/\b(?:crema|sour\s*cream|cream)\b(?:\s+\w+){0,3}\s+\b(?:aparte|on\s+the\s+side)\b/i.test(norm)) nextOnSideSet.add('sour_cream')
-      if (/\b(?:guacamole|guac|aguacate|avocado)\b(?:\s+\w+){0,3}\s+\b(?:aparte|on\s+the\s+side)\b/i.test(norm)) nextOnSideSet.add('guacamole')
-      const nextOnSide = (['sour_cream', 'guacamole', 'cheese'] as const).filter((t) => nextOnSideSet.has(t))
-      const nextQuesoMod = nextOnSide.includes('cheese') ? 'Queso on the side' : 'Queso on the chips'
-      const nextSideNotes = buildNachosSideNotes([...nextOnSide])
-      const cleanedNachoLines = this.order.lines.map((l) => {
-        if (l.lineId !== existingSuperNachosLine.lineId) return l
-        const withoutOldQueso = l.modifiers.filter(
-          (m) => !/^(?:no\s+(?:nacho\s+)?cheese|queso\s+on\s+the\s+(?:side|chips))$/i.test(normalizeKoreText(m.name))
-        )
-        return { ...l, modifiers: withoutOldQueso, notes: nextSideNotes }
-      })
-      this.order = { ...this.order, lines: cleanedNachoLines }
-      const updN = applyKoreTool(
-        this.order,
-        this.menu,
-        'update_item',
-        { line_id: existingSuperNachosLine.lineId, add_modifiers: [nextQuesoMod], notes: nextSideNotes },
-        this.buildToolOpts(customerText)
+    const mentionsNachosRef = /\bnachos?\b/i.test(norm)
+    const mentionsBurritoRef = /\bburritos?\b/i.test(norm)
+    const mentionsSuperRef = /\bsuper\b/i.test(norm)
+    const mentionsRegularRef = /\bregular\b/i.test(norm)
+    const targetPlacementLine =
+      !CUSTOMER_QUESTION_RE.test(customerText) &&
+      !this.pending &&
+      !isUnrelatedNewDishTurn &&
+      (hasDishSpecificPlacementToken || mentionsNachosRef || mentionsBurritoRef) &&
+      /\b(?:adentro|dentro|encima|arriba|inside|on\s+top|on\s+the\s+chips|aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side)\b/i.test(
+        norm
       )
-      if (updN.result.ok) {
-        this.order = updN.state
+        ? [...this.order.lines].reverse().find((l) => {
+            if (mentionsNachosRef) return isSuperNachosName(l.name)
+            if (mentionsBurritoRef) {
+              const bk = detectBurritoPlacementKind(l.name)
+              if (!bk) return false
+              if (mentionsSuperRef) return bk === 'burrito_super'
+              if (mentionsRegularRef) return bk === 'burrito_regular'
+              return true
+            }
+            if (isSuperNachosName(l.name)) return !/\b(?:arroz|rice)\b/i.test(norm)
+            if (detectBurritoPlacementKind(l.name)) return !/\b(?:totopos?|chips)\b/i.test(norm)
+            return false
+          })
+        : undefined
+    if (targetPlacementLine) {
+      const targetKind = isSuperNachosName(targetPlacementLine.name)
+        ? 'nachos'
+        : detectBurritoPlacementKind(targetPlacementLine.name)!
+      const parsedPlace = parseDishPlacementFromText(customerText, targetKind, null, false)
+      // En Burrito Regular, si piden poner aparte/adentro un add-on pagado que aún NO está en la línea, delegar al LLM para cobrarlo con claridad
+      const regularBurritoMissingPaidAddon =
+        targetKind === 'burrito_regular' &&
+        [...parsedPlace.onSide, ...parsedPlace.onTopOrInside].some((ing) => {
+          if (!BURRITO_REGULAR_PAID_ADDONS.includes(ing)) return false
+          const alreadyHasMod = targetPlacementLine.modifiers.some((m) => {
+            const mn = normalizeKoreText(m.name)
+            if (ing === 'cheese') return /\b(?:jack\s+cheese|cheese|queso)\b/.test(mn) && !/^no\s+/.test(mn)
+            if (ing === 'sour_cream') return /\b(?:sour\s*cream|crema)\b/.test(mn) && !/^no\s+/.test(mn)
+            if (ing === 'guacamole') return /\b(?:guacamole|guac|aguacate)\b/.test(mn) && !/^no\s+/.test(mn)
+            return false
+          })
+          return !alreadyHasMod
+        })
+      const hasActionablePlacement =
+        parsedPlace.specified &&
+        (parsedPlace.onSide.length > 0 ||
+          parsedPlace.onTopOrInside.length > 0 ||
+          parsedPlace.allOnSide ||
+          parsedPlace.allOnTop)
+      if (hasActionablePlacement && !regularBurritoMissingPaidAddon) {
+        const existingPlace = parseExistingPlacementFromNotes(
+          targetPlacementLine.notes,
+          targetPlacementLine.modifiers,
+          targetKind
+        )
+        const nextOnSideSet = new Set<PlacementIngredient>(existingPlace.onSide)
+        const nextOnTopSet = new Set<PlacementIngredient>(existingPlace.onTopOrInside)
+        if (parsedPlace.allOnTop && parsedPlace.onTopOrInside.length === 0 && parsedPlace.onSide.length === 0) {
+          nextOnSideSet.clear()
+        }
+        if (parsedPlace.allOnSide && parsedPlace.onSide.length > 0) {
+          for (const it of parsedPlace.onSide) {
+            nextOnSideSet.add(it)
+            nextOnTopSet.delete(it)
+          }
+        } else if (parsedPlace.exceptItems.length > 0) {
+          for (const it of parsedPlace.onSide) {
+            nextOnSideSet.add(it)
+            nextOnTopSet.delete(it)
+          }
+          for (const it of parsedPlace.exceptItems) {
+            nextOnSideSet.delete(it)
+            nextOnTopSet.add(it)
+          }
+        } else {
+          for (const it of parsedPlace.onSide) {
+            nextOnSideSet.add(it)
+            nextOnTopSet.delete(it)
+          }
+          for (const it of parsedPlace.onTopOrInside) {
+            nextOnSideSet.delete(it)
+            nextOnTopSet.add(it)
+          }
+        }
+        for (const ex of parsedPlace.excluded) {
+          nextOnSideSet.delete(ex)
+          nextOnTopSet.delete(ex)
+        }
+        const nextOnSide = [...nextOnSideSet]
+        const nextOnTop = [...nextOnTopSet]
+        const builtNotes = buildPlacementNotes(nextOnSide, nextOnTop, targetKind)
+        const nextNotes = mergePlacementIntoNotes(targetPlacementLine.notes, builtNotes.sideNote, builtNotes.insideNote)
+        const removeMods: string[] = []
+        const addMods: string[] = []
+        const existingTargetModNorms = new Set(targetPlacementLine.modifiers.map((m) => normalizeKoreText(m.name)))
+        const maybeClearNoMod = (ing: PlacementIngredient, noModNames: string[]) => {
+          if (nextOnSideSet.has(ing) || nextOnTopSet.has(ing)) {
+            for (const nm of noModNames) {
+              if (existingTargetModNorms.has(normalizeKoreText(nm))) removeMods.push(nm)
+            }
+          }
+        }
+        maybeClearNoMod('cheese', ['No Cheese'])
+        maybeClearNoMod('sour_cream', ['No Sour Cream'])
+        maybeClearNoMod('guacamole', ['No Guacamole'])
+        maybeClearNoMod('rice', ['No Rice'])
+        maybeClearNoMod('beans', ['No Beans'])
+        if (parsedPlace.excluded.includes('cheese')) addMods.push('No Cheese')
+        if (parsedPlace.excluded.includes('sour_cream')) addMods.push('No Sour Cream')
+        if (parsedPlace.excluded.includes('guacamole')) addMods.push('No Guacamole')
+        if (parsedPlace.excluded.includes('rice')) addMods.push('No Rice')
+        if (parsedPlace.excluded.includes('beans')) addMods.push('No Beans')
+        if (nextOnTopSet.has('onions')) addMods.push('Con Cebolla')
+        if (nextOnTopSet.has('cilantro')) addMods.push('Con Cilantro')
+        if (nextOnTopSet.has('salsa_verde')) addMods.push('Salsa Verde')
+        if (nextOnTopSet.has('salsa_roja')) addMods.push('Salsa Roja')
+
+        let nextQuesoMod: 'Queso on the side' | 'Queso on the chips' | null = null
+        if (targetKind === 'nachos') {
+          nextQuesoMod = resolveNachosQuesoModifier(nextOnSide, nextOnTop)
+          addMods.push(nextQuesoMod)
+          const cleanedLines = this.order.lines.map((l) => {
+            if (l.lineId !== targetPlacementLine.lineId) return l
+            const filteredMods = l.modifiers.filter(
+              (m) =>
+                !/^(?:queso\s+on\s+the\s+(?:side|chips))$/i.test(normalizeKoreText(m.name)) &&
+                !((nextOnSideSet.has('cheese') || nextOnTopSet.has('cheese')) && /^no\s+(?:nacho\s+)?cheese$/i.test(normalizeKoreText(m.name)))
+            )
+            return { ...l, modifiers: filteredMods, notes: nextNotes }
+          })
+          this.order = { ...this.order, lines: cleanedLines }
+          this.sessionNachosPlacement = {
+            allOnSide: parsedPlace.allOnSide,
+            onSide: nextOnSide.filter((x): x is Exclude<PlacementIngredient, 'rice'> => x !== 'rice'),
+          }
+        } else {
+          const cleanedLines = this.order.lines.map((l) =>
+            l.lineId === targetPlacementLine.lineId ? { ...l, notes: nextNotes } : l
+          )
+          this.order = { ...this.order, lines: cleanedLines }
+        }
+
+        const updP = applyKoreTool(
+          this.order,
+          this.menu,
+          'update_item',
+          {
+            line_id: targetPlacementLine.lineId,
+            ...(addMods.length ? { add_modifiers: addMods } : {}),
+            ...(removeMods.length ? { remove_modifiers: removeMods } : {}),
+            notes: nextNotes,
+          },
+          this.buildToolOpts(customerText)
+        )
+        if (updP.result.ok) {
+          this.order = updP.state
+        }
+        toolsExecuted.push(
+          targetKind === 'nachos'
+            ? `nachos_placement:corrected_queso(${nextQuesoMod})`
+            : `burrito_placement:updated(${nextOnSide.join('+') || 'inside'})`
+        )
+        const ackP = this.nextAck(this.lang)
+        const dishDisplayEs = targetPlacementLine.name
+          .replace(/^Super\s+Nachos\s+/i, 'super nachos de ')
+          .replace(/^Meat\s+Only\s+Super\s+Burrito\s+/i, 'super burrito de pura ')
+          .replace(/^Meat\s+Only\s+Burrito\s+/i, 'burrito de pura ')
+          .replace(/^Super\s+Burrito\s+/i, 'super burrito de ')
+          .replace(/^Burrito\s+/i, 'burrito de ')
+          .toLowerCase()
+        const dishDisplayEn = localizeDishNameEn(targetPlacementLine.name)
+        const detailPartsEs: string[] = []
+        const detailPartsEn: string[] = []
+        if (targetKind === 'nachos') {
+          const nonCheeseSide = nextOnSide.filter((t) => t !== 'cheese')
+          const cheeseOnSide = nextQuesoMod === 'Queso on the side'
+          detailPartsEs.push(cheeseOnSide ? 'el queso aparte' : 'el queso encima')
+          detailPartsEn.push(cheeseOnSide ? 'the cheese on the side' : 'the cheese on top')
+          if (nonCheeseSide.length > 0) {
+            detailPartsEs.push(`${formatPlacementItemsSpoken(nonCheeseSide, 'es')} aparte`)
+            detailPartsEn.push(`${formatPlacementItemsSpoken(nonCheeseSide, 'en')} on the side`)
+          }
+        } else {
+          if (nextOnSide.length > 0) {
+            detailPartsEs.push(`${formatPlacementItemsSpoken(nextOnSide, 'es')} aparte`)
+            detailPartsEn.push(`${formatPlacementItemsSpoken(nextOnSide, 'en')} on the side`)
+          }
+          const explicitInsideList = nextOnTop.filter((t) =>
+            ['onions', 'cilantro', 'jalapenos', 'salsa_verde', 'salsa_roja', 'salsa', 'limes'].includes(t)
+          )
+          if (explicitInsideList.length > 0) {
+            detailPartsEs.push(`${formatPlacementItemsSpoken(explicitInsideList, 'es')} adentro`)
+            detailPartsEn.push(`${formatPlacementItemsSpoken(explicitInsideList, 'en')} inside`)
+          }
+          if (detailPartsEs.length === 0) {
+            detailPartsEs.push('todo adentro')
+            detailPartsEn.push('everything inside')
+          }
+        }
+        const joinParts = (parts: string[], conj: string) =>
+          parts.length <= 1 ? parts[0] || '' : parts.length === 2 ? `${parts[0]} ${conj} ${parts[1]}` : `${parts.slice(0, -1).join(', ')} ${conj} ${parts[parts.length - 1]}`
+        const reply =
+          this.lang === 'en'
+            ? `${ackP}, ${dishDisplayEn} with ${joinParts(detailPartsEn, 'and')}. ${this.nextTailPrompt()}`
+            : `${ackP}, ${dishDisplayEs} con ${joinParts(detailPartsEs, 'y')}. ${this.nextTailPrompt()}`
+        return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
       }
-      this.sessionNachosPlacement = { allOnSide: nextOnSide.length === 3, onSide: [...nextOnSide] }
-      toolsExecuted.push(`nachos_placement:corrected_queso(${nextQuesoMod})`)
-      const nonCheeseSide = nextOnSide.filter((t) => t !== 'cheese')
-      const ackN = this.nextAck(this.lang)
-      const cheesePhraseEs = nextOnSide.includes('cheese') ? 'el queso aparte' : 'el queso encima'
-      const cheesePhraseEn = nextOnSide.includes('cheese') ? 'the cheese on the side' : 'the cheese on top'
-      const sideTailEs =
-        nonCheeseSide.length > 0 ? ` y ${formatNachosToppingsSpoken(nonCheeseSide, 'es')} aparte` : ''
-      const sideTailEn =
-        nonCheeseSide.length > 0 ? ` and ${formatNachosToppingsSpoken(nonCheeseSide, 'en')} on the side` : ''
-      const nachoDisplayEs = existingSuperNachosLine.name
-        .replace(/^Super\s+Nachos\s+/i, 'super nachos de ')
-        .toLowerCase()
-      const reply =
-        this.lang === 'en'
-          ? `${ackN}, ${localizeDishNameEn(existingSuperNachosLine.name)} with ${cheesePhraseEn}${sideTailEn}. ${this.nextTailPrompt()}`
-          : `${ackN}, ${nachoDisplayEs} con ${cheesePhraseEs}${sideTailEs}. ${this.nextTailPrompt()}`
-      return this.finishTurn(reply, toolsExecuted, false, undefined, true, t0, customerAskedOunces, askedTotal)
     }
 
     // ─── FAST-PATH #1e5b (v1.8.3, Fix 4:21 PM b647ba66): diferencia exacta Regular vs Super en 0 ms (burrito regular SIN cebolla/cilantro/salsa adentro!) ───
@@ -9202,8 +9375,8 @@ export class KoreOrderBrain {
       .filter((line) => line !== '')
       .join('\n')
 
-    const serviceTierEnv = process.env.KORE_LLM_SERVICE_TIER
-    const usePriorityTier = serviceTierEnv === 'priority'
+    const serviceTierEnv = (process.env.KORE_LLM_SERVICE_TIER || 'priority').trim().toLowerCase()
+    const usePriorityTier = serviceTierEnv !== 'standard'
     const llmContents = turnWavB64
       ? [dynamicTurnPrompt, { inlineData: { mimeType: 'audio/wav', data: turnWavB64 } }]
       : dynamicTurnPrompt
@@ -9224,7 +9397,7 @@ export class KoreOrderBrain {
             temperature: 0.1,
             maxOutputTokens: 600,
             ...(!omitThinkingOnRetry ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } : {}),
-            ...(usePriorityTier ? { serviceTier: 'priority' as never } : {}),
+            ...(usePriorityTier && attempt === 0 ? { serviceTier: 'priority' as never } : {}),
             abortSignal: AbortSignal.timeout(attempt === 0 ? 6_800 : 5_200),
           },
         })
@@ -10728,17 +10901,64 @@ export class KoreOrderBrain {
               )
             }
           }
-          if (/^super\s+nachos\b/i.test(itemNameStr.trim())) {
+          if (isSuperNachosName(itemNameStr)) {
+            const nachoClause =
+              totalAddItemActions === 1 ? customerText : extractScopedItemClause(customerText, itemNameStr) || customerText
+            const parsedNachoAdd = parseDishPlacementFromText(nachoClause, 'nachos', null, false)
             const curMods = Array.isArray(args.modifiers) ? args.modifiers.map(String) : []
             const hasQuesoChoice = curMods.some((m) => /queso\s+on\s+the\s+(?:chips|side)/i.test(m))
-            if (!hasQuesoChoice) {
-              const wantsQuesoSide =
-                /\b(?:queso\s+(?:aparte|al\s+lado|on\s+the\s+side)|(?:aparte|al\s+lado|on\s+the\s+side)\s+(?:el\s+)?queso)\b/i.test(
-                  customerText
+            if (parsedNachoAdd.specified) {
+              const quesoMod = resolveNachosQuesoModifier(parsedNachoAdd.onSide, parsedNachoAdd.onTopOrInside)
+              args.modifiers = Array.isArray(args.modifiers)
+                ? args.modifiers.filter((m) => !/^queso\s+on\s+the\s+(?:chips|side)$/i.test(normalizeKoreText(String(m))))
+                : []
+              args.modifiers = mergeModifiersUnique(args.modifiers, [quesoMod])
+              const protectedNacho = new Set([...parsedNachoAdd.onSide, ...parsedNachoAdd.onTopOrInside])
+              args.modifiers = (args.modifiers as string[]).filter((m) => {
+                const mn = normalizeKoreText(String(m))
+                if (mn === 'no cheese' && protectedNacho.has('cheese') && !parsedNachoAdd.excluded.includes('cheese')) return false
+                if (mn === 'no sour cream' && protectedNacho.has('sour_cream') && !parsedNachoAdd.excluded.includes('sour_cream')) return false
+                if (mn === 'no guacamole' && protectedNacho.has('guacamole') && !parsedNachoAdd.excluded.includes('guacamole')) return false
+                return true
+              })
+              const builtN = buildPlacementNotes(parsedNachoAdd.onSide, parsedNachoAdd.onTopOrInside, 'nachos')
+              if (builtN.sideNote || builtN.insideNote) {
+                args.notes = mergePlacementIntoNotes(
+                  typeof args.notes === 'string' ? args.notes : undefined,
+                  builtN.sideNote,
+                  builtN.insideNote
                 )
-              args.modifiers = mergeModifiersUnique(args.modifiers, [
-                wantsQuesoSide ? 'Queso on the side' : 'Queso on the chips',
-              ])
+              }
+            } else if (!hasQuesoChoice) {
+              args.modifiers = mergeModifiersUnique(args.modifiers, ['Queso on the chips'])
+            }
+          }
+          const addBurritoKind = detectBurritoPlacementKind(itemNameStr)
+          if (addBurritoKind) {
+            const burritoClause =
+              totalAddItemActions === 1 ? customerText : extractScopedItemClause(customerText, itemNameStr) || customerText
+            const parsedBurritoAdd = parseDishPlacementFromText(burritoClause, addBurritoKind, null, false)
+            if (parsedBurritoAdd.specified && (parsedBurritoAdd.onSide.length > 0 || parsedBurritoAdd.onTopOrInside.length > 0)) {
+              const protectedBurr = new Set([...parsedBurritoAdd.onSide, ...parsedBurritoAdd.onTopOrInside])
+              if (Array.isArray(args.modifiers)) {
+                args.modifiers = args.modifiers.filter((m) => {
+                  const mn = normalizeKoreText(String(m))
+                  if (mn === 'no rice' && protectedBurr.has('rice') && !parsedBurritoAdd.excluded.includes('rice')) return false
+                  if (mn === 'no beans' && protectedBurr.has('beans') && !parsedBurritoAdd.excluded.includes('beans')) return false
+                  if (mn === 'no cheese' && protectedBurr.has('cheese') && !parsedBurritoAdd.excluded.includes('cheese')) return false
+                  if (mn === 'no sour cream' && protectedBurr.has('sour_cream') && !parsedBurritoAdd.excluded.includes('sour_cream')) return false
+                  if (mn === 'no guacamole' && protectedBurr.has('guacamole') && !parsedBurritoAdd.excluded.includes('guacamole')) return false
+                  return true
+                })
+              }
+              const builtB = buildPlacementNotes(parsedBurritoAdd.onSide, parsedBurritoAdd.onTopOrInside, addBurritoKind)
+              if (builtB.sideNote || builtB.insideNote) {
+                args.notes = mergePlacementIntoNotes(
+                  typeof args.notes === 'string' ? args.notes : undefined,
+                  builtB.sideNote,
+                  builtB.insideNote
+                )
+              }
             }
           }
           // Preservar nota de hielo en bebidas frías por cláusula local (Orden #714 + v1.6.37 SH-1 multi-ítem)
@@ -11520,23 +11740,80 @@ export class KoreOrderBrain {
         ) {
           args.notes = appendNoteUnique(args.notes || existingLine?.notes, 'Preparados')
         }
-        // v1.8.3 (Fix 4:24 PM bb7416ec): si el cliente pidió positivamente "queso adentro / encima / on top / on the chips"
-        // en Super Nachos, JAMÁS aplicar No Cheese ni Queso on the side — forzar Queso on the chips y limpiar No Cheese!
-        if (
-          /^super\s+nachos\b/i.test(targetCheckName.trim()) &&
-          /\b(?:queso|cheese)\b/i.test(normTurnForGuards) &&
-          /\b(?:adentro|dentro|encima|arriba|inside|on\s+top|on\s+the\s+chips)\b/i.test(normTurnForGuards) &&
-          !/\b(?:sin|no|without)\s+(?:nacho\s+)?(?:queso|cheese)\b/i.test(normTurnForGuards)
-        ) {
-          if (Array.isArray(args.add_modifiers)) {
-            args.add_modifiers = args.add_modifiers.filter((m) => !/^no\s+(?:nacho\s+)?cheese$|^queso\s+on\s+the\s+side$/i.test(normalizeKoreText(String(m))))
+        // v1.8.3 (Fix 4:24 PM bb7416ec + flexible placement): en Super Nachos y Burritos (Regular/Super),
+        // respetar cualquier combinación de ingredientes aparte/adentro sin convertir "aparte" en No <Ingrediente> ni borrar notas previas.
+        const updPlacementKind = isSuperNachosName(targetCheckName)
+          ? 'nachos'
+          : detectBurritoPlacementKind(targetCheckName)
+        if (updPlacementKind) {
+          const updClause =
+            totalUpdateItemActions === 1 || modifierOnlyTurn
+              ? customerText
+              : extractScopedItemClause(customerText, targetCheckName) || customerText
+          const parsedUpdPlace = parseDishPlacementFromText(updClause, updPlacementKind, null, false)
+          if (parsedUpdPlace.specified && (parsedUpdPlace.onSide.length > 0 || parsedUpdPlace.onTopOrInside.length > 0)) {
+            const existingP = parseExistingPlacementFromNotes(existingLine?.notes, existingLine?.modifiers || [], updPlacementKind)
+            const nextSide = new Set<PlacementIngredient>(existingP.onSide)
+            const nextTop = new Set<PlacementIngredient>(existingP.onTopOrInside)
+            for (const it of parsedUpdPlace.onSide) {
+              nextSide.add(it)
+              nextTop.delete(it)
+            }
+            for (const it of parsedUpdPlace.onTopOrInside) {
+              nextSide.delete(it)
+              nextTop.add(it)
+            }
+            for (const ex of parsedUpdPlace.excluded) {
+              nextSide.delete(ex)
+              nextTop.delete(ex)
+            }
+            const protectedUpd = new Set<PlacementIngredient>([...nextSide, ...nextTop])
+            const stripNoFromList = (list: unknown) =>
+              Array.isArray(list)
+                ? list.filter((m) => {
+                    const mn = normalizeKoreText(String(m))
+                    if (mn === 'no cheese' && protectedUpd.has('cheese') && !parsedUpdPlace.excluded.includes('cheese')) return false
+                    if (mn === 'no sour cream' && protectedUpd.has('sour_cream') && !parsedUpdPlace.excluded.includes('sour_cream')) return false
+                    if (mn === 'no guacamole' && protectedUpd.has('guacamole') && !parsedUpdPlace.excluded.includes('guacamole')) return false
+                    if (mn === 'no rice' && protectedUpd.has('rice') && !parsedUpdPlace.excluded.includes('rice')) return false
+                    if (mn === 'no beans' && protectedUpd.has('beans') && !parsedUpdPlace.excluded.includes('beans')) return false
+                    return true
+                  })
+                : list
+            if (Array.isArray(args.add_modifiers)) args.add_modifiers = stripNoFromList(args.add_modifiers)
+            if (Array.isArray(args.modifiers)) args.modifiers = stripNoFromList(args.modifiers)
+            const existingLineModNorms = new Set((existingLine?.modifiers || []).map((m) => normalizeKoreText(m.name)))
+            const remNoClear: string[] = []
+            if (protectedUpd.has('cheese') && !parsedUpdPlace.excluded.includes('cheese') && existingLineModNorms.has('no cheese')) remNoClear.push('No Cheese')
+            if (protectedUpd.has('sour_cream') && !parsedUpdPlace.excluded.includes('sour_cream') && existingLineModNorms.has('no sour cream')) remNoClear.push('No Sour Cream')
+            if (protectedUpd.has('guacamole') && !parsedUpdPlace.excluded.includes('guacamole') && existingLineModNorms.has('no guacamole')) remNoClear.push('No Guacamole')
+            if (protectedUpd.has('rice') && !parsedUpdPlace.excluded.includes('rice') && existingLineModNorms.has('no rice')) remNoClear.push('No Rice')
+            if (protectedUpd.has('beans') && !parsedUpdPlace.excluded.includes('beans') && existingLineModNorms.has('no beans')) remNoClear.push('No Beans')
+            if (remNoClear.length) args.remove_modifiers = mergeModifiersUnique(args.remove_modifiers, remNoClear)
+
+            if (updPlacementKind === 'nachos') {
+              const qMod = resolveNachosQuesoModifier([...nextSide], [...nextTop])
+              const qOpposite = qMod === 'Queso on the side' ? 'Queso on the chips' : 'Queso on the side'
+              if (Array.isArray(args.add_modifiers)) {
+                args.add_modifiers = args.add_modifiers.filter((m) => normalizeKoreText(String(m)) !== normalizeKoreText(qOpposite))
+              }
+              if (Array.isArray(args.modifiers)) {
+                args.modifiers = args.modifiers.filter((m) => normalizeKoreText(String(m)) !== normalizeKoreText(qOpposite))
+              }
+              args.add_modifiers = mergeModifiersUnique(args.add_modifiers, [qMod])
+              if (existingLineModNorms.has(normalizeKoreText(qOpposite))) {
+                args.remove_modifiers = mergeModifiersUnique(args.remove_modifiers, [qOpposite])
+              }
+              if (qMod === 'Queso on the chips' && parsedUpdPlace.onTopOrInside.includes('cheese')) {
+                toolsExecuted.push('guard:forced_nacho_queso_on_chips')
+              }
+            }
+
+            const builtUpd = buildPlacementNotes([...nextSide], [...nextTop], updPlacementKind)
+            const baseNotesForMerge = typeof args.notes === 'string' && args.notes.trim() ? args.notes : existingLine?.notes
+            const mergedUpdNotes = mergePlacementIntoNotes(baseNotesForMerge, builtUpd.sideNote, builtUpd.insideNote)
+            if (mergedUpdNotes) args.notes = mergedUpdNotes
           }
-          if (Array.isArray(args.modifiers)) {
-            args.modifiers = args.modifiers.filter((m) => !/^no\s+(?:nacho\s+)?cheese$|^queso\s+on\s+the\s+side$/i.test(normalizeKoreText(String(m))))
-          }
-          args.add_modifiers = mergeModifiersUnique(args.add_modifiers, ['Queso on the chips'])
-          args.remove_modifiers = mergeModifiersUnique(args.remove_modifiers, ['No Cheese', 'Queso on the side'])
-          toolsExecuted.push('guard:forced_nacho_queso_on_chips')
         }
         // v1.8.1 (Fix 152158 "Could you add your most spiciest hot sauce inside the quesadilla?"): Salsa Roja = la más picosa + nota Inside/Adentro
         if (
@@ -13490,8 +13767,10 @@ export class KoreOrderBrain {
           }
         }
         if (inlineNp.specified) {
-          const quesoMod = inlineNp.onSide.includes('cheese') ? 'Queso on the side' : 'Queso on the chips'
-          const sideNote = buildNachosSideNotes(inlineNp.onSide)
+          const inlineTop = inlineNp.onTopOrInside || []
+          const quesoMod = resolveNachosQuesoModifier(inlineNp.onSide, inlineTop)
+          const builtInline = buildPlacementNotes(inlineNp.onSide, inlineTop, 'nachos')
+          const mergedInlineNotes = mergePlacementIntoNotes(nachosLine.notes, builtInline.sideNote, builtInline.insideNote)
           const upd = applyKoreTool(
             this.order,
             this.menu,
@@ -13499,7 +13778,7 @@ export class KoreOrderBrain {
             {
               line_id: nachosLine.lineId,
               add_modifiers: [quesoMod],
-              ...(sideNote ? { notes: sideNote } : {}),
+              ...(mergedInlineNotes ? { notes: mergedInlineNotes } : {}),
             },
             this.buildToolOpts(placementSourceText)
           )
@@ -13507,7 +13786,7 @@ export class KoreOrderBrain {
           this.sessionNachosPlacement = { allOnSide: inlineNp.allOnSide, onSide: [...inlineNp.onSide] }
           toolsExecuted.push(`nachos_placement:inline(${inlineNp.onSide.length ? inlineNp.onSide.join('+') : 'on_top'})`)
           if (inlineNp.onSide.length > 0 && !/aparte|on\s+the\s+side/i.test(rawReply)) {
-            const sideSpoken = formatNachosToppingsSpoken(inlineNp.onSide, this.lang)
+            const sideSpoken = formatPlacementItemsSpoken(inlineNp.onSide, this.lang)
             const tailRe = /(?:¿\s*alguna\s+bebida(?:\s+o\s+postre)?\s*\?|¿\s*algo\s+m[aá]s(?:\s+para\s+su\s+orden)?\s*\?|¿\s*qu[eé]\s+m[aá]s\s+le\s+pongo\s*\?|any\s+drink(?:\s+or\s+dessert)?\s*\?|anything\s+else(?:\s+for\s+(?:you|your\s+order))?\s*\?|what\s+else\s*\?)\s*$/i
             const baseBody = rawReply.replace(tailRe, '').replace(/[.!]\s*$/, '').trim()
             rawReply =

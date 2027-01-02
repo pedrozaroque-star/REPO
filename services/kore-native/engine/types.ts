@@ -1,6 +1,6 @@
 /**
  * @module services/kore-native/engine/types
- * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.8.3`
+ * @description Tipos compartidos y contratos del servicio nativo Windows `TEG-KoreNative v1.8.4`
  *   (cero navegador Edge: capa C# WASAPI/COM3 + cerebro TypeScript/Node.js).
  *
  * @businessRules
@@ -17,9 +17,25 @@
 
 import type { KoreOrderState, KoreOrderTotals } from '../../../lib/drive-thru-kore-order'
 
-export const KORE_NATIVE_ENGINE_VERSION = '1.8.3'
+export const KORE_NATIVE_ENGINE_VERSION = '1.8.4'
 
-export type NachosTopping = 'sour_cream' | 'guacamole' | 'cheese'
+export type PlacementIngredient =
+  | 'sour_cream'
+  | 'guacamole'
+  | 'cheese'
+  | 'rice'
+  | 'beans'
+  | 'meat'
+  | 'chips'
+  | 'onions'
+  | 'cilantro'
+  | 'jalapenos'
+  | 'salsa_verde'
+  | 'salsa_roja'
+  | 'salsa'
+  | 'limes'
+
+export type NachosTopping = Exclude<PlacementIngredient, 'rice'>
 
 export interface SessionNachosPlacement {
   allOnSide: boolean

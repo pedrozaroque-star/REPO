@@ -3545,8 +3545,12 @@ function resolveModifiers(
             pushSideNote('Arroz')
             continue
           }
-          if (tok === 'bean' && /\b(?:burritos?|platos?|taco\s+plate|breakfast|tortas?|sopes?)\b/i.test(dishCatName)) {
+          if (tok === 'bean' && /\b(?:burritos?|nachos?|platos?|taco\s+plate|breakfast|tortas?|sopes?)\b/i.test(dishCatName)) {
             pushSideNote('Frijoles')
+            continue
+          }
+          if ((tok === 'chips' || tok === 'totopos') && /\bnachos?\b/i.test(dishCatName)) {
+            pushSideNote('Totopos')
             continue
           }
           if (
@@ -5382,51 +5386,71 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
         const isInside = /^(?:adentro|por\s+dentro|dentro|inside)$/i.test(placeRaw)
         const placeLabel = isInside ? (lang === 'en' ? 'inside' : 'adentro') : (lang === 'en' ? 'on the side' : 'aparte')
         const subjNorm = normalizeKoreText(subjRaw)
+        const localizeSinglePlacedItem = (tokenRaw: string): string => {
+          const tn = normalizeKoreText(tokenRaw)
+          if (/^onions?\s+and\s+cilantro$|^cebollas?\s+y\s+cilantro$|^verduras?$/.test(tn)) {
+            return lang === 'en' ? 'onions and cilantro' : 'cebolla y cilantro'
+          }
+          if (/^(?:con\s+)?(?:cebollas?|onions?)$/.test(tn)) return lang === 'en' ? 'onions' : 'cebolla'
+          if (/^(?:con\s+)?cilantro$/.test(tn)) return 'cilantro'
+          if (/^(?:(?:con|with|add|extra|poquit[oa]|poc[oa]|mucha|light|some)\s+)?(?:lechugas?|lettuce)$/.test(tn)) {
+            return lang === 'en' ? 'lettuce' : 'lechuga'
+          }
+          if (/^(?:salsa\s+verde|green\s+salsa)$/.test(tn)) return lang === 'en' ? 'green salsa' : 'salsa verde'
+          if (/^(?:salsa\s+roja|red\s+salsa)$/.test(tn)) return lang === 'en' ? 'red salsa' : 'salsa roja'
+          if (/^(?:pickled\s+jalapenos?|jalapenos?(?:\s+en\s+vinagre)?)$/.test(tn)) {
+            return lang === 'en' ? 'pickled jalapeños' : 'jalapeños en vinagre'
+          }
+          if (/^jalapenos?$/.test(tn)) return 'jalapeños'
+          if (/^(?:limes?|limon(?:es)?)$/.test(tn)) return lang === 'en' ? 'limes' : 'limones'
+          if (/^(?:sour\s*cream|crema)$/.test(tn)) return lang === 'en' ? 'sour cream' : 'crema'
+          if (/^(?:guacamole|guac|aguacate)$/.test(tn)) return 'guacamole'
+          if (/^(?:jack\s+cheese|cheese|queso)$/.test(tn)) return lang === 'en' ? 'cheese' : 'queso'
+          if (/^(?:arroz|rice)$/.test(tn)) return lang === 'en' ? 'rice' : 'arroz'
+          if (/^(?:frijol(?:es)?|beans?)$/.test(tn)) return lang === 'en' ? 'beans' : 'frijoles'
+          if (/^(?:carne|meat)$/.test(tn)) return lang === 'en' ? 'meat' : 'carne'
+          if (/^(?:totopos?|chips)$/.test(tn)) return lang === 'en' ? 'chips' : 'totopos'
+          if (/^(?:salsa|chile)$/.test(tn)) return 'salsa'
+          if (/^(?:todo|con\s+todo|everything)$/.test(tn)) return lang === 'en' ? 'everything' : 'todo'
+          if (/^(?:condimentos\s+y\s+salsa|condiments\s+and\s+salsa)$/.test(tn)) {
+            return lang === 'en' ? 'condiments and salsa' : 'condimentos y salsa'
+          }
+          if (/^(?:hielo|ice)$/.test(tn)) return lang === 'en' ? 'ice' : 'hielo'
+          if (/^frijol(?:es)?\s+de\s+la\s+olla$/.test(tn)) return lang === 'en' ? 'whole pot beans' : 'frijol de la olla'
+          if (/^cebollas?\s+asadas?$|^grilled\s+onions?$/.test(tn)) return lang === 'en' ? 'grilled onions' : 'cebolla asada'
+          if (/^(?:sugar\s+in\s+the\s+raw|azucar(?:es)?|sobrecitos?\s+de\s+azucar)$/.test(tn)) {
+            return lang === 'en' ? 'raw sugar' : 'azúcar'
+          }
+          if (/^(?:liquid\s+creamers?|creamers?)$/.test(tn)) return lang === 'en' ? 'liquid creamer' : 'crema'
+          if (/^coffee\s*mate$/.test(tn)) return lang === 'en' ? 'Coffee Mate creamer' : 'crema Coffee Mate'
+          if (/^splenda$/.test(tn)) return 'Splenda'
+          return tokenRaw.trim().toLowerCase()
+        }
         let localizedSubj = subjRaw
-        if (/^onions?\s+and\s+cilantro$|^cebollas?\s+y\s+cilantro$|^verduras?$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'onions and cilantro' : 'cebolla y cilantro'
-        } else if (/^(?:con\s+)?(?:cebollas?|onions?)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'onion' : 'cebolla'
-        } else if (/^(?:con\s+)?cilantro$/.test(subjNorm)) {
-          localizedSubj = 'cilantro'
-        } else if (/^(?:(?:con|with|add|extra|poquit[oa]|poc[oa]|mucha|light|some)\s+)?(?:lechugas?|lettuce)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'lettuce' : 'lechuga'
-        } else if (/^(?:salsa\s+verde|green\s+salsa)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'green salsa' : 'salsa verde'
-        } else if (/^(?:salsa\s+roja|red\s+salsa)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'red salsa' : 'salsa roja'
-        } else if (/^(?:pickled\s+jalapenos?|jalapenos?(?:\s+en\s+vinagre)?)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'pickled jalapeños' : 'jalapeños en vinagre'
-        } else if (/^(?:limes?|limon(?:es)?)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'limes' : 'limones'
-        } else if (/^(?:crema\s+y\s+guacamole|sour\s*cream\s+and\s+guacamole)$/.test(subjNorm)) {
+        if (/^crema\s+y\s+guacamole$|^sour\s*cream\s+and\s+guacamole$/.test(subjNorm)) {
           localizedSubj = lang === 'en' ? 'sour cream and guacamole' : 'crema y guacamole'
-        } else if (/^(?:sour\s*cream|crema)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'sour cream' : 'crema'
-        } else if (/^(?:guacamole|guac|aguacate)$/.test(subjNorm)) {
-          localizedSubj = 'guacamole'
-        } else if (/^(?:jack\s+cheese|cheese|queso)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'cheese' : 'queso'
-        } else if (/^(?:salsa|chile)$/.test(subjNorm)) {
-          localizedSubj = 'salsa'
-        } else if (/^(?:todo|con\s+todo|everything)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'everything' : 'todo'
-        } else if (/^(?:condimentos\s+y\s+salsa|condiments\s+and\s+salsa)$/.test(subjNorm)) {
+        } else if (/^onions?\s+and\s+cilantro$|^cebollas?\s+y\s+cilantro$|^verduras?$/.test(subjNorm)) {
+          localizedSubj = lang === 'en' ? 'onions and cilantro' : 'cebolla y cilantro'
+        } else if (/^condimentos\s+y\s+salsa$|^condiments\s+and\s+salsa$/.test(subjNorm)) {
           localizedSubj = lang === 'en' ? 'condiments and salsa' : 'condimentos y salsa'
-        } else if (/^(?:hielo|ice)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'ice' : 'hielo'
-        } else if (/^frijol(?:es)?\s+de\s+la\s+olla$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'whole pot beans' : 'frijol de la olla'
-        } else if (/^cebollas?\s+asadas?$|^grilled\s+onions?$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'grilled onions' : 'cebolla asada'
-        } else if (/^(?:sugar\s+in\s+the\s+raw|azucar(?:es)?|sobrecitos?\s+de\s+azucar)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'raw sugar' : 'azúcar'
-        } else if (/^(?:liquid\s+creamers?|creamers?)$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'liquid creamer' : 'crema'
-        } else if (/^coffee\s*mate$/.test(subjNorm)) {
-          localizedSubj = lang === 'en' ? 'Coffee Mate creamer' : 'crema Coffee Mate'
-        } else if (/^splenda$/.test(subjNorm)) {
-          localizedSubj = 'Splenda'
+        } else if (/,|\s+(?:y|e|and)\s+/i.test(subjRaw)) {
+          const listParts = subjRaw
+            .split(/\s*(?:,|\s+(?:y|e|and)\s+)\s*/i)
+            .map((p) => p.trim())
+            .filter(Boolean)
+            .map(localizeSinglePlacedItem)
+          if (listParts.length === 2) {
+            localizedSubj = `${listParts[0]} ${lang === 'en' ? 'and' : 'y'} ${listParts[1]}`
+          } else if (listParts.length >= 3) {
+            localizedSubj =
+              lang === 'en'
+                ? `${listParts.slice(0, -1).join(', ')}, and ${listParts[listParts.length - 1]}`
+                : `${listParts.slice(0, -1).join(', ')} y ${listParts[listParts.length - 1]}`
+          } else {
+            localizedSubj = listParts[0] || subjRaw
+          }
+        } else {
+          localizedSubj = localizeSinglePlacedItem(subjRaw)
         }
         return `${localizedSubj} ${placeLabel}`
       }
@@ -5538,7 +5562,22 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
       const BARE_INTERNAL_NOTE_TAG_RE =
         /^(?:EXTRA|Cortes[ií]a|Courtesy|Salsa\s+aparte\s+por\s+defecto|Queso\s+on\s+the\s+chips|Taco\s+separator|271W)$/i
       for (const rawSeg of rawNoteSegments) {
-        const subCandidates = rawSeg.includes(',') ? rawSeg.split(/\s*,\s*/) : [rawSeg]
+        const trimmedRawSeg = rawSeg.trim()
+        const isPlacementListSeg =
+          trimmedRawSeg.includes(',') &&
+          /\b(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side|adentro|por\s+dentro|dentro|inside|encima|arriba|on\s+top)\s*$/i.test(
+            trimmedRawSeg
+          ) &&
+          !trimmedRawSeg
+            .split(/\s*,\s*/)
+            .slice(0, -1)
+            .some((p) =>
+              /\b(?:aparte|al\s+lado|on\s+(?:the\s+)?side|adentro|inside|encima|on\s+top|sin|no|without|extra|poc[oa]s?|light|dorad[oa]|en\s+(?:un|otro)\s+plato)\b/i.test(
+                p
+              )
+            )
+        const subCandidates =
+          trimmedRawSeg.includes(',') && !isPlacementListSeg ? trimmedRawSeg.split(/\s*,\s*/) : [trimmedRawSeg]
         for (const subRaw of subCandidates) {
           const sub = subRaw.trim()
           if (!sub || BARE_INTERNAL_NOTE_TAG_RE.test(sub)) continue
@@ -10743,7 +10782,18 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
     typeof args.notes === 'string' && /\b(?:sin|no|without)\s+(?:queso|cheese)\b/i.test(normalizeKoreText(args.notes))
   if (initialUpdNotes && !explicitArgSetsSinQueso && (explicitlyRemovingNoCheese || explicitlyAddingPositiveCheese)) {
     const keptQuesoNoteSegs = initialUpdNotes
-      .split(/\s*(?:—|;|,)\s*/)
+      .split(/\s*(?:—|;)\s*/)
+      .flatMap((seg) => {
+        const ts = seg.trim()
+        const isListWithPlacement =
+          ts.includes(',') &&
+          /\b(?:aparte|al\s+lado|on\s+(?:the\s+)?side|adentro|inside|encima|on\s+top)\s*$/i.test(ts) &&
+          !ts
+            .split(/\s*,\s*/)
+            .slice(0, -1)
+            .some((p) => /\b(?:sin|no|without|aparte|adentro|inside|encima|on\s+top)\b/i.test(p))
+        return isListWithPlacement ? [ts] : ts.split(/\s*,\s*/)
+      })
       .map((s) => s.trim())
       .filter(
         (s) =>

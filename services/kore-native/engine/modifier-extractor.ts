@@ -950,16 +950,51 @@ export function mergeLineNotesPreservingClauses(
   existingNotes: unknown,
   incomingNotes: unknown
 ): { mergedNotes: string; removeConflictingModifiers: string[] } {
-  const splitClauses = (raw: unknown): string[] =>
-    typeof raw === 'string'
-      ? raw
-          .split(/\s*(?:—|;|,|\|)\s*/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : []
+  const splitClauses = (raw: unknown): string[] => {
+    if (typeof raw !== 'string') return []
+    const primary = raw
+      .split(/\s*(?:—|;|\|)\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const out: string[] = []
+    for (const seg of primary) {
+      // No fragmentar comas dentro de una lista única de ingredientes que cierra con ubicación
+      // (ej. "Frijoles, crema y guacamole aparte" o "Cebolla, cilantro y salsa verde adentro").
+      if (
+        /,/.test(seg) &&
+        /\b(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side|adentro|por\s+dentro|dentro|inside|encima|arriba|on\s+top)\s*$/i.test(
+          seg
+        )
+      ) {
+        const commaParts = seg.split(/\s*,\s*/).map((p) => p.trim()).filter(Boolean)
+        const earlierHaveOwnMarker = commaParts
+          .slice(0, -1)
+          .some((p) =>
+            /\b(?:aparte|al\s+lado|on\s+(?:the\s+)?side|adentro|inside|encima|on\s+top|sin|no|without|extra|poc[oa]s?|light|dorad[oa]|en\s+(?:un|otro)\s+plato)\b/i.test(
+              p
+            )
+          )
+        if (!earlierHaveOwnMarker) {
+          out.push(seg)
+          continue
+        }
+      }
+      for (const piece of seg.split(/\s*,\s*/)) {
+        const t = piece.trim()
+        if (t) out.push(t)
+      }
+    }
+    return out
+  }
 
   const classifyClauseTopic = (clauseNorm: string): string | null => {
     if (/\b(?:hielo|ice)\b/.test(clauseNorm)) return 'ice'
+    if (/\b(?:aparte|on\s+(?:the\s+)?side)\s*$/.test(clauseNorm) && /,|\by\b|\band\b/.test(clauseNorm)) {
+      return 'placement_side_list'
+    }
+    if (/\b(?:adentro|inside)\s*$/.test(clauseNorm) && /,|\by\b|\band\b/.test(clauseNorm)) {
+      return 'placement_inside_list'
+    }
     if (/\b(?:guacamole|guac|aguacate|avocado)\b/.test(clauseNorm) && !/\bcrema\b/.test(clauseNorm)) return 'guac'
     if (/\b(?:crema|sour\s+cream)\b/.test(clauseNorm) && !/\b(?:guacamole|guac|aguacate)\b/.test(clauseNorm)) return 'cream'
     if (/\bcrema\b/.test(clauseNorm) && /\b(?:guacamole|guac|aguacate)\b/.test(clauseNorm)) return 'cream_guac'
@@ -967,6 +1002,10 @@ export function mergeLineNotesPreservingClauses(
     if (/\b(?:arroz|rice)\b/.test(clauseNorm)) return 'rice'
     if (/\b(?:frijol(?:es)?|beans?)\b/.test(clauseNorm)) return 'beans'
     if (/\b(?:queso|cheese)\b/.test(clauseNorm)) return 'cheese'
+    if (/\b(?:carne|meat)\b/.test(clauseNorm)) return 'meat'
+    if (/\b(?:totopos?|chips)\b/.test(clauseNorm)) return 'chips'
+    if (/\b(?:jalape[ñn]os?)\b/.test(clauseNorm)) return 'jalapenos'
+    if (/\b(?:lim[oó]n(?:es)?|limes?)\b/.test(clauseNorm)) return 'limes'
     if (/\b(?:salsas?|sauces?)\b/.test(clauseNorm)) return 'salsa'
     return null
   }
