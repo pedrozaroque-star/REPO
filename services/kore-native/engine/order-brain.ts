@@ -30,6 +30,7 @@
  *
  * @notes
  * - Modularizado en `v1.5.9` Parte B (`6,945 L` -> `4,252 L`, `0` ciclos); evolucionado a `v1.6.0` con máquina de sub-órdenes `1..4` y `startNextSubOrderFromOutside`.
+ * - `v1.8.1` (2027-01-01, Auditoría Forense 5 WAVs reales `v1.8.0` — `151820`, `151946`, `152102`, `152158`, `152721`): (1) elimina doble llamada ciega sin carrito en `transcriber.ts` y pasa `verifiedByHelium = false` ante rescues libres como `"Voy a sal."` para que `KoreOrderBrain` escuche `"Carne asada"` con `pending.meat` + `langLocked` (`152721`); (2) sube `MICRO_ACK_DELAY_MS` a `3,500 ms` con enfriamiento de `20 s` por carro, respeta `langLocked` en `microAckLang` y baja `isSafeClosedSlotFastReply` a `SNR >= 8.5 dB` (`151820`/`152102`/`152158`, cero spam `"Un segundito"`/`"One quick sec"`); (3) corrige `parseMixedTacoPlateMods` tras `normalizeKoreText` (`"Dos de cabeza, uno pastor."` en 1er intento `0 ms`) e hidrata `pending.meat = Taco Plate` cuando Kora pregunta las carnes de los 3 tacos (`151946`); (4) espera silenciosa en Turno 1 ante murmullo lejano de cabina (`peakDb < -18 dBFS`, `152102`); (5) preserva nota `Inside` / `Adentro` cuando piden salsa adentro de quesadilla/burrito/mulita/torta (`152158`); y (6) corrige negación distribuida `"Plain (no onion, cilantro, or salsa)"` en `lib/drive-thru-kore-order.ts` (`152721`, cero `Con Cilantro` ni `"Plain ( — or salsa)"`).
  * - `v1.8.0` (2027-01-01, Opción 1: Cerebro Multimodal de Audio Directo `gemini-helium` + 100% Reglas Pre-1.7): `invokeMultimodalBrainLlm` adjunta el clip `audio/wav` limpio del micrófono directamente a `gemini-helium` en 1 sola llamada ocultando el texto preliminar no verificado de `gemini-transcribe-live-1` (`pureAudioMode`), decodifica `heard_customer_text` antes de `actions[]` y `reply`, alimenta las palabras humanas reales a las 6,300 líneas de reglas deterministas `v1.7` reutilizando `precomputedHeliumOutcome` en memoria con 0 segundas llamadas API, agrega `clear_order` determinista (`"No, no, no, empiezo"`), aclaración de cafés especiales (`"capuchino"`/`"latte"`/`"mocha"`), `"Solamente con guacamole"` en `pending.tier`, cierre `"No, ya, ya"` + `canAutoConfirmOnDeparture` tras oferta de bebida/postre y fallback automático `6.8s -> gemini-3.5-flash-lite`.
  * - v1.7.5 (2026-12-31, Auditoría Forense Completa 26 WAVs Tarde #6 LA Central 13:59–16:00 PT): (1) recordDeferredUnspokenTurnState + prepending en finishTurn (141602 "Sí, un cafecito" diferido hacia "Buenos días, un champurrado" verbaliza ambos ítems y preserva queuedCoffeeLineId); (2) updateLanguageLock inmune a ruido "drive-thru", neutralidad sin bloqueo en SKUs puros de menú ("super quesadilla carne asada", 145245) y giro inmediato ante saludo inequívoco en carrito vacío ("Buenas tardes.", 145146); (3) guardia closing:upsell_unrecognized_clarify en awaitingClosingUpsellReply (142941 "una baja" / 144752 "206.") + bloqueo universal anti-loro de dígitos sueltos sin mutación; (4) fusión determinista de platillo singular mixto en flatActions (145517 "una orden de super nachos de asada y de pollo" -> 1x Super Nachos Asada [Half Pollo]), mención explícita de ambas carnes al preguntar Regular o Super ("quesadilla mitad asada y mitad pastor"), y limpieza de notas/mods de arroz sobre platillos sin arroz en receta (155433 Torta Cubana jamás recibe "Poco arroz").
  * - `v1.6.58` (2026-12-30, Cero Pendientes de Software + Fix Forense Orden `#1049`, `#1101`/`#1100` 9:07 PM y Lote Live `ee1e5ef2`/`aad18897`/`4fcae733`/`7922ae26`): (1) **Agilidad y Oído Orden `#1049`**: extensión de cola vocal suave `+28` cuadros (`1.12 s`, `rms >= max(0.0028, nf*1.42)`) + nivelación suave por bloques (`activeRms < 0.016`) en `transcriber.ts` para finales bajos (`"...de milanesa?"` en Turno 1), `shouldRescueUnderTranscribedStub` rescata stubs de 1 palabra desde `>= 22` bloques vocales (`880 ms`, `"buche"` `32` bloques -> `"cuatro tacos de buche"` en `Dual-Ear`), mantiene `MAX_CONTINUOUS_VAD_MS = 6,800 ms` tras preguntas abiertas `"¿Algo más?"`/`"What else?"` (cero corte a `4.2 s` de `"No, van a ser cuatro... cuatro tacos de buche"`), omite la espera muerta de `1,550 ms` de coalescencia cuando `fromRescue` termina en silencio, y agrega `tryUpdateRecentQuantityFastImpl` (`0 ms`, `"No, van a ser cuatro..."` / `"hacer cuatro"` / `"cuatro, cuatro tacos de buche"` ajusta `1x -> 4x Taco Buche` al instante sin LLM); (2) **Cierres suaves `#1101`/`#1100` (9:06–9:07 PM) y Drenaje de Bocina HME/WASAPI (`ee1e5ef2`/`aad18897`)**: `cleanSoftTwoBlockClosePass` permite rescate `Dual-Ear` desde `voiceBlocks >= 2` (`SNR >= 10.5 dB`, `peakRms >= 0.0065`) para `"Es todo."` y `"No, thank you."` suaves, `DONE_PHRASE_RE` acepta `"Todo, (eso) es todo."` en `0 ms`, y `SILENT_TAIL_MAX_SPEAKER_LEAK_RMS = 0.095` purga colas `>= -20.4 dBFS` post-TTS evitando falsos `SPEECH_UNHEARD`; (3) **Preservación `pending.tier` (`4fcae733`) y rechazo de bebida de cierre (`7922ae26`)**: `mergeMatchingPendingTier` + retención de `priorTierPending` ante `update_item` lateral conservan `4x Mulita Asada` (`"¿Me da lechuga aparte?"`), y `"No, gracias"` en `drink_size` tras `offeredClosingUpsell` cancela la bebida pendiente y confirma la orden sin ciclar `"Antes de cerrar, ¿mediana o grande?"`; (4) **Dual-Ear WAV Real `#900`/`#865`/`d7823306`/`v1640`/`v1650`, Cero Traslape TTS `#794`/`a596feb6`, Vocab `100/100` y Fix Café `v1644`**: `postUnmuteEchoGuardSeq` (`160 ms`), `reverifyHalfTeaAguaFinal` (`#865`), `isSuspiciousNonDomainInterim` (`d7823306`), `shouldSkipPrimedStateList`, `prewarmPhraseInBackground` + `waitForCurrentPlaybackDrain(6_500)` + `queuedCustomerTurns`, y `isBareCoffeeCondimentsSideNote` con `endulzantes`/`splenda`.
@@ -1976,13 +1977,21 @@ export class KoreOrderBrain {
       const currFirstWord = norm ? norm.split(/\s+/).filter(Boolean)[0] || '' : ''
       const hasCarryoverLeadWord = prevLastWord.length >= 4 && currFirstWord === prevLastWord
       const snrNow = this.currentTurnAcoustics?.snrHp85Db
-      const isCleanHighSnr = typeof snrNow !== 'number' || !Number.isFinite(snrNow) || snrNow >= 14.0
-      const isSafeClosedSlotFastReply =
-        isCleanHighSnr &&
-        !hasCarryoverLeadWord &&
-        /^(?:regular|super|mediana|mediano|grande|medium|large|ma[ií]z|harina|corn|flour|encima|aparte|on\s+top|on\s+the\s+side|verde|roja|green|red|(?:s[ií]\s*,?\s*)?(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|no(?:\s*,?\s*(?:gracias|thank\s+you|thanks|ya(?:\s+ya)*))?|ya(?:\s+ya)+)[.!?,\s]*$/i.test(
+      const isCleanClosedSnr = typeof snrNow !== 'number' || !Number.isFinite(snrNow) || snrNow >= 8.5
+      const isCleanPendingMeatSnr = typeof snrNow !== 'number' || !Number.isFinite(snrNow) || snrNow >= 11.5
+      const isCanonicalPendingMeatFastReply =
+        this.pending?.kind === 'meat' &&
+        isCleanPendingMeatSnr &&
+        /^(?:(?:de|al)\s+)?(?:carne\s+asada|asada|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)(?:\s*,?\s*(?:por\s+favor|please))?[.!?,\s]*$/i.test(
           customerText.trim()
         )
+      const isSafeClosedSlotFastReply =
+        !hasCarryoverLeadWord &&
+        (isCanonicalPendingMeatFastReply ||
+          (isCleanClosedSnr &&
+            /^(?:regular|super|mediana|mediano|media|grande|medium|large|ma[ií]z|harina|corn|flour|encima|aparte|on\s+top|on\s+the\s+side|verde|roja|green|red|(?:(?:solamente|solo)\s*,?\s*)?(?:s[ií]\s*,?\s*)?(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|(?:ah\s*,?\s*)?no(?:\s*,?\s*(?:gracias|thank\s+you|thanks|est[aá]\s+bien|ya(?:\s+ya)*))?|ya(?:\s+ya)+)[.!?,\s]*$/i.test(
+              customerText.trim()
+            )))
       if (isSafeClosedSlotFastReply) {
         this.updateLanguageLock(customerText, transcriberLangHint)
         this.history[this.history.length - 1] = { ...this.history[this.history.length - 1], lang: this.lang }
@@ -8174,7 +8183,8 @@ export class KoreOrderBrain {
     if (isTacoPlateMeatCtx) {
       const parseMixedTacoPlateMods = (text: string): string[] | null => {
         const numWords: Record<string, number> = { un: 1, una: 1, uno: 1, one: 1, dos: 2, two: 2, tres: 3, three: 3 }
-        const meatRe = /(?:^|\b(?:y|e|and|with|con|de|al|of)\b|,)\s*(\d+|un[ao]?|dos|tres|one|two|three)\s+(?:tacos?\s+)?(?:de\s+|al\s+|of\s+)?(carne\s+asada|asada|steak|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/gi
+        // v1.8.1 (Fix 151946 "Dos de cabeza, uno pastor."): `normalizeKoreText` elimina comas, así que no exigir coma ni "y" antes del 2.º grupo!
+        const meatRe = /\b(\d+|un[ao]?|dos|tres|one|two|three)\s+(?:tacos?\s+)?(?:de\s+|al\s+|of\s+)?(carne\s+asada|asada|steak|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|tongue|buche|chorizo|carnitas)\b/gi
         const counts = new Map<string, number>()
         let total = 0
         let m: RegExpExecArray | null
@@ -8994,6 +9004,9 @@ export class KoreOrderBrain {
       showSubOrderTags ? `SUB-ÓRDENES ACTIVAS: tomando ORDEN ${this.activeSubOrder} de ${this.expectedSubOrders} (el sistema etiqueta line.subOrder automáticamente — NO pongas [Orden 1]/[Orden 2] en notes!).` : '',
       `CARRITO ACTUAL: ${cartSummary}`,
       pendingNote,
+      pureAudioMode && this.pending?.kind === 'meat'
+        ? `ATENCIÓN FONÉTICA (CARNE PENDIENTE): Las 8 carnes oficiales son Asada (Carne Asada, en acento inglés suena "kahr-nee uh-sah-duh" / "more asada"), Pastor (Al Pastor), Pollo (Chicken), Cabeza, Lengua, Buche, Chorizo y Carnitas; distingue con cuidado las vocales reales del audio (ej. "-a-sa-da" vs "-pas-tor").`
+        : '',
       `HISTORIAL PREVIO:\n${recentTurns || '(inicio de conversación)'}`,
       pureAudioMode
         ? `AUDIO REAL DEL CLIENTE ADJUNTO (ÚLTIMO TURNO EN VIVO — FUENTE DE VERDAD ÚNICA): Escucha directamente el clip de audio WAV adjunto del cliente en el Drive-Thru con todo el contexto humano (tono, intención, autocorrecciones y respuesta a la última pregunta de Kora). Primero escribe en heard_customer_text las palabras exactas que dice el cliente en este audio (o "[NO_SPEECH]" si solo hay motor/viento sin voz humana, o "[UNINTELLIGIBLE]" si es totalmente ininteligible), detecta lang ("es" o "en"), y enseguida genera actions[] y reply obedeciendo 100% a lo que escuchaste en el audio.`
@@ -10576,6 +10589,27 @@ export class KoreOrderBrain {
           ) {
             args.notes = appendNoteUnique(args.notes, 'Solo carne (plain)')
           }
+          // v1.8.1 (Fix 152158 "most spiciest hot sauce inside the quesadilla"): Salsa Roja es oficialmente la salsa más picosa de Tacos Gavilan
+          if (
+            !ANY_DRINK_LINE_RE.test(itemNameStr) &&
+            (/\b(?:(?:most\s+)?spiciest|hottest)\s+(?:hot\s+)?(?:sauce|salsa)\b|\b(?:salsa|chile)\s+m[aá]s\s+(?:picos[oa]|picante|brav[oa])\b/i.test(
+              customerText
+            )) &&
+            !(Array.isArray(args.modifiers) && args.modifiers.some((m) => /salsa\s+(?:roja|verde)/i.test(String(m))))
+          ) {
+            args.modifiers = mergeModifiersUnique(args.modifiers, ['Salsa Roja'])
+          }
+          // v1.8.1 (Fix 152158 "add your most spiciest hot sauce inside the quesadilla"): preservar colocación Inside/Adentro
+          if (
+            /\b(?:quesadilla|burrito|mulita|torta)\b/i.test(itemNameStr) &&
+            /\b(?:inside(?:\s+the\s+[a-z]+)?|adentro|por\s+dentro)\b/i.test(customerText) &&
+            !/\b(?:on\s+the\s+side|aparte|al\s+lado)\b/i.test(customerText) &&
+            Array.isArray(args.modifiers) &&
+            args.modifiers.some((m) => /\b(?:salsa|jalape[nñ]|onion|cebolla|cilantro)\b/i.test(String(m)))
+          ) {
+            const cleanPrior = typeof args.notes === 'string' ? args.notes.replace(/\b(?:hot\s+sauce|salsa|picante)\s+(?:inside|adentro)\b/gi, '').trim() : ''
+            args.notes = appendNoteUnique(cleanPrior, this.lang === 'en' ? 'Inside' : 'Adentro')
+          }
           // v1.6.0: line.subOrder se estampa automáticamente dentro de toolAddItem desde state.activeSubOrder (cero [Orden N] en notes).
         }
         // Guardia Orden #672 + v1.6.51 (#1080 ec10e772): "cinco tacos de cabeza en un plato", "en otro plato tres tacos más"
@@ -11294,6 +11328,38 @@ export class KoreOrderBrain {
           !ANY_DRINK_LINE_RE.test(targetCheckName)
         ) {
           args.notes = appendNoteUnique(args.notes || existingLine?.notes, 'Preparados')
+        }
+        // v1.8.1 (Fix 152158 "Could you add your most spiciest hot sauce inside the quesadilla?"): Salsa Roja = la más picosa + nota Inside/Adentro
+        if (
+          !ANY_DRINK_LINE_RE.test(targetCheckName) &&
+          (/\b(?:(?:most\s+)?spiciest|hottest)\s+(?:hot\s+)?(?:sauce|salsa)\b|\b(?:salsa|chile)\s+m[aá]s\s+(?:picos[oa]|picante|brav[oa])\b/i.test(
+            customerText
+          )) &&
+          !(Array.isArray(args.add_modifiers) && args.add_modifiers.some((m) => /salsa\s+(?:roja|verde)/i.test(String(m))))
+        ) {
+          args.add_modifiers = mergeModifiersUnique(args.add_modifiers, ['Salsa Roja'])
+        }
+        if (
+          /\b(?:quesadilla|burrito|mulita|torta)\b/i.test(targetCheckName) &&
+          /\b(?:inside(?:\s+the\s+[a-z]+)?|adentro|por\s+dentro)\b/i.test(customerText) &&
+          !/\b(?:on\s+the\s+side|aparte|al\s+lado)\b/i.test(customerText) &&
+          Array.isArray(args.add_modifiers) &&
+          args.add_modifiers.some((m) => /\b(?:salsa|jalape[nñ]|onion|cebolla|cilantro)\b/i.test(String(m)))
+        ) {
+          const cleanPrior = typeof args.notes === 'string' ? args.notes.replace(/\b(?:hot\s+sauce|salsa|picante)\s+(?:inside|adentro)\b/gi, '').trim() : (existingLine?.notes || '')
+          args.notes = appendNoteUnique(cleanPrior, this.lang === 'en' ? 'Inside' : 'Adentro')
+        }
+        // v1.8.1 (Fix 152721 "for the tacos, can I have it plain?"): si piden tacos plain en update_item, limpiar modificadores erróneos de verdura
+        if (
+          /^taco\b/i.test(targetCheckName.trim()) &&
+          !/^taco\s+plate\b/i.test(targetCheckName.trim()) &&
+          /\bplain\b/i.test(customerText) &&
+          !/\b(?:con|with)\s+(?:cilantro|cebolla|onion)/i.test(customerText)
+        ) {
+          if (Array.isArray(args.add_modifiers)) {
+            args.add_modifiers = args.add_modifiers.filter((m) => !/^con\s+(?:cilantro|cebolla)|^onions?\s+and\s+cilantro/i.test(String(m).trim()))
+          }
+          args.notes = 'Plain'
         }
 
         // v1.6.38 (P1-4, #243): si el cliente pide "poco arroz" / "light rice" en update_item, fijar nota "Poco arroz" y quitar [No Rice] contradictorio
@@ -13225,6 +13291,36 @@ export class KoreOrderBrain {
             this.sessionNachosPlacement ? 'pending:nachos_placement_followup' : 'pending:nachos_placement_1st'
           )
         }
+      }
+    }
+
+    // v1.8.1 (Fix 151946 "deme la orden que lleva tres taquitos" -> Kora explicó Taco Plate y preguntó carne sin setear `pending`):
+    // Si el LLM preguntó de qué carne sin haber mutado el carrito ni creado `this.pending`, hidratar `this.pending = { kind: 'meat' }`!
+    if (
+      !this.pending &&
+      this.order.lines.every((l) => this.turnStartLineIds.has(l.lineId)) &&
+      /(?:de\s+qu[eé]\s+carne|qu[eé]\s+carnes?|which\s+meats?|what\s+(?:kind\s+of\s+)?meats?)\b/i.test(rawReply)
+    ) {
+      let inferredDish = ''
+      if (/\btaco\s*plate\b|\bplato\s+de\s+(?:tres|3)\s+tacos\b|\b(?:tres|3)\s+tacos\s+con\s+arroz\s+y\s+frijoles\b/i.test(`${rawReply} ${lastCustText}`)) {
+        inferredDish = 'Taco Plate'
+      } else if (/\bsuper\s+burrito\b/i.test(`${rawReply} ${lastCustText}`)) {
+        inferredDish = 'Super Burrito'
+      } else if (/\bsuper\s+quesadilla\b/i.test(`${rawReply} ${lastCustText}`)) {
+        inferredDish = 'Super Quesadilla'
+      } else if (/\bsuper\s+mulita\b/i.test(`${rawReply} ${lastCustText}`)) {
+        inferredDish = 'Super Mulita'
+      } else if (/\bsuper\s+nachos?\b/i.test(`${rawReply} ${lastCustText}`)) {
+        inferredDish = 'Super Nachos'
+      }
+      if (inferredDish) {
+        this.pending = {
+          kind: 'meat',
+          rawDishName: inferredDish,
+          quantity: 1,
+          askedAtMs: Date.now(),
+        }
+        toolsExecuted.push(`guard:auto_hydrated_pending_meat(${inferredDish})`)
       }
     }
 

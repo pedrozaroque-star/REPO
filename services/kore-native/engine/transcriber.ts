@@ -3073,9 +3073,24 @@ export class KoreNativeTranscriber extends EventEmitter {
     const finalVoiceBlocks = this.lastFinalVoiceBlocks
     this.lastFinalRawPcm = null
     this.lastFinalVoiceBlocks = 0
-    // v1.6.50 (#826 / b17aac0a) + v1.8.0: texto proveniente de Dual-Ear rescue YA fue escuchado directamente por `gemini-helium`
+    // v1.8.1: En modo Opción 1 (Cerebro Multimodal de Audio Directo), `KoreOrderBrain` tiene 100% del carrito,
+    // `pending` (p. ej. Super Burrito esperando carne en `152721`) e idioma bloqueado (`langLocked`), mientras que
+    // `transcriber.ts` es ciego al carrito. Por ello:
+    // 1) En `fromRescue` (`Dual-Ear`), solo sellamos `verifiedByHelium = true` si es una respuesta corta cerrada
+    //    canónica; si devolvió texto libre o sospechoso (ej. `"Voy a sal."` por `"Carne asada"`), pasamos `false`
+    //    para que `KoreOrderBrain` escuche el WAV con contexto completo.
+    // 2) En finales normales con `rawSnap >= 4_800` B, omitimos las dobles llamadas ciegas (+1.4 s) en `transcriber.ts`
+    //    y entregamos `rawSnap` directo en `0 ms` a `KoreOrderBrain`.
     if (fromRescue) {
-      this.emitFinalTranscript(mergedText, mergedLang, now, rawSnap, true)
+      const isCanonicalRescueToken =
+        /^(?:regular|super|mediana|mediano|media|grande|medium|large|ma[ií]z|harina|corn|flour|asada|carne\s+asada|pastor|al\s+pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|verde|roja|green|red|encima|aparte|on\s+top|on\s+the\s+side|(?:s[ií]\s*,?\s*)?(?:ya\s+)?es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|that'?s\s+(?:it|all)|that(?:'ll|\s+will)\s+be\s+all|no(?:\s*,?\s*(?:gracias|thank\s+you|thanks|est[aá]\s+bien|ya(?:\s+ya)*))?|s[ií]|yes|yeah)[.!?,\s]*$/i.test(
+          mergedText.trim()
+        )
+      this.emitFinalTranscript(mergedText, mergedLang, now, rawSnap, isCanonicalRescueToken || !rawSnap || rawSnap.length < 4_800)
+      return
+    }
+    if (rawSnap && rawSnap.length >= 4_800) {
+      this.emitFinalTranscript(mergedText, mergedLang, now, rawSnap, false)
       return
     }
     // v1.6.45 (131428) + v1.6.50 (#826) + v1.6.51 (#3 003b3ddf): solo re-verificar "Yes."/"Sí." aislado cuando el prompt previo

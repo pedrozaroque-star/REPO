@@ -2127,7 +2127,7 @@ export function tryResolvePendingFastImpl(ctx: PendingResolverCtx, customerText:
         const extracted = extractExplicitModifiers(
           tierTextForModCheck
             .replace(/\b(?:carne\s+asada|carne\s+de\s+res|de\s+res|al\s+pastor|adobada|asada|pastor|pollo|chicken|beef\s+head|cabeza|beef\s+tongue|tongue|lengua|buche|chorizo|carnitas|steak|beef|res)\b/gi, ' ')
-            .replace(/\b(?:burritos?|quesadillas?|mulitas?|de|of|adentro|inside|jack|queso|cheese|crema|sour\s+cream|guacamole|guac|aguacate|avocado|doble\s+carne|double\s+meat|extra\s+carne|tortillas?\s+dorad[ao]s?|dorad[ao]s?|grilled|toasted|solamente|solo|nom[aá]s|no\s+m[aá]s|puro|only|just|con|with|y|and|por\s+favor|please)\b/gi, ' ')
+            .replace(/\b(?:ah|eh|oh|uh|um|hmm|mmm|este|pues|bueno|well|si|s[ií]|yes|yeah|burritos?|quesadillas?|mulitas?|de|of|adentro|inside|jack|queso|cheese|crema|sour\s+cream|guacamole|guac|aguacate|avocado|doble\s+carne|double\s+meat|extra\s+carne|tortillas?\s+dorad[ao]s?|dorad[ao]s?|grilled|toasted|solamente|solo|nom[aá]s|no\s+m[aá]s|puro|only|just|con|with|y|and|por\s+favor|please)\b/gi, ' ')
         )
         if (partialMods.length === 0 || extracted.remaining.length > 0) {
           return null

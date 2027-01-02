@@ -7299,8 +7299,19 @@ function extractPromotableCondimentsFromNotes(
   const genericNoteChileRe =
     /(?<!\b(?:sin|no|without|ni|or)\s+)\b(?:con\s+)?(?:chile|chiles|chilito|salsa|salsita|picante|hot\s+sauce)(?:\s+(?:por\s+dentro|adentro|dentro|inside))?\b(?!\s+(?:verde|roj[oa]|jalape[nñ]o|en\s+vinagre|curtid|rellen))/gi
 
+  // v1.8.1 (Fix 152721 "Plain (no onion, cilantro, or salsa)" -> jamás partir negación distribuida en "Con Cilantro" + "Plain ( — or salsa)"):
+  // 1) Colapsar paréntesis explicativos negativos tras "Plain (...)" a "Plain" limpio.
+  // 2) Distribuir negación líder ("no" / "without" / "sin") sobre enumeraciones con comas antes de `.split(/,/)`.
+  const normalizedRawNotesForSplit = rawNotes
+    .replace(/\b(plain)\s*\(\s*(?:no|without|sin)\b[^)]*\)/gi, '$1')
+    .replace(
+      /\b(no|without|sin)\s+([a-záéíóúñ]+(?:\s+[a-záéíóúñ]+)?)\s*,\s*(?!(?:no|without|sin|con|with|extra|add|plus|pero|but|poco|poquito|light|easy|on\s+the\s+side|aparte|adentro|inside)\b)([a-záéíóúñ]+(?:\s+[a-záéíóúñ]+)?)(?:\s*,?\s*(?:or|ni|y|and)\s+(?!(?:no|without|sin|con|with|extra|add)\b)([a-záéíóúñ]+(?:\s+[a-záéíóúñ]+)?))?/gi,
+      (_m, neg: string, i1: string, i2: string, i3?: string) =>
+        i3 ? `${neg} ${i1}, ${neg} ${i2}, ${neg} ${i3}` : `${neg} ${i1}, ${neg} ${i2}`
+    )
+
   // Procesar cláusula por cláusula para jamás corromper "No tomate, con crema" en "No tomate crema"!
-  const clauses = rawNotes.split(/\s*[,;—]+\s*/).map((c) => c.trim()).filter(Boolean)
+  const clauses = normalizedRawNotesForSplit.split(/\s*[,;—]+\s*/).map((c) => c.trim()).filter(Boolean)
   const keptClauses: string[] = []
   for (const clause of clauses) {
     let working = ` ${clause} `

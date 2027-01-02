@@ -740,7 +740,7 @@ export function buildConsolidatedConfirmScriptPure(params: {
   const DRINK_ICE_NOTE_RE =
     /^(?:sin\s+hielo|poco\s+hielo|extra\s+hielo|no\s+ice|light\s+ice|extra\s+ice)$/i
   const SIMPLE_MOD_OR_NOTE_RE =
-    /^(?:no\s+(?:tomato|onion|onions|lettuce|mayo|mayonnaise|sour\s+cream|cream|cheese|beans|rice|cilantro|guacamole|avocado|jalapenos?|chili|chile|ice)|sin\s+(?:tomate|cebolla|lechuga|mayonesa|crema|queso|frijoles?|arroz|cilantro|guacamole|aguacate|jalapenos?|chile|hielo)|poco\s+hielo|light\s+ice|extra\s+ice|extra\s+hielo|salsa\s+(?:verde|roja)|green\s+salsa|red\s+salsa|corn\s+tortillas?|flour\s+tortillas?|tortillas?\s+de\s+(?:maiz|harina)|queso\s+on\s+the\s+chips)$/i
+    /^(?:no\s+(?:tomato|onion|onions|lettuce|mayo|mayonnaise|sour\s+cream|cream|cheese|beans|rice|cilantro|guacamole|avocado|jalapenos?|chili|chile|ice)|sin\s+(?:tomate|cebolla|lechuga|mayonesa|crema|queso|frijoles?|arroz|cilantro|guacamole|aguacate|jalapenos?|chile|hielo)|poco\s+hielo|light\s+ice|extra\s+ice|extra\s+hielo|salsa\s+(?:verde|roja|adentro|inside)|(?:green|red)\s+salsa(?:\s+inside)?|inside|adentro|plain|corn\s+tortillas?|flour\s+tortillas?|tortillas?\s+de\s+(?:maiz|harina)|queso\s+on\s+the\s+chips)$/i
   const hasOnlyDrinkIceNotes = order.lines.every((l) => {
     if (l.modifiers.length > 0) return false
     const noteParts = String(l.notes || '')
@@ -841,7 +841,8 @@ export function buildConsolidatedConfirmScriptPure(params: {
     (justReadExactSingleLine ||
       (qualifiesSizeForFastSendoff &&
         (!hasModsOrNotes || hasOnlyDrinkIceNotes || allSimpleModifiedLinesAlreadyRead) &&
-        !params.hadCorrectionOrEditInSession))
+        (!params.hadCorrectionOrEditInSession ||
+          (order.lines.length <= 2 && allSimpleModifiedLinesAlreadyRead && (params.sessionErrorOrCorrectionCount ?? 0) === 0))))
 
   if (canUseFastSendoff) {
     if (shouldSpeakTotal) {

@@ -277,7 +277,148 @@ async function main() {
     console.log('SKIP G4 live WAV subtest (no local scratch WAVs or GEMINI_API_KEY)')
   }
 
-  console.log('\n[ALL v1.8.0 DIRECT AUDIO MULTIMODAL BRAIN CERTIFICATIONS PASSED!]\n')
+  console.log('\n=== Certificando Regresiones Reales v1.8.1 (5 WAVs de Campo 15:18–15:28 PT) ===\n')
+
+  // G5.1 (151820): Respuestas cerradas ("Regular", "That's all", "No, thanks") con SNR de calle (9.8 dB < 14 dB) resuelven en 0ms sin LLM ni micro-ack
+  {
+    const b = createBrain('2027-01-01T15:18:30-08:00')
+    await b.processCustomerTurn('Una quesadilla de asada', 'es')
+    assert.equal(b.pending?.kind, 'tier')
+    const dummyPcm = Buffer.alloc(16_000, 0)
+    const rReg = await b.processCustomerTurn('Regular.', 'en', {
+      turnPcm16: dummyPcm,
+      verifiedByHelium: false,
+      acoustics: { snrHp85Db: 9.8, speechPeakDbFs: -19.5, speechP90DbFs: -24.0 },
+    })
+    assert.equal(rReg.usedFastPath, true, '"Regular." at 9.8 dB SNR MUST resolve in 0ms without calling Helium!')
+    assert.equal(b.lang, 'es', 'Spanish session must stay locked in Spanish on bilingual "Regular."')
+    assert.ok(b.order.lines.some((l) => /^quesadilla\s+asada$/i.test(l.name)))
+
+    await b.processCustomerTurn('Una piña mediana', 'es')
+    const rAll = await b.processCustomerTurn("That's all.", 'en', {
+      turnPcm16: dummyPcm,
+      verifiedByHelium: false,
+      acoustics: { snrHp85Db: 10.2, speechPeakDbFs: -20.0, speechP90DbFs: -24.5 },
+    })
+    assert.equal(rAll.usedFastPath, true, '"That\'s all." at 10.2 dB SNR MUST resolve in 0ms!')
+    assert.match(rAll.replyText, /postre/i)
+
+    const rNo = await b.processCustomerTurn('No, thanks.', 'en', {
+      turnPcm16: dummyPcm,
+      verifiedByHelium: false,
+      acoustics: { snrHp85Db: 10.4, speechPeakDbFs: -20.0, speechP90DbFs: -24.5 },
+    })
+    assert.equal(rNo.usedFastPath, true, '"No, thanks." at 10.4 dB SNR MUST confirm in 0ms!')
+    assert.equal(b.order.status, 'confirmed')
+    console.log('PASS G5.1 (151820): "Regular", "That\'s all", "No, thanks" at ~10 dB street SNR resolve in 0ms with 0 micro-acks')
+  }
+
+  // G5.2 (152721): "Plain (no onion, cilantro, or salsa)" & negación distribuida en notes JAMÁS agregan "Con Cilantro" ni "Plain ( — or salsa)"
+  {
+    let st = createBrain().order
+    const t1 = applyKoreTool(st, REAL_MENU, 'add_item', {
+      item_name: 'Taco Pollo',
+      quantity: 2,
+      notes: 'Plain (no onion, cilantro, or salsa)',
+    })
+    assert.equal(t1.result.ok, true)
+    st = t1.state
+    const pollo = st.lines[0]
+    assert.ok(
+      !pollo.modifiers.some((m) => /con\s+cilantro/i.test(m.name)),
+      `Plain tacos MUST NEVER receive Con Cilantro! Got: ${JSON.stringify(pollo.modifiers)}`
+    )
+    assert.doesNotMatch(String(pollo.notes || ''), /or\s+salsa|—/, `Corrupted notes found: "${pollo.notes}"`)
+
+    const t2 = applyKoreTool(st, REAL_MENU, 'add_item', {
+      item_name: 'Super Burrito Asada',
+      quantity: 1,
+      notes: 'no onion, cilantro, or sour cream',
+    })
+    assert.equal(t2.result.ok, true)
+    const sbLine = t2.state.lines[1]
+    assert.ok(
+      !sbLine.modifiers.some((m) => /con\s+cilantro/i.test(m.name)),
+      `Distributed negation "no onion, cilantro, or sour cream" MUST NOT add Con Cilantro! Got: ${JSON.stringify(sbLine.modifiers)}`
+    )
+    assert.ok(sbLine.modifiers.some((m) => /no\s+cilantro/i.test(m.name)), 'Must distribute "no" to No Cilantro!')
+    assert.ok(sbLine.modifiers.some((m) => /no\s+sour\s+cream/i.test(m.name)), 'Must distribute "no" to No Sour Cream!')
+    console.log('PASS G5.2 (152721): "Plain (no onion, cilantro, or salsa)" & distributed negation produce 0 bogus Con Cilantro')
+  }
+
+  // G5.3 (151946, 152158, 152721 REAL WAVs): Taco Plate 1-shot "Dos de cabeza, uno pastor", "inside the quesadilla", & "Voy a sal." -> "Carne asada."
+  const wavV180Dir = 'C:/Users/pedro/.gemini/antigravity/brain/9ad011a9-7f30-417e-9f13-45c01d8fc31b/scratch/wavs_v180_live'
+  const wavPlate1519 = path.join(wavV180Dir, 'lane1_20270101_151946_75s.wav')
+  const wavSpicy1521 = path.join(wavV180Dir, 'lane1_20270101_152158_72s.wav')
+  const wavShadow1527 = path.join(wavV180Dir, 'lane1_20270101_152721_95s.wav')
+
+  if (LIVE_GEMINI_KEY && fs.existsSync(wavPlate1519) && fs.existsSync(wavSpicy1521) && fs.existsSync(wavShadow1527)) {
+    // 151946: "deme la orden que lleva tres taquitos" -> hydrates pending.meat="Taco Plate" -> "Dos de cabeza, uno pastor" resolves on 1st try!
+    {
+      const b = createBrain('2027-01-01T15:19:55-08:00')
+      const pcmAsk = sliceCleanPcm16FromWav(wavPlate1519, 9.8, 13.4)
+      const r1 = await b.processCustomerTurn('la mera orden que lleva tres taquitos', 'es', {
+        turnPcm16: pcmAsk,
+        verifiedByHelium: false,
+      })
+      assert.equal(
+        b.pending?.kind,
+        'meat',
+        `Taco Plate explanation MUST hydrate pending.kind='meat'! pending=${JSON.stringify(b.pending)}, reply="${r1.replyText}"`
+      )
+      assert.match(String(b.pending?.rawDishName || ''), /taco\s*plate/i)
+
+      const pcmMeats = sliceCleanPcm16FromWav(wavPlate1519, 24.4, 27.6)
+      const r2 = await b.processCustomerTurn('de cabeza uno pastor', 'es', {
+        turnPcm16: pcmMeats,
+        verifiedByHelium: false,
+      })
+      const plate = b.order.lines.find((l) => /^taco\s+plate$/i.test(l.name))
+      assert.ok(plate, `1x Taco Plate MUST be added on FIRST try without repeating question! Reply: "${r2.replyText}"`)
+      assert.equal(b.pending, null)
+      console.log(`PASS G5.3a (REAL WAV 151946): Taco Plate + "Dos de cabeza, uno pastor" resolved on 1st try -> "${r2.replyText}"`)
+    }
+
+    // 152158: "Could you add your most spiciest hot sauce inside the quesadilla?" -> Salsa Roja + notes includes Inside
+    {
+      const b = createBrain('2027-01-01T15:22:10-08:00')
+      await b.processCustomerTurn('Can I get a super quesadilla?', 'en')
+      const rAsada = await b.processCustomerTurn('asada', 'es', {
+        turnPcm16: Buffer.alloc(16_000, 0),
+        verifiedByHelium: false,
+        acoustics: { snrHp85Db: 13.0, speechPeakDbFs: -19.0, speechP90DbFs: -23.0 },
+      })
+      assert.equal(rAsada.usedFastPath, true, '"asada" on pending.meat MUST resolve in 0ms in English car!')
+      assert.equal(b.lang, 'en')
+
+      const pcmInside = sliceCleanPcm16FromWav(wavSpicy1521, 27.0, 31.4)
+      const rSpicy = await b.processCustomerTurn('spiciest hot sauce', 'en', {
+        turnPcm16: pcmInside,
+        verifiedByHelium: false,
+      })
+      const qLine = b.order.lines.find((l) => /super\s+quesadilla\s+asada/i.test(l.name))
+      assert.ok(qLine && qLine.modifiers.some((m) => /salsa\s+roja/i.test(m.name)), 'Must add Salsa Roja')
+      assert.match(String(qLine?.notes || ''), /inside|adentro/i, `Must preserve Inside note! notes="${qLine?.notes}"`)
+      console.log(`PASS G5.3b (REAL WAV 152158): Spiciest sauce INSIDE quesadilla -> Salsa Roja + notes="${qLine?.notes}", reply="${rSpicy.replyText}"`)
+    }
+
+    // 152721: "Voy a sal." from blind rescue routes to Direct-Audio Brain -> hears "Carne asada." -> 1x Super Burrito Asada [No Rice, No Guacamole, No Sour Cream]
+    {
+      const b = createBrain('2027-01-01T15:27:35-08:00')
+      await b.processCustomerTurn('Can I get a Super Burrito, but can I just have the meat, cheese, and beans?', 'en')
+      assert.equal(b.pending?.kind, 'meat')
+      const pcmCarneAsada = sliceCleanPcm16FromWav(wavShadow1527, 21.8, 23.8)
+      const rMeat = await b.processCustomerTurn('Voy a sal.', 'es', {
+        turnPcm16: pcmCarneAsada,
+        verifiedByHelium: false,
+      })
+      const sb = b.order.lines.find((l) => /super\s+burrito\s+asada/i.test(l.name))
+      assert.ok(sb, `Direct-Audio Brain must hear "Carne asada" over "Voy a sal."! Reply: "${rMeat.replyText}"`)
+      console.log(`PASS G5.3c (REAL WAV 152721): "Voy a sal." -> heard "Carne asada." -> 1x Super Burrito Asada, reply="${rMeat.replyText}"`)
+    }
+  }
+
+  console.log('\n[ALL v1.8.1 DIRECT AUDIO MULTIMODAL BRAIN CERTIFICATIONS PASSED!]\n')
 }
 
 main().catch((err) => {

@@ -97,7 +97,8 @@ const POST_CONFIRM_GRACE_MS = 2_200
 const GREETING_DELAY_MS = 2_000
 const GREETING_DEFER_RETRY_MS = 1_200
 const MAX_GREETING_DEFERRALS = 2
-const MICRO_ACK_DELAY_MS = 1_600
+const MICRO_ACK_DELAY_MS = 3_500
+const MICRO_ACK_COOLDOWN_MS = 20_000
 const SILENCE_NUDGE_MS = 15_000
 const SILENCE_NUDGE_FINAL_MS = 16_000
 const MANUAL_START_EMPTY_IDLE_MS = 25_000
@@ -1331,6 +1332,7 @@ export class KoreLaneRunner {
   private consecutiveUnheardCount = 0
   private bargeInCount = 0
   private lastUnheardReplyAtMs = 0
+  private lastMicroAckAtMs = 0
   private lastKoreSpeakEndedMs = 0
   private lastKoreSpokenText = ''
   private readonly bargeIn = new BargeInDetector()
@@ -1684,11 +1686,27 @@ export class KoreLaneRunner {
               unheardAcoustics.snrHp85Db < 11 &&
               unheardAcoustics.speechPeakDbFs < -22
           )
+          const customerTurnsSoFar = this.brain.history.filter((h) => h.role === 'customer').length
+          // v1.8.1 (152102 @ 00:15): en Turno 1 con carrito vacío y sin aclaración pendiente, si Dual-Ear devolvió
+          // [NO_SPEECH] por murmullo lejano dentro de la cabina (< -18 dBFS, conductor hablando con copiloto),
+          // esperar en silencio la 1.ª vez en lugar de interrumpir con "Disculpe, ¿me podría repetir eso?".
+          if (
+            customerTurnsSoFar === 0 &&
+            this.brain.order.lines.length === 0 &&
+            !this.brain.pending &&
+            this.consecutiveUnheardCount === 0 &&
+            (!unheardAcoustics || unheardAcoustics.speechPeakDbFs < -18.0)
+          ) {
+            this.consecutiveUnheardCount = 1
+            log(
+              `[Lane ${this.lane}] SPEECH_UNHEARD Turn-1 faint cabin chatter (${durationMs}ms, peakDb=${unheardAcoustics ? unheardAcoustics.speechPeakDbFs.toFixed(1) : 'n/a'}) -> holding silently once`
+            )
+            return
+          }
           this.consecutiveUnheardCount += 1
           // v1.7.0 (§B.4.2): máx. 1× pull_closer por auto; en un 2.º fallo genuino <11 dB o 3.er unheard consecutivo -> auto-handoff a cajera!
           const isHandoff =
             this.consecutiveUnheardCount >= 3 || (isGenuineLowSnrFarSpeech && this.askedPullCloserInCar)
-          const customerTurnsSoFar = this.brain.history.filter((h) => h.role === 'customer').length
           const askPullCloser =
             !isHandoff &&
             shouldAskCustomerToPullCloserToScreen({
@@ -2976,6 +2994,7 @@ export class KoreLaneRunner {
     this.transcriber.setSessionLanguageState('es', false)
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
+    this.lastMicroAckAtMs = 0
     this.lastKoreSpeakEndedMs = 0
     this.lastKoreSpokenText = ''
     this.latenciesMs = []
@@ -3285,12 +3304,15 @@ export class KoreLaneRunner {
       }
     }
 
-    // v1.6.25/v1.6.26 (Punto B): si el cerebro LLM sigue pensando a los 1,600 ms (solo turnos lentos), emitir micro-acuse 0 ms RAM cancelable.
-    const microAckLang = detectCustomerTurnLang(text, langHint, this.brain.lang)
+    // v1.8.1 (151820/151946/152102/152158): micro-acuse solo en turnos verdaderamente lentos (>= 3.5 s) con
+    // enfriamiento de 20 s por carro y respetando estrictamente `this.brain.langLocked` (cero "One quick sec" en español ni "Un segundito" en inglés).
+    const microAckLang = this.brain.langLocked
+      ? this.brain.lang
+      : detectCustomerTurnLang(text, langHint, this.brain.lang)
     const microAckKey = microAckLang === 'en' ? 'micro_ack_en' : 'micro_ack_es'
     const microAckText = microAckLang === 'en' ? 'One quick sec.' : 'Un segundito.'
     const microAckTimer =
-      this.cfg.mode === 'live' && this.voice
+      this.cfg.mode === 'live' && this.voice && Date.now() - this.lastMicroAckAtMs >= MICRO_ACK_COOLDOWN_MS
         ? setTimeout(() => {
             if (
               !this.sessionActive ||
@@ -3298,10 +3320,12 @@ export class KoreLaneRunner {
               this.isCashierTakeoverActive() ||
               this.koreSpeaking ||
               this.orderConfirmedAwaitingDeparture ||
+              Date.now() - this.lastMicroAckAtMs < MICRO_ACK_COOLDOWN_MS ||
               !this.voice?.hasRamClip(microAckKey)
             ) {
               return
             }
+            this.lastMicroAckAtMs = Date.now()
             const microUttId = this.nextUtteranceId('micro')
             this.synthesizingUtteranceId = microUttId
             void this.voice
@@ -3807,6 +3831,7 @@ export class KoreLaneRunner {
     this.transcriber.setSessionLanguageState('es', false)
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
+    this.lastMicroAckAtMs = 0
     this.lastKoreSpeakEndedMs = 0
     this.lastKoreSpokenText = ''
     this.latenciesMs = []
@@ -3863,6 +3888,7 @@ export class KoreLaneRunner {
     this.transcriber.setSessionLanguageState('es', false)
     this.consecutiveUnheardCount = 0
     this.lastUnheardReplyAtMs = 0
+    this.lastMicroAckAtMs = 0
     this.lastKoreSpeakEndedMs = 0
     this.lastKoreSpokenText = ''
     this.lastPendingNudgedAskedAtMs = 0
